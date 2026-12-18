@@ -3740,7 +3740,9 @@ mod pty_lock_tests {
     // stdin (the kernel input buffer is full): write_all parks until the
     // reader drains. Deterministic where a real tty is not — macOS discards
     // canonical-mode input past the queue limit instead of blocking.
+    #[cfg(desktop)]
     struct StuckWriter;
+    #[cfg(desktop)]
     impl std::io::Write for StuckWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             std::thread::sleep(Duration::from_secs(3));
@@ -3753,6 +3755,7 @@ mod pty_lock_tests {
 
     /// Answers within `d`, run off this thread so a wedge fails the test
     /// instead of hanging it.
+    #[cfg(desktop)]
     fn answers_within<T: Send + 'static>(d: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -3761,6 +3764,7 @@ mod pty_lock_tests {
         rx.recv_timeout(d).ok()
     }
 
+    #[cfg(desktop)]
     #[test]
     fn a_backpressured_write_does_not_wedge_its_caller_or_other_terminals() {
         let state = Arc::new(AppState::default());
@@ -4016,7 +4020,7 @@ mod reap_ownership_tests {
 // after a grace SIGTERM, then SIGKILL — while a HUP-responsive shell dies at
 // step one and never sees the harsher signals, and a respawn on the same
 // term_id is never touched by the replaced child's escalation.
-#[cfg(test)]
+#[cfg(all(test, desktop))] // a real PTY: portable-pty is desktop-only
 mod hangup_escalation_tests {
     use super::*;
     use portable_pty::CommandBuilder;

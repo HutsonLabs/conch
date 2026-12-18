@@ -28,7 +28,7 @@ const ALLOWED: &[(&str, &str)] = &[
     // The config file's directory, ~/.config/term.hut (storage moves in slice 5).
     ("src-tauri/src/config.rs", r#"base.join("term.hut")"#),
     // How a Flatpak `th` script written before 27.1 is recognised as ours.
-    ("src-tauri/src/cli.rs", r#"LEGACY_SCRIPT_MARK: &str = "# term.hut: th runs the Flatpak""#),
+    ("src-tauri/src/cli.rs", r##"LEGACY_SCRIPT_MARK: &str = "# term.hut: th runs the Flatpak""##),
     // Stale Claude Code IDE lock files from builds before 27.1.
     ("src-tauri/src/ide.rs", r#"Some("Conch" | "term.hut")"#),
 ];

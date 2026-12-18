@@ -550,308 +550,316 @@ pub(super) mod tests {
         );
     }
 
-    // --- The scripts, run: `sh` on this machine stands in for the host ---
-    //
-    // A stand-in `hut-server` (a shell script) re-runs this test binary as
-    // one (`server_entry`), so `hold`, `attach` and `holders` are the real
-    // hut_server code. Its HOME is a temp dir, so its holders dir is too.
+    // hut_server and its holders are desktop-only (Cargo.toml), so is this.
+    #[cfg(desktop)]
+    pub(in crate::remote) use stand_in_host::{host, run, sh, Reap};
+    #[cfg(desktop)]
+    mod stand_in_host {
+        use super::*;
 
-    /// Not a test of its own: the stand-in's body. Its args come in
-    /// HUT_TEST_ARG_<n>, and its real stdout as fd 3 (libtest's own lines
-    /// go to the null device the wrapper gave it as stdout).
-    #[test]
-    fn server_entry() {
-        let Some(argc) = std::env::var("HUT_TEST_ARGC").ok() else { return };
-        let args: Vec<String> = (0..argc.parse::<usize>().unwrap())
-            .map(|i| std::env::var(format!("HUT_TEST_ARG_{i}")).unwrap())
-            .collect();
-        unsafe { libc::dup2(3, 1) };
-        let code = match args.first().map(String::as_str) {
-            Some("hold") => crate::holders::hold_main(args[1..].iter().map(Into::into).collect()),
-            Some("holders") => {
-                let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
-                match flag("--screen") {
-                    Some(pane) => exit_code(hut_server::attach::print_screen(
-                        None,
-                        &pane,
-                        flag("--history").map_or(0, |h| h.parse().unwrap()),
-                    )),
-                    None => exit_code(hut_server::attach::list(None, args.iter().any(|a| a == "--json"))),
+        // --- The scripts, run: `sh` on this machine stands in for the host ---
+        //
+        // A stand-in `hut-server` (a shell script) re-runs this test binary as
+        // one (`server_entry`), so `hold`, `attach` and `holders` are the real
+        // hut_server code. Its HOME is a temp dir, so its holders dir is too.
+
+        /// Not a test of its own: the stand-in's body. Its args come in
+        /// HUT_TEST_ARG_<n>, and its real stdout as fd 3 (libtest's own lines
+        /// go to the null device the wrapper gave it as stdout).
+        #[test]
+        fn server_entry() {
+            let Some(argc) = std::env::var("HUT_TEST_ARGC").ok() else { return };
+            let args: Vec<String> = (0..argc.parse::<usize>().unwrap())
+                .map(|i| std::env::var(format!("HUT_TEST_ARG_{i}")).unwrap())
+                .collect();
+            unsafe { libc::dup2(3, 1) };
+            let code = match args.first().map(String::as_str) {
+                Some("hold") => crate::holders::hold_main(args[1..].iter().map(Into::into).collect()),
+                Some("holders") => {
+                    let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
+                    match flag("--screen") {
+                        Some(pane) => exit_code(hut_server::attach::print_screen(
+                            None,
+                            &pane,
+                            flag("--history").map_or(0, |h| h.parse().unwrap()),
+                        )),
+                        None => exit_code(hut_server::attach::list(None, args.iter().any(|a| a == "--json"))),
+                    }
                 }
-            }
-            Some("attach") => {
-                let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
-                exit_code(hut_server::attach::run(hut_server::attach::AttachArgs {
-                    pane: args[1].clone(),
-                    from_seq: flag("--from-seq").map(|s| s.parse().unwrap()),
-                    escape: None,
-                    seq_marks: args.iter().any(|a| a == "--seq-marks"),
-                    dir: None,
-                }))
-            }
-            other => panic!("the stand-in hut-server got {other:?}"),
-        };
-        std::process::exit(code);
-    }
-
-    fn exit_code(code: std::process::ExitCode) -> i32 {
-        [0, 1, 80, 81, 82].into_iter().find(|&n| code == std::process::ExitCode::from(n as u8)).unwrap_or(1)
-    }
-
-    /// A temp HOME with the stand-in at `<home>/bin/hut-server`.
-    pub(in crate::remote) fn host() -> (tempfile::TempDir, String) {
-        // Short, under /tmp: the holders' socket paths must fit sun_path.
-        let home = tempfile::Builder::new().prefix("hh").tempdir_in("/tmp").unwrap();
-        let bin = home.path().join("bin/hut-server");
-        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        let exe = std::env::current_exe().unwrap();
-        std::fs::write(
-            &bin,
-            format!(
-                "#!/bin/sh\n\
-                 i=0; for a; do eval \"HUT_TEST_ARG_$i=\\$a; export HUT_TEST_ARG_$i\"; i=$((i+1)); done\n\
-                 export HUT_TEST_ARGC=$i\n\
-                 exec 3>&1\n\
-                 exec {} remote::holders::tests::server_entry --exact --nocapture --test-threads=1 -q >/dev/null\n",
-                q(&exe.to_string_lossy())
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let bin = bin.to_string_lossy().into_owned();
-        (home, bin)
-    }
-
-    /// `sh -c script` as the host would run it: HOME the temp home, no tmux
-    /// server of the user's in reach, SHELL a plain sh.
-    pub(in crate::remote) fn sh(home: &Path, script: &str) -> Command {
-        let mut c = Command::new("/bin/sh");
-        c.arg("-c").arg(script).env_clear().env("HOME", home).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env("TMUX_TMPDIR", home).env("SHELL", "/bin/sh").env("PS1", "$ ");
-        c
-    }
-
-    pub(in crate::remote) fn run(home: &Path, script: &str) -> (String, String, i32) {
-        let out = sh(home, script).stdin(Stdio::null()).output().unwrap();
-        (
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-            out.status.code().unwrap_or(-1),
-        )
-    }
-
-    /// Kills every holder in the temp home, and its shell, however the test
-    /// ends; then the home goes.
-    pub(in crate::remote) struct Reap(pub(in crate::remote) tempfile::TempDir);
-    impl Drop for Reap {
-        fn drop(&mut self) {
-            let env = hut_server::paths::PathEnv {
-                home: self.0.path().into(),
-                xdg_data_home: None,
-                xdg_runtime_dir: None,
-                uid: unsafe { libc::getuid() },
+                Some("attach") => {
+                    let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
+                    exit_code(hut_server::attach::run(hut_server::attach::AttachArgs {
+                        pane: args[1].clone(),
+                        from_seq: flag("--from-seq").map(|s| s.parse().unwrap()),
+                        escape: None,
+                        seq_marks: args.iter().any(|a| a == "--seq-marks"),
+                        dir: None,
+                    }))
+                }
+                other => panic!("the stand-in hut-server got {other:?}"),
             };
-            let dir = hut_server::holders::HoldersDir::resolve_with(&env, false);
-            for r in dir.list().unwrap_or_default() {
-                unsafe {
-                    libc::killpg(r.shell_pid as libc::pid_t, libc::SIGKILL);
-                    libc::kill(r.pid as libc::pid_t, libc::SIGKILL);
+            std::process::exit(code);
+        }
+
+        fn exit_code(code: std::process::ExitCode) -> i32 {
+            [0, 1, 80, 81, 82].into_iter().find(|&n| code == std::process::ExitCode::from(n as u8)).unwrap_or(1)
+        }
+
+        /// A temp HOME with the stand-in at `<home>/bin/hut-server`.
+        pub(in crate::remote) fn host() -> (tempfile::TempDir, String) {
+            // Short, under /tmp: the holders' socket paths must fit sun_path.
+            let home = tempfile::Builder::new().prefix("hh").tempdir_in("/tmp").unwrap();
+            let bin = home.path().join("bin/hut-server");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\n\
+                     i=0; for a; do eval \"HUT_TEST_ARG_$i=\\$a; export HUT_TEST_ARG_$i\"; i=$((i+1)); done\n\
+                     export HUT_TEST_ARGC=$i\n\
+                     exec 3>&1\n\
+                     exec {} remote::holders::tests::stand_in_host::server_entry --exact --nocapture --test-threads=1 -q >/dev/null\n",
+                    q(&exe.to_string_lossy())
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let bin = bin.to_string_lossy().into_owned();
+            (home, bin)
+        }
+
+        /// `sh -c script` as the host would run it: HOME the temp home, no tmux
+        /// server of the user's in reach, SHELL a plain sh.
+        pub(in crate::remote) fn sh(home: &Path, script: &str) -> Command {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(script).env_clear().env("HOME", home).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("TMUX_TMPDIR", home).env("SHELL", "/bin/sh").env("PS1", "$ ");
+            c
+        }
+
+        pub(in crate::remote) fn run(home: &Path, script: &str) -> (String, String, i32) {
+            let out = sh(home, script).stdin(Stdio::null()).output().unwrap();
+            (
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+                out.status.code().unwrap_or(-1),
+            )
+        }
+
+        /// Kills every holder in the temp home, and its shell, however the test
+        /// ends; then the home goes.
+        pub(in crate::remote) struct Reap(pub(in crate::remote) tempfile::TempDir);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                let env = hut_server::paths::PathEnv {
+                    home: self.0.path().into(),
+                    xdg_data_home: None,
+                    xdg_runtime_dir: None,
+                    uid: unsafe { libc::getuid() },
+                };
+                let dir = hut_server::holders::HoldersDir::resolve_with(&env, false);
+                for r in dir.list().unwrap_or_default() {
+                    unsafe {
+                        libc::killpg(r.shell_pid as libc::pid_t, libc::SIGKILL);
+                        libc::kill(r.pid as libc::pid_t, libc::SIGKILL);
+                    }
                 }
             }
         }
-    }
 
-    fn until(what: &str, mut f: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !f() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    /// One `attach_cmd` run: the pane's bytes as the tab would get them.
-    struct Attached {
-        child: std::process::Child,
-        painted: std::sync::Arc<Mutex<Vec<u8>>>,
-        marks: std::sync::Arc<Mutex<SeqMarksSeen>>,
-    }
-
-    #[derive(Default)]
-    struct SeqMarksSeen {
-        raw_had_marks: bool,
-        seq: Option<u64>,
-    }
-
-    fn attach(home: &Path, bin: &str, pane: &str) -> Attached {
-        let mut child = sh(home, &attach_cmd(bin, pane))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut out = child.stdout.take().unwrap();
-        let painted = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let marks = std::sync::Arc::new(Mutex::new(SeqMarksSeen::default()));
-        let (p, m) = (painted.clone(), marks.clone());
-        std::thread::spawn(move || {
-            let mut strip = crate::panes::SeqMarks::default();
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = std::io::Read::read(&mut out, &mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let bytes = strip.feed(&buf[..n]);
-                let mut seen = m.lock_unpoisoned();
-                seen.raw_had_marks |= buf[..n].windows(5).any(|w| w == b"\x1b]770");
-                seen.seq = strip.seq();
-                p.lock_unpoisoned().extend(bytes);
+        fn until(what: &str, mut f: impl FnMut() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !f() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(50));
             }
-        });
-        Attached { child, painted, marks }
-    }
-
-    impl Attached {
-        fn screen(&self) -> String {
-            let mut vt = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
-            vt.process(&self.painted.lock_unpoisoned());
-            vt.screen().contents()
         }
 
-        fn write(&mut self, s: &str) {
-            use std::io::Write;
-            let stdin = self.child.stdin.as_mut().unwrap();
-            stdin.write_all(s.as_bytes()).unwrap();
-            stdin.flush().unwrap();
+        /// One `attach_cmd` run: the pane's bytes as the tab would get them.
+        struct Attached {
+            child: std::process::Child,
+            painted: std::sync::Arc<Mutex<Vec<u8>>>,
+            marks: std::sync::Arc<Mutex<SeqMarksSeen>>,
         }
 
-        /// The channel goes (stdin closes, as when the SSH link drops): attach
-        /// ends, the holder stays.
-        fn drop_link(mut self) -> i32 {
-            drop(self.child.stdin.take());
-            self.child.wait().unwrap().code().unwrap_or(-1)
+        #[derive(Default)]
+        struct SeqMarksSeen {
+            raw_had_marks: bool,
+            seq: Option<u64>,
         }
-    }
 
-    /// A Mac's login shell is zsh, which fails a glob that matches nothing:
-    /// a host with no holder panes yet failed its listing, read as "can't
-    /// hold panes", and every tab there got a plain shell (no agent icon, no
-    /// Sessions card). Run as `ssh exec` runs it, through the login shell.
-    #[test]
-    fn a_listing_survives_a_zsh_login_shell_on_a_host_with_no_panes() {
-        if !Path::new("/bin/zsh").exists() {
-            return;
+        fn attach(home: &Path, bin: &str, pane: &str) -> Attached {
+            let mut child = sh(home, &attach_cmd(bin, pane))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut out = child.stdout.take().unwrap();
+            let painted = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let marks = std::sync::Arc::new(Mutex::new(SeqMarksSeen::default()));
+            let (p, m) = (painted.clone(), marks.clone());
+            std::thread::spawn(move || {
+                let mut strip = crate::panes::SeqMarks::default();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = std::io::Read::read(&mut out, &mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let bytes = strip.feed(&buf[..n]);
+                    let mut seen = m.lock_unpoisoned();
+                    seen.raw_had_marks |= buf[..n].windows(5).any(|w| w == b"\x1b]770");
+                    seen.seq = strip.seq();
+                    p.lock_unpoisoned().extend(bytes);
+                }
+            });
+            Attached { child, painted, marks }
         }
-        let home = tempfile::tempdir().unwrap();
-        let bin = home.path().join("hut-server");
-        std::fs::write(&bin, "#!/bin/sh\necho '[]'\n").unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let out = Command::new("/bin/zsh")
-            .arg("-c")
-            .arg(install::sh(&list_script(&bin.to_string_lossy())))
-            .env_clear()
-            .env("HOME", home.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("TMUX_TMPDIR", home.path())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(HostPanes::parse(&stdout).unwrap().raw(), "");
-    }
 
-    fn listed(home: &Path, bin: &str) -> HostPanes {
-        let (out, err, code) = run(home, &list_script(bin));
-        assert_eq!(code, 0, "list: {err}");
-        HostPanes::parse(&out).unwrap_or_else(|e| panic!("{e}: {out:?} {err:?}"))
-    }
+        impl Attached {
+            fn screen(&self) -> String {
+                let mut vt = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
+                vt.process(&self.painted.lock_unpoisoned());
+                vt.screen().contents()
+            }
 
-    #[test]
-    fn a_remote_holder_pane_is_spawned_survives_its_channel_and_stops() {
-        let (home, bin) = host();
-        let reap = Reap(home);
-        let home = reap.0.path();
-        let pane = "hut_rmt_sh_a";
+            fn write(&mut self, s: &str) {
+                use std::io::Write;
+                let stdin = self.child.stdin.as_mut().unwrap();
+                stdin.write_all(s.as_bytes()).unwrap();
+                stdin.flush().unwrap();
+            }
 
-        // Nothing there yet: spawn.
-        assert_eq!(plan(&listed(home, &bin), pane), Plan::Spawn);
-        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", Some("/nonexistent/dir"), 80, 24, false));
-        assert_eq!(code, 0, "spawn: {err}");
-        let host = listed(home, &bin);
-        let rec = host.holder(pane).expect("the holder is listed").clone();
-        assert_eq!(plan(&host, pane), Plan::Attach);
-        // Its project beside it, its login shell at its prompt in the
-        // foreground, its cwd the home a missing dir fell back to.
-        let fg = rec.foreground.clone().expect("the listing says the foreground program");
-        assert!(host.raw().starts_with(&format!("@h{}\t{pane}\tproj\t0\t{fg}\t", rec.pid)), "{}", host.raw());
-        assert_eq!(std::fs::canonicalize(&rec.cwd).unwrap(), std::fs::canonicalize(home).unwrap());
-        // A second spawn (another window, a race) is as good as the first.
-        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24, false));
-        assert_eq!(code, 0, "a second spawn: {err}");
-        assert_eq!(listed(home, &bin).holder(pane).map(|r| r.pid), Some(rec.pid));
-
-        // The pane's channel: attach, type, see it, without the marks.
-        let mut a = attach(home, &bin, pane);
-        a.write("echo remote-$((40+2))\n");
-        until("the echo", || a.screen().contains("remote-42"));
-        {
-            let seen = a.marks.lock_unpoisoned();
-            assert!(seen.raw_had_marks, "attach marks its stream");
-            assert!(seen.seq.is_some_and(|s| s > 0), "and the marks say where it is");
+            /// The channel goes (stdin closes, as when the SSH link drops): attach
+            /// ends, the holder stays.
+            fn drop_link(mut self) -> i32 {
+                drop(self.child.stdin.take());
+                self.child.wait().unwrap().code().unwrap_or(-1)
+            }
         }
-        assert!(!a.painted.lock_unpoisoned().windows(5).any(|w| w == b"\x1b]770"), "no mark reaches the tab");
 
-        // The link drops: attach ends as detached, the shell stays.
-        assert_eq!(a.drop_link(), hut_proto::attach::AttachExit::Detached.code());
-        assert_eq!(listed(home, &bin).holder(pane).map(|r| r.pid), Some(rec.pid));
+        /// A Mac's login shell is zsh, which fails a glob that matches nothing:
+        /// a host with no holder panes yet failed its listing, read as "can't
+        /// hold panes", and every tab there got a plain shell (no agent icon, no
+        /// Sessions card). Run as `ssh exec` runs it, through the login shell.
+        #[test]
+        fn a_listing_survives_a_zsh_login_shell_on_a_host_with_no_panes() {
+            if !Path::new("/bin/zsh").exists() {
+                return;
+            }
+            let home = tempfile::tempdir().unwrap();
+            let bin = home.path().join("hut-server");
+            std::fs::write(&bin, "#!/bin/sh\necho '[]'\n").unwrap();
+            std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let out = Command::new("/bin/zsh")
+                .arg("-c")
+                .arg(install::sh(&list_script(&bin.to_string_lossy())))
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("TMUX_TMPDIR", home.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(HostPanes::parse(&stdout).unwrap().raw(), "");
+        }
 
-        // Re-attach (a reconnect, a relaunch): the screen comes back, live.
-        let mut b = attach(home, &bin, pane);
-        until("the old screen", || b.screen().contains("remote-42"));
-        b.write("echo again-$((1+1))\n");
-        until("live output", || b.screen().contains("again-2"));
+        fn listed(home: &Path, bin: &str) -> HostPanes {
+            let (out, err, code) = run(home, &list_script(bin));
+            assert_eq!(code, 0, "list: {err}");
+            HostPanes::parse(&out).unwrap_or_else(|e| panic!("{e}: {out:?} {err:?}"))
+        }
 
-        // Its screen read as text over SSH (the agent cards' read): the
-        // lines, no escapes, nothing attached or written by the read; a
-        // pane with no holder exits not-found.
-        let read = |p: &str| run(home, &screen_script(&bin, p, 0));
-        let (text, err, code) = read(pane);
-        assert_eq!(code, 0, "screen: {err}");
-        assert!(text.lines().any(|l| l == "again-2") && !text.contains('\x1b'), "{text:?}");
-        let (more, _, _) = run(home, &screen_script(&bin, pane, 50));
-        assert!(more.lines().count() >= text.lines().count(), "{more:?}");
-        assert_eq!(read("hut_rmt_sh_none").2, hut_proto::attach::AttachExit::NotFound.code());
+        #[test]
+        fn a_remote_holder_pane_is_spawned_survives_its_channel_and_stops() {
+            let (home, bin) = host();
+            let reap = Reap(home);
+            let home = reap.0.path();
+            let pane = "hut_rmt_sh_a";
 
-        // Stopping the pane ends the shell, the holder and the attach. The
-        // channel stays up meanwhile, as the app's does (the kill is an exec
-        // of its own): `Child::wait` closes the child's stdin first, and that
-        // EOF would race the holder's `Exited` into a Detached exit.
-        let (_, err, code) = run(home, &kill_script(&bin, &[&rec]));
-        assert_eq!(code, 0, "kill: {err}");
-        let _channel = b.child.stdin.take();
-        assert_eq!(b.child.wait().unwrap().code(), Some(hut_proto::attach::AttachExit::Exited.code()));
-        until("the holder to leave", || listed(home, &bin).holder(pane).is_none());
-        assert!(listed(home, &bin).projects.is_empty(), "its project file went with it");
-        until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
-    }
+            // Nothing there yet: spawn.
+            assert_eq!(plan(&listed(home, &bin), pane), Plan::Spawn);
+            let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", Some("/nonexistent/dir"), 80, 24, false));
+            assert_eq!(code, 0, "spawn: {err}");
+            let host = listed(home, &bin);
+            let rec = host.holder(pane).expect("the holder is listed").clone();
+            assert_eq!(plan(&host, pane), Plan::Attach);
+            // Its project beside it, its login shell at its prompt in the
+            // foreground, its cwd the home a missing dir fell back to.
+            let fg = rec.foreground.clone().expect("the listing says the foreground program");
+            assert!(host.raw().starts_with(&format!("@h{}\t{pane}\tproj\t0\t{fg}\t", rec.pid)), "{}", host.raw());
+            assert_eq!(std::fs::canonicalize(&rec.cwd).unwrap(), std::fs::canonicalize(home).unwrap());
+            // A second spawn (another window, a race) is as good as the first.
+            let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24, false));
+            assert_eq!(code, 0, "a second spawn: {err}");
+            assert_eq!(listed(home, &bin).holder(pane).map(|r| r.pid), Some(rec.pid));
 
-    #[test]
-    fn a_shell_that_ignores_sighup_is_killed_after_the_grace() {
-        let (home, bin) = host();
-        let reap = Reap(home);
-        let home = reap.0.path();
-        let pane = "hut_rmt_sh_stubborn";
-        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24, false));
-        assert_eq!(code, 0, "spawn: {err}");
-        let rec = listed(home, &bin).holder(pane).unwrap().clone();
-        let mut a = attach(home, &bin, pane);
-        a.write("trap '' HUP; echo trapped-$((2+3))\n");
-        until("the trap", || a.screen().contains("trapped-5"));
-        let _ = a.drop_link();
+            // The pane's channel: attach, type, see it, without the marks.
+            let mut a = attach(home, &bin, pane);
+            a.write("echo remote-$((40+2))\n");
+            until("the echo", || a.screen().contains("remote-42"));
+            {
+                let seen = a.marks.lock_unpoisoned();
+                assert!(seen.raw_had_marks, "attach marks its stream");
+                assert!(seen.seq.is_some_and(|s| s > 0), "and the marks say where it is");
+            }
+            assert!(!a.painted.lock_unpoisoned().windows(5).any(|w| w == b"\x1b]770"), "no mark reaches the tab");
 
-        let (_, err, code) = run(home, &kill_script(&bin, &[&rec]));
-        assert_eq!(code, 0, "kill: {err}");
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(listed(home, &bin).holder(pane).is_some(), "SIGHUP is ignored for now");
-        until("the SIGKILL", || listed(home, &bin).holder(pane).is_none());
+            // The link drops: attach ends as detached, the shell stays.
+            assert_eq!(a.drop_link(), hut_proto::attach::AttachExit::Detached.code());
+            assert_eq!(listed(home, &bin).holder(pane).map(|r| r.pid), Some(rec.pid));
+
+            // Re-attach (a reconnect, a relaunch): the screen comes back, live.
+            let mut b = attach(home, &bin, pane);
+            until("the old screen", || b.screen().contains("remote-42"));
+            b.write("echo again-$((1+1))\n");
+            until("live output", || b.screen().contains("again-2"));
+
+            // Its screen read as text over SSH (the agent cards' read): the
+            // lines, no escapes, nothing attached or written by the read; a
+            // pane with no holder exits not-found.
+            let read = |p: &str| run(home, &screen_script(&bin, p, 0));
+            let (text, err, code) = read(pane);
+            assert_eq!(code, 0, "screen: {err}");
+            assert!(text.lines().any(|l| l == "again-2") && !text.contains('\x1b'), "{text:?}");
+            let (more, _, _) = run(home, &screen_script(&bin, pane, 50));
+            assert!(more.lines().count() >= text.lines().count(), "{more:?}");
+            assert_eq!(read("hut_rmt_sh_none").2, hut_proto::attach::AttachExit::NotFound.code());
+
+            // Stopping the pane ends the shell, the holder and the attach. The
+            // channel stays up meanwhile, as the app's does (the kill is an exec
+            // of its own): `Child::wait` closes the child's stdin first, and that
+            // EOF would race the holder's `Exited` into a Detached exit.
+            let (_, err, code) = run(home, &kill_script(&bin, &[&rec]));
+            assert_eq!(code, 0, "kill: {err}");
+            let _channel = b.child.stdin.take();
+            assert_eq!(b.child.wait().unwrap().code(), Some(hut_proto::attach::AttachExit::Exited.code()));
+            until("the holder to leave", || listed(home, &bin).holder(pane).is_none());
+            assert!(listed(home, &bin).projects.is_empty(), "its project file went with it");
+            until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
+        }
+
+        #[test]
+        fn a_shell_that_ignores_sighup_is_killed_after_the_grace() {
+            let (home, bin) = host();
+            let reap = Reap(home);
+            let home = reap.0.path();
+            let pane = "hut_rmt_sh_stubborn";
+            let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24, false));
+            assert_eq!(code, 0, "spawn: {err}");
+            let rec = listed(home, &bin).holder(pane).unwrap().clone();
+            let mut a = attach(home, &bin, pane);
+            a.write("trap '' HUP; echo trapped-$((2+3))\n");
+            until("the trap", || a.screen().contains("trapped-5"));
+            let _ = a.drop_link();
+
+            let (_, err, code) = run(home, &kill_script(&bin, &[&rec]));
+            assert_eq!(code, 0, "kill: {err}");
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(listed(home, &bin).holder(pane).is_some(), "SIGHUP is ignored for now");
+            until("the SIGKILL", || listed(home, &bin).holder(pane).is_none());
+        }
     }
 }

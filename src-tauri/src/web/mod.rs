@@ -1195,6 +1195,7 @@ mod tests {
 
     /// Minor D: a disconnect racing a stop_serving reset must clamp at zero,
     /// not wrap the counter to usize::MAX.
+    #[cfg(desktop)]
     #[test]
     fn client_disconnect_never_underflows_the_client_count() {
         let c = AtomicUsize::new(2);
@@ -1207,6 +1208,7 @@ mod tests {
     /// A bad --tls-cert/--tls-key pair must fail start() up front, before any
     /// serving state is published — a spawned task bailing later would leave
     /// is_serving() true forever and block re-absorb (the H defect class).
+    #[cfg(desktop)]
     #[test]
     fn unparseable_tls_pems_fail_before_any_state_is_published() {
         let dir = std::env::temp_dir();
@@ -1222,6 +1224,7 @@ mod tests {
 
     /// Minor G: secret comparison must be correct for the equality cases the
     /// auth paths rely on (timing behavior is by construction: full fold).
+    #[cfg(desktop)]
     #[test]
     fn secret_compare_matches_only_exact_secrets() {
         assert!(ct_eq("deadbeef", "deadbeef"));
@@ -1233,6 +1236,7 @@ mod tests {
 
     /// A lagged in-process receiver must tell its client to resync instead of
     /// silently skipping an arbitrary number of frames.
+    #[cfg(desktop)]
     #[test]
     fn lagged_event_pump_requests_client_resync() {
         let (btx, brx) = broadcast::channel::<Arc<(String, Value)>>(2);

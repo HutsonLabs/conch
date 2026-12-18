@@ -2180,6 +2180,7 @@ mod tests {
     }
 
     /// A holder pane's row, as holders.rs lists one.
+    #[cfg(desktop)] // hut_server is desktop-only
     fn held(session: &str, project: &str, foreground: Option<&str>, attached: u32) -> hut_core::pty::PaneSession {
         let rec = hut_server::holders::HolderRecord {
             pane: session.into(),
@@ -2198,6 +2199,7 @@ mod tests {
         crate::panes::session_row(&rec, Some(project.into()), false)
     }
 
+    #[cfg(desktop)]
     #[test]
     fn sessions_table_lists_legacy_and_holder_panes_alike() {
         let t = sessions_table(&[
@@ -2214,6 +2216,7 @@ mod tests {
         assert_eq!(t[3], "hut_sh_h2    other             8    detached  /h");
     }
 
+    #[cfg(desktop)]
     #[test]
     fn sessions_targets_reach_holder_panes_by_name_and_project() {
         let list = [shell("hut_sh_a", "x", "zsh", 0), held("hut_sh_h", "x", Some("zsh"), 0), held("hut_sh_i", "y", None, 0)];

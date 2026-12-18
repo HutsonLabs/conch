@@ -17,6 +17,9 @@
 //! cargo test --test local_holders
 //! ```
 
+// The holders and hut_server are desktop-only (Cargo.toml).
+#![cfg(not(any(target_os = "android", target_os = "ios")))]
+
 mod support;
 
 use std::path::Path;
