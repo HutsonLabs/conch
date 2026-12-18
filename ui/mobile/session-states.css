@@ -1,1 +1,127 @@
 /* The iPhone redesign: session-states. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* A session that's connecting, dropped or ended (design/iphone/states.html
+   B, C, F; mobileSessionStates.js). The view sits in the session screen's
+   layer (mobileSession.js attachSession), above the terminal and under the
+   glass top; body[data-msst] names the state (stages | dropped | ended).
+   Text is sized with calc(Npx * var(--m-type)) (A11Y1); every target is at
+   least 44pt; the glass is mobile.css's, so Reduce Transparency makes it
+   solid (session.css's rule covers .m-ses .m-glass). */
+
+/* The world's "Lost connection to …" toast (an old mobile.css toast) would
+   cover the bottom controls here: on the session screen the banner (C), the
+   title's Disconnected and the stages say it instead. */
+html.mobile body[data-mview="session"] #toasts .toast[data-msst-lost] { display: none; }
+
+/* The layer rises over the scroll-edge fades (still under the glass top),
+   so the banner, the stages and the bottom controls aren't faded out. */
+html.mobile body[data-msst] .m-ses .m-ses-layer { z-index: 2; }
+
+/* --- (B) the stages ------------------------------------------------------------ */
+/* A first connect has no terminal yet: a still skeleton stands in its place. */
+html.mobile body[data-mview="session"][data-msst="stages"] #terminal-pane { opacity: 0.6; filter: saturate(0.4); }
+html.mobile body[data-mview="session"][data-msst="stages"]:has(.m-sst-skel:not([hidden])) #terminal-pane { visibility: hidden; }
+html.mobile .m-ses .m-sst-skel {
+  position: absolute; z-index: 1; left: calc(12px + var(--m-sal)); right: calc(12px + var(--m-sar)); bottom: 100px;
+  display: flex; flex-direction: column; gap: 9px; opacity: 0.5; pointer-events: none;
+}
+html.mobile .m-ses .m-sst-skel[hidden] { display: none; }
+html.mobile .m-ses .m-sst-skel i { height: 10px; border-radius: 5px; background: var(--m-fill); }
+
+html.mobile .m-ses .m-sst-stages {
+  position: absolute; z-index: 2; left: calc(20px + var(--m-sal)); right: calc(20px + var(--m-sar)); top: calc(var(--m-sat) + 155px);
+  border-radius: 28px; background: var(--m-cell); padding: 20px 20px 8px; box-sizing: border-box;
+  color: var(--m-label); font-family: var(--font-ui);
+}
+html.mobile .m-ses .m-sst-stages h2 { margin: 0 0 4px; font: 700 calc(20px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.02em; }
+html.mobile .m-ses .m-sst-sub { margin: 0 0 14px; font: 400 calc(14.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-ses .m-sst-list { list-style: none; margin: 0; padding: 0; }
+html.mobile .m-ses .m-sst-row { position: relative; display: flex; gap: 14px; padding: 10px 0 14px; }
+html.mobile .m-ses .m-sst-row + .m-sst-row::after {
+  content: ""; position: absolute; left: 10.5px; top: -12px; height: 18px; width: 1.5px; background: var(--m-sep);
+}
+html.mobile .m-ses .m-sst-lead { flex: none; width: 22px; display: grid; justify-items: center; padding-top: 1px; }
+html.mobile .m-ses .m-sst-text { min-width: 0; }
+html.mobile .m-ses .m-sst-text b { display: block; font: 650 calc(16px * var(--m-type))/1.3 var(--font-ui); }
+html.mobile .m-ses .m-sst-text small {
+  display: block; margin-top: 2px; font: 500 calc(13px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); overflow-wrap: anywhere;
+}
+html.mobile .m-ses .m-sst-row.pending b { color: var(--m-label-2); font-weight: 600; }
+html.mobile .m-ses .m-sst-row.failed small { color: var(--m-error); }
+html.mobile .m-ses .m-sst-t {
+  margin-left: auto; flex: none; white-space: nowrap; padding-top: 2px;
+  font: 500 calc(13px * var(--m-type))/1.3 var(--font-mono); color: var(--m-label-2);
+}
+/* The stage rows' glyph colours (states.css colours .m-state's). */
+html.mobile .m-ses .m-sst-row .m-glyph.working { --m-state: var(--m-working); }
+html.mobile .m-ses .m-sst-row .m-glyph.done { --m-state: var(--m-done); }
+html.mobile .m-ses .m-sst-row .m-glyph.error { --m-state: var(--m-error); }
+html.mobile .m-ses .m-sst-row .m-glyph.pending { --m-state: var(--m-label-3); }
+
+/* One step out, in the thumb zone, where the session bar was. */
+html.mobile .m-ses .m-sst-cancel {
+  position: absolute; z-index: 3; left: calc(21px + var(--m-sal)); right: calc(21px + var(--m-sar));
+  bottom: var(--m-ses-bar-bottom); display: flex; justify-content: center;
+}
+html.mobile body[data-mview="session"]:is([data-msst="stages"], [data-msst="ended"]) .m-ses .m-ses-bar { display: none; }
+
+/* The buttons (kit.css .btn: 50pt; .small 44pt; primary, tinted, glass). */
+html.mobile .m-ses button.m-sst-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; min-width: 180px;
+  padding: 0 22px; border: 0; border-radius: 25px; box-sizing: border-box; cursor: default;
+  font: 650 calc(17px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em; color: var(--m-label);
+}
+html.mobile .m-ses button.m-sst-btn.primary { color: var(--m-on-tint); background: var(--m-tint); }
+html.mobile .m-ses button.m-sst-btn.tinted {
+  min-height: 44px; min-width: 0; padding: 0 16px; border-radius: 22px; font-size: calc(15px * var(--m-type));
+  color: color-mix(in oklab, var(--m-tint) 72%, var(--m-label)); background: color-mix(in srgb, var(--m-tint) 18%, transparent);
+}
+html.mobile .m-ses button.m-sst-btn:active, html.mobile .m-ses button.m-sst-round:active { filter: brightness(1.12); }
+
+/* --- (C) dropped: the banner, the terminal dimmed ------------------------------ */
+/* At 60% it still reads, and you can scroll, select and copy. */
+html.mobile body[data-mview="session"][data-msst="dropped"] #terminal-pane { opacity: 0.6; filter: saturate(0.4); }
+html.mobile .m-ses .m-sst-banner {
+  position: absolute; z-index: 4; left: calc(12px + var(--m-sal)); right: calc(12px + var(--m-sar)); top: calc(var(--m-sat) + 60px);
+  border-radius: 26px; padding: 12px 8px 12px 16px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 12px; color: var(--m-label); font-family: var(--font-ui);
+}
+html.mobile .m-ses .m-sst-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+html.mobile .m-ses .m-sst-body b { font: 650 calc(15.5px * var(--m-type))/1.25 var(--font-ui); }
+html.mobile .m-ses .m-sst-body span { font: 500 calc(13px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-ses .m-sst-banner button.m-sst-btn { flex: none; }
+/* Typing waits: the keyboard button is dimmed (and says why). */
+html.mobile body[data-mview="session"][data-msst] .m-ses .m-ses-kbd[aria-disabled="true"] { color: var(--m-label-3); }
+html.mobile body[data-mview="session"][data-msst] .m-ses .m-ses-kbd[aria-disabled="true"] .mi { opacity: 0.6; }
+/* Nothing listens: no D-pad either. */
+html.mobile body[data-mview="session"][data-msst] :is(.m-dpad, .m-dpad-tab) { display: none !important; }
+
+/* --- (F) ended: the transcript, read-only, and the next step -------------------- */
+html.mobile .m-ses .m-ses-title .m-sst-word { font-size: calc(11.5px * var(--m-type)); gap: 5px; max-width: 100%; overflow: hidden; }
+html.mobile .m-ses .m-ses-title .m-sst-word .m-glyph { width: 9px; height: 9px; }
+html.mobile body[data-msst="ended"] .m-ses .m-ses-title .m-ses-state { display: none; }
+html.mobile body[data-mview="session"][data-msst="ended"] #terminal-stack {
+  margin-bottom: calc(var(--m-ses-bar-bottom) + 130px);
+}
+html.mobile .m-ses .m-sst-end {
+  position: absolute; z-index: 4; left: calc(12px + var(--m-sal)); right: calc(12px + var(--m-sar)); bottom: var(--m-ses-bar-bottom);
+  border-radius: 30px; padding: 14px 10px 10px; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 12px; font-family: var(--font-ui);
+}
+html.mobile .m-ses .m-sst-why {
+  display: flex; align-items: center; gap: 10px; padding: 0 8px;
+  font: 500 calc(14px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2);
+}
+html.mobile .m-ses .m-sst-ic { display: inline-grid; place-items: center; flex: none; width: 17px; height: 17px; }
+html.mobile .m-ses .m-sst-ic svg { width: 100%; height: 100%; }
+html.mobile .m-ses .m-sst-acts { display: flex; gap: 10px; }
+html.mobile .m-ses .m-sst-acts button.m-sst-btn { flex: 1; min-width: 0; }
+html.mobile .m-ses .m-sst-acts button.m-sst-btn .m-sst-ic { width: 20px; height: 20px; }
+html.mobile .m-ses button.m-sst-round {
+  flex: none; width: 50px; height: 50px; border: 0; border-radius: 50%; padding: 0; cursor: default;
+  display: grid; place-items: center; background: var(--m-fill); color: var(--m-label);
+}
+html.mobile .m-ses button.m-sst-round[hidden] { display: none; }
+html.mobile .m-ses button.m-sst-round .m-sst-ic { width: 21px; height: 21px; }
+
+/* Reduce Motion: nothing here moves but the working ring, which states.css
+   already stills. */

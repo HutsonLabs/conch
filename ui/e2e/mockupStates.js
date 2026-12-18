@@ -509,6 +509,42 @@ const quietSteps = async ({ ui, page, sleep }) => {
   await sleep(400);
 };
 
+/// A project's Sessions, by id.
+const PROJECT_OF = (id) => ({ tab: "projects", route: { view: "project", id, seg: "sessions" } });
+
+/// States B: box connecting again, walked to its handshake.
+async function statesB({ ui, page, sleep }) {
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  ui.out(id, "\x1b]0;✳ Claude Code\x07");
+  const conn = world.connOf("box");
+  for (const status of ["connecting", "authenticating", "probing", "starting_proxy", "handshaking"]) {
+    ui.backend.emit("remote://state", { conn, state: "connecting", status });
+    await sleep(status === "authenticating" ? 600 : 80);
+  }
+  await page.waitForSelector(".m-sst-stages", { timeout: 8000 }).catch(() => {});
+}
+
+/// States C: claude at work in term.hut, then studio's link drops.
+async function statesC({ ui, page, sleep }) {
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  ui.out(id, `\x1b]0;⠂ Claude Code\x07${world.SCREENS.hut_sh_termhutwait.split("\n").slice(0, 19).join("\r\n")}\r\n\r\n✻ Testing… (34s · esc to interrupt)\r\n`);
+  await sleep(300);
+  ui.backend.emit("remote://state", { conn: world.connOf("studio"), state: "reconnecting" });
+  await page.waitForSelector(".m-sst-banner", { timeout: 8000 }).catch(() => {});
+}
+
+/// States F: hut-server's Ended row, its transcript on the tab it attached.
+async function statesF({ ui, page, sleep }) {
+  await page.waitForSelector('.m-pj-row[data-state="ended"]', { timeout: 15000 });
+  await page.click('.m-pj-row[data-state="ended"]');
+  await page.waitForSelector(".m-sst-end", { timeout: 8000 }).catch(() => {});
+  const id = ui.backend.callsOf("pty_spawn").map((a) => a.termId).at(-1);
+  ui.out(id, world.SCREENS.hut_mac0001_sh_hutserverended.replace(/\n/g, "\r\n"));
+  await sleep(300);
+}
+
 export const MOCKUP_STATES = {
   now: {
     _: { nav: { tab: "now" }, steps: nowSteps() },
@@ -622,8 +658,13 @@ export const MOCKUP_STATES = {
       await goOffline(env.page);
       await env.sleep(300);
     } },
-    C: { nav: SESSION() },
-    F: { nav: SESSION("hutserver", "dev@box.tail3c1e.ts.net:0") },
+    // Opening claude on box: hut-server's shell, the connect at its
+    // handshake (step 2 of 3), its SSH sign-in done 0.6 s before.
+    B: { nav: SESSION("hutserver", "dev@box.tail3c1e.ts.net:0"), worldOpts: PI_UP, steps: statesB },
+    // claude at work in term.hut on studio, then the link drops.
+    C: { nav: SESSION(), worldOpts: PI_UP, steps: statesC },
+    // The ended hut-server claude on box, opened from its project's Ended row.
+    F: { nav: PROJECT_OF("hutserver"), worldOpts: PI_UP, steps: statesF },
   },
   accessibility: {
     _: { nav: { tab: "now" } },

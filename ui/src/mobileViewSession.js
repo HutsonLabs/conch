@@ -9,6 +9,7 @@ import { renderSession } from "./mobileSession.js";
 import "./mobileDpad.js";
 // The ⋯ menu registers itself as the screen's handler (SES2).
 import "./mobileSessionMenu.js";
+import "./mobileSessionStates.js";
 
 registerView("session", {
   render: (screen, route, ctx) => renderSession(screen, route, ctx),
