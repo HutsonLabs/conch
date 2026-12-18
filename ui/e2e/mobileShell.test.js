@@ -25,11 +25,12 @@ const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textCon
 const box = (ui, sel) => ui.page.locator(sel).first().boundingBox();
 const view = (ui) => ui.page.evaluate(() => ({ tab: document.body.dataset.mtab, view: document.body.dataset.mview }));
 
-/// Open studio's term.hut from Now's Recent projects; resolves once its
-/// first shell is up.
+/// Open studio's term.hut from the Projects tab; resolves once its first
+/// shell is up.
 async function openProject(ui, id = "p1") {
   ui.connect(STUDIO);
-  await ui.page.click(`.m-cell[data-project="${id}"]`);
+  await ui.page.click("#m-tab-projects");
+  await ui.page.click(`.m-prow[data-project="${id}"]`);
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
 }
 
@@ -78,27 +79,28 @@ async function scrollTo(ui, y) {
 const tallList = (ui) => ui.page.addStyleTag({ content: "html.mobile .m-screen::after { content: ''; display: block; height: 2000px; }" });
 
 describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.js)", () => {
-  test("Now: the tab bar and the Search circle, Add server as a glass circle, each server's status and agents, Recent projects, none of the desktop chrome", async () => {
+  test("Now: the tab bar and the Search circle, Filter by server as a glass circle, a chip per server, the agents at work, none of the desktop chrome", async () => {
     const ui = await bootPhone(pw);
     try {
       ui.connect(STUDIO);
       ui.connect(BOX);
-      await ui.page.waitForSelector('.m-cell[data-project="p1"] .m-pill');
+      // The fixture's two live agents (agents_list): term.hut on studio, api on build-box.
+      await ui.page.waitForFunction(() => document.querySelectorAll(".m-now-row").length === 2);
       expect(await ui.page.evaluate(() => document.documentElement.classList.contains("mobile"))).toBe(true);
       expect(await ui.page.isVisible("#titlebar")).toBe(false);
       expect(await view(ui)).toEqual({ tab: "now", view: "now" });
       expect(await ui.page.textContent(".m-ltitle")).toBe("Now");
       // A tab root: nothing to go back to. Settings is a tab now.
       expect(await ui.page.isVisible(".m-nav .m-back")).toBe(false);
-      expect(await ui.page.isVisible('.m-nav [aria-label="Add a server"].tint')).toBe(true);
-      expect(await texts(ui, ".m-srv .m-tx-title")).toEqual(["studio", "build-box", "m1mini"]);
-      expect(await texts(ui, ".m-srv small")).toEqual(["2 projects", "1 project", "not connected · 0 projects"]);
-      expect(await ui.page.getAttribute('.m-srv[data-server="hutson@studio:0"] .m-st', "data-tone")).toBe("ok");
-      // Recent projects skip the Projects step, newest first.
-      expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "api", "excali-rust"]);
-      expect(await ui.page.textContent('.m-cell[data-project="p1"] small')).toBe("studio · main");
-      expect(await ui.page.textContent('.m-cell[data-project="p1"] .m-pill.g')).toBe("1");
-      expect(await ui.page.$('.m-cell[data-project="p2"] .m-pill')).toBeNull(); // its agent has exited
+      expect(await ui.page.isVisible('.m-nav .m-glass[aria-label="Filter by server"]')).toBe(true);
+      // Each server as a chip; one never connected is an empty ring, no word.
+      expect(await texts(ui, ".m-now-chip")).toEqual(["studio", "build-box", "m1mini"]);
+      expect(await ui.page.$$eval(".m-now-chip .m-glyph", (els) => els.map((e) => e.className))).toEqual([
+        "m-glyph ok", "m-glyph ok", "m-glyph pending",
+      ]);
+      // The agents at work, under Working; the one that exited long ago isn't there.
+      expect(await texts(ui, ".m-now-sec h2")).toEqual(["Working"]);
+      expect((await texts(ui, ".m-now-row .m-now-title")).sort()).toEqual(["api", "term.hut"]);
       // The tab bar: three tabs in a glass capsule, Search a circle beside
       // it; no field until Search, and with nowhere to return to, no
       // accessory.
@@ -118,14 +120,15 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
     }
   }, T);
 
-  test("Now › a server › a project is a push stack; the project hides the tab bar; ‹ and an edge swipe go back up it", async () => {
+  test("Settings › a server › a project is a push stack; the project hides the tab bar; ‹ and an edge swipe go back up it", async () => {
     const ui = await bootPhone(pw);
     try {
       ui.connect(STUDIO);
-      await ui.page.click('.m-srv[data-server="hutson@studio:0"]');
+      await ui.page.click("#m-tab-settings");
+      await ui.page.click('.m-cell:has(.m-tx-title:text-is("studio"))');
       expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
       expect(await ui.page.textContent(".m-lsub")).toContain("connected");
-      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Now");
+      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
       expect(await ui.page.isVisible('.m-nav [aria-label="Add a project"]')).toBe(true);
       expect(await ui.page.isVisible(".m-tabbar")).toBe(true); // a server's page keeps the bar
       expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "excali-rust"]);
@@ -144,7 +147,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(true);
       await ui.page.click(".m-nav .m-back");
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Now");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -191,7 +194,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
     const ui = await bootPhone(pw);
     try {
       await openProject(ui);
-      // A recent project opens on Projects, over its root.
+      // A project opens on Projects, over its root.
       expect(await view(ui)).toEqual({ tab: "projects", view: "project" });
       await visitSession(ui);
       // A file in front isn't a session: the shell before it stays the one.
@@ -332,7 +335,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
   test("the tabs switch, each keeping its own stack; a tab is a tab in a tablist, selected when it's the one", async () => {
     const ui = await bootPhone(pw, { world: "iphone" });
     try {
-      await ui.page.waitForFunction(() => document.querySelectorAll(".m-srv").length === 3);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".m-now-chip").length === 3);
       // Roles and names: the capsule's three tabs and the Search circle are
       // one tablist; the selected one says so.
       const tabs = await ui.page.$$eval('.m-tabs[role="tablist"] [role="tab"], #m-tab-search', (els) =>

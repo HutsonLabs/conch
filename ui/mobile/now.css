@@ -1,1 +1,92 @@
 /* The iPhone redesign: now. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+
+/* The Now tab (design/iphone/now.html A, B; accessibility.html A, F, H;
+   mobileNow.js): the large title, the server strip, then Waiting on you ·
+   Working · Done recently as inset grouped lists of tall rows. Sizes are the
+   mockup's (now.html's .servers, kit.css .section, .row.tall, .line.quote),
+   text scaled by --m-type so it follows Larger Text (a11y.css). Only the
+   floating controls are glass; the list is solid. */
+
+html.mobile body[data-mview="now"] .m-ltitle { margin-bottom: 10px; }
+
+/* ---- the server strip: a chip per server, health as shape + word ----
+   30pt drawn, 44pt to the finger (Q17: .m-slop, states.css). One element for
+   VoiceOver (role=slider), so the chips themselves are drawn, not focused. */
+html.mobile .m-now-top { margin: 0 0 18px; }
+html.mobile .m-now-strip { display: flex; flex-wrap: wrap; gap: 8px; padding: 7px 4px; margin: -7px 0; border-radius: 22px; outline: none; }
+html.mobile .m-now-strip:focus-visible { box-shadow: 0 0 0 2px var(--m-tint); }
+html.mobile .m-now-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; box-sizing: border-box;
+  border-radius: 15px; white-space: nowrap; cursor: default;
+  font: 500 calc(13px * var(--m-type))/1 var(--font-ui); color: var(--m-label); background: var(--m-cell); }
+html.mobile .m-now-chip .m-glyph { width: 10px; height: 10px; }
+html.mobile .m-now-chip .m-glyph.ok { width: 8px; height: 8px; }
+html.mobile .m-now-chip .m-glyph.ok::before { inset: 0; }
+html.mobile .m-now-chip.error { color: var(--m-error); }
+html.mobile .m-now-chip.working { color: var(--m-working); }
+html.mobile .m-now-chip[data-selected] { color: var(--m-on-tint, #fff); background: var(--m-tint); }
+html.mobile .m-now-chip[data-selected] .m-glyph { --m-state: currentColor; }
+html.mobile .m-now-chip:active { background: var(--m-cell-press); }
+html.mobile .m-now-filter[data-on] { color: var(--m-tint); }
+
+/* ---- a group: the head carries the word, so a row's lead is only the shape ---- */
+html.mobile .m-now-sec { margin: 0 0 26px; }
+html.mobile .m-now-head { display: flex; align-items: baseline; gap: 8px; padding: 0 4px 8px; }
+html.mobile .m-now-head h2 { margin: 0; font: 700 calc(20px * var(--m-type))/1.2 var(--font-ui); letter-spacing: -0.02em; color: var(--m-label); }
+html.mobile .m-now-count { font: 600 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-now-list { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+
+/* ---- a row: the whole row is the target (≥ 60pt) ---- */
+html.mobile .m-now .m-now-row { position: relative; display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: 60px;
+  padding: 13px 16px; box-sizing: border-box; border: 0; margin: 0; background: none; text-align: left;
+  color: var(--m-label); font: inherit; cursor: default; }
+html.mobile .m-now .m-now-row:active { background: var(--m-cell-press); }
+html.mobile .m-now-row + .m-now-row::before { content: ""; position: absolute; top: 0; right: 0; left: 60px; height: 0.5px; background: var(--m-sep); }
+html.mobile .m-now-lead { flex: none; width: 32px; height: 22px; display: grid; place-items: center; }
+html.mobile .m-now-ax { display: none; }
+html.mobile .m-now-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-now-title { font: 650 calc(17px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.015em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-now-line { font: 400 calc(13.5px * var(--m-type))/1.42 var(--font-mono); letter-spacing: 0; color: var(--ctp-subtext1);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+html.mobile .m-now-line.quote { padding: 6px 10px; margin-top: 3px; border-radius: 10px; background: var(--m-fill); color: var(--m-label); }
+html.mobile .m-now-meta { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(13.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-now-meta > * { flex: none; }
+html.mobile .m-now-meta .m-now-branch { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  font: 500 calc(12.5px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; }
+html.mobile .m-now-sep { color: var(--m-label-3); }
+html.mobile .m-now-trail { flex: none; display: flex; align-items: center; padding-top: 3px;
+  font: 500 calc(14px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); white-space: nowrap; }
+html.mobile .m-now-none { margin: 8px 4px; font: 400 calc(15px * var(--m-type))/1.4 var(--font-ui); color: var(--m-label-2); }
+
+/* ---- the inline title's summary (now B), under "Now" in the bar ---- */
+html.mobile body[data-mview="now"] .m-nav .m-ntitle { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+html.mobile .m-nav .m-ntitle .m-now-nsub { display: block; font: 500 calc(12px * var(--m-bar-type, 1))/1.2 var(--font-ui); letter-spacing: 0;
+  color: var(--m-label-2); }
+
+/* ---- the accessibility sizes (accessibility A): rows stack ----
+   The glyph and the time ("2 min ago") on their own line above the title,
+   the agent's words in full (no clamp), the meta wrapping, the chips grown. */
+html.mobile[data-ax] .m-now .m-now-row { flex-direction: column; align-items: stretch; gap: 10px; padding: 18px 18px 22px; }
+html.mobile[data-ax] .m-now-row + .m-now-row::before { left: 18px; }
+html.mobile[data-ax] .m-now-lead { width: auto; height: auto; display: flex; align-items: center; justify-content: flex-start; gap: 12px; }
+html.mobile[data-ax] .m-now-lead .m-glyph.lg { width: 28px; height: 28px; }
+html.mobile[data-ax] .m-now-ax { display: inline; font: 600 calc(12.8px * var(--m-type))/1.2 var(--font-ui); color: var(--m-label-2); }
+html.mobile[data-ax] .m-now-trail { display: none; }
+html.mobile[data-ax] .m-now-title { white-space: normal; overflow-wrap: anywhere; }
+html.mobile[data-ax] .m-now-line { font-size: calc(12px * var(--m-type)); line-height: 1.38; -webkit-line-clamp: unset; display: block; }
+html.mobile[data-ax] .m-now-line.quote { padding: 8px 14px; border-radius: 14px; }
+html.mobile[data-ax] .m-now-meta { flex-wrap: wrap; white-space: normal; gap: 2px 10px; font-size: calc(12.8px * var(--m-type)); }
+html.mobile[data-ax] .m-now-meta .m-now-branch { font-size: calc(11.5px * var(--m-type)); overflow-wrap: anywhere; }
+html.mobile[data-ax] .m-now-head { flex-wrap: wrap; padding-bottom: 12px; }
+html.mobile[data-ax] .m-now-head h2 { font-size: calc(17px * var(--m-type)); line-height: 1.15; }
+html.mobile[data-ax] .m-now-count { font-size: calc(13.6px * var(--m-type)); }
+html.mobile[data-ax] .m-now-strip { gap: 10px; }
+html.mobile[data-ax] .m-now-chip { height: auto; min-height: 52px; padding: 0 18px 0 14px; border-radius: 26px; gap: 10px;
+  font-size: calc(12px * var(--m-type)); }
+html.mobile[data-ax] .m-now-chip .m-glyph { width: 18px; height: 18px; }
+html.mobile[data-ax] .m-now-chip .m-glyph.ok { width: 14px; height: 14px; }
+
+/* Light: the chips' state words sit on a white cell, where --state-*-text is
+   measured; the error word takes a step toward the text to keep 4.5:1. */
+html.mobile[data-appearance="light"] .m-now-chip.error { color: color-mix(in oklab, var(--m-error) 78%, var(--m-label)); }

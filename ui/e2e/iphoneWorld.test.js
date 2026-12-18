@@ -248,12 +248,14 @@ describe.skipIf(!ready)("the phone on the world", () => {
     const { bootPhone } = await import("./mobileFixture.js");
     const ui = await bootPhone(pw, { world: "iphone" });
     try {
-      await ui.page.waitForFunction(() => document.querySelectorAll(".m-srv").length === 3);
-      const titles = await ui.page.$$eval(".m-srv .m-tx-title", (els) => els.map((e) => e.textContent.trim()));
+      // Projects lists every server under its name and its health.
+      await ui.page.click("#m-tab-projects");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".m-psec").length === 3);
+      const titles = await ui.page.$$eval(".m-psec h2", (els) => els.map((e) => e.textContent.trim()));
       expect(titles).toEqual(["studio", "box", "pi"]);
-      await ui.page.waitForFunction(() => /disconnected/.test(document.querySelectorAll(".m-srv small")[2]?.textContent ?? ""));
-      const subs = await ui.page.$$eval(".m-srv small", (els) => els.map((e) => e.textContent.trim()));
-      expect(subs).toEqual(["3 projects", "2 projects", "disconnected · 2 projects"]);
+      await ui.page.waitForFunction(() => /Disconnected/.test(document.querySelectorAll(".m-psec .m-health")[2]?.textContent ?? ""));
+      const health = await ui.page.$$eval(".m-psec .m-health", (els) => els.map((e) => e.textContent.trim()));
+      expect(health).toEqual(["Connected", "Connected", "Disconnected"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

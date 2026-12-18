@@ -24,12 +24,13 @@ const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textCon
 const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
 
 
-/// Open studio's term.hut from Now's Recent projects — the project screen
+/// Open studio's term.hut from the Projects tab — the project screen
 /// (mobileProject.test.js) — and its first shell's row: the session screen,
 /// on its terminal. Resolves once the shell is up.
 async function openProject(ui) {
   ui.connect(STUDIO);
-  await ui.page.click('.m-cell[data-project="p1"]');
+  await ui.page.click("#m-tab-projects");
+  await ui.page.click('.m-prow[data-project="p1"]');
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   await ui.page.click('.m-pj-row[data-kind="shell"]');
   await ui.page.waitForFunction(() => document.body.dataset.mview === "session");
@@ -470,7 +471,8 @@ describe.skipIf(!ready)("phone layout", () => {
     const ui = await bootPhone(pw, { extra: (b) => b.on("ssh_realpath", () => "/Users/hutson") });
     try {
       ui.connect(STUDIO);
-      await ui.page.click('.m-srv[data-server="hutson@studio:0"]');
+      await ui.page.click("#m-tab-settings");
+      await ui.page.click('.m-cell:has(.m-tx-title:text-is("studio"))');
       const addCell = ".m-cell:has-text('Add a project…')";
       await ui.page.click(addCell);
       await ui.page.waitForSelector(".server-picker .sp-cancel", { state: "visible" });

@@ -55,7 +55,8 @@ function labBackend(b, { onProbe = () => probeOk, more = null } = {}) {
 async function openSheet(opts = {}) {
   const ui = await bootPhone(pw, { world: "iphone", extra: (b) => labBackend(b, opts) });
   await ui.page.addStyleTag({ content: "html.mobile { --m-sat: 59px; --m-sab: 34px; }" });
-  await ui.page.click('[aria-label="Add a server"]');
+  await ui.page.click("#m-tab-projects");
+  await ui.page.click('.m-nav [aria-label="Add server"]');
   await ui.page.waitForSelector(".m-sheet.m-add-server[data-view=form]");
   await settled(ui);
   return ui;
