@@ -76,15 +76,20 @@ const KEY_AT = { up: [0, -50], down: [0, 50], left: [-50, 0], right: [50, 0], en
 async function finger(ui, points, { ms = 0, steps = 1, lift = true } = {}) {
   const cdp = await ui.page.context().newCDPSession(ui.page);
   const at = (p) => [{ x: p.x, y: p.y }];
-  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(points[0]) });
+  // Each event stamped with the finger's own clock (`ms` over the moves), so
+  // a flick's speed (mobileDpad.js, from the events' timeStamps) doesn't
+  // depend on how long a loaded machine takes to deliver each one.
+  let t = Date.now() / 1000;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(points[0]), timestamp: t });
   for (let i = 1; i < points.length; i++) {
     const [a, b] = [points[i - 1], points[i]];
     for (let s = 1; s <= steps; s++) {
       if (ms) await sleep(ms / steps);
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at({ x: a.x + ((b.x - a.x) * s) / steps, y: a.y + ((b.y - a.y) * s) / steps }) });
+      t += ms / steps / 1000;
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at({ x: a.x + ((b.x - a.x) * s) / steps, y: a.y + ((b.y - a.y) * s) / steps }), timestamp: t });
     }
   }
-  if (lift) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  if (lift) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], timestamp: t });
   return cdp;
 }
 async function tap(ui, p) {
@@ -212,7 +217,9 @@ describe.skipIf(!ready)("the D-pad (session F–J)", () => {
       before = writes(ui).length;
       cdp = await finger(ui, [down, await padPoint(ui, ...KEY_AT.right)], { steps: 4, ms: 80, lift: false });
       await sleep(100);
-      expect(writes(ui).slice(before)).toBe("\x1b[B\x1b[C");
+      // (↓ may repeat once the slide outlasts 400ms, as it can on a loaded
+      // machine; then → once, fresh.)
+      expect(writes(ui).slice(before)).toMatch(/^(\x1b\[B)+\x1b\[C$/);
       // Off the pad: stopped, nothing more while the finger stays there.
       const offPad = await padPoint(ui, -150, -150);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [offPad] });

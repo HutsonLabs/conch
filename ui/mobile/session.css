@@ -108,6 +108,9 @@ html.mobile .m-ses .m-ses-pages:focus-visible { box-shadow: var(--m-glass-shadow
 html.mobile .m-ses .m-ses-track {
   flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 18px;
   transition: transform 0.25s cubic-bezier(0.32, 0.72, 0, 1);
+  /* Touches land on the bar itself: paint() redraws the dots and the peek,
+     and a touch whose target is redrawn mid-swipe loses its moves and its end. */
+  pointer-events: none;
 }
 html.mobile .m-ses .m-ses-dots { display: flex; gap: 6px; align-items: center; flex: none; }
 html.mobile .m-ses .m-ses-dots i { width: 7px; height: 7px; border-radius: 4px; background: var(--m-label-3); }

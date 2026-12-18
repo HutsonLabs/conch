@@ -336,7 +336,7 @@ class ServerSheet {
     if (auto) return this.runFix(auto);
     const v = probeView(this.probe, { device: deviceName() });
     if (v.done) return this.connected();
-    if (this.probe.diagnosis?.kind === "hostKeyChanged") return this.showHostKey();
+    if (this.probe?.diagnosis?.kind === "hostKeyChanged") return this.showHostKey();
     this.showProblem(v);
   }
 

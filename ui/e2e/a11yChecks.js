@@ -174,6 +174,15 @@ export async function assertTargets(page, scope, min = 44) {
   const loc = typeof scope === "string" ? page.locator(scope) : scope;
   if ((await loc.count()) === 0) throw new Error(`assertTargets: ${typeof scope === "string" ? scope : "the scope"} matched nothing`);
   await lib(loc.page());
+  // Measured at rest: a menu still growing in (m-menu-in scales it up from
+  // .4) or a sheet still sliding would read small. Finite animations only,
+  // and at most 2s of them.
+  await loc.page().evaluate(() => Promise.race([
+    Promise.all(document.getAnimations()
+      .filter((a) => a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime))
+      .map((a) => a.finished.catch(() => {}))),
+    new Promise((r) => setTimeout(r, 2000)),
+  ]));
   const { count, bad } = await loc.evaluateAll((roots, [sel, min]) => window.__hutA11y.targets(roots, sel, min), [INTERACTIVE, min]);
   if (count === 0) throw new Error(`assertTargets: nothing interactive in ${typeof scope === "string" ? scope : "the scope"}`);
   fail(`targets smaller than ${min}×${min}pt (give them .m-slop or a ${min}pt box)`, bad);

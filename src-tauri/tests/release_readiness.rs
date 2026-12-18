@@ -1046,7 +1046,7 @@ fn readme_has_a_remote_development_section() {
         "~/.hutsonlabs/term.hut/server",
         "remote.upload_binary_over_ssh",
         "remote.server_dir",
-        "th remote doctor",
+        "conch remote doctor",
         "github",
         "docs/remote-server.md",
     ] {
@@ -1097,7 +1097,7 @@ fn remedy_labels_match_the_ui() {
 fn troubleshooting_doc_covers_the_doctor_and_the_settings() {
     let doc = read_doc("docs/remote-server.md");
     for needle in [
-        "th remote doctor",
+        "conch remote doctor",
         "remote.upload_binary_over_ssh",
         "remote.server_dir",
         "~/.hutsonlabs/term.hut/server",

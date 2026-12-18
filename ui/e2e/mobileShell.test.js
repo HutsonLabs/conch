@@ -526,7 +526,8 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
         return items.map((it) => it.name);
       };
       const full = await check();
-      expect(full).toEqual([expect.stringMatching(/^Now/), "Projects", "Settings", expect.stringMatching(/^Back to .+ in term\.hut/), "Search"]);
+      // The accessory first: VoiceOver reads it, then the tabs (accessibility H).
+      expect(full).toEqual([expect.stringMatching(/^Back to .+ in term\.hut/), expect.stringMatching(/^Now/), "Projects", "Settings", "Search"]);
       await tallList(ui);
       await scrollTo(ui, 30);
       await scrollTo(ui, 352);

@@ -471,11 +471,10 @@ async function sessionL({ ui, page, sleep }) {
   const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
   ui.out(id, `\x1b]0;✳ Claude Code\x07${claudeAsk(1)}`);
   await sleep(300);
+  // Turned on from the session, the top and the bar stay up, the pad over the
+  // bar, until the first press on the pad (mobileDpad.js).
   await page.click(".m-ses-keys > .m-dpad-switch");
-  await sleep(300);
-  // The capsule's tap: the top and bar back, the pad over the bar.
-  await page.click(".m-ses-mini");
-  await sleep(500);
+  await sleep(800);
   await page.click(".m-ses-more");
   await page.waitForSelector('.m-menu[role="menu"]');
   await sleep(400);
