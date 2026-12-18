@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Settings</title>
+<!--
+  The Settings tab as an iOS grouped list: the root (servers, this iPhone's
+  key, display, the rest, about), Appearance (pushed, light) and Customize
+  keys (an edit-mode list in a large sheet). What it lists is what
+  ui/src/settingsModal.js keeps on a phone (forPhone drops the desktop-only
+  fields), plus mobileUi.js's device key and mobileKeyEditor.js's key rows.
+  Built on kit.css.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* A settings group: a quiet head over a kit .list of 52pt rows. */
+  .section.set { margin-bottom: 24px; }
+  .section.set .section-head { font: 600 14px/1.2 var(--font-ui); letter-spacing: 0; color: var(--k-label-2); padding: 0 16px 7px; }
+  .section.set .section-foot { padding: 7px 16px 0; line-height: 1.4; }
+  .row.s { min-height: 52px; padding-top: 7px; padding-bottom: 7px; --sep-left: 60px; }
+  .row.s .title { font-weight: 500; }
+  .row.s .meta { font-size: 13px; }
+  .row .val { color: var(--k-label-2); font: 400 16px/1 var(--font-ui); letter-spacing: -.01em; }
+  .row .trail .i-chevron-right { color: var(--k-label-3); }
+  /* iOS Settings' colored tiles: the glyph on a filled square, so each row
+     is findable by shape and color while scanning, and labelled in words. */
+  .tile.c { width: 30px; height: 30px; border-radius: 8px; font-size: 18px; background: var(--c); color: var(--k-on-tint); }
+  .c-mauve { --c: var(--ctp-mauve); } .c-blue { --c: var(--ctp-blue); } .c-peach { --c: var(--ctp-peach); }
+  .c-green { --c: var(--ctp-green); } .c-teal { --c: var(--ctp-teal); } .c-yellow { --c: var(--ctp-yellow); }
+  .c-grey { --c: var(--ctp-overlay1); } .c-red { --c: var(--ctp-red); } .c-pink { --c: var(--ctp-pink); }
+  .row .meta .ok { width: 8px; height: 8px; border-radius: 50%; background: var(--k-done); flex: none; }
+  .row .meta .glyph { width: 10px; height: 10px; }
+  .row.add .title { color: var(--k-tint); font-weight: 600; }
+  /* A stepper: − value + in one capsule, each half a 44pt target. */
+  .stepper { display: flex; align-items: center; height: 36px; border-radius: 18px; background: var(--k-fill); color: var(--k-label); }
+  .stepper b { width: 44px; display: grid; place-items: center; font-size: 15px; }
+  .stepper span { font: 600 15px/1 var(--font-ui); min-width: 44px; text-align: center; color: var(--k-label); }
+  .stepper i.sep { width: .5px; height: 18px; background: var(--k-sep); }
+
+  /* Appearance: the theme grid, filtered by appearance. */
+  .themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 10px; padding: 14px 14px 12px; }
+  .theme { display: flex; flex-direction: column; align-items: center; gap: 7px; font: 500 13px/1.2 var(--font-ui); color: var(--k-label); text-align: center; }
+  .theme .sw { position: relative; width: 100%; height: 66px; border-radius: 13px; padding: 9px 9px; box-sizing: border-box; display: flex; flex-direction: column; gap: 5px;
+    background: var(--bgc); box-shadow: inset 0 0 0 .5px hsl(0 0% 50% / .35); }
+  .theme .sw i { display: block; height: 5px; border-radius: 3px; }
+  .theme.on .sw { box-shadow: 0 0 0 2.5px var(--k-tint), inset 0 0 0 .5px hsl(0 0% 50% / .35); }
+  .theme.on .sw::after { content: ""; position: absolute; right: -6px; bottom: -6px; width: 22px; height: 22px; border-radius: 50%;
+    background: var(--k-tint) var(--i-check) center / 13px no-repeat; -webkit-mask: none; box-shadow: 0 0 0 2.5px var(--k-cell); }
+  .theme.on .sw::after { background: var(--k-tint); }
+  .theme.on .sw::before { content: ""; position: absolute; z-index: 1; right: -1px; bottom: -1px; width: 12px; height: 12px; background: #fff;
+    -webkit-mask: var(--i-check) center / contain no-repeat; mask: var(--i-check) center / contain no-repeat; }
+  .theme.on span { font-weight: 650; }
+  .seg.in-list { margin: 12px 14px 0; }
+  .preview { margin: 0 14px 14px; padding: 12px 14px; border-radius: 14px; }
+  /* A slider: small A, the track, big A. */
+  .slider-row { display: flex; align-items: center; gap: 14px; padding: 10px 16px 14px; }
+  .slider-row .a { font: 600 13px/1 var(--font-ui); color: var(--k-label-2); }
+  .slider-row .a.big { font-size: 21px; }
+  .slider { position: relative; flex: 1; height: 5px; border-radius: 3px; background: var(--k-fill-2); }
+  .slider::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--v); border-radius: 3px; background: var(--k-tint); }
+  .slider::after { content: ""; position: absolute; top: 50%; left: var(--v); width: 38px; height: 24px; margin: -12px 0 0 -19px; border-radius: 12px; background: #fff; box-shadow: 0 2px 6px hsl(0 0% 0% / .2), 0 0 0 .5px hsl(0 0% 0% / .06); }
+  .ticks { display: flex; justify-content: space-between; padding: 0 48px 12px; font: 500 11.5px/1 var(--font-ui); color: var(--k-label-3); }
+
+  /* Customize keys: the sheet's edit-mode list. */
+  .kprev { margin: 14px 16px 6px; border-radius: 18px; overflow: hidden; position: relative; height: 128px; }
+  .kprev .term { position: absolute; inset: 0; padding: 10px 14px; font-size: 12px; line-height: 1.4; }
+  .kprev .krow { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 40px; border-radius: 20px; display: flex; align-items: center; gap: 5px; padding: 0 6px; overflow: hidden; }
+  .cap {
+    flex: none; display: inline-grid; place-items: center; min-width: 34px; height: 30px; padding: 0 7px; box-sizing: border-box; border-radius: 9px;
+    font: 500 14px/1 var(--font-mono); letter-spacing: 0; color: var(--k-label); background: var(--k-fill-2);
+  }
+  .cap.combo { color: var(--k-waiting); }
+  .kprev .cap { height: 28px; min-width: 30px; font-size: 13px; background: var(--k-fill); }
+  .kprev .cap.new { box-shadow: 0 0 0 1.5px var(--k-tint); }
+  .kprev .gap { width: .5px; height: 18px; background: var(--k-sep); flex: none; margin: 0 2px; }
+  .ed .row { min-height: 52px; padding-top: 6px; padding-bottom: 6px; gap: 12px; --sep-left: 52px; }
+  .ed .ctl { flex: none; width: 24px; display: grid; place-items: center; font-size: 23px; }
+  .ed .ctl.rm { color: var(--k-error); }
+  .ed .ctl.ad { color: var(--k-done); }
+  .ed .row .cap { width: 54px; }
+  .ed .row .title { font-weight: 500; font-size: 16px; }
+  .ed .grip { flex: none; width: 44px; height: 44px; margin-right: -10px; display: grid; place-items: center; color: var(--k-label-3); font-size: 21px; }
+  .ed .row.lift { z-index: 2; background: var(--k-cell-press); border-radius: 14px; transform: scale(1.03); box-shadow: 0 12px 30px hsl(0 0% 0% / .45); }
+  .ed .row.lift::before, .ed .row.lift + .row::before { display: none; }
+  .ed .row.drop { min-height: 10px; padding: 0; }
+  .ed .row.rec .title { color: var(--k-tint); font-weight: 600; }
+  .ed .row.reset .title { color: var(--k-error); font-weight: 500; }
+  .sheet .scroll-in { position: absolute; inset: 66px 0 0; overflow: hidden; }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Settings</span>
+    <h1>Settings: one grouped list</h1>
+    <p class="lede">Today the phone's Settings is three rows (the device key, key rows, and "All settings", which opens the desktop's settings sheet). The redesign makes it one iOS grouped list, ordered by how often you come here: your servers, this iPhone's key, how things look, then the rest. Only what works on a phone is listed: <code>forPhone</code> in settingsModal.js already drops the desktop-only fields (the th CLI, updates, the quick terminal, the notch, Key Bindings). Three screens: the root, Appearance and Customize keys.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (a) root -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · The root</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <h1 class="large-title" style="padding-top:14px">Settings</h1>
+
+            <section class="section set">
+              <div class="section-head"><h2>Servers</h2></div>
+              <div class="list">
+                <a class="row s">
+                  <span class="lead"><span class="tile c c-grey"><i class="i i-server"></i></span></span>
+                  <span class="body"><span class="title">studio</span><span class="meta"><i class="ok"></i>Connected <span class="sep">·</span> <span class="branch">hutson@studio</span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row s">
+                  <span class="lead"><span class="tile c c-grey"><i class="i i-server"></i></span></span>
+                  <span class="body"><span class="title">box</span><span class="meta"><i class="ok"></i>Connected <span class="sep">·</span> <span class="branch">dev@box.tail9c2.ts.net</span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row s" aria-label="pi, Disconnected 2 hours ago">
+                  <span class="lead"><span class="tile c c-grey"><i class="i i-server"></i></span></span>
+                  <span class="body"><span class="title">pi</span><span class="meta"><span class="state error"><i class="glyph"></i>Disconnected</span> <span class="sep">·</span> 2h ago</span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row s add">
+                  <span class="lead"><i class="i i-plus" style="font-size:22px;color:var(--k-tint)"></i></span>
+                  <span class="body"><span class="title">Add server</span></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section set">
+              <div class="section-head"><h2>This iPhone</h2></div>
+              <div class="list">
+                <a class="row s">
+                  <span class="lead"><span class="tile c c-yellow"><i class="i i-key"></i></span></span>
+                  <span class="body"><span class="title">iPhone's key</span><span class="meta"><span class="branch">ED25519 · SHA256:q3Xf…L9aK</span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+              <div class="section-foot">Made on this iPhone; it never leaves it. Copy or share the public half to add a server.</div>
+            </section>
+
+            <section class="section set">
+              <div class="section-head"><h2>Display</h2></div>
+              <div class="list">
+                <a class="row s">
+                  <span class="lead"><span class="tile c c-mauve"><i class="i i-palette"></i></span></span>
+                  <span class="body"><span class="title">Appearance</span></span>
+                  <span class="trail"><span class="val">Default</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <div class="row s">
+                  <span class="lead"><span class="tile c c-blue"><i class="i i-textsize"></i></span></span>
+                  <span class="body"><span class="title">Terminal text</span></span>
+                  <span class="trail"><span class="stepper" role="group" aria-label="Terminal text size, 13 points"><b aria-label="Smaller">−</b><i class="sep"></i><span>13 pt</span><i class="sep"></i><b aria-label="Larger">+</b></span></span>
+                </div>
+                <a class="row s">
+                  <span class="lead"><span class="tile c c-teal"><i class="i i-keyboard"></i></span></span>
+                  <span class="body"><span class="title">Customize keys</span></span>
+                  <span class="trail"><span class="val">15 keys</span><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section set">
+              <div class="list">
+                <a class="row s"><span class="lead"><span class="tile c c-green"><i class="i i-terminal"></i></span></span><span class="body"><span class="title">Terminal</span></span><span class="trail"><i class="i i-chevron-right"></i></span></a>
+                <a class="row s"><span class="lead"><span class="tile c c-peach"><i class="i i-doc"></i></span></span><span class="body"><span class="title">Editor</span></span><span class="trail"><i class="i i-chevron-right"></i></span></a>
+                <a class="row s"><span class="lead"><span class="tile c c-red"><i class="i i-branch"></i></span></span><span class="body"><span class="title">Git</span></span><span class="trail"><i class="i i-chevron-right"></i></span></a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom"></div>
+          <a class="accessory glass" aria-label="Back to claude in term.hut, waiting on you">
+            <i class="glyph waiting"></i>
+            <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+            <span class="btn-icon"><i class="i i-chevron-right"></i></span>
+          </a>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab"><i class="i i-now"></i><span>Now</span><b class="badge" aria-label="2 waiting">2</b></a>
+              <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab on"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:135px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:340px;left:200px"></span>
+        <span class="mark" data-n="3" style="top:420px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:570px;left:376px"></span>
+        <span class="mark" data-n="5" style="top:620px;left:376px"></span>
+        <span class="mark" data-n="6" style="top:730px;left:12px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Servers first.</b> They're why you open Settings on a phone: to add one, or see why one is down. Each row says its state in a word (and pi's with the triangle), then the address it signs in as. A tap pushes the server: rename, check, remove. <span class="cite">HIG · Settings · Lists</span></li>
+          <li><b>Add server</b> is a row in the group it adds to, in the tint, and opens the Add server sheet. <span class="cite">HIG · Lists · add row</span></li>
+          <li><b>The device key</b> gets its own group, with its fingerprint visible, and a footer that says what it is in a sentence: it's what every server needs, and the one thing here people don't recognise. <span class="cite">HIG · Writing · footers</span></li>
+          <li><b>Values on the trailing edge.</b> A row that pushes shows its current value before the chevron, so you rarely have to go in to check. <span class="cite">HIG · Lists · disclosure</span></li>
+          <li><b>Terminal text inline.</b> The one setting people change mid-task gets a stepper right in the row: two 44pt halves, no push. <span class="cite">HIG · Steppers · 44pt</span></li>
+          <li><b>The rest, one push away,</b> below the fold: Terminal, Editor, Git, Notifications, then About with the version (26.12.15) and Copy version. Only what a phone can use; the desktop-only fields aren't greyed out, they're gone. Settings are also found from the Search tab. <span class="cite">M3 · progressive disclosure</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (b) appearance, light -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · Appearance (light)</p>
+      <div class="phone light">
+        <div class="screen">
+          <div class="scroll"><div class="inner" style="padding-top:52px">
+            <h1 class="large-title">Appearance</h1>
+
+            <section class="section set">
+              <div class="section-head"><h2>Theme</h2></div>
+              <div class="list">
+                <div class="seg in-list" role="tablist" aria-label="Show themes"><button>Dark</button><button aria-pressed="true">Light</button></div>
+                <div class="themes">
+                  <a class="theme"><span class="sw" style="--bgc:#f5f5f5"><i style="width:70%;background:#9a6fbf"></i><i style="width:45%;background:#3d8a3d"></i><i style="width:58%;background:#2f63b8"></i></span><span>Default Light</span></a>
+                  <a class="theme on" aria-current="true"><span class="sw" style="--bgc:#eff1f5"><i style="width:62%;background:#8839ef"></i><i style="width:80%;background:#40a02b"></i><i style="width:40%;background:#1e66f5"></i></span><span>Catppuccin Latte</span></a>
+                  <a class="theme"><span class="sw" style="--bgc:#fdf6e3"><i style="width:55%;background:#268bd2"></i><i style="width:75%;background:#859900"></i><i style="width:42%;background:#cb4b16"></i></span><span>Solarized Light</span></a>
+                </div>
+                <a class="row s flush" style="--sep-left:16px"><span class="body"><span class="title">All themes</span></span><span class="trail"><span class="val">62 light</span><i class="i i-chevron-right"></i></span></a>
+              </div>
+              <div class="section-foot">One theme for the app and the terminal. Picking a light one makes term.hut light.</div>
+            </section>
+
+            <section class="section set">
+              <div class="section-head"><h2>Terminal text</h2></div>
+              <div class="list">
+                <div class="term preview" style="margin:14px 14px 4px;background:var(--bg-alt)"><span class="p">~/term.hut</span> <span class="d">main</span> $ cargo test
+<span class="ok">test result: ok.</span> 48 passed; 0 failed</div>
+                <div class="slider-row"><span class="a">A</span><span class="slider" style="--v:36%" role="slider" aria-label="Terminal text" aria-valuenow="13" aria-valuemin="8" aria-valuemax="32"></span><span class="a big">A</span></div>
+                <div class="row s flush" style="--sep-left:16px"><span class="body"><span class="title">Size</span></span><span class="trail"><span class="val">13 pt</span></span></div>
+              </div>
+            </section>
+
+            <section class="section set">
+              <div class="section-head"><h2>Fonts</h2></div>
+              <div class="list flush">
+                <a class="row s"><span class="body"><span class="title">Terminal and code</span></span><span class="trail"><span class="val" style="font-family:var(--font-mono);font-size:15px">Maple Mono</span><i class="i i-chevron-right"></i></span></a>
+                <a class="row s"><span class="body"><span class="title">Interface</span></span><span class="trail"><span class="val">Oak Sans</span><i class="i i-chevron-right"></i></span></a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge" style="height:118px"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <span class="btn-icon glass" aria-label="Back to Settings"><i class="i i-chevron-left"></i></span>
+            </div>
+          </div>
+          <div class="scroll-edge bottom"></div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:90px;left:70px"></span>
+        <span class="mark" data-n="2" style="top:200px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:290px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:560px;left:376px"></span>
+        <span class="mark" data-n="5" style="top:772px;left:376px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Pushed, with the standard back.</b> A glass circle on the leading side, and an edge swipe. No tab bar while pushed into Settings, so the list gets the screen. <span class="cite">HIG · Navigation · back</span></li>
+          <li><b>One picker, filtered by appearance.</b> term.hut has one theme setting (settings.js dropped follow-system), so Dark / Light only filters the grid; the selected theme is what makes the app light. <span class="cite">settings.js · themes.js</span></li>
+          <li><b>Selected is a ring and a check,</b> not only the tint, and the name goes bold. Each swatch is drawn from the theme's own colors, so you can choose by eye. <span class="cite">WCAG 1.4.1</span></li>
+          <li><b>See the size before you pick it.</b> The slider redraws a real prompt in the chosen theme and size; small and big A mark the ends, and VoiceOver reads it as an adjustable in points. <span class="cite">HIG · Sliders · Dynamic Type</span></li>
+          <li><b>Interface text follows iOS.</b> No UI scale here: the interface uses Dynamic Type, set in iOS Settings, so it matches every other app. Only the mono and UI faces are choosable. <span class="cite">HIG · Typography</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (c) customize keys -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · Customize keys, in edit mode</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <h1 class="large-title" style="padding-top:14px">Settings</h1>
+          </div></div>
+          <div class="dim"></div>
+          <div class="sheet large solid-bg" role="dialog" aria-label="Customize keys">
+            <div class="grabber"></div>
+            <div class="sheet-head">
+              <span class="btn-icon glass" aria-label="Cancel"><i class="i i-xmark"></i></span>
+              <h2>Customize keys</h2>
+              <span class="btn-icon glass" style="background:var(--k-tint);color:var(--k-on-tint)" aria-label="Done"><i class="i i-check"></i></span>
+            </div>
+            <div class="scroll-in">
+              <div class="seg" style="margin:4px 16px 0" role="tablist"><button aria-pressed="true"><i class="i i-terminal"></i>Terminal</button><button><i class="i i-doc"></i>Editor</button></div>
+              <div class="kprev" aria-label="Preview of the terminal key row">
+                <div class="term"><span class="d">claude</span>  Allow edit to ui/src/keyRow.js?
+<span class="acc">❯</span> 1. Yes
+  2. Yes, and don't ask again
+  3. No, and tell Claude what to do</div>
+                <div class="krow glass"><span class="cap">esc</span><span class="cap">ctrl</span><span class="cap new combo">⇧⇥</span><span class="cap">tab</span><span class="gap"></span><span class="cap">←</span><span class="cap">↑</span><span class="cap">↓</span><span class="cap">→</span><span class="gap"></span><span class="cap">/</span><span class="cap">!</span><span class="cap">|</span><span class="cap">~</span></div>
+              </div>
+
+              <section class="section set ed" style="margin-top:14px">
+                <div class="section-head"><h2>In the row</h2><span class="count" style="font-size:13px;margin-left:auto">15</span></div>
+                <div class="list">
+                  <div class="row"><i class="ctl rm i i-remove" aria-label="Remove esc"></i><span class="cap">esc</span><span class="body"><span class="title">Escape</span></span><span class="grip" aria-label="Reorder esc"><i class="i i-grip"></i></span></div>
+                  <div class="row"><i class="ctl rm i i-remove"></i><span class="cap">ctrl</span><span class="body"><span class="title">Control <span class="muted">· sticky</span></span></span><span class="grip"><i class="i i-grip"></i></span></div>
+                  <div class="row lift" aria-label="Shift-Tab, moving: position 3 of 15"><i class="ctl rm i i-remove"></i><span class="cap combo">⇧⇥</span><span class="body"><span class="title">Shift-Tab</span></span><span class="grip" style="color:var(--k-label)"><i class="i i-grip"></i></span></div>
+                  <div class="row"><i class="ctl rm i i-remove"></i><span class="cap">tab</span><span class="body"><span class="title">Tab <span class="muted">· completion</span></span></span><span class="grip"><i class="i i-grip"></i></span></div>
+                  <div class="row"><i class="ctl rm i i-remove"></i><span class="cap">←↑↓→</span><span class="body"><span class="title">Arrows</span></span><span class="grip"><i class="i i-grip"></i></span></div>
+                  <div class="row"><i class="ctl rm i i-remove"></i><span class="cap">/</span><span class="body"><span class="title">Slash <span class="muted">· search in TUIs</span></span></span><span class="grip"><i class="i i-grip"></i></span></div>
+                </div>
+              </section>
+
+              <section class="section set ed">
+                <div class="section-head"><h2>More keys</h2></div>
+                <div class="list">
+                  <div class="row rec"><i class="ctl ad i i-add" style="color:var(--k-tint)"></i><span class="body"><span class="title">Record a combo…</span></span></div>
+                  <div class="row"><i class="ctl ad i i-add" aria-label="Add Clear screen"></i><span class="cap combo">^L</span><span class="body"><span class="title">Clear screen</span></span></div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:95px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:176px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:322px;left:206px"></span>
+        <span class="mark" data-n="4" style="top:363px;left:14px"></span>
+        <span class="mark" data-n="5" style="top:487px;left:14px"></span>
+        <span class="mark" data-n="6" style="top:745px;left:14px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A sheet, because it can be cancelled.</b> Edits apply on Done (✓, in the tint) and × leaves both rows as they were; a pushed page couldn't say that. Large detent, opaque: it's a working surface, not a peek. <span class="cite">HIG · Sheets · modality</span></li>
+          <li><b>Terminal and Editor</b> each have their own row; the segment picks which one you're editing (the editor row has indent, undo and brackets). <span class="cite">keyRow.js · CATALOG</span></li>
+          <li><b>A live preview,</b> over a real prompt: the row as it will sit on the keyboard, the key you just moved outlined. <span class="cite">M3 · show the result</span></li>
+          <li><b>iOS edit mode:</b> ⊖ removes, ≡ drags, ⊕ adds. Each control is a 44pt target, with a VoiceOver label that names the key ("Remove esc"), and Move up / Move down as actions for people who can't drag. <span class="cite">HIG · Lists · editing · VoiceOver</span></li>
+          <li><b>The lifted row</b> rises with a shadow and its neighbours make room; the row's position is announced as it moves. Combos (⇧⇥, ^C) are peach, and also spelled out by name. <span class="cite">HIG · Drag and drop</span></li>
+          <li><b>Record a combo…</b> leads More keys: press a chord on a hardware keyboard, or build one from ctrl / alt and a key. Reset to defaults is last, in red, with a confirmation. <span class="cite">HIG · destructive actions</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+</body>
+</html>
