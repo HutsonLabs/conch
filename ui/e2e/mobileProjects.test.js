@@ -234,6 +234,26 @@ describe.skipIf(!ready)("the iPhone's Projects tab", () => {
     }
   }, T);
 
+  test("no servers: Projects is Now's first run too (states A), not the old welcome; Add server opens the sheet", async () => {
+    const ui = await bootPhone(pw, { world: "iphone", doc: { anchors: [], servers: [] } });
+    try {
+      await ui.page.click("#m-tab-projects");
+      await ui.page.waitForSelector(".m-now-first h1");
+      expect(await view(ui)).toEqual({ tab: "projects", view: "projects" });
+      expect(await ui.page.textContent(".m-now-first h1")).toBe("Your projects, on your own servers");
+      expect(await ui.page.getAttribute(".m-now-tree", "role")).toBe("img");
+      expect(await ui.page.locator(".m-hero, .m-psec, .m-ltitle").count()).toBe(0);
+      expect(await ui.page.isVisible(".m-tabbar")).toBe(true);
+      await assertTargets(ui.page, ".m-now-first");
+      await assertNames(ui.page.locator("#m-screen"));
+      await ui.page.click(".m-now-cta .m-now-primary");
+      await ui.page.waitForSelector(".m-sheet.m-add-server");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("accessibility: 44pt targets, every control named, Reduce Transparency, Increase Contrast, contrast dark and light", async () => {
     const ui = await openProjects();
     try {

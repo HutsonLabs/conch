@@ -30,6 +30,7 @@ import { ensureDeviceKey } from "./deviceKey.js";
 import { menu as sheetMenu, sheet as sheetOpen } from "./mobileSheet.js";
 import { ICONS, kitIcon } from "./mobileIcons.js";
 import { projectsModel, serverMenu } from "./mobileProjectsModel.js";
+import { renderFirstRun } from "./mobileNow.js";
 
 // Ahead/behind per repo root, from the status service's snapshots (the
 // project being worked on is watched); anchors.js keeps only branch + dirty.
@@ -267,9 +268,18 @@ function sectionEl(ctx, s, i) {
 export function renderProjects(screen, route, ctx) {
   wireOnce();
   let m = modelNow();
-  // No servers yet: today's welcome (the device key, Add a server) until
-  // the states slice draws first run.
-  if (m.empty) return ctx.legacy.projects();
+  // No servers yet: Now's first run (states A), the same screen on either
+  // tab; a server added, the list.
+  if (m.empty) {
+    const undo = renderFirstRun(screen, ctx);
+    repaint = () => {
+      if (!modelNow().empty) ctx.setNav(ctx.nav);
+    };
+    return () => {
+      repaint = null;
+      undo?.();
+    };
+  }
 
   const title = el("div", "m-ltitle", "Projects");
   title.setAttribute("role", "heading");

@@ -472,7 +472,7 @@ describe.skipIf(!ready)("phone layout", () => {
     try {
       ui.connect(STUDIO);
       await ui.page.click("#m-tab-settings");
-      await ui.page.click('.m-cell:has(.m-tx-title:text-is("studio"))');
+      await ui.page.click('.m-srow[data-server]:has(.m-srow-title:text-is("studio"))');
       const addCell = ".m-cell:has-text('Add a project…')";
       await ui.page.click(addCell);
       await ui.page.waitForSelector(".server-picker .sp-cancel", { state: "visible" });

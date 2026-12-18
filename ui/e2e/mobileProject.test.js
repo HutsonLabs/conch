@@ -254,7 +254,7 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
     }
   }, T);
 
-  test("a segment is remembered per project on this device; Files and Changes lead to today's drawer until their slices land", async () => {
+  test("a segment is remembered per project on this device; Files leads to today's drawer; Changes is its own segment", async () => {
     const ui = await openProject();
     try {
       const p = ui.page;
@@ -267,13 +267,10 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
       expect(await p.getAttribute(".m-pj-body", "aria-labelledby")).toBe("m-pj-tab-changes");
       // The bottom actions stay on every segment.
       expect(await p.isVisible(".m-pj-act[data-act=agent]")).toBe(true);
-      // The placeholder opens the drawer on Changes; closing it comes back here.
-      await p.click(".m-pj-phbtn");
-      await p.waitForSelector("body[data-mdrawer] #sidebar");
-      await p.waitForFunction(() => document.getElementById("sidebar").dataset.view === "git");
-      await p.click('.m-dhead [aria-label="Close"]');
-      await p.waitForFunction(() => document.body.dataset.mpj === "changes", null, { timeout: 4000 });
-      expect(await p.isVisible(".m-pj-title")).toBe(true);
+      // Changes is its own segment now (PJ3; mobileProjectChanges.test.js
+      // pins it): no placeholder, no drawer.
+      await p.waitForSelector(".m-pj-body .m-ch");
+      expect(await p.locator(".m-pj-body .m-pj-phbtn").count()).toBe(0);
       // Files, then a plain open again (the route says Sessions): it opens
       // where it was left.
       await p.click('.m-pj-seg [data-seg="files"]');

@@ -125,7 +125,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
     try {
       ui.connect(STUDIO);
       await ui.page.click("#m-tab-settings");
-      await ui.page.click('.m-cell:has(.m-tx-title:text-is("studio"))');
+      await ui.page.click('.m-srow[data-server]:has(.m-srow-title:text-is("studio"))');
       expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
       expect(await ui.page.textContent(".m-lsub")).toContain("connected");
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
@@ -183,9 +183,8 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await ui.page.click('[data-row="deviceKey"]');
       await ui.page.waitForFunction(() => document.querySelector(".m-pubkey")?.textContent.startsWith("ssh-ed25519"));
       await ui.page.waitForFunction(() => document.querySelector(".m-keycard .m-tx-title")?.textContent === "ed25519");
-      // Made here (the page reads it twice at once today — mobileUi.js
-      // loadKey doesn't share the read in flight — so not asserted as once).
-      expect(ui.backend.callsOf("ssh_keygen").length).toBeGreaterThan(0);
+      // Made here, once: the page's reads share the one in flight.
+      expect(ui.backend.callsOf("ssh_keygen").length).toBe(1);
       expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(true); // Settings' own pages keep the bar

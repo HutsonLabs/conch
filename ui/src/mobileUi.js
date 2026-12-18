@@ -143,6 +143,10 @@ export function initMobile(hooks) {
     setNav(prune(nav, alive), { quiet: true });
   });
   window.addEventListener("anchors-git", () => repaintLists());
+  // Offline (states E): the bar drops its badge and accessory, and gets
+  // them back by itself.
+  window.addEventListener("online", () => paintBar());
+  window.addEventListener("offline", () => paintBar());
   // A server coming up is when its agents can first be counted.
   let agentsSoon = null;
   remoteStatus.subscribe((key, entry) => {
@@ -576,12 +580,14 @@ function paintScrolled() {
 }
 
 /// The tab bar: which tab, Now's badge (every agent waiting on you), and
-/// the accessory — the last live session, on tab roots (Q10).
+/// the accessory — the last live session, on tab roots (Q10). Offline
+/// (states E) neither: nothing it would count or return to can be reached.
 function paintBar() {
-  const waiting = [...counts.values()].reduce((t, c) => t + c.waiting, 0);
+  const offline = navigator.onLine === false;
+  const waiting = offline ? 0 : [...counts.values()].reduce((t, c) => t + c.waiting, 0);
   ui.bar.paint({
     tab: nav.tab, show: chrome.tabBar, min: scrolled.min, waiting, back: lastTab,
-    accessory: chrome.accessory ? accessoryCard() : null,
+    accessory: chrome.accessory && !offline ? accessoryCard() : null,
   });
   document.body.toggleAttribute("data-macc", !ui.bar.acc.hidden);
 }
@@ -917,11 +923,16 @@ function renderReview() {
 
 // --- the device key -----------------------------------------------------------------------------
 
+let keyRead = null; // the read in flight, shared so two callers make one key
+
 async function loadKey(create = true) {
   if (deviceKey) return deviceKey;
-  const { pubkey } = await ensureDeviceKey(invoke, { create });
-  deviceKey = { pubkey, fp: await fingerprint(pubkey) };
-  return deviceKey;
+  keyRead ??= (async () => {
+    const { pubkey } = await ensureDeviceKey(invoke, { create });
+    deviceKey = { pubkey, fp: await fingerprint(pubkey) };
+    return deviceKey;
+  })().finally(() => (keyRead = null));
+  return keyRead;
 }
 
 function keyCard() {

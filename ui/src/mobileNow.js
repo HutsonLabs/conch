@@ -383,7 +383,7 @@ function paintSummary(text) {
 /// First run (states A): no servers yet. The model in one sentence, a worked
 /// example (one picture for VoiceOver), and Add server in the thumb zone.
 /// The tab bar stays: it's the app, not a gate.
-function renderFirstRun(screen, ctx) {
+export function renderFirstRun(screen, ctx) {
   const f = FIRST_RUN;
   const wrap = el("div", "m-now-first");
   const h = el("h1", null, f.title);

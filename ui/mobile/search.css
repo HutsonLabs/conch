@@ -49,6 +49,9 @@ html.mobile .m-ssec-head h2 { margin: 0; font: 650 calc(15px * var(--m-type))/1.
 html.mobile .m-ssec-count { font: 600 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); }
 html.mobile .m-srch .m-ssec-more { margin-left: auto; padding: 0; border: 0; background: none;
   font: 500 calc(14px * var(--m-type))/1.2 var(--font-ui); color: var(--m-tint); }
+/* Light: Clear sits on the grey floor, not a white cell; a step toward the
+   text keeps the tint at 4.5:1 there (as Now's links, now.css). */
+html.mobile[data-appearance="light"] .m-srch .m-ssec-more { color: color-mix(in oklab, var(--m-tint) 80%, var(--m-label)); }
 html.mobile .m-slist { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
 
 html.mobile .m-srch .m-srow { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px;

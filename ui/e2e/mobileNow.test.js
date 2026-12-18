@@ -441,6 +441,35 @@ describe.skipIf(!ready)("Now's states", () => {
     }
   }, T);
 
+  test("states E: offline, the tab bar shows no badge and no accessory; back online both return", async () => {
+    const ui = await openNow();
+    try {
+      // A last session, so the accessory has something to offer.
+      await ui.page.click(`${SEC("waiting")} .m-now-row:nth-child(1)`);
+      await ui.page.waitForFunction(() => document.body.dataset.mview === "session");
+      await ui.page.click(".m-ses-back");
+      await ui.page.click(".m-nav .m-back");
+      await ui.page.click("#m-tab-now");
+      await ui.page.waitForSelector(".m-tacc", { state: "visible" });
+      expect(await ui.page.textContent("#m-tab-now .m-badge")).toBe("2");
+      await goOffline(ui.page);
+      await ui.page.waitForSelector(".m-now-offline");
+      await ui.page.waitForSelector(".m-tacc", { state: "hidden" });
+      expect(await ui.page.isVisible("#m-tab-now .m-badge")).toBe(false);
+      // Not on another tab's root either.
+      await ui.page.click("#m-tab-projects");
+      await sleep(200);
+      expect(await ui.page.isVisible(".m-tacc")).toBe(false);
+      expect(await ui.page.isVisible("#m-tab-now .m-badge")).toBe(false);
+      await goOffline(ui.page, false);
+      await ui.page.waitForSelector(".m-tacc", { state: "visible" });
+      expect(await ui.page.textContent("#m-tab-now .m-badge")).toBe("2");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("accessibility A: at the AX sizes the inline title is only \"Now\", no counts under it", async () => {
     const ui = await openNow({ init: [() => (window.__HUT_BODY_PX__ = 40)] });
     try {
