@@ -816,6 +816,11 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
+        // Claude Code in the app's theme (claudeSkin.js); an SSH host's is
+        // written by its hut-server.
+        "claude_skin_apply" => j(crate::claude::claude_skin_apply(arg(&a, "source")?, arg(&a, "accent")?, arg(&a, "conn")?)?),
+        "claude_skin_enable" => j(crate::claude::claude_skin_enable(arg(&a, "on")?, arg(&a, "conn")?)?),
+        "claude_skin_preview" => j(crate::claude::claude_skin_preview(arg(&a, "source")?, arg(&a, "accent")?)?),
         // Ghost text (ui/src/ghostTextUi.js): one headless `claude -p` per
         // request, on the machine running the daemon. The browser's editor is
         // the same editor, so it gets the same completions.

@@ -180,6 +180,11 @@ export const DEFAULTS = {
   // host's ~/.claude/settings.json; off leaves them to the terminal alone.
   notch: false,
   notchApprovals: true,
+  // Claude Code in the app's theme (claudeSkin.js): the picked theme is
+  // written as Claude Code's `conch` custom theme and selected in its
+  // settings.json, here and on each server, wherever Claude Code is
+  // installed. Off puts Claude's previous theme back.
+  claudeSkin: true,
   // Agents
   // What the new-agent dialog (newAgent.js) opens on. These are launch
   // defaults, not a policy: the dialog shows all three as chips and any launch

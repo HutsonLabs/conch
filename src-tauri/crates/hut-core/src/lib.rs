@@ -30,9 +30,12 @@
 // workspace on the bookmark its breadcrumb picks (kit's land-target
 // contract), through `kit merge` or natively. `atomic` is the durable
 // temp + fsync + rename + dir-fsync write the small state files share.
+// `claude_skin` is Claude Code in the app's theme: a custom theme file
+// from the picked colors, and the `theme` setting that selects it.
 
 pub mod agent_context;
 pub mod atomic;
+pub mod claude_skin;
 pub mod agents;
 pub mod claude_cli;
 pub mod claude_state;

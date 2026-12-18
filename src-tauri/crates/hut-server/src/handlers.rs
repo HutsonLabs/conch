@@ -74,7 +74,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hut_core::agents::{self, Host, LaunchRequest};
-use hut_core::{agent_context, claude_cli, claude_state, notch};
+use hut_core::{agent_context, claude_cli, claude_skin, claude_state, notch};
 use hut_core::git_watch::{Statuses, Worktrees};
 use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
@@ -724,6 +724,18 @@ fn agent(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "agent_context" => reply(agent_context::agent_context(&home()?, &a.get::<String>("cwd")?)),
         "claude_trust_status" => reply(claude_cli::trust_status(&home()?, &a.get::<String>("path")?)),
         "claude_trust_grant" => done(claude_cli::trust_grant(&home()?, &a.get::<String>("path")?)),
+        // Claude Code in the app's theme, on this host (hut_core::claude_skin).
+        "claude_skin_apply" => {
+            let home = home()?;
+            let src: claude_skin::Source = a.get("source")?;
+            let accent: Option<String> = a.get("accent")?;
+            reply(claude_skin::apply_on_host(&home, claude_skin::claude_installed(&home), &src, accent.as_deref()))
+        }
+        "claude_skin_enable" => {
+            let home = home()?;
+            let on: bool = a.get("on")?;
+            reply(claude_skin::enable_on_host(&home, on && claude_skin::claude_installed(&home), on))
+        }
         "claude_state" => {
             let pids: Vec<u32> = a.get::<Option<Vec<u32>>>("panePids")?.unwrap_or_default();
             reply(Ok(claude_state::claude_state(&home()?, &pids)))

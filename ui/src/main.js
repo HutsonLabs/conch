@@ -1,4 +1,4 @@
-import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
+import { invoke, listen, forThisWindow, inApp, ownLabel } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
@@ -95,6 +95,7 @@ import { initRemoteUi } from "./remoteUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initNotch } from "./notchSync.js";
+import { initClaudeSkin } from "./claudeSkin.js";
 import { initAppIcon } from "./appIconSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
 import { initOmarchyTheme } from "./omarchyTheme.js";
@@ -651,6 +652,11 @@ async function bootstrap() {
     initUpdate(); // update pill left of ⌘P; a no-op in the browser
     initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
     initNotch(); // the notch overlay's feed (notchSync.js); a no-op in the browser
+    // Claude Code in the app's theme (claudeSkin.js), here and on each SSH
+    // host as it connects: the main window (or a `th web` page) does it.
+    if (!inApp || ownLabel === "main" || ownLabel == null) {
+      initClaudeSkin({ invoke, listen }, { settings, onSettingsChange });
+    }
   }
   initAppIcon(); // the chosen Dock or home-screen icon (appIconSync.js); the macOS and iOS apps only
   initTree(); // registers its onAnchorChange listener synchronously

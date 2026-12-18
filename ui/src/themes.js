@@ -381,7 +381,9 @@ export function applyTheme(theme) {
   root.dataset.appearance = theme.appearance;
   document.querySelector?.('meta[name="theme-color"]')?.setAttribute("content", theme.tokens["--ctp-mantle"]);
   window.dispatchEvent(
-    new CustomEvent("theme-changed", { detail: { id: theme.id, appearance: theme.appearance } }),
+    new CustomEvent("theme-changed", {
+      detail: { id: theme.id, appearance: theme.appearance, source: theme.source, accent: theme.tokens["--accent"] },
+    }),
   );
 }
 

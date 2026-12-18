@@ -78,6 +78,8 @@ pub const TOOL_VARS: &[&str] = &[
     "PNPM_HOME",
     "JAVA_HOME",
     "HOMEBREW_PREFIX",
+    // Where Claude Code keeps its config (claude_skin writes its theme there).
+    "CLAUDE_CONFIG_DIR",
 ];
 
 /// How long a reading of the environment is trusted before a probe miss

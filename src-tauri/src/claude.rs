@@ -203,6 +203,46 @@ pub fn claude_trust_grant(path: String, conn: Option<SshConn>) -> Result<(), Str
     grant_at(&claude_json_path()?, &path)
 }
 
+// --- The skin: Claude Code in the app's theme (hut_core::claude_skin) ---------
+//
+// ui/src/claudeSkin.js calls these on boot, on every committed theme pick
+// and when Settings ▸ Terminal ▸ Claude Code is switched. Each takes a
+// `conn`; an SSH host's run on its hut-server (hut_proto::caps, `agents`).
+
+fn home_dir() -> Result<PathBuf, String> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| "$HOME is not set".into())
+}
+
+fn skin_source(source: Value) -> Result<hut_core::claude_skin::Source, String> {
+    serde_json::from_value(source).map_err(|e| format!("not a theme source: {e}"))
+}
+
+/// Write Claude Code's `conch` theme (themes/conch.json) from `source` and
+/// the app's resolved `accent`, when Claude Code is installed here.
+/// `{ installed, changed, theme }`.
+#[tauri::command(async)]
+pub fn claude_skin_apply(source: Value, accent: Option<String>, conn: Option<SshConn>) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    let src = skin_source(source)?;
+    hut_core::claude_skin::apply_on_host(&home_dir()?, find_claude().is_some(), &src, accent.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+/// Point Claude Code's `theme` setting at the skin (`on`, when installed) or
+/// put back what it said before. `{ installed, enabled }`.
+#[tauri::command(async)]
+pub fn claude_skin_enable(on: bool, conn: Option<SshConn>) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    let installed = on && find_claude().is_some();
+    hut_core::claude_skin::enable_on_host(&home_dir()?, installed, on).map_err(|e| e.to_string())
+}
+
+/// The skin for `source`, without writing anything: Settings' preview row.
+#[tauri::command(async)]
+pub fn claude_skin_preview(source: Value, accent: Option<String>) -> Result<Value, String> {
+    hut_core::claude_skin::skin(&skin_source(source)?, accent.as_deref()).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

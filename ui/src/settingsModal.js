@@ -47,6 +47,7 @@ import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
 import { notchProblem } from "./notchSync.js";
+import { claudeSkinStatus, onClaudeSkinStatus, skinPayload } from "./claudeSkin.js";
 import {
   APP_ICON_IDS, DEFAULT_APP_ICON, appIconArt, appIconChoosable, appIconName, appIconShown, appIconValue, restyles,
 } from "./appIcons.js";
@@ -54,6 +55,15 @@ import { appIconStyle } from "./appIconSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
 import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
+
+/// Why matching Claude Code does nothing on this machine, or null.
+function claudeSkinProblem() {
+  const st = claudeSkinStatus();
+  if (!st || settings().claudeSkin === false) return null;
+  if (st.error) return `Couldn't update Claude Code: ${st.error}`;
+  if (!st.installed) return "Claude Code isn't installed on this machine, so there's nothing to match here.";
+  return null;
+}
 
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, the running version) and acts on it,
@@ -377,6 +387,15 @@ export const SECTIONS = [
                 "stays up, and whichever you answer first wins." },
           ]
         : [] },
+      // Claude Code wears the app's theme (claudeSkin.js). The phone has no
+      // machine of its own for Claude Code to run on.
+      { title: "Claude Code", fields: [
+        { key: "claudeSkin", type: "claudeSkin", label: "Match Claude Code to your theme", desktop: true,
+          hint: "Claude Code takes your theme’s colors as its “Conch” theme, on this machine and your servers. " +
+            "Running sessions update live as you pick a theme; switching this on or off applies to the next session. " +
+            "Off puts back the theme Claude Code had before.",
+          warn: () => claudeSkinProblem() },
+      ] },
     ],
   }),
   section({
@@ -957,6 +976,7 @@ class SettingsModal {
       : f.type === "themes" ? this.themesRow(f, query)
       : f.type === "toggles" ? this.togglesRow(f)
       : f.type === "appIcons" ? this.appIconsRow(f)
+      : f.type === "claudeSkin" ? this.claudeSkinRow(f)
       : this.row(f);
   }
 
@@ -1137,6 +1157,73 @@ class SettingsModal {
       this.painting.painters.push(paint);
       text.append(warn);
     }
+    return row;
+  }
+
+  /// Match Claude Code to your theme: the switch, and under it a strip of
+  /// what Claude Code will draw in — its accent, text, diff lines and
+  /// states, mapped from the theme on screen (the picker's hover preview
+  /// included) by the same code that writes Claude's theme file.
+  claudeSkinRow(f) {
+    const row = this.row({ ...f, type: "toggle" });
+    const strip = div("claude-skin-preview");
+    strip.setAttribute("role", "img");
+    strip.setAttribute("aria-label", "Claude Code in this theme");
+    row.querySelector(".settings-text")?.append(strip);
+    const chip = (text, fg, bg) => {
+      const c = el("span", "claude-skin-chip", text);
+      if (fg) c.style.color = fg;
+      if (bg) c.style.background = bg;
+      return c;
+    };
+    let seq = 0;
+    const paint = async (payload) => {
+      const mine = ++seq;
+      let t;
+      try {
+        t = await invoke("claude_skin_preview", payload);
+      } catch {
+        t = null;
+      }
+      if (mine !== seq) return;
+      strip.hidden = !t;
+      if (!t) return;
+      const o = t.overrides ?? {};
+      const fg = o.text ?? payload.source?.foreground;
+      strip.style.background = payload.source?.background ?? "";
+      strip.style.color = fg ?? "";
+      strip.replaceChildren(
+        chip("✻ Claude", o.claude),
+        chip("+ added", fg, o.diffAdded),
+        chip("− removed", fg, o.diffRemoved),
+        chip("✓ done", o.success),
+        chip("! careful", o.warning),
+        chip("✗ failed", o.error),
+        chip("⏸ plan", o.planMode),
+        chip("› you", fg, o.userMessageBackground),
+      );
+    };
+    const repaintSwitch = () => row.classList.toggle("claude-skin-off", settings().claudeSkin === false);
+    repaintSwitch();
+    paint(skinPayload(settings()));
+    // Follow the theme on screen (a hover preview too) and the switch, for
+    // as long as the row is in the modal.
+    let seen = false;
+    const alive = () => (row.isConnected ? (seen = true) : !seen);
+    const onTheme = (e) => {
+      if (!alive()) return window.removeEventListener("theme-changed", onTheme);
+      const d = e.detail ?? {};
+      paint(d.source ? { source: d.source, accent: d.accent } : skinPayload(settings()));
+    };
+    window.addEventListener("theme-changed", onTheme);
+    const offSettings = onSettingsChange((changed) => {
+      if (!alive()) return offSettings?.();
+      if ("claudeSkin" in changed) repaintSwitch();
+    });
+    const offStatus = onClaudeSkinStatus(() => {
+      if (!alive()) return offStatus();
+      this.refreshWarnings();
+    });
     return row;
   }
 

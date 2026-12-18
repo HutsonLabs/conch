@@ -344,6 +344,10 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("agent_context", On(Agents)),
     read("claude_trust_status", On(Agents)),
     mutation("claude_trust_grant", On(Agents)),
+    // Claude Code in the app's theme (hut_core::claude_skin): the custom
+    // theme file, and the `theme` setting it switches and puts back.
+    mutation("claude_skin_apply", On(Agents)),
+    mutation("claude_skin_enable", On(Agents)),
     // What the host's Claude Code sessions are doing (hut_core::claude_state),
     // for the Sessions sidebar and the notch.
     read("claude_state", On(Agents)),

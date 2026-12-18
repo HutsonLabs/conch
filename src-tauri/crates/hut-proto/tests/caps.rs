@@ -61,6 +61,8 @@ fn known_mutations_are_mutations() {
         "git_stage",
         "new_agent_launch",
         "claude_trust_grant",
+        "claude_skin_apply",
+        "claude_skin_enable",
     ] {
         let cap = command_cap(cmd).unwrap_or_else(|| panic!("{cmd} missing from the table"));
         assert_eq!(cap.class, RequestClass::Mutation, "{cmd}");

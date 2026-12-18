@@ -1829,6 +1829,13 @@
          advice, not an error, in yellow. */
       .settings-warn { font-size: 0.625rem; color: var(--yellow); line-height: 1.4;
         margin-top: 0.125rem; white-space: normal; }
+      /* Claude Code in this theme (settingsModal.js claudeSkinRow): a strip of
+         its colors on the theme's own background, faded while the switch is off. */
+      .claude-skin-preview { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; margin-top: 0.375rem;
+        padding: 0.3125rem 0.5rem; border-radius: 0.375rem; border: 1px solid var(--swatch-border);
+        font: 0.625rem/1.4 var(--font-mono); }
+      .claude-skin-chip { padding: 0 0.1875rem; border-radius: 0.1875rem; white-space: nowrap; }
+      .claude-skin-off .claude-skin-preview { opacity: 0.45; }
       .settings-where { flex: none; width: 5rem; border: 0; background: transparent; padding: 0;
         text-align: left; color: var(--accent); font: 600 0.625rem var(--font-ui); cursor: pointer; }
       .settings-where:hover { text-decoration: underline; }

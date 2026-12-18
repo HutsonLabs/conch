@@ -368,8 +368,8 @@ test("each probing pane asks only its own question", () => {
   withModal(undefined, () => {
     tab("general").click(); // the th link and the version live here
     expect(invokes).toEqual(["cli_status"]);
-    tab("terminal").click(); // nothing here probes the backend
-    expect(invokes).toEqual(["cli_status"]);
+    tab("terminal").click(); // Claude Code's colors, mapped by the backend for the preview strip
+    expect(invokes).toEqual(["cli_status", "claude_skin_preview"]);
   });
 });
 

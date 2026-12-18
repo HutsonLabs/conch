@@ -6,7 +6,10 @@
 //!
 //! - `agent_context { cwd }`: the context card's paths and counts;
 //! - `claude_trust_status { path }` / `claude_trust_grant { path }`: the
-//!   CLI's workspace trust in `~/.claude.json`.
+//!   CLI's workspace trust in `~/.claude.json`;
+//! - `claude_skin_apply { source, accent }` / `claude_skin_enable { on }`:
+//!   Claude Code in the app's theme (`~/.claude/themes/conch.json` and the
+//!   `theme` setting), only where Claude Code is installed.
 //!
 //! Answering an agent's permission prompt and the CLI's session history
 //! (`agent_answer_permission`, `sessions_*`, `session_*`) left with agent
@@ -28,8 +31,16 @@ struct Fx {
 
 impl Fx {
     fn new() -> Self {
+        Self::with_env(&[])
+    }
+
+    /// With more of the daemon's environment set before it starts.
+    fn with_env(env: &[(&str, &str)]) -> Self {
         let mut home = Home::new();
         home.set_env("PATH", "/usr/bin:/bin");
+        for (k, v) in env {
+            home.set_env(k, v);
+        }
         let client = Client::connect(&home, "ws");
         Self { home, client }
     }
@@ -120,4 +131,60 @@ fn trust_grant_refuses_an_unparseable_file() {
     let e = fx.client.err("claude_trust_grant", json!({ "path": "/w" }));
     assert!(e.message.starts_with("refusing to modify ~/.claude.json: existing content is not valid JSON"), "{e:?}");
     assert_eq!(std::fs::read_to_string(fx.home().join(".claude.json")).unwrap(), "{ not json");
+}
+
+// ---------------------------------------------------------------------------
+// The skin: Claude Code in the app's theme (hut_core::claude_skin)
+// ---------------------------------------------------------------------------
+
+fn dracula() -> Value {
+    json!({
+        "id": "gogh:dracula", "name": "Dracula", "variant": "dark", "author": "Dracula",
+        "background": "#282a36", "foreground": "#f8f8f2", "cursor": "#f8f8f2",
+        "ansi": ["#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+                 "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff"],
+    })
+}
+
+/// With Claude Code installed on the host, the theme file lands in its
+/// ~/.claude/themes and the `theme` setting is switched and put back,
+/// the old value remembered in the host's ~/.term-hut.
+#[test]
+fn skin_is_written_and_switched_on_the_host() {
+    // The claude a host's installer leaves in ~/.local/bin, written before
+    // the daemon starts so its first probe finds it.
+    let mut fx = Fx::with_env(&[("CLAUDE_CONFIG_DIR", "")]);
+    let claude = fx.write(".local/bin/claude", "#!/bin/sh\n");
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fx.write(".claude/settings.json", r#"{"theme":"light","model":"opus"}"#);
+
+    let r = fx.client.ok("claude_skin_apply", json!({ "source": dracula(), "accent": "#bd93f9" }));
+    assert_eq!(r["installed"], true);
+    assert_eq!(r["changed"], true);
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(fx.home().join(".claude/themes/conch.json")).unwrap()).unwrap();
+    assert_eq!(file["name"], "Conch — Dracula");
+    assert_eq!(file["overrides"]["claude"], "#bd93f9");
+    let r = fx.client.ok("claude_skin_apply", json!({ "source": dracula(), "accent": "#bd93f9" }));
+    assert_eq!(r["changed"], false);
+
+    let settings = |fx: &Fx| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(fx.home().join(".claude/settings.json")).unwrap()).unwrap()
+    };
+    assert_eq!(fx.client.ok("claude_skin_enable", json!({ "on": true })), json!({ "installed": true, "enabled": true }));
+    assert_eq!(settings(&fx), json!({ "theme": "custom:conch", "model": "opus" }));
+    assert!(fx.home().join(".term-hut/claude-skin.json").is_file());
+    assert_eq!(fx.client.ok("claude_skin_enable", json!({ "on": false }))["enabled"], false);
+    assert_eq!(settings(&fx), json!({ "theme": "light", "model": "opus" }));
+}
+
+/// Without Claude Code on the host, nothing of Claude's is touched.
+#[test]
+fn skin_leaves_a_host_without_claude_alone() {
+    let mut fx = Fx::with_env(&[("CLAUDE_CONFIG_DIR", "")]);
+    let r = fx.client.ok("claude_skin_apply", json!({ "source": dracula() }));
+    assert_eq!(r["installed"], false);
+    assert_eq!(r["theme"]["base"], "dark");
+    assert_eq!(fx.client.ok("claude_skin_enable", json!({ "on": true }))["installed"], false);
+    assert!(!fx.home().join(".claude").exists());
 }

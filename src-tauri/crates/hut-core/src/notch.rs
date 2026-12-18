@@ -507,28 +507,43 @@ pub fn swap_link(link: &Path, exe: &Path) -> Result<(), CoreError> {
 /// serves each request on its own thread), through a temp file and a rename,
 /// keeping the file's permissions.
 fn edit_settings(home: &Path, on: bool) -> Result<(), CoreError> {
+    edit_json_file(&home.join(".claude/settings.json"), on, |text| settings_with_hook(text, on))
+}
+
+/// Read-modify-write a Claude Code JSON file (settings.json): `edit` gets the
+/// current text ("" when the file is missing) and answers the new text, or
+/// None for no change. A missing file is created (with its directory) only
+/// when `create`; otherwise a missing file is left missing. Edits are
+/// serialized across this process — the notch's hook and the theme
+/// (claude_skin) share the one lock, so neither loses the other's write — and
+/// land through a temp file and a rename, keeping the file's permissions.
+pub fn edit_json_file(
+    file: &Path,
+    create: bool,
+    edit: impl FnOnce(&str) -> Result<Option<String>, CoreError>,
+) -> Result<(), CoreError> {
     static EDITS: Mutex<()> = Mutex::new(());
     let _one_at_a_time = lock(&EDITS);
-    let dir = home.join(".claude");
-    let file = dir.join("settings.json");
-    let (text, perms) = match std::fs::read_to_string(&file) {
-        Ok(t) => (t, std::fs::metadata(&file)?.permissions()),
+    let dir = file.parent().ok_or_else(|| CoreError::Io(format!("{}: no parent directory", file.display())))?;
+    let (text, perms) = match std::fs::read_to_string(file) {
+        Ok(t) => (t, std::fs::metadata(file)?.permissions()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if !on {
+            if !create {
                 return Ok(());
             }
-            std::fs::create_dir_all(&dir).map_err(|e| CoreError::Io(format!("{}: {e}", dir.display())))?;
+            std::fs::create_dir_all(dir).map_err(|e| CoreError::Io(format!("{}: {e}", dir.display())))?;
             (String::new(), std::fs::Permissions::from_mode(0o644))
         }
         Err(e) => return Err(CoreError::Io(format!("reading {}: {e}", file.display()))),
     };
-    let Some(updated) = settings_with_hook(&text, on)? else { return Ok(()) };
-    let tmp = dir.join(format!("settings.json.hut-tmp-{}", std::process::id()));
+    let Some(updated) = edit(&text)? else { return Ok(()) };
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!("{name}.hut-tmp-{}", std::process::id()));
     let failed = |what: String, e: std::io::Error| {
         let _ = std::fs::remove_file(&tmp);
         CoreError::Io(format!("{what}: {e}"))
     };
     std::fs::write(&tmp, &updated).map_err(|e| failed(format!("writing {}", tmp.display()), e))?;
     std::fs::set_permissions(&tmp, perms).map_err(|e| failed(format!("setting permissions on {}", tmp.display()), e))?;
-    std::fs::rename(&tmp, &file).map_err(|e| failed(format!("replacing {}", file.display()), e))
+    std::fs::rename(&tmp, file).map_err(|e| failed(format!("replacing {}", file.display()), e))
 }
