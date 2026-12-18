@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Add server</title>
+<!--
+  The Add server sheet (large detent): the form, connecting in stages, one
+  named failure with its one fix (the host key changed), and success. The
+  fields and the probe loop are ui/src/hostForm.js and mobileServerSheet.js:
+  probe → one named cause → one fix → probe again. Built on kit.css.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* The parent behind the sheet: Settings, receded. */
+  .behind { position: absolute; inset: 0; padding-top: 59px; }
+  .sheet.large { top: 66px; }
+  .sheet .content { position: absolute; inset: 66px 0 0; overflow: hidden; }
+  .sheet-head h2 small { display: block; font: 500 12.5px/1.2 var(--font-ui); color: var(--k-label-2); letter-spacing: 0; }
+  .sheet-head .ghost { width: 44px; flex: none; }
+
+  /* Form rows: a label column and the value, in one 52pt row. */
+  .section.set { margin-bottom: 22px; }
+  .section.set .section-head { font: 600 14px/1.2 var(--font-ui); letter-spacing: 0; color: var(--k-label-2); padding: 0 16px 7px; }
+  .section.set .section-foot { padding: 7px 16px 0; line-height: 1.4; }
+  .frow { position: relative; display: flex; align-items: center; min-height: 52px; padding: 0 16px; gap: 12px; font-size: 17px; }
+  .frow + .frow::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: .5px; background: var(--k-sep); }
+  .frow label { flex: none; width: 64px; font-weight: 500; }
+  .frow .v { flex: 1; min-width: 0; color: var(--k-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .frow .v.mono { font: 400 15.5px/1 var(--font-mono); letter-spacing: 0; }
+  .frow .v.ph { color: var(--k-label-3); }
+  .frow .v .caret { display: inline-block; width: 2px; height: 20px; margin-left: 1px; vertical-align: -4px; background: var(--k-tint); border-radius: 1px; }
+  .frow .hint { flex: none; font: 500 13px/1 var(--font-ui); color: var(--k-label-3); }
+  /* Sign-in choice: radio rows (one of two). */
+  .row.r { min-height: 60px; --sep-left: 56px; }
+  .row.r .title { font-weight: 500; }
+  .radio { flex: none; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; border: 2px solid var(--k-label-3); }
+  .radio.on { border: 7px solid var(--k-tint); background: #fff; }
+  .row.r .lead { width: 28px; }
+  /* The one action, pinned in the thumb zone over a fade. */
+  .foot { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 20px 42px;
+    background: linear-gradient(180deg, transparent, var(--k-screen) 30%); }
+  .foot .btn { width: 100%; }
+  .foot .alt { display: block; margin-top: 12px; text-align: center; font: 600 15px/1 var(--font-ui); color: var(--k-tint); text-decoration: none; }
+
+  /* The server being added, as a header card. */
+  .who { display: flex; align-items: center; gap: 12px; margin: 6px 16px 16px; padding: 12px 14px; border-radius: 20px; background: var(--k-cell); }
+  .who .tile { width: 40px; height: 40px; border-radius: 11px; font-size: 21px; }
+  .who .id { min-width: 0; }
+  .who .state { margin-left: 8px; vertical-align: 1px; }
+  .who b { display: block; font: 650 17px/1.2 var(--font-ui); }
+  .who small { display: block; margin-top: 2px; font: 400 13.5px/1.2 var(--font-mono); color: var(--k-label-2); letter-spacing: 0; }
+
+  /* Stages (as states.html draws them): shape + word + time. */
+  .stages { margin: 0 16px; border-radius: 24px; background: var(--k-cell); padding: 18px 18px 6px; }
+  .stages h3 { margin: 0 0 3px; font: 700 19px/1.25 var(--font-ui); letter-spacing: -.02em; }
+  .stages .sub { margin: 0 0 12px; font-size: 14px; color: var(--k-label-2); }
+  .stage-row { position: relative; display: flex; gap: 14px; padding: 10px 0 14px; }
+  .stage-row .lead { flex: none; width: 22px; display: grid; justify-items: center; padding-top: 1px; }
+  .stage-row + .stage-row::after { content: ""; position: absolute; left: 10.5px; top: -12px; height: 18px; width: 1.5px; background: var(--k-sep); }
+  .stage-row .tx { flex: 1; min-width: 0; }
+  .stage-row b { display: block; font: 650 16px/1.3 var(--font-ui); }
+  .stage-row small { display: block; margin-top: 2px; font: 500 13px/1.35 var(--font-ui); color: var(--k-label-2); }
+  .stage-row small .mono { font-size: 12.5px; }
+  .stage-row.pending b { color: var(--k-label-2); font-weight: 600; }
+  .stage-row .t { margin-left: auto; flex: none; white-space: nowrap; font: 500 13px/1.3 var(--font-mono); color: var(--k-label-2); padding-top: 2px; }
+  .glyph.pending::before { content: ""; position: absolute; inset: 0; border-radius: 50%; box-sizing: border-box; border: 2px solid var(--k-label-3); }
+  .bar { display: block; height: 5px; border-radius: 3px; margin-top: 9px; background: var(--k-fill-2); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: var(--v); border-radius: 3px; background: var(--k-working); }
+
+  /* The named failure. */
+  .fail { margin: 0 16px; padding: 18px 18px 16px; border-radius: 24px; background: var(--k-cell); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--k-error) 40%, transparent); }
+  .fail .head { display: flex; gap: 12px; align-items: flex-start; }
+  .fail .head .glyph { width: 26px; height: 26px; margin-top: 1px; }
+  .fail h3 { margin: 0; font: 700 19px/1.25 var(--font-ui); letter-spacing: -.02em; }
+  .fail h3 small { display: block; margin-top: 3px; font: 650 14px/1.2 var(--font-ui); color: var(--k-error); letter-spacing: 0; }
+  .fail p { margin: 12px 0 0; font-size: 15px; line-height: 1.45; color: var(--ctp-subtext1); }
+  .fps { margin-top: 14px; border-radius: 14px; background: var(--k-fill); padding: 4px 12px; }
+  .fps div { display: flex; gap: 10px; align-items: baseline; padding: 8px 0; }
+  .fps div + div { border-top: .5px solid var(--k-sep); }
+  .fps span { flex: none; width: 74px; font: 600 12.5px/1.2 var(--font-ui); color: var(--k-label-2); }
+  .fps code { font: 400 12.5px/1.35 var(--font-mono); color: var(--k-label); word-break: break-all; }
+  .fps .was code { color: var(--k-label-2); text-decoration: line-through; text-decoration-color: var(--k-label-3); }
+  .check { margin-top: 14px; }
+  .check b { display: block; font: 650 14px/1.3 var(--font-ui); margin-bottom: 7px; }
+  .cmd { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; height: 44px; border-radius: 12px; background: var(--bg); font: 400 12.5px/1 var(--font-mono); color: var(--k-label); letter-spacing: 0; }
+  .cmd span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cmd .btn-icon { width: 36px; height: 36px; font-size: 17px; background: none; color: var(--k-tint); }
+  .btn.danger { background: color-mix(in srgb, var(--k-error) 18%, transparent); color: var(--k-error); }
+
+  /* Success. */
+  .ok-hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 18px 28px 22px; }
+  .ok-hero .mark-big { width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; margin-bottom: 16px; color: var(--k-done); background: color-mix(in srgb, var(--k-done) 15%, transparent); }
+  .ok-hero .mark-big .glyph { width: 34px; height: 34px; }
+  .ok-hero h3 { margin: 0 0 6px; font: 750 26px/1.2 var(--font-ui); letter-spacing: -.025em; }
+  .ok-hero p { margin: 0; font-size: 15.5px; color: var(--k-label-2); line-height: 1.4; }
+  .row.kv { min-height: 50px; padding-top: 6px; padding-bottom: 6px; --sep-left: 16px; }
+  .row.kv .title { font-weight: 500; flex: none; }
+  .row.kv .val { margin-left: auto; color: var(--k-label-2); font-size: 15.5px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .lead .tile { width: 30px; height: 30px; font-size: 17px; border-radius: 8px; }
+  .row.p { min-height: 52px; padding-top: 7px; padding-bottom: 7px; }
+  .row.p .title { font-size: 16.5px; }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Add server</span>
+    <h1>Add server: a sheet that connects</h1>
+    <p class="lede">Opened from Settings › Servers or Projects. One large-detent sheet holds the whole loop that <code>mobileServerSheet.js</code> runs today: fill in the host, probe, and if something's wrong, get one named cause and one fix, then probe again. The connection happens in the sheet, so you never wonder whether it worked. Four screens: the form, connecting, a changed host key, and ready.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (a) the form -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · The form, large detent</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="behind"><h1 class="large-title" style="padding-top:14px">Settings</h1></div>
+          <div class="dim"></div>
+          <div class="sheet large solid-bg" role="dialog" aria-label="Add server">
+            <div class="grabber"></div>
+            <div class="sheet-head">
+              <span class="btn-icon glass" aria-label="Cancel"><i class="i i-xmark"></i></span>
+              <h2>Add server</h2>
+              <span class="ghost"></span>
+            </div>
+            <div class="content">
+              <section class="section set">
+                <div class="list">
+                  <div class="frow"><label for="h">Host</label><span class="v mono" id="h">box.tail9c2.ts.net<i class="caret"></i></span></div>
+                  <div class="frow"><label>User</label><span class="v mono">dev</span></div>
+                  <div class="frow"><label>Port</label><span class="v ph mono">22</span></div>
+                  <div class="frow"><label>Name</label><span class="v ph">box</span><span class="hint">Optional</span></div>
+                </div>
+                <div class="section-foot">Paste <span class="mono" style="font-size:12.5px">user@host:port</span> into Host and it's split for you. On Tailscale, the MagicDNS name works.</div>
+              </section>
+
+              <section class="section set">
+                <div class="section-head"><h2>Sign in with</h2></div>
+                <div class="list" role="radiogroup" aria-label="Sign in with">
+                  <div class="row r" role="radio" aria-checked="true">
+                    <span class="lead"><i class="radio on"></i></span>
+                    <span class="body"><span class="title">iPhone's key</span><span class="meta">Made on this iPhone · it never leaves it</span></span>
+                  </div>
+                  <div class="row r" role="radio" aria-checked="false">
+                    <span class="lead"><i class="radio"></i></span>
+                    <span class="body"><span class="title">Password, once</span><span class="meta">Installs iPhone's key, then forgets the password</span></span>
+                  </div>
+                </div>
+                <div class="section-foot">If box doesn't know this iPhone's key yet, you'll be asked for its password once, or shown the key to add yourself.</div>
+              </section>
+            </div>
+            <div class="foot"><a class="btn primary"><i class="i i-bolt"></i>Connect</a></div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:80px;left:195px"></span>
+        <span class="mark" data-n="2" style="top:160px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:373px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:465px;left:376px"></span>
+        <span class="mark" data-n="5" style="top:772px;left:40px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A sheet at the large detent,</b> over the place you came from (it recedes behind), with × to leave. Drag down to dismiss; if you've typed anything it asks first. <span class="cite">HIG · Sheets · detents</span></li>
+          <li><b>Four fields, two required.</b> Labels sit beside the values, so a filled form still reads as a form. Host takes what people paste out of habit (<code>ssh://dev@box:2222</code>) and splits it, as <code>parseForm</code> does. Port and Name show their defaults as placeholders. <span class="cite">HIG · Text fields</span> <span class="cite">hostForm.js</span></li>
+          <li><b>Errors in the field, in words</b> ("A host has no spaces", "1–65535") under the row that's wrong, never only a red outline. The keyboard is URL-shaped for Host and numeric for Port; Return moves to the next field, and Go on the last one connects. <span class="cite">HIG · Keyboards · WCAG 3.3.1</span></li>
+          <li><b>Sign in: one of two,</b> as radio rows. The password is used once to install this iPhone's key in <code>~/.ssh/authorized_keys</code>, then forgotten, never saved; the footer says what happens if the key isn't there yet. <span class="cite">HIG · Writing · privacy</span></li>
+          <li><b>One primary action,</b> full width at the bottom, in the thumb zone (today it's a ✓ in the top corner). It stays above the keyboard while you type. <span class="cite">M3 · one primary action · 48dp</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (b) connecting -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · Connecting, in stages</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="behind"><h1 class="large-title" style="padding-top:14px">Settings</h1></div>
+          <div class="dim"></div>
+          <div class="sheet large solid-bg" role="dialog" aria-label="Add server, connecting">
+            <div class="grabber"></div>
+            <div class="sheet-head">
+              <span class="btn-icon glass" style="visibility:hidden"><i class="i i-xmark"></i></span>
+              <h2>Add server</h2>
+              <span class="ghost"></span>
+            </div>
+            <div class="content">
+              <div class="who">
+                <span class="tile"><i class="i i-server"></i></span>
+                <span class="id"><b>box <span class="state working"><i class="glyph"></i>Connecting</span></b><small>dev@box.tail9c2.ts.net</small></span>
+              </div>
+              <div class="stages" role="status" aria-live="polite">
+                <h3>Setting up box</h3>
+                <p class="sub">Step 2 of 4 · the first time takes about 20 seconds</p>
+                <div class="stage-row">
+                  <span class="lead"><i class="glyph lg done"></i></span>
+                  <span class="tx"><b>Connected over SSH</b><small>Signed in with iPhone's key · host key trusted, <span class="mono">SHA256:7bQe…Xw2c</span></small></span>
+                  <span class="t">0.8 s</span>
+                </div>
+                <div class="stage-row">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="tx"><b>Installing hut-server</b><small>Linux arm64 · downloading 26.12.15 on box · 6.2 of 14.1 MB</small>
+                    <span class="bar" role="progressbar" aria-valuenow="44" aria-valuemin="0" aria-valuemax="100"><i style="--v:44%"></i></span></span>
+                </div>
+                <div class="stage-row pending">
+                  <span class="lead"><i class="glyph lg pending"></i></span>
+                  <span class="tx"><b>Starting hut-server</b><small>Start it and shake hands</small></span>
+                </div>
+                <div class="stage-row pending">
+                  <span class="lead"><i class="glyph lg pending"></i></span>
+                  <span class="tx"><b>Finding your projects</b><small>Folders with a repo in them</small></span>
+                </div>
+              </div>
+            </div>
+            <div class="foot"><a class="btn glass">Cancel</a></div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:160px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:290px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:410px;left:16px"></span>
+        <span class="mark" data-n="4" style="top:772px;left:40px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The form folds into what it's connecting to,</b> in the same sheet: the server's name and address, and its state as shape and word. Nothing moves to a new screen, so the result lands where you're looking. <span class="cite">HIG · Sheets · M3 · motion explains</span></li>
+          <li><b>Four stages a person can tell apart,</b> folded from <code>connectStages.js</code>'s eight: SSH (connect, authenticate), install (probe the platform, download or upload, extract), start (proxy, handshake), then find projects. The same vocabulary as connecting on <a href="states.html">States</a>. <span class="cite">connectStages.js</span></li>
+          <li><b>Determinate where it can be:</b> the download shows bytes and a bar; the rest show a time when done. On a first connection to box, its host-key fingerprint was shown to confirm before this (trust on first use), and it's repeated here. VoiceOver hears each stage change, not the spinner. <span class="cite">M3 · Progress indicators</span> <span class="cite">HIG · VoiceOver</span></li>
+          <li><b>Cancel</b> is the only control while it works, at the bottom. × is hidden, so there's exactly one way out and it says what it does. <span class="cite">M3 · one action</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (c) host key changed -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · One named failure, one fix: the host key changed</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="behind"><h1 class="large-title" style="padding-top:14px">Settings</h1></div>
+          <div class="dim"></div>
+          <div class="sheet large solid-bg" role="dialog" aria-label="Add server, not connected: pi's host key has changed">
+            <div class="grabber"></div>
+            <div class="sheet-head">
+              <span class="btn-icon glass" aria-label="Cancel"><i class="i i-xmark"></i></span>
+              <h2>Add server</h2>
+              <span class="ghost"></span>
+            </div>
+            <div class="content">
+              <div class="who">
+                <span class="tile"><i class="i i-server"></i></span>
+                <span class="id"><b>pi <span class="state error"><i class="glyph"></i>Not connected</span></b><small>hutson@pi.tail9c2.ts.net</small></span>
+              </div>
+              <div class="fail" role="alert">
+                <div class="head"><i class="glyph error"></i><h3>pi's host key has changed<small>Stopped before signing in</small></h3></div>
+                <p>That happens when a server is rebuilt or reinstalled. It's also exactly what an intercepted connection looks like, so term.hut won't connect until you've checked.</p>
+                <div class="fps">
+                  <div class="was"><span>Known key</span><code>SHA256:Lm4Rk0…bT9eQ</code></div>
+                  <div><span>Now offering</span><code>SHA256:wP2v8Hn3kXc7…f1JzRa</code></div>
+                </div>
+                <div class="check">
+                  <b>Check it on pi itself (at its screen, not over SSH):</b>
+                  <div class="cmd"><span>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</span><a class="btn-icon" aria-label="Copy command"><i class="i i-copy"></i></a></div>
+                </div>
+              </div>
+            </div>
+            <div class="foot"><a class="btn danger">Remove the old key…</a><a class="alt">Not now</a></div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:258px;left:16px"></span>
+        <span class="mark" data-n="2" style="top:330px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:460px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:560px;left:376px"></span>
+        <span class="mark" data-n="5" style="top:740px;left:40px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>One cause, named in plain words,</b> with the triangle and "Not connected", and where it stopped. Not "Connection failed": the probe knows exactly what went wrong, so the sheet says it. <span class="cite">hostForm.js · probeView</span> <span class="cite">M3 · Error states</span></li>
+          <li><b>Why it matters, in two sentences.</b> A rebuilt server and an intercepted connection look the same from the phone; this is the one state with no one-tap way through. <span class="cite">HIG · Writing · alerts</span></li>
+          <li><b>Both fingerprints,</b> the known one struck through, in mono so they can be compared character by character. <span class="cite">brief · Maple Mono for code</span></li>
+          <li><b>How to check,</b> as a command to run on pi, copyable. The fix only makes sense after this. <span class="cite">M3 · progressive disclosure</span></li>
+          <li><b>One fix,</b> and it's destructive, so it's red, tinted (not filled), and ends in "…": it asks again ("Only once you've checked the new fingerprint on the server itself") before removing the old key and probing again. "Not now" leaves without saving. <span class="cite">HIG · destructive actions · confirmation</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (d) success -->
+    <figure class="shot">
+      <p class="shot-title"><b>D</b> · Ready</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="behind"><h1 class="large-title" style="padding-top:14px">Settings</h1></div>
+          <div class="dim"></div>
+          <div class="sheet large solid-bg" role="dialog" aria-label="box is ready">
+            <div class="grabber"></div>
+            <div class="sheet-head">
+              <span class="ghost"></span>
+              <h2>Add server</h2>
+              <span class="btn-icon glass" aria-label="Done"><i class="i i-check"></i></span>
+            </div>
+            <div class="content">
+              <div class="ok-hero" role="status">
+                <span class="mark-big"><i class="glyph done"></i></span>
+                <h3>box is ready</h3>
+                <p>Connected with iPhone's key in 19 s. Next time it takes under a second.</p>
+              </div>
+              <section class="section set">
+                <div class="list">
+                  <div class="row kv"><span class="title">Address</span><span class="val mono" style="font-size:14px">dev@box.tail9c2.ts.net</span></div>
+                  <div class="row kv"><span class="title">Server</span><span class="val">hut-server 26.12.15 · Linux arm64</span></div>
+                </div>
+              </section>
+              <section class="section set">
+                <div class="section-head"><h2>Found 3 projects</h2></div>
+                <div class="list">
+                  <a class="row p"><span class="lead"><span class="tile"><i class="i i-projects"></i></span></span><span class="body"><span class="title">hut-server</span><span class="meta"><span class="branch">~/code/hut-server</span><span class="sep">·</span><span class="branch">main</span></span></span></a>
+                  <a class="row p"><span class="lead"><span class="tile"><i class="i i-projects"></i></span></span><span class="body"><span class="title">vtparse</span><span class="meta"><span class="branch">~/code/vtparse</span><span class="sep">·</span><span class="branch">perf/table</span></span></span></a>
+                  <a class="row p"><span class="lead"><span class="tile"><i class="i i-projects"></i></span></span><span class="body"><span class="title">dotfiles</span><span class="meta"><span class="branch">~/dotfiles</span><span class="sep">·</span><span class="branch">main</span></span></span></a>
+                </div>
+              </section>
+            </div>
+            <div class="foot"><a class="btn primary">Open box</a></div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:200px;left:255px"></span>
+        <span class="mark" data-n="2" style="top:395px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:500px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:772px;left:40px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Success says what you got,</b> not only "Done": the check, the server's name, and how long it took (and that next time is fast, because hut-server is now installed). <span class="cite">M3 · feedback</span></li>
+          <li><b>The facts, for later:</b> the address it signs in as, and the server's version and platform. The name defaulted to "box" from the host. <span class="cite">HIG · Lists</span></li>
+          <li><b>What's there,</b> straight away: the projects found on box, each a row you can open. They're already in Projects too. <span class="cite">brief · job 1–2</span></li>
+          <li><b>One next step:</b> Open box pushes its projects; ✓ just closes the sheet. The sheet doesn't close on its own, so success is never a flash you might miss. <span class="cite">M3 · one primary action</span> <span class="cite">HIG · Sheets</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+</body>
+</html>
