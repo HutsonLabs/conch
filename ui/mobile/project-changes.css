@@ -1,1 +1,151 @@
 /* The iPhone redesign: project-changes. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* A project's Changes (design/iphone/project.html C; mobileProjectChanges.js):
+   the branch against its upstream with the one branch button (Sync / Push N,
+   Q12), then Staged and Unstaged as inset grouped lists. A row is its status
+   letter (the shape; the tint backs it up), name, folder and +/− in the code
+   face; it slides left over its actions (Stage or Unstage, Discard), which
+   VoiceOver reaches as the row's own buttons. Text sizes follow Larger Text
+   (calc(N * var(--m-type)), a11y.css). */
+
+html.mobile .m-ch { color: var(--m-label); font-family: var(--font-ui); }
+
+/* The branch against its upstream: a 64pt row, then the button and what it does. */
+html.mobile .m-ch .m-ch-up { margin: 0 0 26px; }
+html.mobile .m-ch .m-ch-up[hidden] { display: none; }
+html.mobile .m-ch .m-ch-uplist { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+html.mobile .m-ch .m-ch-uprow {
+  display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 16px; box-sizing: border-box;
+}
+html.mobile .m-ch .m-ch-uplead { flex: none; width: 32px; display: grid; place-items: center; }
+html.mobile .m-ch .m-ch-tile {
+  width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--m-fill-2); color: var(--m-label);
+}
+html.mobile .m-ch .m-ch-tile svg { width: 18px; height: 18px; }
+html.mobile .m-ch .m-ch-upbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-ch .m-ch-upt {
+  font: 600 calc(16px * var(--m-type))/1.2 var(--font-mono); letter-spacing: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-ch .m-ch-upmeta {
+  font: 500 calc(13.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-ch .m-ch-upname { font: 500 calc(12.5px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; }
+html.mobile .m-ch .m-ch-ab { flex: none; display: flex; gap: 6px; }
+html.mobile .m-ch .m-ch-ab span {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 8px; border-radius: 13px;
+  font: 600 calc(13px * var(--m-type))/1 var(--font-mono); background: var(--m-fill); color: var(--m-label); letter-spacing: 0;
+}
+html.mobile .m-ch .m-ch-sync { display: flex; align-items: center; gap: 12px; padding: 0 16px 14px 60px; }
+html.mobile .m-ch .m-ch-branch {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 0 16px; border-radius: 22px;
+  font: 650 calc(15px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em;
+  color: color-mix(in oklab, var(--m-tint) 85%, var(--m-label)); background: color-mix(in srgb, var(--m-tint) 18%, transparent);
+}
+html.mobile .m-ch .m-ch-branch:active { background: color-mix(in srgb, var(--m-tint) 28%, transparent); }
+html.mobile .m-ch .m-ch-branch[disabled] { opacity: 0.6; }
+html.mobile .m-ch .m-ch-branch .m-ch-ic svg { width: 20px; height: 20px; display: block; }
+html.mobile .m-ch .m-ch-note { font: 500 calc(13px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); min-width: 0; }
+
+/* Sections: a heading, its count, and the bulk action at the end. */
+html.mobile .m-ch .m-ch-sec { margin: 0 0 26px; }
+html.mobile .m-ch .m-ch-sh {
+  display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 4px 8px;
+  font: 700 calc(20px * var(--m-type))/1.2 var(--font-ui); letter-spacing: -0.02em;
+}
+html.mobile .m-ch .m-ch-count { font: 600 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); letter-spacing: 0; }
+html.mobile .m-ch .m-ch-bulk {
+  margin-left: auto; padding: 0; font: 500 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-tint); letter-spacing: 0;
+}
+html.mobile .m-ch .m-ch-bulk[hidden] { display: none; }
+html.mobile .m-ch .m-ch-list { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+
+/* A row: the actions sit behind, at the trailing edge; the front slides. */
+html.mobile .m-ch .m-ch-row { position: relative; overflow: hidden; }
+html.mobile .m-ch .m-ch-row + .m-ch-row::before {
+  content: ""; position: absolute; z-index: 2; top: 0; right: 0; left: 60px; height: 0.5px; background: var(--m-sep);
+}
+html.mobile .m-ch .m-ch-acts { position: absolute; inset: 0 0 0 auto; display: flex; }
+html.mobile .m-ch .m-ch-act {
+  width: 80px; height: 100%; min-height: 60px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  font: 600 calc(13px * var(--m-type))/1 var(--font-ui); color: var(--m-on-tint); background: var(--m-tint);
+}
+html.mobile .m-ch .m-ch-act.unstage { background: var(--m-label-2); color: var(--m-screen); }
+html.mobile .m-ch .m-ch-act.discard { background: var(--m-error); color: var(--m-screen); }
+html.mobile[data-appearance="light"] .m-ch .m-ch-act:is(.discard, .unstage) { color: #fff; }
+html.mobile .m-ch .m-ch-act .m-ch-ic svg { width: 20px; height: 20px; display: block; }
+html.mobile .m-ch .m-ch-main {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px;
+  padding: 10px 16px; box-sizing: border-box; text-align: left; color: var(--m-label); background: var(--m-cell);
+  touch-action: pan-y; transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+}
+html.mobile .m-ch .m-ch-main.m-ch-moving { transition: none; }
+html.mobile .m-ch .m-ch-main:active { background: color-mix(in srgb, var(--m-cell-press) 100%, var(--m-cell)); }
+html.mobile .m-ch .m-ch-row[aria-busy="true"] .m-ch-main { opacity: 0.6; }
+html.mobile .m-ch .m-ch-lead { flex: none; width: 32px; display: grid; place-items: center; }
+html.mobile .m-ch .m-ch-gs {
+  display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+  font: 700 calc(13px * var(--m-type))/1 var(--font-mono); background: color-mix(in srgb, var(--m-ch-gs) 16%, transparent);
+  /* The letter is text: nudged toward the label colour so it reads 4.5:1 on
+     its own tint, dark and light. */
+  color: color-mix(in oklab, var(--m-ch-gs) 72%, var(--m-label));
+}
+html.mobile .m-ch .m-ch-gs.m { --m-ch-gs: var(--ctp-yellow); }
+html.mobile .m-ch .m-ch-gs.a { --m-ch-gs: var(--m-done); }
+html.mobile .m-ch .m-ch-gs.d { --m-ch-gs: var(--m-error); }
+html.mobile .m-ch .m-ch-gs.u { --m-ch-gs: var(--m-label-2); }
+html.mobile[data-appearance="light"] .m-ch .m-ch-gs.m { color: color-mix(in oklab, var(--ctp-yellow) 40%, var(--m-label)); }
+html.mobile .m-ch .m-ch-rb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-ch .m-ch-rt {
+  font: 650 calc(16px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.015em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-ch .m-ch-meta {
+  display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(13.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2);
+}
+html.mobile .m-ch .m-ch-path {
+  font: 500 calc(12.5px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-ch .m-ch-delta { flex: none; font: 500 calc(12.5px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; }
+html.mobile .m-ch .m-ch-delta .p { color: var(--m-done); }
+html.mobile .m-ch .m-ch-delta .m { color: var(--m-error); }
+html.mobile .m-ch .m-ch-word.conflict { color: var(--m-error); }
+html.mobile .m-ch .m-ch-trail { flex: none; display: grid; place-items: center; color: var(--m-label-3); }
+html.mobile .m-ch .m-ch-trail svg { width: 14px; height: 14px; }
+html.mobile[data-ax] .m-ch .m-ch-meta { flex-wrap: wrap; white-space: normal; }
+html.mobile[data-ax] .m-ch .m-ch-rt { white-space: normal; overflow-wrap: anywhere; }
+
+/* Nothing changed: one quiet line. */
+html.mobile .m-ch .m-ch-none { margin: 8px 4px; font: 500 calc(15px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-ch .m-ch-none[hidden] { display: none; }
+
+/* The Discard confirmation, on the sheet: what it does, then the
+   destructive button and Cancel, full width, 50pt. */
+html.mobile .m-ch-confirm { display: flex; flex-direction: column; gap: 10px; padding: 0 4px 12px; }
+html.mobile .m-ch-confirm .m-ch-why { margin: 0 0 8px; font: 500 calc(15px * var(--m-type))/1.4 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-ch-confirm :is(.m-ch-yes, .m-ch-no) {
+  min-height: 50px; border-radius: 25px; font: 650 calc(17px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em;
+}
+html.mobile .m-ch-confirm .m-ch-yes { color: var(--m-screen); background: var(--m-error); }
+html.mobile[data-appearance="light"] .m-ch-confirm .m-ch-yes { color: #fff; }
+html.mobile .m-ch-confirm .m-ch-no { color: var(--m-label); background: var(--m-fill); }
+
+/* A file's diff, on a large sheet: unified, wrapped, in the code face. */
+html.mobile .m-ch-diff {
+  margin: 0 -4px 24px; border-radius: 16px; overflow: hidden; background: var(--m-cell);
+  font: 400 calc(13px * var(--m-type))/1.5 var(--font-mono); letter-spacing: 0;
+}
+html.mobile .m-ch-diff .m-ch-dl { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--m-label); }
+html.mobile .m-ch-diff .m-ch-dl.hunk { padding-top: 6px; padding-bottom: 6px; color: var(--m-label-2); background: var(--m-fill); }
+html.mobile .m-ch-diff .m-ch-dl.add { background: color-mix(in srgb, var(--m-done) 14%, transparent); }
+html.mobile .m-ch-diff .m-ch-dl.del { background: color-mix(in srgb, var(--m-error) 14%, transparent); }
+html.mobile .m-ch-diff .m-ch-dl.note { color: var(--m-label-2); }
+html.mobile .m-ch-diff .m-ch-dnone { margin: 0; padding: 14px 12px; font-family: var(--font-ui); color: var(--m-label-2); }
+
+/* Reduce Motion: the row doesn't slide back; it's put. */
+@media (prefers-reduced-motion: reduce) {
+  html.mobile .m-ch .m-ch-main { transition: none; }
+}

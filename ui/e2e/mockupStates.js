@@ -479,7 +479,20 @@ export const MOCKUP_STATES = {
     _: { nav: PROJECT() },
     A: { steps: projectA },
     B: { nav: PROJECT("files") },
-    C: { nav: PROJECT("changes") },
+    // Changes (PJ3): term.hut's six changes on ios-now, ↑2 ↓1 — the status
+    // service's event, which the header, the count and the segment read.
+    C: {
+      nav: PROJECT("changes"),
+      worldOpts: PI_UP, // pi's lost-connection toast would cover the list
+
+      steps: async ({ ui, page, sleep }) => {
+        const p = world.PROJECTS.find((x) => x.id === "termhut");
+        await page.waitForSelector(".m-ch .m-ch-row", { timeout: 8000 }).catch(() => {});
+        ui.backend.emit("git://status", { root: p.path, snapshot: world.iphoneWorld().snapshot(p) });
+        await page.waitForSelector(".m-ch-branch", { timeout: 8000 }).catch(() => {});
+        await sleep(1200);
+      },
+    },
     D: { nav: PROJECT("changes") },
   },
   session: {
