@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conch — direct, post-quantum link to conch-server (plan)</title>
+<!--
+  Plan for review: SSH installs conch-server once; from then on every device
+  talks to conch-server directly over a post-quantum TLS channel, with no
+  reliance on ~/.ssh/config. Written 2026-12-18 from the code as it is on
+  main (e34a32bc). Pin comments with kit trace.
+-->
+<style>
+  :root {
+    --red: hsl(0, 60%, 68%); --peach: hsl(21, 63%, 68%); --yellow: hsl(45, 65%, 68%);
+    --green: hsl(120, 35%, 65%); --blue: hsl(215, 65%, 70%); --mauve: hsl(265, 45%, 72%);
+    --text: hsl(0, 0%, 88%); --sub: hsl(0, 0%, 70%); --dim: hsl(0, 0%, 48%);
+    --border: hsl(0, 0%, 24%); --surface: hsl(0, 0%, 15%); --bg: hsl(0, 0%, 9%);
+    --accent: #b297d8;
+    --mono: "Maple Mono NF", "SF Mono", Menlo, monospace;
+    --ui: "Oak Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 var(--ui); -webkit-font-smoothing: antialiased; }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 24px 80px; }
+  h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 18px; margin: 40px 0 10px; padding-top: 14px; border-top: 1px solid var(--border); }
+  h3 { font-size: 15px; margin: 22px 0 6px; color: var(--accent); }
+  p, li { max-width: 80ch; }
+  .lede { color: var(--sub); margin: 0 0 18px; }
+  code { font: 12.5px var(--mono); background: var(--surface); padding: 1px 5px; border-radius: 4px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0 4px; font-size: 13px; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid var(--border); }
+  th { color: var(--sub); font-weight: 600; background: var(--surface); }
+  td.n { font: 12px var(--mono); color: var(--dim); white-space: nowrap; }
+  .tag { display: inline-block; font: 11px var(--mono); padding: 0 6px; border-radius: 9px; border: 1px solid currentColor; white-space: nowrap; }
+  .s { color: var(--green); } .m { color: var(--yellow); } .l { color: var(--peach); }
+  .rev { color: var(--red); } .ok { color: var(--green); } .q { color: var(--blue); }
+  .callout { border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--surface); padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+  .flow { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 14px 0; }
+  .lane { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+  .lane h4 { margin: 0 0 8px; font-size: 13px; color: var(--sub); text-transform: uppercase; letter-spacing: .05em; }
+  .lane ol { margin: 0; padding-left: 20px; }
+  .lane li { margin: 3px 0; }
+  .phase { display: flex; gap: 10px; align-items: baseline; }
+  .phase .tag { color: var(--mauve); }
+  .mock { border: 1px solid var(--border); border-radius: 12px; background: hsl(0,0%,12%); padding: 16px 18px; margin: 12px 0; }
+  .mock .t { font-weight: 600; margin-bottom: 6px; }
+  .mock .hint { color: var(--sub); font-size: 12.5px; }
+  .mock .warn { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--yellow) 12%, transparent); color: var(--yellow); font-size: 12.5px; }
+  .mock .bad { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); font-size: 12.5px; }
+  .mock .btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  .mock .btn { font-size: 12px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border); }
+  .mock .btn.p { background: var(--accent); color: #111; border-color: var(--accent); }
+  ul.tight li { margin: 2px 0; }
+  nav.toc { columns: 2; font-size: 13px; color: var(--sub); margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>conch-server direct link: SSH installs, conch-server carries everything after</h1>
+<p class="lede">Plan for review, 2026-12-18. SSH is used to install, upgrade (until phase 4) and repair the server. It prefers post-quantum key exchange but doesn't require it. Once conch-server is installed, every device (Mac, iPad, Linux) talks to it over its own TLS 1.3 channel that <b>requires</b> the ML-KEM hybrid. That covers Tailscale SSH and regular SSH alike, and doesn't use <code>~/.ssh/config</code>.</p>
+
+<nav class="toc">
+  <div>1. Where it is today</div>
+  <div>2. Target flow</div>
+  <div>3. Decisions to approve</div>
+  <div>4. The channel</div>
+  <div>5. Issues, in landing order</div>
+  <div>6. Rollout and flags</div>
+  <div>7. What the user sees</div>
+  <div>8. Tests that pin it</div>
+  <div>9. Risks and open questions</div>
+</nav>
+
+<h2>1. Where it is today</h2>
+<table>
+  <tr><th>Concern</th><th>Today (main @ e34a32bc)</th><th>Where</th></tr>
+  <tr><td>Session transport</td><td>Each attempt: tailnet listener first <i>only</i> if this device has an opt-in record, else <code>hut-server proxy</code> run in an SSH exec channel.</td><td><code>src/remote/session.rs:288</code>, <code>hut-client/src/tailnet.rs</code></td></tr>
+  <tr><td>SSH crypto</td><td>russh 0.62.4 default: <code>mlkem768x25519-sha256</code> preferred, quiet fallback to <code>curve25519</code>. <span class="ok">Stays as is (your call).</span></td><td><code>src/ssh.rs:488</code></td></tr>
+  <tr><td>Tailnet channel crypto</td><td>Plain TCP, relies on WireGuard (not post-quantum). Identity = Tailscale WhoIs.</td><td><code>hut-server/src/tailnet/mod.rs</code></td></tr>
+  <tr><td>Server lifetime</td><td>Started by an SSH proxy; exits after 10 min idle. Tailnet listener exists only while that daemon runs.</td><td><code>hut-server/src/daemon.rs</code> (<code>IDLE_TIMEOUT</code>)</td></tr>
+  <tr><td>Terminals</td><td>Term cap over the session when available; otherwise each pane's own SSH channel running <code>attach</code>. Holders are ensured over <code>ssh exec</code>.</td><td><code>src/remote/term.rs</code>, <code>src/remote/holders.rs</code></td></tr>
+  <tr><td>Install / upgrade / restart</td><td>SSH only, SHA-256 checked against the app's manifest.</td><td><code>src/remote/install.rs</code>, <code>transport.rs</code></td></tr>
+  <tr><td>Device identity</td><td>None. Pairing, mTLS and invites removed 2026-09-26; <code>tests/no_peer.rs</code> pins it.</td><td><code>src-tauri/tests/no_peer.rs</code></td></tr>
+</table>
+
+<h2>2. Target flow</h2>
+<div class="flow">
+  <div class="lane">
+    <h4>Once per host: bootstrap over SSH</h4>
+    <ol>
+      <li>SSH connect (Tailscale SSH or regular; PQ kex preferred, not required).</li>
+      <li>Install conch-server, verify SHA-256 against the manifest (as today).</li>
+      <li>Server makes its identity key on first run; <code>identity --json</code> returns its public key, addresses and port.</li>
+      <li>App writes this device's public key to the server's <code>authorized_devices</code>.</li>
+      <li>Install the user service (launchd / systemd --user) so the server outlives SSH.</li>
+      <li>App records <code>{server key, addresses, port}</code> for the host. <b>SSH is closed.</b></li>
+    </ol>
+  </div>
+  <div class="lane">
+    <h4>Every connect after that</h4>
+    <ol>
+      <li>Dial a recorded address on the direct port. No SSH config is read.</li>
+      <li>TLS 1.3, key exchange <code>X25519MLKEM768</code> only. Anything else is refused.</li>
+      <li>Both sides authenticate with pinned Ed25519 keys (no CA, no certificates that expire).</li>
+      <li>Same opener + hut-proto frames as today → same daemon, sessions, replay, term cap.</li>
+      <li>Terminals, holders, restart and (phase 4) upgrade all go over this channel.</li>
+      <li>If the direct link fails: show it plainly and offer <b>Repair over SSH</b>. No silent fallback.</li>
+    </ol>
+  </div>
+</div>
+
+<h2>3. Decisions to approve</h2>
+<p>Each row is a decision the issues depend on. <span class="rev">Red</span> reverses an earlier owner decision.</p>
+<table>
+  <tr><th>#</th><th>Decision</th><th>Proposal</th><th>Why / alternatives</th></tr>
+  <tr><td class="n">D1</td><td class="rev">Device identity comes back</td><td>Each device has an Ed25519 key (Keychain on Apple, a 0600 file on Linux). <b>Enrolled only over an already-trusted path</b> (SSH bootstrap, or Tailscale owner WhoIs, D6). No pairing codes, invites, discovery or peer RPC. <code>no_peer.rs</code> is narrowed to allow exactly this.</td><td>A channel that doesn't use SSH needs its own authentication. This is the smallest form: an <code>authorized_keys</code>-style file, written by the trusted bootstrap.</td></tr>
+  <tr><td class="n">D2</td><td>Channel crypto</td><td>TLS 1.3 with rustls 0.23 + aws-lc-rs (both already in the tree). Key exchange limited to <code>X25519MLKEM768</code>, with no fallback group. Authentication uses raw public keys (RFC 7250) pinned on both sides; if the spike finds the rustls raw-key API too rough, self-signed certificates pinned by SPKI hash give the same security.</td><td>Noise: <code>snow</code> has no ML-KEM. Our own handshake: no. WireGuard only: not PQ. Signatures stay classical Ed25519 for now: harvest-now-decrypt-later is defeated by the KEM; ML-DSA can replace them later without changing the protocol shape.</td></tr>
+  <tr><td class="n">D3</td><td>Where the server listens</td><td>One TLS listener (default port 7488) on the host's tailnet addresses <b>plus</b> its non-loopback addresses, configurable via <code>direct.bind</code>. Authentication no longer depends on the network, so LAN binding is safe.</td><td>Tailnet-only would keep a hard Tailscale dependency. All-interfaces is the most reachable; a strict-mode setting can narrow it.</td></tr>
+  <tr><td class="n">D4</td><td>Server lifetime</td><td>Installed as a user service: launchd LaunchAgent (macOS); <code>systemd --user</code> with linger (Linux). No idle exit in service mode. If neither is possible: a detached supervisor started over SSH, with a visible warning that it won't survive a host reboot without <b>Repair over SSH</b>.</td><td>Without this, every cold start needs SSH, which breaks the main promise.</td></tr>
+  <tr><td class="n">D5</td><td>What SSH is still for</td><td>First install, enrolling a device, repair (service gone, key lost) and, until phase 4, upgrades. Nothing else. Session traffic never falls back to SSH by itself.</td><td>Matches "I don't want to rely on ssh configuration once conch-server is running."</td></tr>
+  <tr><td class="n">D6</td><td>Devices with no SSH (iPad)</td><td>The existing Tailscale owner check (WhoIs, owner login, no tags) becomes an <b>enrollment</b> path: such a device may add its key, then uses the same PQ TLS channel. The plaintext tailnet listener is retired.</td><td>Keeps the 2026-11-06 decision ("Tailscale identity is trusted") but uses it only once, to enroll. Alternative: iPad must SSH once.</td></tr>
+  <tr><td class="n">D7</td><td>Upgrades</td><td>Phase 4: the app sends the new version's manifest SHA; conch-server downloads it (or the app streams it), checks the SHA, swaps the binary, and the service restarts it. SSH upgrade stays as repair.</td><td>Without this, every app release brings SSH back.</td></tr>
+  <tr><td class="n">D8</td><td>Old servers / mixed versions</td><td>New <code>direct</code> capability in Hello. A host whose server lacks it uses today's path until it is upgraded. Dropped one release after the default flips.</td><td>Same pattern the term cap used.</td></tr>
+</table>
+
+<h2>4. The channel</h2>
+<ul class="tight">
+  <li><b>Server identity:</b> <code>~/.local/share/conch/server/identity.key</code> (0600, made on first run, kept across versions; macOS under Application Support). Fingerprint shown in the app and in <code>conch-server identity</code>.</li>
+  <li><b>Authorized devices:</b> <code>…/server/authorized_devices</code>, one line per device: key, label, enrolled-at, enrolled-via (<code>ssh</code> | <code>tailnet</code>). <code>conch-server devices list|revoke</code>; revoking closes that device's live connections.</li>
+  <li><b>Client record</b> per host (replaces <code>tailnet-hosts.json</code>): <code>servers.json</code> keyed by <code>SshConn::key()</code>: pinned server key, candidate addresses (tailnet IPs, LAN IPs, the SSH HostName as resolved at install), port. Re-learned on every SSH repair.</li>
+  <li><b>Handshake:</b> rustls <code>CryptoProvider</code> with <code>kx_groups = [X25519MLKEM768]</code>; TLS 1.3 only; ALPN <code>conch/1</code>. After TLS: the existing 37-byte opener, then hut-proto frames. The daemon relay reuses the tailnet listener's code unchanged.</li>
+  <li><b>Dialing:</b> try candidates in parallel (happy-eyeballs style, 3 s budget), the last good address first.</li>
+  <li><b>What stays out:</b> no CA, no certificate expiry, no discovery, no relay, no invite codes.</li>
+</ul>
+
+<h2>5. Issues, in landing order</h2>
+<p>Each issue ships on its own, on <code>main</code>, with nothing visible to users until #16 flips the flag. Size: <span class="tag s">S</span> ≤ 1 day, <span class="tag m">M</span> 2–3 days, <span class="tag l">L</span> about a week.</p>
+
+<h3 class="phase"><span class="tag">phase 0</span> Decide and spike</h3>
+<table>
+  <tr><th>#</th><th>Issue</th><th>Lands</th><th>Size</th><th>Depends</th></tr>
+  <tr><td class="n">1</td><td><b>Spike: rustls PQ-only + raw public keys, both ends.</b> A test-only loopback pair that negotiates <code>X25519MLKEM768</code>, refuses a classical-only client, refuses an unpinned key. Decides raw public keys vs pinned self-signed certificates.</td><td>A test in <code>hut-client</code>; no product code.</td><td><span class="tag s">S</span></td><td>—</td></tr>
+  <tr><td class="n">2</td><td><b>Narrow <code>no_peer.rs</code></b> to allow device keys enrolled via SSH/tailnet, while still forbidding pairing, invites, discovery and peer RPC. Record D1 in <code>docs/plans/remote-server.md</code>'s coordinator log.</td><td>Test + docs.</td><td><span class="tag s">S</span></td><td>D1 approved</td></tr>
+</table>
+
+<h3 class="phase"><span class="tag">phase 1</span> Identities (inert)</h3>
+<table>
+  <tr><th>#</th><th>Issue</th><th>Lands</th><th>Size</th><th>Depends</th></tr>
+  <tr><td class="n">3</td><td><b>hut-proto: key and fingerprint types</b>, <code>direct</code> cap name, <code>identity --json</code> schema, <code>authorized_devices</code> line format (with an algorithm tag).</td><td>Types + round-trip tests.</td><td><span class="tag s">S</span></td><td>1</td></tr>
+  <tr><td class="n">4</td><td><b>conch-server: identity key + <code>identity --json</code></b> (pubkey, fingerprint, addresses, port, direct on/off).</td><td>New subcommand; unused by the app.</td><td><span class="tag s">S</span></td><td>3</td></tr>
+  <tr><td class="n">5</td><td><b>conch-server: <code>devices add|list|revoke</code></b> with atomic writes and a private-file check (same rule as <code>remote.server_dir</code>).</td><td>New subcommand.</td><td><span class="tag s">S</span></td><td>3</td></tr>
+  <tr><td class="n">6</td><td><b>App: device key</b> (Keychain on macOS/iOS, 0600 file on Linux); shown in Settings ▸ Remote and in <code>conch remote doctor</code>.</td><td>Key created on first use.</td><td><span class="tag s">S</span></td><td>3</td></tr>
+</table>
+
+<h3 class="phase"><span class="tag">phase 2</span> The direct channel (behind <code>remote.direct</code>, off)</h3>
+<table>
+  <tr><th>#</th><th>Issue</th><th>Lands</th><th>Size</th><th>Depends</th></tr>
+  <tr><td class="n">7</td><td><b>conch-server: PQ TLS listener</b> (D2, D3): authorizes against <code>authorized_devices</code>, then relays into the daemon exactly as the tailnet listener does. Advertises the <code>direct</code> cap. Off unless <code>conch-server direct on</code>.</td><td>Listener + integration test.</td><td><span class="tag m">M</span></td><td>4, 5</td></tr>
+  <tr><td class="n">8</td><td><b>hut-client: <code>DirectTransport</code></b>: happy-eyeballs dial, PQ-only provider, pinned server key, same opener/resume as <code>TailnetTransport</code>. Errors in user words ("host offered no post-quantum key exchange", "server key changed").</td><td>Transport + tests (wrong key, classical-only peer, revoked device, resume after drop).</td><td><span class="tag m">M</span></td><td>1, 3</td></tr>
+  <tr><td class="n">9</td><td><b>App: enroll during SSH install.</b> After the SHA check: <code>devices add</code>, <code>direct on</code>, <code>identity --json</code> → <code>servers.json</code>. Runs on every SSH repair too (idempotent).</td><td>Only when <code>remote.direct</code> is on.</td><td><span class="tag m">M</span></td><td>4, 5, 6, 7</td></tr>
+  <tr><td class="n">10</td><td><b>App: transport order.</b> With the flag on and a record present: <code>DirectTransport</code> only; SSH proxy only when there is no record yet (first install) or on Repair. Server menu shows the link: <i>Direct · post-quantum</i> / <i>SSH · setup</i>.</td><td>Replaces <code>Preferred</code> for flagged hosts.</td><td><span class="tag s">S</span></td><td>8, 9</td></tr>
+  <tr><td class="n">11</td><td><b>Doctor: direct stages</b> — dial, TLS, PQ group, server key, device authorized, Hello. Plus an informational line with the negotiated SSH kex (warn, not fail, when not PQ).</td><td><code>conch remote doctor</code> + Copy diagnostics.</td><td><span class="tag s">S</span></td><td>8</td></tr>
+</table>
+
+<h3 class="phase"><span class="tag">phase 3</span> Nothing after setup needs SSH</h3>
+<table>
+  <tr><th>#</th><th>Issue</th><th>Lands</th><th>Size</th><th>Depends</th></tr>
+  <tr><td class="n">12</td><td><b>conch-server: user service</b> (D4): <code>service install|uninstall|status</code> for launchd and systemd --user (+ linger check); no idle exit when run as a service; detached-supervisor fallback reports itself as <code>degraded</code>. Installed by #9.</td><td>Service + per-OS tests on the dev box and mini.</td><td><span class="tag m">M</span></td><td>9</td></tr>
+  <tr><td class="n">13</td><td><b>Holders over the session.</b> Ensuring/listing holders becomes an API request instead of <code>ssh exec</code>; on a direct link, terminals use only the term cap. The per-pane SSH channel is used only when the transport is SSH.</td><td><code>remote/holders.rs</code>, <code>remote/term.rs</code>.</td><td><span class="tag m">M</span></td><td>10</td></tr>
+  <tr><td class="n">14</td><td><b>Restart server over the direct link</b>: a control request the service supervisor honors (the <code>--replace</code> equivalent).</td><td>Restart button works without SSH.</td><td><span class="tag s">S</span></td><td>12</td></tr>
+  <tr><td class="n">15</td><td><b>UI copy and failure states</b> (§7): connect-dialog notice; "direct link failed" incident with <b>Repair over SSH</b> and <b>Copy diagnostics</b>; no automatic fallback.</td><td><code>ui/src/sshModal.js</code>, <code>remoteIncident.js</code>.</td><td><span class="tag s">S</span></td><td>10</td></tr>
+  <tr><td class="n">16</td><td><b>Flip <code>remote.direct</code> on by default.</b> Existing hosts enroll on their next SSH connect (one last SSH use, explained in a toast). Update <code>docs/remote-server.md</code>, <code>docs/mobile.md</code>, <code>remote-recovery.md</code>.</td><td>Default change + docs.</td><td><span class="tag s">S</span></td><td>11–15</td></tr>
+</table>
+
+<h3 class="phase"><span class="tag">phase 4</span> Upgrades and iPad without SSH</h3>
+<table>
+  <tr><th>#</th><th>Issue</th><th>Lands</th><th>Size</th><th>Depends</th></tr>
+  <tr><td class="n">17</td><td><b>Upgrade over the direct link</b> (D7): the server downloads the release asset itself (or the app streams it), checks it against the manifest SHA the app sends, swaps the binary atomically, and the service restarts it. The identity key and <code>authorized_devices</code> carry over. SSH upgrade stays as repair.</td><td>Version mismatch no longer needs SSH.</td><td><span class="tag l">L</span> → split 17a download/verify, 17b swap/restart</td><td>12, 14</td></tr>
+  <tr><td class="n">18</td><td><b>Tailscale enrollment</b> (D6): a connection that passes the owner WhoIs check, on the TLS listener, may add its device key once; the plaintext tailnet listener is removed one release later. The tailnet toggle becomes "Allow this host's Tailscale owner to add devices".</td><td>iPad enrolls without SSH; everything then runs over PQ TLS.</td><td><span class="tag m">M</span></td><td>7, 10</td></tr>
+  <tr><td class="n">19</td><td><b>Devices UI</b>: list the host's enrolled devices (label, how they were added, last seen) with Revoke.</td><td>Server menu ▸ Devices.</td><td><span class="tag s">S</span></td><td>5, 10</td></tr>
+  <tr><td class="n">20</td><td><b>Cleanup</b>: drop the <code>Preferred</code> tailnet-plaintext path, the <code>direct</code>-less compatibility branch, and SSH-proxy session code outside install/repair.</td><td>Code removal.</td><td><span class="tag s">S</span></td><td>16 + one release</td></tr>
+</table>
+
+<div class="callout"><b>Critical path:</b> 1 → 3 → 4/5 → 7 → 8 → 9 → 10 → 12 → 13 → 16. 20 issues, mostly S/M. Phases 0–2 are invisible to users; phase 3 is the switch-over; phase 4 removes the last everyday reasons to use SSH.</div>
+
+<h2>6. Rollout and flags</h2>
+<ul class="tight">
+  <li><code>remote.direct</code> (default off until #16): gates enrollment, the listener's <code>direct on</code>, and transport order.</li>
+  <li>Dogfood order: mini (always-on macOS, launchd) → dev box (Linux, systemd --user) → nas (Linux/docker, likely the hard case for linger) → m1pro64 as the second device on the same host → iPad via #18.</li>
+  <li>Kill switch: turning <code>remote.direct</code> off returns a host to today's SSH proxy on the next attempt; the server keeps its key and devices for later.</li>
+</ul>
+
+<h2>7. What the user sees</h2>
+<div class="flow">
+  <div class="mock">
+    <div class="t">Connect to a remote server</div>
+    <div class="hint">Host: <code>dev</code></div>
+    <div class="warn">SSH is used only to set things up: it installs conch-server on this host and registers this device. After that, Conch connects straight to conch-server over a post-quantum encrypted link, and your SSH keys and config aren't needed. This is the same for Tailscale SSH and regular SSH.</div>
+    <div class="btns"><span class="btn">Cancel</span><span class="btn p">Connect</span></div>
+  </div>
+  <div class="mock">
+    <div class="t">Can't reach conch-server on dev</div>
+    <div class="hint">Tried 100.111.70.50:7488, 10.6.4.20:7488 — no answer in 3 s.</div>
+    <div class="bad">Conch won't fall back to SSH by itself. If the server stopped (the host rebooted, the service was removed), repair it over SSH once.</div>
+    <div class="btns"><span class="btn">Copy diagnostics</span><span class="btn">Retry</span><span class="btn p">Repair over SSH</span></div>
+  </div>
+</div>
+<p>Server menu badge: <i>Direct · post-quantum</i> on a direct link; <i>SSH · setup</i> while installing or repairing. A "server key changed" failure never offers to continue; it explains and offers Repair over SSH, which re-pins only after the SSH host key check passes.</p>
+
+<h2>8. Tests that pin it</h2>
+<ul class="tight">
+  <li>The direct listener refuses a TLS client that offers only classical groups (and the client refuses such a server).</li>
+  <li>Unknown device, revoked device and wrong server key all fail before a hut-proto byte is read.</li>
+  <li>With a record present, no code path opens an SSH channel for session traffic or terminals (a transport spy in the session tests).</li>
+  <li>The app reads <code>~/.ssh/config</code> only during install and repair (a spy on <code>ssh.rs</code>'s config merge).</li>
+  <li><code>no_peer.rs</code> still forbids pairing, invites, discovery and peer RPC.</li>
+  <li>Resume across a dropped direct link replays exactly once (reuses the existing replay tests over the new transport).</li>
+  <li>The service survives the daemon being killed; an idle server stays up in service mode.</li>
+</ul>
+
+<h2>9. Risks and open questions</h2>
+<table>
+  <tr><th></th><th>Item</th><th>Proposed answer</th></tr>
+  <tr><td class="q">Q1</td><td>Hosts reachable only through a ProxyJump/bastion (SSH config doing the routing) have no direct route.</td><td>Show "not directly reachable" and stay on SSH for that host, clearly labeled <i>SSH (no direct route)</i>; or refuse. <b>Your call.</b> Tunneling the TLS stream inside SSH would bring back the SSH dependency.</td></tr>
+  <tr><td class="q">Q2</td><td>Linux hosts where linger is disabled (no <code>loginctl enable-linger</code> without admin).</td><td>Detached supervisor + "degraded" warning (D4). Accept?</td></tr>
+  <tr><td class="q">Q3</td><td>Port 7488 blocked by a host firewall.</td><td><code>direct.port</code> setting; doctor names the firewall as the likely cause.</td></tr>
+  <tr><td class="q">Q4</td><td>Should the SSH bootstrap ever <i>require</i> PQ?</td><td>No (your direction): preferred only; doctor reports it.</td></tr>
+  <tr><td class="q">Q5</td><td>Post-quantum signatures.</td><td>Out of scope now; revisit when rustls/aws-lc-rs ship ML-DSA for TLS. The key format in #3 has an algorithm tag so it can change.</td></tr>
+  <tr><td class="q">Q6</td><td>Naming: this plan writes <code>conch-server</code>; until rename slice 4 lands the binary is <code>hut-server</code>.</td><td>Issues use whichever name is current when they land; paths go under the new prefix with legacy lookup, as the rename plan already does.</td></tr>
+</table>
+
+</main>
+</body>
+</html>
