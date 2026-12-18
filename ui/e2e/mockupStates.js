@@ -440,6 +440,47 @@ async function sessionH(ctx) {
   await hold(ctx.page, Array.from({ length: 11 }, (_, i) => ({ x: from.x + ((to.x - from.x) * i) / 10, y: from.y + ((to.y - from.y) * i) / 10 })));
 }
 
+/// Session K: claude's plan at the landscape terminal's width (claude-plan-wide).
+const WIDE = (t) => `│ ${t.padEnd(66)}│`;
+const claudePlanWide = [
+  "⏺ Read(ui/src/mobileTyping.js)",
+  "  ⎿  Read 268 lines",
+  '⏺ Search(pattern: "mobileKeys", path: "ui/src")',
+  "  ⎿  Found 4 files",
+  "",
+  "⏺ Here's the plan. Nothing is written yet.",
+  "",
+  `╭${"─".repeat(67)}╮`,
+  WIDE("Plan: a D-pad for reading mode"),
+  WIDE(""),
+  WIDE("1. ui/src/dpad.js: keyBytes(id, { appCursor }) on pointerdown;"),
+  WIDE("   repeats after 400ms at 12/s, stops on pointerup or cancel."),
+  WIDE("2. mobileTyping.js: hide the pad while the keyboard is open."),
+  WIDE("3. settings.js: mobileDpad, hand (left/right), size (132–156)."),
+  WIDE("4. Haptics through the native bridge: a light impact per press."),
+  WIDE("5. e2e: ↓ ↓ ⏎ answers a three-way prompt."),
+  `╰${"─".repeat(67)}╯`,
+  "",
+  " Would you like to proceed?",
+  "",
+  ...choices([{ label: "1. Yes, and auto-accept edits" }, { label: "2. Yes, and manually approve edits" }, { label: "3. No, keep planning" }], 1),
+].join("\r\n");
+/// Session L: claude asking, the pad turned on from the bar's switch, ⋯ open.
+async function sessionL({ ui, page, sleep }) {
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  ui.out(id, `\x1b]0;✳ Claude Code\x07${claudeAsk(1)}`);
+  await sleep(300);
+  await page.click(".m-ses-keys > .m-dpad-switch");
+  await sleep(300);
+  // The capsule's tap: the top and bar back, the pad over the bar.
+  await page.click(".m-ses-mini");
+  await sleep(500);
+  await page.click(".m-ses-more");
+  await page.waitForSelector('.m-menu[role="menu"]');
+  await sleep(400);
+}
+
 /// Project A: term.hut's Sessions — the world's agents there (the server's
 /// own desktop's panes: claude asking, claude working, claude done), then a
 /// shell running cargo watch and one at its prompt; the branch against its
@@ -698,7 +739,21 @@ export const MOCKUP_STATES = {
     H: { worldOpts: PI_UP, steps: sessionH, settle: 300 },
     I: { worldOpts: PI_UP, steps: dpadOn(claudePlan, { dpadSpot: { portrait: "low-left", landscape: null } }), settle: 4800 },
     J: { worldOpts: PI_UP, steps: dpadOn(claudePlan, { dpadTucked: { side: "right", y: 640 } }) },
-    M: { nav: { tab: "settings", route: { view: "settingsKeyboard" } } },
+    // DP4. K: on its side with the keyboard down, the pad's column on the
+    // right with the title and tools (Reduce Transparency, from the mockup).
+    K: { worldOpts: PI_UP, steps: dpadOn(claudePlanWide) },
+    // L: turned on from the bar's switch, the capsule tapped (the top and
+    // bar back, the pad over the bar), then ⋯ open with its D-pad item checked.
+    L: { worldOpts: PI_UP, steps: sessionL },
+    // M: Settings › Keyboard in light, the D-pad on.
+    M: {
+      worldOpts: PI_UP,
+      nav: { tab: "settings", route: { view: "settingsKeyboard" } },
+      steps: async ({ page, sleep }) => {
+        await page.evaluate(async () => (await import("/src/settings.js")).setSettings({ "mobile.dpad": true }));
+        await sleep(200);
+      },
+    },
   },
   review: {
     _: { nav: REVIEW },

@@ -19,6 +19,7 @@
 //   setSessionMenu(fn)        ⋯'s handler, fn(button, session) (SES2); until
 //                             one is set, ⋯ opens ctx.menu once it's wired,
 //                             else a stopgap menu
+//   .m-ses-keys               the bar's group: DP4's D-pad switch goes first
 //   attachSession(fn)         fn({ layer, route, session, ctx }) on every
 //                             session screen drawn, may return a cleanup;
 //                             `layer` is an overlay above the terminal and
@@ -217,7 +218,11 @@ export function renderSession(screen, route, ctx) {
   pages.append(track);
   const kbd = glassBtn("keyboard", "Show keyboard", () => showKeyboard());
   kbd.classList.add("m-ses-kbd");
-  bar.append(pages, kbd);
+  // The two ways to send keys share one glass group (session L note 1):
+  // the D-pad's switch (mobileDpad.js puts it first), then the keyboard.
+  const keys = el("div", "m-ses-keys m-glass");
+  keys.append(kbd);
+  bar.append(pages, keys);
 
   root.append(edgeT, edgeB, layer, top, mini, bar);
   screen.append(root);

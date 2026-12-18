@@ -52,7 +52,7 @@ html.mobile .m-ses :is(.m-dpad, .m-dpad-handle).ready {
 }
 html.mobile .m-ses .m-dpad-tab.ready { transition: opacity 0.3s ease, top 0.25s ease; }
 html.mobile .m-ses .m-dpad[hidden] { display: none; }
-html.mobile .m-ses .m-dpad-face {
+html.mobile :is(.m-ses, .m-kprev) .m-dpad-face {
   position: absolute; inset: var(--dp-slop); border-radius: 50%; overflow: hidden; color: var(--m-label);
   background: var(--m-glass-shine), var(--m-glass-thin);
   -webkit-backdrop-filter: var(--m-glass-thin-filter); backdrop-filter: var(--m-glass-thin-filter);
@@ -60,7 +60,7 @@ html.mobile .m-ses .m-dpad-face {
   transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 /* Reduce Transparency: solid, with the 1pt edge every bar gets. */
-html.mobile[data-glass="solid"] .m-ses .m-dpad-face {
+html.mobile[data-glass="solid"] :is(.m-ses, .m-kprev) .m-dpad-face {
   background: var(--bg-alt); -webkit-backdrop-filter: none; backdrop-filter: none;
   box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
 }
@@ -74,40 +74,40 @@ html.mobile .m-ses :is(.m-dpad, .m-dpad-handle, .m-dpad-tab).ready.drag { transi
 /* The wedges: a square with one corner on the center, turned so its
    diagonal points up, right, down or left; the circle clips it to a quarter
    ring. Hairlines on the diagonals part them. */
-html.mobile .m-ses .m-dp-w {
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w {
   position: absolute; left: 50%; top: 50%; width: 50%; height: 50%; transform-origin: 0 0;
   margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; outline: none;
 }
-html.mobile .m-ses .m-dp-w.right { transform: rotate(-45deg); }
-html.mobile .m-ses .m-dp-w.down { transform: rotate(45deg); }
-html.mobile .m-ses .m-dp-w.left { transform: rotate(135deg); }
-html.mobile .m-ses .m-dp-w.up { transform: rotate(-135deg); }
-html.mobile .m-ses .m-dp-w .mi {
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w.right { transform: rotate(-45deg); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w.down { transform: rotate(45deg); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w.left { transform: rotate(135deg); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w.up { transform: rotate(-135deg); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w .mi {
   position: absolute; width: 21px; height: 21px; transform: rotate(45deg); transition: transform 0.1s ease;
   --d: calc((var(--dp) / 4 + var(--dp-ok) / 4) * 0.7071 - 10.5px);
   left: var(--d); top: var(--d);
 }
 /* Pressed: the wedge fills with the tint and its chevron grows, so the
    press shows in shape and brightness, not hue alone (session G note 1). */
-html.mobile .m-ses .m-dp-w.on { background: color-mix(in srgb, var(--m-tint) 30%, transparent); color: var(--m-tint); }
-html.mobile .m-ses .m-dp-w.on .mi { transform: rotate(45deg) scale(1.12); }
-html.mobile .m-ses .m-dp-w:focus-visible { background: color-mix(in srgb, var(--m-tint) 18%, transparent); }
-html.mobile .m-ses .m-dpad-face::before, html.mobile .m-ses .m-dpad-face::after {
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w.on { background: color-mix(in srgb, var(--m-tint) 30%, transparent); color: var(--m-tint); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w.on .mi { transform: rotate(45deg) scale(1.12); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-w:focus-visible { background: color-mix(in srgb, var(--m-tint) 18%, transparent); }
+html.mobile :is(.m-ses, .m-kprev) .m-dpad-face::before, html.mobile :is(.m-ses, .m-kprev) .m-dpad-face::after {
   content: ""; position: absolute; z-index: 2; left: 0; right: 0; top: 50%; height: 0.5px; background: var(--m-sep);
   transform: rotate(45deg); pointer-events: none;
 }
-html.mobile .m-ses .m-dpad-face::after { transform: rotate(-45deg); }
+html.mobile :is(.m-ses, .m-kprev) .m-dpad-face::after { transform: rotate(-45deg); }
 /* Enter, the one primary action: tinted, 58pt at Medium. */
-html.mobile .m-ses .m-dp-ok {
+html.mobile :is(.m-ses, .m-kprev) .m-dp-ok {
   position: absolute; z-index: 3; left: 50%; top: 50%; width: var(--dp-ok); height: var(--dp-ok);
   margin: calc(var(--dp-ok) / -2) 0 0 calc(var(--dp-ok) / -2); padding: 0; border: 0; border-radius: 50%; outline: none;
   display: grid; place-items: center; color: var(--m-tint);
   background: color-mix(in srgb, var(--m-tint) 20%, color-mix(in srgb, var(--bg) 55%, transparent));
   box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--m-tint) 50%, transparent);
 }
-html.mobile .m-ses .m-dp-ok .mi { width: 24px; height: 24px; }
-html.mobile .m-ses .m-dp-ok.on { background: var(--m-tint); color: var(--m-on-tint); }
-html.mobile .m-ses .m-dp-ok:focus-visible { box-shadow: inset 0 0 0 2px var(--m-tint); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-ok .mi { width: 24px; height: 24px; }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-ok.on { background: var(--m-tint); color: var(--m-on-tint); }
+html.mobile :is(.m-ses, .m-kprev) .m-dp-ok:focus-visible { box-shadow: inset 0 0 0 2px var(--m-tint); }
 
 /* --- the grabber ----------------------------------------------------------------- */
 html.mobile .m-ses .m-dpad-handle {
@@ -162,3 +162,110 @@ html.mobile[data-glass="solid"] .m-ses .m-dpad-puck {
   html.mobile .m-ses :is(.m-dpad, .m-dpad-handle, .m-dpad-tab).ready { transition: opacity 0.3s ease; }
   html.mobile .m-ses :is(.m-dpad-face, .m-dp-w .mi) { transition: none; }
 }
+
+/* --- the switch on the session bar (session L) -------------------------------------- */
+/* The two ways to send keys share one glass group: the D-pad's switch, then
+   the keyboard, each 50pt. On, the switch is filled (a shape as well as a
+   tint) and reads "D-pad, on, switch". */
+html.mobile .m-ses .m-ses-keys { flex: none; display: flex; height: 50px; border-radius: 25px; }
+html.mobile .m-ses .m-ses-keys > .m-gc {
+  width: 50px; height: 50px; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+html.mobile .m-ses .m-ses-keys > .m-gc::before { display: none; }
+html.mobile .m-ses :is(.m-ses-keys, .m-dpad-tools) > .m-dpad-switch[aria-checked="true"] { background: var(--m-glass-on); }
+html.mobile .m-ses :is(.m-ses-keys, .m-dpad-tools) > .m-gc:focus-visible { box-shadow: inset 0 0 0 2px var(--m-tint); }
+/* Reduce Transparency: the group solid with its edge, each button ringed. */
+html.mobile[data-glass="solid"] .m-ses :is(.m-ses-keys, .m-dpad-tools) > .m-gc {
+  background: transparent; box-shadow: inset 0 0 0 1px var(--border);
+}
+html.mobile[data-glass="solid"] .m-ses :is(.m-ses-keys, .m-dpad-tools) > .m-dpad-switch[aria-checked="true"] {
+  background: color-mix(in srgb, var(--text) 14%, var(--bg-alt));
+}
+
+/* --- landscape: the pad's own column (session K) ----------------------------------- */
+/* On its side with the keyboard down, the pad takes a 160pt column on the
+   hand's side inside the ear (mobileDpad.js places it from dpad.js
+   placement()); the terminal gets the rest, 7pt clear of either side, and
+   nothing is under the pad. The column carries the chrome: the title with
+   its state, then the keyboard, the D-pad switch and ⋯ in one group. */
+html.mobile body[data-mview="session"][data-mdpad="column"] .m-ses :is(.m-ses-top, .m-ses-mini, .m-ses-bar, .m-ses-edge) { display: none; }
+html.mobile body[data-mview="session"][data-mdpad="column"]:not([data-mtyping]) #terminal-stack {
+  margin: 6px calc(var(--m-sar) + 7px) var(--m-sab) calc(var(--m-sal) + 7px);
+}
+html.mobile body[data-mview="session"][data-mdpad="column"][data-mdpad-side="right"]:not([data-mtyping]) #terminal-stack { margin-right: calc(var(--m-sar) + 167px); }
+html.mobile body[data-mview="session"][data-mdpad="column"][data-mdpad-side="left"]:not([data-mtyping]) #terminal-stack { margin-left: calc(var(--m-sal) + 167px); }
+html.mobile .m-ses .m-dpad-col {
+  position: absolute; z-index: 40; top: calc(var(--m-sat) + 16px); left: 0; width: 160px;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+html.mobile .m-ses .m-dpad-col[hidden] { display: none; }
+html.mobile .m-ses .m-dpad-col-title {
+  width: 144px; min-height: 48px; box-sizing: border-box; padding: 4px 12px; border-radius: 24px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: default;
+}
+html.mobile .m-ses .m-dpad-col-title .m-dpad-col-name {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 650 calc(14px * var(--m-type))/1.1 var(--font-ui); color: var(--m-label);
+}
+html.mobile .m-ses .m-dpad-col-title .m-dpad-col-state { font-size: calc(11px * var(--m-type)); gap: 5px; max-width: 100%; overflow: hidden; }
+html.mobile .m-ses .m-dpad-col-title .m-glyph { width: 9px; height: 9px; }
+html.mobile .m-ses .m-dpad-tools {
+  width: 144px; height: 46px; box-sizing: border-box; padding: 0 2px; border-radius: 24px;
+  display: flex; align-items: center; justify-content: space-between;
+}
+html.mobile .m-ses .m-dpad-tools > .m-gc {
+  width: 46px; height: 46px; padding: 0; border: 0; color: var(--m-label);
+  background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+html.mobile .m-ses .m-dpad-tools > .m-gc .mi, html.mobile .m-ses .m-ses-keys > .m-gc .mi { width: 22px; height: 22px; }
+
+/* --- Settings › Keyboard (session M) --------------------------------------------------- */
+/* Settings' grouped rows (settings.css), with a switch, a small segmented
+   control and the pad's preview. The row is the switch's target; each
+   segment is 44pt wide and reaches 44pt tall through its slop. */
+html.mobile body[data-mview="settingsKeyboard"] .m-ltitle { margin-bottom: 10px; }
+html.mobile .m-kb .m-srow:not(:has(.m-srow-lead)) { --sep-left: 16px; }
+html.mobile .m-kb .m-srow-title.wrap { white-space: normal; line-height: 1.25; }
+html.mobile .m-kb .m-srow-meta { font-weight: 400; }
+html.mobile .m-kb button.m-srow[role="switch"]:focus-visible, html.mobile .m-kb button.m-srow:focus-visible { outline: 2px solid var(--m-tint); outline-offset: -2px; }
+html.mobile .m-kswitch {
+  position: relative; flex: none; width: 64px; height: 28px; border-radius: 14px; background: var(--m-fill-2);
+  transition: background 0.2s ease;
+}
+html.mobile .m-kswitch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 38px; height: 24px; border-radius: 12px; background: #fff;
+  box-shadow: 0 2px 5px hsl(0 0% 0% / 0.22); transition: left 0.2s ease;
+}
+html.mobile .m-kswitch.on { background: var(--m-tint); }
+html.mobile .m-kswitch.on::after { left: 24px; }
+/* Increase Contrast: the off track gets an edge, the knob too. */
+html.mobile[data-contrast="more"] .m-kswitch { box-shadow: inset 0 0 0 1px var(--m-label-3); }
+html.mobile .m-kseg { display: flex; height: 34px; padding: 2px; box-sizing: border-box; border-radius: 17px; background: var(--m-fill); }
+html.mobile .m-kseg button {
+  position: relative; min-width: 44px; padding: 0 10px; border: 0; border-radius: 15px; background: none; color: var(--m-label);
+  font: 600 calc(13.5px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em;
+}
+html.mobile .m-kseg button::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+html.mobile .m-kseg button[aria-checked="true"] { background: var(--ctp-surface1); box-shadow: 0 1px 3px hsl(0 0% 0% / 0.25); }
+html.mobile[data-appearance="light"] .m-kseg button[aria-checked="true"] { background: #fff; box-shadow: 0 1px 4px hsl(0 0% 0% / 0.12); }
+html.mobile .m-kseg button:focus-visible { outline: 2px solid var(--m-tint); outline-offset: 1px; }
+html.mobile[data-contrast="more"] .m-kseg button[aria-checked="true"] { box-shadow: inset 0 0 0 1px var(--m-label-2); }
+/* The preview: the terminal's own background, Claude's choice, the pad on
+   the hand's side at its size (scaled from 112pt at Medium). */
+html.mobile .m-kprev { position: relative; height: 136px; margin: 12px 12px 6px; border-radius: 16px; overflow: hidden; background: var(--bg); }
+html.mobile .m-kprev-term {
+  position: absolute; inset: 0; padding: 10px 12px; white-space: pre; overflow: hidden;
+  font: 400 11.5px/1.5 var(--font-mono); color: var(--text);
+}
+html.mobile .m-kprev-term .d { color: var(--m-label-2); }
+html.mobile .m-kprev-term .sel { color: var(--blue); font-weight: 700; }
+html.mobile .m-kprev-pad { --dp-slop: 0px; position: absolute; bottom: 12px; right: 14px; width: var(--dp); height: var(--dp); }
+html.mobile .m-kprev[data-side="left"] .m-kprev-pad { right: auto; left: 14px; }
+html.mobile .m-kprev .m-dp-w .mi { width: 17px; height: 17px; --d: calc((var(--dp) / 4 + var(--dp-ok) / 4) * 0.7071 - 8.5px); }
+html.mobile .m-kprev .m-dp-ok .mi { width: 20px; height: 20px; }
+html.mobile[data-ax] .m-kb .m-srow.static { flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) {
+  html.mobile :is(.m-kswitch, .m-kswitch::after) { transition: none; }
+}
+html.mobile .m-ses .m-dpad-col-title [hidden] { display: none; }
+html.mobile body[data-msst="ended"] .m-ses .m-dpad-col-title .m-dpad-col-state { display: none; }

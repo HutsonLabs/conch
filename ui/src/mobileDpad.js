@@ -23,25 +23,39 @@
 // comes from terminals.js promptState().appCursor. Nothing here focuses the
 // terminal: the keyboard never opens by itself (Q28).
 //
-// Hooks for DP4 (the bar toggle, ⋯, Settings › Keyboard, landscape):
+// On its side with the keyboard down (session K, DP4) the pad stops
+// floating: it takes placement()'s 160pt column on the hand's side, inside
+// the ear, and the column carries the chrome — the title with its state (a
+// tap goes back, as the edge swipe does), then the keyboard, the D-pad
+// switch and ⋯ in one group. The terminal gets the rest of the width
+// (body[data-mdpad="column"], dpad.css), so its columns change and the
+// phone's size claim follows (terminals.js scheduleFit, claimFront).
+//
+// On (the bar's switch, ⋯'s item, Settings › Keyboard), the top folds and
+// the bar steps aside; the capsule's tap brings them back with the pad
+// standing 14pt over the bar (session L), and the next press on the pad
+// folds them away again, the pad sliding down into the thumb zone.
+//
+// Hooks:
 //   dpadOn() / setDpadOn(on)   the `mobile.dpad` setting
 //   onDpad(fn)                 fn(state) whenever the pad is laid out again
 //   dpadState()                { on, mode, spot, tucked, size } now
-//   setDpadColumn(on)          landscape draws placement()'s 160pt column
-//                              (off until DP4 sizes the terminal beside it;
-//                              until then landscape floats like portrait)
+//   setDpadColumn(on)          landscape draws the column (on; off floats
+//                              the pad in landscape as in portrait)
 //   showSessionChrome(on)      unfold the top and the bar while the pad is
 //                              on (the capsule's tap does this; session L)
 import { el } from "./dom.js";
-import { attachSession, collapseTop } from "./mobileSession.js";
+import { attachSession, collapseTop, currentSession } from "./mobileSession.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { storeGet, storeSet } from "./mobileStore.js";
-import { activeTerm, promptState } from "./terminals.js";
-import { KIT_ICONS } from "./mobileIcons.js";
+import { activeTerm, promptState, scheduleFit, claimFront } from "./terminals.js";
+import { showKeyboard } from "./mobileTyping.js";
+import { dpadSize } from "./mobileSettingsKeyboard.js";
+import { KIT_ICONS, ICONS } from "./mobileIcons.js";
 import { menu } from "./mobileSheet.js";
 import {
   geometry, hitTest, padBytes, createRepeat, fadeOpacity, touchPad, snapSpots, nearestSpot,
-  tuckOnFlick, placement, defaultSize, HIT_SLOP, FADE, TUCK_TAB,
+  tuckOnFlick, placement, HIT_SLOP, FADE, TUCK_TAB,
 } from "./dpad.js";
 
 // The five keys in VoiceOver's reading order (session G note 5).
@@ -62,14 +76,14 @@ const SPOTS = [
 // A drag starts once the finger has moved this far (a tap opens the actions).
 const DRAG_SLOP = 6;
 
-let columnMode = false;
+let columnMode = true;
 let current = null; // the mounted pad's API, while a session screen is up
 const subs = new Set();
 let last = { on: false, mode: "hidden", spot: null, tucked: null, size: "medium" };
 
 /// Is the pad on (the `mobile.dpad` setting)?
 export const dpadOn = () => !!getSetting("mobile.dpad");
-/// Turn the pad on or off (DP4's bar toggle and ⋯ item).
+/// Turn the pad on or off (the bar's switch, ⋯'s item, Settings › Keyboard).
 export function setDpadOn(on) {
   setSettings({ "mobile.dpad": !!on });
 }
@@ -80,8 +94,8 @@ export function onDpad(fn) {
 }
 /// Where the pad is now: `{ on, mode, spot, tucked, size }`.
 export const dpadState = () => ({ ...last });
-/// Landscape draws placement()'s column (session K): DP4 turns it on with
-/// the terminal's columns beside it.
+/// Landscape draws placement()'s column (session K), the terminal's columns
+/// beside it; off, the pad floats in landscape as in portrait.
 export function setDpadColumn(on) {
   columnMode = !!on;
   current?.layout();
@@ -92,7 +106,7 @@ export function showSessionChrome(on = true) {
   current?.chrome(!!on);
 }
 
-attachSession(({ layer, session }) => mount(layer, session));
+attachSession(({ layer, session, ctx }) => mount(layer, session, ctx));
 
 /// The tucked state as kept: `{ side, y }` (an older bare side reads as one
 /// with no y).
@@ -105,7 +119,7 @@ function readTucked() {
 
 const reduceMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-function mount(layer, session) {
+function mount(layer, session, ctx) {
   const html = document.documentElement;
   const body = document.body;
   const off = [];
@@ -158,7 +172,64 @@ function mount(layer, session) {
   const probe = el("div", "m-dpad-probe");
   probe.setAttribute("aria-hidden", "true");
 
-  layer.append(probe, ...slots, pad, handle, tab);
+  // The switch on the session bar, first in the group with the keyboard
+  // (session L note 1): filled while on, read "D-pad, on, switch".
+  const ses = layer.closest(".m-ses");
+  const barSwitch = dpadSwitch("m-ses-dpad m-gc");
+  const keys = ses?.querySelector(".m-ses-keys");
+  keys?.prepend(barSwitch);
+
+  // Landscape's column (session K note 3): the title with its state, then
+  // the keyboard, the D-pad switch and ⋯ in one group. Back is the edge
+  // swipe, or the title.
+  const col = el("div", "m-dpad-col");
+  const colTitle = el("div", "m-dpad-col-title m-glass");
+  colTitle.setAttribute("role", "heading");
+  colTitle.setAttribute("aria-level", "1");
+  colTitle.setAttribute("aria-description", "Double-tap to go back");
+  colTitle.addEventListener("click", (e) => {
+    e.stopPropagation();
+    ctx?.pop?.();
+  });
+  const tools = el("div", "m-dpad-tools m-glass");
+  tools.setAttribute("role", "group");
+  tools.setAttribute("aria-label", "Session tools");
+  const colKbd = toolBtn("keyboard", "Show keyboard", () => showKeyboard());
+  colKbd.classList.add("m-dpad-kbd");
+  const colSwitch = dpadSwitch("m-dpad-sw m-gc");
+  const colMore = toolBtn("ellipsis", "Session menu", () => openMenu(colMore));
+  colMore.classList.add("m-dpad-more");
+  tools.append(colKbd, colSwitch, colMore);
+  col.append(colTitle, tools);
+  col.hidden = true;
+
+  // The title follows the session's own (mobileSession.js paints it).
+  const srcTitle = ses?.querySelector(".m-ses-title");
+  const mirror = () => {
+    if (!srcTitle) return;
+    const copy = [...srcTitle.childNodes].map((n) => n.cloneNode(true));
+    // A copy, not the screen's own: none of the classes or ids the session
+    // screen and its states look theirs up by.
+    for (const n of copy) {
+      if (n.nodeType !== 1) continue;
+      for (const e of [n, ...n.querySelectorAll("*")]) {
+        e.removeAttribute("id");
+        for (const c of [...e.classList]) {
+          if (!/^m-(ses|sst)-/.test(c)) continue;
+          e.classList.remove(c);
+          if (c === "m-ses-name") e.classList.add("m-dpad-col-name");
+          if (c === "m-ses-state") e.classList.add("m-dpad-col-state");
+        }
+      }
+    }
+    colTitle.replaceChildren(...copy);
+    colTitle.setAttribute("aria-label", srcTitle.getAttribute("aria-label") ?? "");
+  };
+  const titleWatch = new MutationObserver(mirror);
+  if (srcTitle) titleWatch.observe(srcTitle, { childList: true, subtree: true, characterData: true, attributes: true });
+  mirror();
+
+  layer.append(probe, ...slots, col, pad, handle, tab);
 
   // The touches on the pad, its grabber and its tab are theirs: never the
   // edge swipe's (Back), the terminal's scroll or its long press.
@@ -177,11 +248,13 @@ function mount(layer, session) {
   let tabDrag = null;
 
   const orientation = () => (window.innerWidth > window.innerHeight ? "landscape" : "portrait");
-  const sizeName = () => {
-    const s = getSetting("mobile.dpad.size") ?? "medium";
-    // Large is the default at the accessibility text sizes (session M).
-    return s === "medium" && html.hasAttribute("data-ax") ? defaultSize({ ax: true }) : s;
-  };
+  // Large is the default at the accessibility text sizes (session M); a
+  // size picked in Settings › Keyboard stays as picked.
+  const sizeName = () => dpadSize({
+    size: getSetting("mobile.dpad.size") ?? "medium",
+    chosen: !!getSetting("mobile.dpad.sizeChosen"),
+    ax: html.hasAttribute("data-ax"),
+  });
   const measure = () => {
     const r = layer.getBoundingClientRect();
     const cs = getComputedStyle(probe);
@@ -224,9 +297,23 @@ function mount(layer, session) {
         })
       : { mode: "hidden" };
 
-    collapseTop("dpad", on && !chromeOpen);
-    if (on && !chromeOpen) body.dataset.mdpad = place.mode;
+    // The column holds the chrome itself; floating, the top folds and the
+    // bar steps aside unless the capsule's tap brought them back.
+    const column = place.mode === "column";
+    const folded = on && (column || !chromeOpen);
+    collapseTop("dpad", folded);
+    const was = body.dataset.mdpad ?? "";
+    if (folded) body.dataset.mdpad = place.mode;
     else delete body.dataset.mdpad;
+    if (column) body.dataset.mdpadSide = place.side;
+    else delete body.dataset.mdpadSide;
+    col.hidden = !column;
+    if (column) col.style.left = `${place.column.x}px`;
+    // The terminal's room changed (the column, the bar folding): it fits
+    // again, and the phone claims the pty's new size (session K note 1).
+    if ((body.dataset.mdpad ?? "") !== was) claimSoon();
+
+    for (const b of [barSwitch, colSwitch]) b.setAttribute("aria-checked", String(on));
 
     pad.style.setProperty("--dp", `${geom.size}px`);
     pad.style.setProperty("--dp-ok", `${geom.enter}px`);
@@ -364,6 +451,7 @@ function mount(layer, session) {
     if (held !== e.pointerId) return;
     pointerAt = performance.now();
     release();
+    foldAfterPress();
     wake();
   };
   listen(pad, "pointerup", up);
@@ -377,6 +465,7 @@ function mount(layer, session) {
       if (performance.now() - pointerAt < 800) return;
       wake();
       send([key]);
+      foldAfterPress();
     });
   }
 
@@ -540,7 +629,11 @@ function mount(layer, session) {
     kbUp = !!e.detail?.up;
     layout();
   });
-  listen(window, "resize", () => layout());
+  // Turned: laid out now, and again once the safe areas have followed.
+  listen(window, "resize", () => {
+    layout();
+    requestAnimationFrame(() => current === api && layout());
+  });
   const watch = new MutationObserver(() => {
     const k = body.hasAttribute("data-mkb");
     if (k !== kbUp) kbUp = k;
@@ -571,6 +664,53 @@ function mount(layer, session) {
     chromeOpen = on;
     layout();
   }
+  /// The top and bar, brought back by the capsule or by turning the pad on,
+  /// fold away again once the pad is used (session L note 2): after the
+  /// press, so the pad never moves under a finger.
+  function foldAfterPress() {
+    if (chromeOpen && place.mode === "float") chrome(false);
+  }
+
+  let claimRaf = 0;
+  function claimSoon() {
+    cancelAnimationFrame(claimRaf);
+    claimRaf = requestAnimationFrame(() => {
+      scheduleFit();
+      claimRaf = requestAnimationFrame(() => claimFront());
+    });
+  }
+
+  /// A D-pad switch: on the bar, and in landscape's column.
+  function dpadSwitch(cls) {
+    const b = el("button", `${cls} m-dpad-switch`);
+    b.type = "button";
+    b.setAttribute("role", "switch");
+    b.setAttribute("aria-label", "D-pad");
+    b.setAttribute("aria-checked", String(dpadOn()));
+    b.innerHTML = KIT_ICONS.dpad ?? "";
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setDpadOn(!dpadOn());
+    });
+    return b;
+  }
+  function toolBtn(icon, label, run) {
+    const b = el("button", "m-gc");
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.innerHTML = KIT_ICONS[icon] ?? ICONS[icon] ?? "";
+    b.addEventListener("click", (e) => {
+      e.stopPropagation(); // the menus they open close on a click at the window
+      run(e);
+    });
+    return b;
+  }
+  /// ⋯ from the column: the session's own menu, hanging off this button.
+  async function openMenu(btn) {
+    const m = currentSession();
+    const cur = m?.current ? { ...m.current, tab: m.current.ref, ref: m.full(m.current.ref) } : null;
+    (await import("./mobileSessionMenu.js")).openSessionMenu(btn, cur);
+  }
 
   const api = { layout, chrome };
   current = api;
@@ -589,6 +729,8 @@ function mount(layer, session) {
     clearTimeout(fadeTimer);
     clearTimeout(repeatTimer);
     clearInterval(hintTimer);
+    cancelAnimationFrame(claimRaf);
+    titleWatch.disconnect();
     watch.disconnect();
     watchHtml.disconnect();
     offSettings();
@@ -597,9 +739,10 @@ function mount(layer, session) {
       current = null;
       collapseTop("dpad", false);
       delete body.dataset.mdpad;
+      delete body.dataset.mdpadSide;
       body.removeAttribute("data-mdpad-drag");
       last = { ...last, mode: "hidden" };
     }
-    for (const n of [probe, ...slots, pad, handle, tab]) n.remove();
+    for (const n of [probe, ...slots, col, pad, handle, tab, barSwitch]) n.remove();
   };
 }

@@ -364,6 +364,9 @@ export const DEFAULTS = {
   "mobile.dpad": false,
   "mobile.dpad.hand": "right",
   "mobile.dpad.size": "medium",
+  // Whether the size was picked in Settings › Keyboard: a picked Medium stays
+  // Medium at the accessibility text sizes, where the default is Large.
+  "mobile.dpad.sizeChosen": false,
   "mobile.dpad.fade": true,
   "mobile.dpad.repeat": true,
   // What the phone runs to open an agent it has no pane for (a background
