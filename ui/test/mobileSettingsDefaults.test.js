@@ -21,3 +21,14 @@ test("the key rows' settings are unchanged: null is the shipped row", () => {
 test("no redesign flag: the new UI replaces the old in place (Q32)", () => {
   expect("mobile.redesign" in DEFAULTS).toBe(false);
 });
+
+// Q18: the phone's terminal starts at 13pt, or 19pt when the app starts at an
+// accessibility text size (mobileA11y.js termStartSize, settings.js measures
+// the size); the desktop's 13pt is untouched. The phone's own default is
+// pinned end to end in ui/e2e/mobileA11y.test.js (it needs html.mobile).
+test("the desktop terminal still starts at 13pt; the phone's start size comes from Dynamic Type (Q18)", async () => {
+  const { termStartSize } = await import("../src/mobileA11y.js");
+  expect(DEFAULTS.termFontSize).toBe(13);
+  expect(termStartSize({ ax: false })).toBe(13);
+  expect(termStartSize({ ax: true })).toBe(19);
+});

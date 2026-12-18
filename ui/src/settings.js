@@ -16,15 +16,44 @@
 import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
 import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
-import { isMobile } from "./platform.js";
+import { isMobile, isPhone } from "./platform.js";
 import { migrateThemeId } from "./themes.js";
 import { layered } from "./configFile.js";
 import { guardSidebarTabs } from "./sidebarTabs.js";
+import { axSize, isAx, rootScale, typeScale, barScale, chromeScale, termStartSize, a11yAttrs } from "./mobileA11y.js";
 
 // The macOS app (index.html's head script puts html.vibrant on it before any
 // module runs): the one place real desktop vibrancy sits behind the glass,
 // so the one place Transparency starts at full glass.
 const VIBRANT = !!globalThis.document?.documentElement?.classList?.contains?.("vibrant");
+
+/// The text size iOS asks for, as the body style's px (Dynamic Type). WebKit
+/// sizes `font: -apple-system-body` to the person's Larger Text setting; any
+/// other engine drops the keyword, so the probe keeps its parent's 1px and
+/// there is no answer (null). `globalThis.__HUT_BODY_PX__` stands in for the
+/// measurement (the e2e suites, whose Chromium has no Dynamic Type).
+export function measureBodyPx() {
+  const forced = globalThis.__HUT_BODY_PX__;
+  if (forced != null) return Number(forced);
+  const doc = globalThis.document;
+  if (!doc?.documentElement || typeof getComputedStyle !== "function") return null;
+  const box = doc.createElement("div");
+  box.setAttribute("aria-hidden", "true");
+  box.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;font-size:1px";
+  const probe = doc.createElement("span");
+  probe.style.font = "-apple-system-body";
+  probe.textContent = "x";
+  box.append(probe);
+  doc.documentElement.append(box);
+  const px = parseFloat(getComputedStyle(probe).fontSize);
+  box.remove();
+  return px > 1 ? px : null;
+}
+
+// The phone's content size category (mobileA11y.js), measured at boot and
+// again each time the app comes back to the foreground. null off the phone
+// and where nothing could be measured: no Dynamic Type, Large's sizes.
+let textSize = isPhone ? axSize(measureBodyPx()) : null;
 
 export const DEFAULTS = {
   // Appearance
@@ -51,7 +80,10 @@ export const DEFAULTS = {
   // real (docs/mockups/ios). The iPad starts at full glass as well, over
   // the wall the page paints in place of a desktop (docs/mockups/ipad-parity).
   transparency: VIBRANT || isMobile ? 100 : 0,
-  termFontSize: isMobile ? 12 : 13, // a phone wants the columns
+  // A phone starts at 13pt, or 19pt when the app starts at an accessibility
+  // text size (Q18, accessibility C); after that it's the person's own
+  // setting (⋯ › A− A+), whatever the text size does. The iPad keeps 12.
+  termFontSize: isPhone ? termStartSize({ ax: isAx(textSize) }) : isMobile ? 12 : 13,
   // The Dock's icon in the macOS app (appIconSync.js, app_icon.rs): "" for
   // the app's own (Midnight), else one of the other Conch icons' ids.
   appIcon: "",
@@ -556,7 +588,8 @@ export function onSettingsChange(fn) {
 export function applyCssSettings() {
   const root = document.documentElement;
   // Percent, not px: the browser's own text-size preference stays the base.
-  root.style.fontSize = `${cache.uiScale}%`;
+  // The phone ignores UI scale (Q21) and follows Dynamic Type instead.
+  root.style.fontSize = `${isPhone ? rootScale(textSize) : cache.uiScale}%`;
   // An empty family clears the override and falls back to the :root stack.
   // String() because the value comes back out of localStorage.
   for (const [key, prop] of [["fontMono", "--font-mono"], ["fontUi", "--font-ui"]]) {
@@ -667,12 +700,74 @@ if (askOs()) {
     .catch(() => {});
 }
 
+// The phone follows iOS's accessibility settings (accessibility.html;
+// mobileA11y.js): html[data-contrast="more"] for Increase Contrast (UIKit's
+// answer, or `prefers-contrast: more` in a browser), html[data-ax] with the
+// size's name at AX1–AX5, html[data-vo] while VoiceOver runs, and the type
+// scales as --m-type (the content's), --m-bar-type and --m-chrome-type (the
+// bars' and the session chrome's, capped). Neither native answer pushes a
+// change, so they're asked at boot and again on `app://resumed`, when
+// Settings can have changed them, as os_reduce_transparency is above.
+const contrastQuery = globalThis.matchMedia?.("(prefers-contrast: more)") ?? null;
+let osContrast = false;
+let osVoiceOver = false;
+
+/// Paint the phone's accessibility attributes from what is known now.
+/// Nothing off the phone.
+export function applyA11y() {
+  if (!isPhone || typeof document === "undefined") return;
+  const root = document.documentElement;
+  const attrs = a11yAttrs({ size: textSize, increaseContrast: osContrast, mediaContrast: !!contrastQuery?.matches, voiceOver: osVoiceOver });
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null) delete root.dataset[k];
+    else root.dataset[k] = v;
+  }
+  root.style.setProperty("--m-type", String(typeScale(textSize)));
+  root.style.setProperty("--m-bar-type", String(barScale(textSize)));
+  root.style.setProperty("--m-chrome-type", String(chromeScale(textSize)));
+}
+
+if (isPhone && typeof document !== "undefined") {
+  applyA11y();
+  contrastQuery?.addEventListener?.("change", applyA11y);
+  import("./tauri.js")
+    .then(({ invoke, listen }) => {
+      const ask = (cmd, set) =>
+        Promise.resolve()
+          .then(() => invoke(cmd))
+          .then((on) => !!on, () => false)
+          .then((on) => {
+            set(on);
+            applyA11y();
+          });
+      const askAll = () => {
+        ask("os_increase_contrast", (on) => (osContrast = on));
+        ask("os_voiceover", (on) => (osVoiceOver = on));
+      };
+      askAll();
+      Promise.resolve(
+        listen("app://resumed", () => {
+          // The text size may have changed in Settings meanwhile.
+          const size = axSize(measureBodyPx());
+          if (size !== textSize) {
+            textSize = size;
+            applyCssSettings();
+            applyA11y();
+          }
+          askAll();
+        }),
+      ).catch(() => {});
+    })
+    .catch(() => {});
+}
+
 /// The terminal's font size in device px. xterm sizes its canvas off a raw
 /// number rather than the CSS cascade, so the app scale is folded in here —
 /// every consumer that hands xterm a fontSize must use this, not the raw
 /// setting.
 export function termFontPx() {
-  return Math.round(cache.termFontSize * cache.uiScale) / 100;
+  // The phone ignores UI scale (Q21): the terminal's size is its own setting.
+  return Math.round(cache.termFontSize * (isPhone ? 100 : cache.uiScale)) / 100;
 }
 
 /// The resolved mono stack, for consumers (xterm) that need a concrete value
