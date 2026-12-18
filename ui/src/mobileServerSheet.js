@@ -23,7 +23,7 @@ import { div, el, mkBtn } from "./dom.js";
 import { copyText } from "./clipboard.js";
 import { confirmDialog, toast } from "./toast.js";
 import { sheet, menu } from "./mobileSheet.js";
-import { connKey, saveServer, replaceServer, serverName, nameServer, allAnchors, anchorRemote } from "./anchors.js";
+import { connKey, saveServer, replaceServer, serverName, nameServer, allAnchors, anchorRemote, addRemoteProjects } from "./anchors.js";
 import { remoteStatus, connectProgress, hostName, mountConnectStages } from "./remoteUi.js";
 import { stageRows } from "./connectStages.js";
 import { incidentMessage } from "./remoteIncident.js";
@@ -589,6 +589,9 @@ class ServerSheet {
     const order = new Map(repos.map((r, i) => [r.path, i]));
     repos.sort((a, b) => order.get(a.path) - order.get(b.path));
     this.found = projectRows({ home, open, repos });
+    // "They're already in Projects too" (add-server D): filed under the
+    // server in one save, none of them opened.
+    if (this.found.length) addRemoteProjects(conn, this.found.map((p) => p.path)).catch(() => {});
     this.facts = await invoke("host_facts", { conn }).catch(() => null);
     if (this.closed) return;
     this.showReady();

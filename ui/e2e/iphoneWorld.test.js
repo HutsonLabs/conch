@@ -10,7 +10,7 @@ import {
   iphoneWorld, unifiedDiff, connOf,
 } from "./iphoneWorld.js";
 import { parseWindows } from "../src/shellReconcile.js";
-import { agentPanes, sessionCards, backgroundCards, panePid } from "../src/agentSessions.js";
+import { agentPanes, sessionCards, backgroundCards, panePid, readScreen } from "../src/agentSessions.js";
 
 const names = (xs) => xs.map((x) => x.name);
 const on = (server) => PROJECTS.filter((p) => p.server === server).map((p) => p.name);
@@ -177,8 +177,23 @@ describe("the world's backend", () => {
     ]);
     expect(rows.every((r) => r.paneKey === null)).toBe(true); // none is the phone's
     expect(() => H.pane_list_remote({ conn: pi })).toThrow();
-    expect(H.pane_capture_remote({ conn: studio, session: "hut_sh_termhutwait" })).toBe(SCREENS.hut_sh_termhutwait);
     expect(() => H.pane_capture_remote({ conn: studio, session: "hut_sh_nosuchpane" })).toThrow();
+  });
+
+  test("pane_capture_remote: each pane's screen says what Now quotes — read as the app reads a screen", () => {
+    const panes = AGENTS.filter((a) => a.session && a.server !== "pi");
+    expect(panes.map((a) => [a.id, readScreen(H.pane_capture_remote({ conn: connOf(a.server), session: a.session })).lastLine]))
+      .toEqual(panes.map((a) => [a.id, a.lastLine]));
+    // termhut-wait (now A's first row) is at an edit to src/lib.rs, the ask
+    // its dialog makes; the transcript session A draws is SCREENS'.
+    const wait = readScreen(H.pane_capture_remote({ conn: studio, session: "hut_sh_termhutwait" }));
+    expect([wait.lastLine, wait.ask]).toEqual(["Allow edit to src/lib.rs?", { tool: "Edit", verb: "edit", target: "src/lib.rs" }]);
+    // The ended pane (states F) still reads: what it last said, then the
+    // exit Claude Code prints. No end time rides on any real shape (the
+    // listing has none, and an exited claude is gone from claude_state).
+    const ended = H.pane_capture_remote({ conn: box, session: "hut_mac0001_sh_hutserverended" });
+    expect(readScreen(ended).lastLine).toBe("Opened PR #212: wake holders on SSH reconnect");
+    expect(ended).toContain("Total cost: $1.84");
   });
 
   test("claude_state: each claude's session as hut_core serializes it, matched to the holders asked about", () => {
@@ -200,8 +215,9 @@ describe("the world's backend", () => {
     const screens = new Map();
     const claude = new Map();
     for (const { conn, sessions } of hosts) {
-      // agentStore reads a live pane's screen, never a dead one's.
-      for (const x of sessions.filter((x) => !x.dead)) screens.set(`${keyOf(conn)}|${x.session}`, H.pane_capture_remote({ conn, session: x.session }));
+      // agentStore on the phone reads every agent pane's screen, an ended
+      // one's once.
+      for (const x of sessions) screens.set(`${keyOf(conn)}|${x.session}`, H.pane_capture_remote({ conn, session: x.session }));
       claude.set(keyOf(conn), H.claude_state({ conn, panePids: sessions.map(panePid).filter((n) => n != null) }));
     }
     const now = 1_000_000_000_000;
@@ -211,11 +227,11 @@ describe("the world's backend", () => {
       { hostKey: keyOf(box), conn: box });
     const row = (c) => [c.session ?? c.claudeId, c.status, c.ended, c.holder?.install ?? null, c.lastLine];
     expect([...cards, ...bg].map(row)).toEqual([
-      ["hut_sh_termhutwait", "waiting", false, null, "The holder resizes before it records the"],
+      ["hut_sh_termhutwait", "waiting", false, null, "Allow edit to src/lib.rs?"],
       ["hut_sh_termhutwork", "working", false, null, "Reading ui/src/mobileNav.js"],
       ["hut_sh_termhutdone", "idle", false, null, "Fixed: the key row no longer jumps when the keyboard docks"],
       ["hut_mac0001_sh_vtparsework", "working", false, "mac0001", "Rewriting Parser::advance as a table-driven state machine"],
-      ["hut_mac0001_sh_hutserverended", "error", true, "mac0001", null],
+      ["hut_mac0001_sh_hutserverended", "error", true, "mac0001", "Opened PR #212: wake holders on SSH reconnect"],
       ["hut_mac0001_sh_vtparsedone", "idle", false, "mac0001", "All 48 tests pass. Benchmarks in BENCH.md: 2.3× faster on the vttest corpus"],
       ["hutserver-wait-session", "waiting", undefined, null, "Run cargo test -p hut-proto? (y/n)"],
     ]);
@@ -235,6 +251,31 @@ describe("the world's backend", () => {
       ["design/iphone/project.html", "", "U"],
     ]);
     expect(H.fs_list({ path: "/Users/hutson/code/term.hut/ui/src", conn: studio }).total).toBe(7);
+  });
+});
+
+describe("the design site's demo (design/app/demo.ts) answers the phone's agents read from the world", () => {
+  test("pane_list_remote, pane_capture_remote, claude_state and agents_list per server, as the world does", async () => {
+    const { backend } = await import("../../design/app/demo.ts");
+    const demo = backend({ emit: () => {} });
+    const H = iphoneWorld().handlers();
+    const studio = connOf("studio");
+    const box = connOf("box");
+    for (const conn of [studio, box]) {
+      const listed = await demo.invoke("pane_list_remote", { conn });
+      // Every world holder is there (the demo may add its own install's).
+      for (const line of H.pane_list_remote({ conn }).split("\n").filter(Boolean)) expect(listed).toContain(line);
+      const panePids = agentPanes(parseWindows(listed, "demo"), "demo").map(panePid).filter((n) => n != null);
+      const st = await demo.invoke("claude_state", { conn, panePids });
+      const want = H.claude_state({ conn, panePids });
+      expect(st.panes).toEqual(want.panes);
+      expect(st.sessions.map((x) => [x.sessionId, x.status, x.kind])).toEqual(want.sessions.map((x) => [x.sessionId, x.status, x.kind]));
+      expect(await demo.invoke("agents_list", { conn })).toEqual(H.agents_list({ conn }));
+    }
+    expect(await demo.invoke("pane_capture_remote", { conn: studio, session: "hut_sh_termhutwait" }))
+      .toBe(H.pane_capture_remote({ conn: studio, session: "hut_sh_termhutwait" }));
+    // pi is down: its reads fail, as the world's do.
+    await expect(Promise.resolve().then(() => demo.invoke("pane_list_remote", { conn: connOf("pi") }))).rejects.toBeDefined();
   });
 });
 

@@ -46,9 +46,15 @@ const SESSION = (project = "termhut", conn = "hutson@studio:0", tab = "term:tab1
   tab: "projects",
   route: { view: "session", id: `${project}/${tab}`, ref: `${conn}/${project}/${tab}` },
 });
-// A review's target is the agent's card id (agentStore.js); a detached
-// agent's is `agent|<server key>|<agent id>` (agentModel.js detachedCards).
-const REVIEW = { tab: "projects", route: { view: "review", target: "agent|hutson@studio:0|termhut-done" } };
+// A review's target is the agent's card id (agentStore.js): the done
+// term.hut agent is a claude in a pane on studio (iphoneWorld.js), so its
+// card is `<server key>|<holder>` (agentSessions.js sessionCards).
+export const REVIEW_TARGET = "hutson@studio:0|hut_sh_termhutdone";
+/// The id the review attributes its turns to: that pane's Claude session as
+/// agentModel.js reviewTarget names it (`claude:<sessionId>`, the session
+/// iphoneWorld.js claude_state reports for it).
+export const REVIEW_AGENT_ID = "claude:termhut-done-session";
+const REVIEW = { tab: "projects", route: { view: "review", target: REVIEW_TARGET } };
 
 /// Review A, A′'s host: what the done term.hut agent on keyrow-dock changed,
 /// answered as the commands the review reads (git_review_base, git_log,
@@ -102,7 +108,7 @@ export function scriptReview(backend) {
     const entries = [];
     if (p.endsWith(`/${reviewPath(other)}`)) entries.push({ ts: other.ts, path: p, hash: "h-other", origin: "saved" });
     const f = R.files.find((x) => p.endsWith(`/${reviewPath(x)}`));
-    if (f) entries.push({ ts: T0 + f.turn * 5 * 60_000, path: p, hash: `h-${f.name}`, origin: "agent", agent: R.agent, turn: f.turn, summary: summaries[f.turn] });
+    if (f) entries.push({ ts: T0 + f.turn * 5 * 60_000, path: p, hash: `h-${f.name}`, origin: "agent", agent: REVIEW_AGENT_ID, turn: f.turn, summary: summaries[f.turn] });
     return { entries: entries.reverse() };
   });
 }
@@ -132,7 +138,7 @@ async function sessionA({ ui, page, sleep }) {
   await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 3);
   const ids = [...new Set(ui.backend.callsOf("pty_spawn").map((a) => a.termId))];
   const out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
-  out(ids[0], `\x1b]0;✳ Claude Code\x07${SCREENS.hut_studio_termhut_wait.replace(/\n/g, "\r\n")}`);
+  out(ids[0], `\x1b]0;✳ Claude Code\x07${SCREENS.hut_sh_termhutwait.replace(/\n/g, "\r\n")}`);
   out(ids[1], "\x1b]0;zsh\x07");
   out(ids[2], "\x1b]0;⠂ Claude Code\x07⏺ Writing project.html\r\n");
   await sleep(300);

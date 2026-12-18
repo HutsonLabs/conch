@@ -3,15 +3,20 @@
 // (agentSessionsUi.js), the phone's pills and "waiting on you"
 // (mobileUi.js), and ⌘⇧Y's choice of agent (agentReviewUi.js).
 //
-// Each pass reads, per host reached: the pane listing
-// (shellPersist.listAgentPanes: this machine's, and on every connected server
-// every holder there — other devices' panes too, marked), each agent pane's
+// Each pass reads, per host reached: the pane listing, each agent pane's
 // screen (pane_capture), Claude Code's own state (claude_state) and the
-// detached agents (agents_list). One listing per host per pass. A server's
+// detached agents (agents_list). One listing per host per pass.
+//
+// The phone (html.mobile, platform.js isPhone) sees every agent on every
+// server: its listing is shellPersist.listAgentPanes (on every connected
+// server every holder there — other devices' panes too, marked), a server's
 // Claude sessions no pane shows become cards of their own (backgroundCards),
-// as this machine's do: the phone, with no machine of its own, sees every
-// agent on every server this way. Each card a project here holds carries
-// the ref the phone opens it by (agentSessions.cardRef).
+// and an ended pane's screen is read once, to say what it last said. The
+// desktop and the iPad read as they always have: this install's shells
+// (shellPersist.listSessions) and this machine's background sessions only,
+// so the agent sidebar, the notch, announcements and review are unchanged.
+// Each card a project here holds carries the ref the phone opens it by
+// (agentSessions.cardRef).
 // A pane's screen is read again only when it could have changed
 // (agentModel.captureSig): its tab here painted output since, or the
 // listing's last-output time moved — the screen reads were the poll's main
@@ -25,10 +30,10 @@
 // `claude_state` `ps -A`, no legacy tmux spawn — until the page shows again.
 import { invoke } from "./tauri.js";
 import { allAnchors, connKey, localLabel, placeTag } from "./anchors.js";
-import { listAgentPanes, projectFor, shellsReady } from "./shellPersist.js";
+import { listAgentPanes, listSessions, projectFor, shellsReady } from "./shellPersist.js";
 import { persistentPanes } from "./terminals.js";
 import { agentOf } from "./agentIcons.js";
-import { hasLocalMachine } from "./platform.js";
+import { hasLocalMachine, isPhone } from "./platform.js";
 import { remoteStatus } from "./remoteUi.js";
 import { backgroundCards, cardRef, panePid, sessionCards } from "./agentSessions.js";
 import { anchorOfCard, captureSig, detachedCards, passWanted } from "./agentModel.js";
@@ -139,7 +144,7 @@ async function loadOnce() {
     for (const a of allAnchors()) {
       if (a.connection && remoteStatus.get(a.connection)?.state === "connected") connected.push(a.connection);
     }
-    const listed = await listAgentPanes(connected);
+    const listed = isPhone ? await listAgentPanes(connected) : await listSessions();
     const open = persistentPanes();
     const startSec = Math.floor(Date.now() / 1000);
     const screens = new Map();
@@ -147,11 +152,13 @@ async function loadOnce() {
     await Promise.all(listed.flatMap(({ conn, sessions }) => sessions.map(async (s) => {
       const id = `${conn ? connKey(conn) : ""}|${s.session}`;
       const tab = open.get(id);
-      if (s.dead || !agentOf(s.command, tab?.title || s.title || "")) return;
+      // An ended pane's screen is the phone's only word on what it last
+      // said; it can't change, so it is read once and kept.
+      if ((s.dead && !isPhone) || !agentOf(s.command, tab?.title || s.title || "")) return;
       seen.add(id);
-      const sig = captureSig(s, tab, startSec);
+      const sig = s.dead ? "dead" : captureSig(s, tab, startSec);
       const kept = screensKept.get(id);
-      if (kept && sig && kept.sig === sig && pass - kept.pass < RECAPTURE_EVERY) {
+      if (kept && sig && kept.sig === sig && (s.dead || pass - kept.pass < RECAPTURE_EVERY)) {
         screens.set(id, kept.text);
         return;
       }
@@ -194,6 +201,8 @@ async function loadOnce() {
     const taken = new Set(shells.map((c) => c.claudeId).filter(Boolean));
     const next = [...shells];
     for (const [key, { conn }] of detached) {
+      // A server's background sessions are the phone's alone.
+      if (key && !isPhone) continue;
       const label = conn ? placeTag(conn) : localLabel();
       next.push(...backgroundCards(claude.get(key) ?? null, taken, placesOn(key), label, now, { hostKey: key, conn }));
     }

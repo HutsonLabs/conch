@@ -303,6 +303,19 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       expect(await texts(ui, `${sheetSel} .m-as-project .m-as-meta`)).toEqual([
         "~/code/hut-server · main", "~/code/vtparse · perf/table", "~/dotfiles · main",
       ]);
+      // "They're already in Projects too": filed under lab in one save, none
+      // of them opened (no project made active).
+      const found = [`${HOME}/code/hut-server`, `${HOME}/code/vtparse`, `${HOME}/dotfiles`];
+      const saves = () => ui.backend.callsOf("anchors_apply").map((a) => a.ops.filter((o) => o.op === "upsert" && o.anchor.connection?.host === LAB.host))
+        .filter((ops) => ops.length);
+      const until = Date.now() + 3000;
+      while (!saves().length && Date.now() < until) await sleep(50);
+      expect(saves().map((ops) => ops.map((o) => [o.anchor.path, o.anchor.connection]))).toEqual([found.map((p) => [p, LAB])]);
+      expect((ui.backend.applied ?? []).filter((o) => o.op === "setActive")).toEqual([]);
+      expect(await ui.page.evaluate(async (host) => {
+        const a = await import("/src/anchors.js");
+        return [a.activeAnchor()?.id ?? null, a.allAnchors().filter((x) => x.connection?.host === host).map((x) => x.path)];
+      }, LAB.host)).toEqual([null, found]);
       expect(await texts(ui, `${sheetSel} .m-as-foot button`)).toEqual(["Open lab"]);
       expect(await ui.page.getAttribute(`${sheetSel} .m-sheet-btn.done-glass`, "aria-label")).toBe("Done");
       expect(await ui.page.isVisible(`${sheetSel} .m-sheet-btn.x`)).toBe(false);

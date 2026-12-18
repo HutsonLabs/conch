@@ -57,7 +57,7 @@ async function threeSessions(ui) {
   });
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 3);
   const [a, b, c] = ptys(ui);
-  ui.out(a, `\x1b]0;✳ Claude Code\x07${SCREENS.hut_studio_termhut_wait.replace(/\n/g, "\r\n")}`);
+  ui.out(a, `\x1b]0;✳ Claude Code\x07${SCREENS.hut_sh_termhutwait.replace(/\n/g, "\r\n")}`);
   ui.out(b, "\x1b]0;zsh\x07");
   ui.out(c, "\x1b]0;⠂ Claude Code\x07⏺ Writing project.html\r\n");
   await sleep(300);
@@ -97,7 +97,7 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       expect(await p.isVisible(".m-tabbar")).toBe(false);
       expect(await p.isVisible(".m-nav")).toBe(false); // the router's bar steps aside for the session's own
       expect(await p.isVisible(".m-ptabs")).toBe(false); // so does the old panel's tab strip
-      ui.out(ptys(ui)[0], `\x1b]0;✳ Claude Code\x07${SCREENS.hut_studio_termhut_wait.replace(/\n/g, "\r\n")}`);
+      ui.out(ptys(ui)[0], `\x1b]0;✳ Claude Code\x07${SCREENS.hut_sh_termhutwait.replace(/\n/g, "\r\n")}`);
       await p.waitForFunction(() => document.querySelector(".m-ses-state")?.textContent === "Waiting on you");
       expect(await p.textContent(".m-ses-name")).toBe("claude · term.hut");
       expect(await p.getAttribute(".m-ses-state", "class")).toContain("waiting");
@@ -280,11 +280,14 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       await p.evaluate(async () => (await import("/src/mobileSession.js")).collapseTop("test", false));
       expect(await p.isVisible(".m-ses-top")).toBe(true);
       expect(await p.isVisible(".m-ses-mini")).toBe(false);
-      // ⋯ with no handler yet: the stopgap menu, and nothing in it acts on an agent.
+      // ⋯ with no handler yet: the stopgap entries in F6's pull-down menu
+      // (ctx.menu), and nothing in it acts on an agent.
       await p.click(".m-ses-more");
-      const rows = await p.$$eval(".tree-menu button", (bs) => bs.map((b) => b.textContent.trim()));
+      await p.waitForSelector('.m-menu[role="menu"]');
+      const rows = await p.$$eval('.m-menu [role="menuitem"] .txt', (els) => els.map((e) => e.textContent.trim()));
       expect(rows).toEqual(["Show keyboard", "New terminal", "New Claude session"]);
       await p.keyboard.press("Escape");
+      await p.waitForFunction(() => !document.querySelector(".m-menu"));
       // Closed by a tap off it — on the title, not the terminal: a tap in the
       // terminal raises the keyboard, and typing folds the top (SES3).
       await p.click(".m-ses-title");

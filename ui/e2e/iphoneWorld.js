@@ -19,10 +19,14 @@
 // server's pane listing (pane_list_remote, the lines panes.rs list_line
 // writes) names every holder there — studio's own desktop's panes, and the
 // panes the Mac started on box — with each pane's screen read by
-// pane_capture_remote; the server's Claude Code state (claude_state, as
-// hut_core::claude_state serializes it) says what each claude under a holder
-// is doing, and holds one background session no pane shows. The app derives
-// every state and last line from those, as it does on a real server.
+// pane_capture_remote (screenOf: a screen whose last message is the row's
+// quote on Now, so the app's own screen reading yields the mockups' words);
+// the server's Claude Code state (claude_state, as hut_core::claude_state
+// serializes it) says what each claude under a holder is doing, and holds
+// one background session no pane shows. The app derives every state and
+// last line from those, as it does on a real server. No real shape carries
+// when a pane ended (a listing has no time, and an exited claude has left
+// claude_state), so the ended card has no end time from them.
 //
 // Nothing here approves, stops or deletes an agent (noAgentControl.test.js):
 // it only answers reads.
@@ -309,8 +313,10 @@ export function unifiedDiff(f) {
 const RULE = "─".repeat(62);
 
 /// Session A (claude in term.hut on studio, waiting on an edit) and states F
-/// (the ended hut-server session), as their screens read; the other agents
-/// get a screen made from their last line (screenOf).
+/// (the ended hut-server session), the transcripts those mockups draw, for
+/// the suites that paint a session's terminal. Their words differ from Now's
+/// rows for the same agents (Now wins for the agents), so a pane's captured
+/// screen is screenOf's, not these.
 export const SCREENS = {
   hut_sh_termhutwait: [
     "> the attach resize race: when the phone and",
@@ -384,20 +390,34 @@ export const SCREENS = {
   ].join("\n"),
 };
 
-/// An agent's screen: SCREENS' own, else one its state reads as
-/// (agentSessions.readScreen): a dialog for waiting, the spinner for working,
-/// an API error for error, the prompt for done.
+/// The permission dialog a waiting pane is at, where the mockups name it
+/// (now A: term.hut's claude asking to edit src/lib.rs); others get the
+/// plain one.
+const DIALOGS = {
+  "termhut-wait": [" Edit file", " src/lib.rs", "   12 - pub mod attach;", "   12 + pub mod attach;", "   13 + pub mod claim;", "",
+    " Do you want to make this edit to lib.rs?"],
+};
+
+/// An agent pane's screen as pane_capture_remote reads it, its last message
+/// Now's quote (agentSessions.readScreen's lastLine), then what its state
+/// shows: a permission dialog for waiting, the spinner for working, an API
+/// error for error, the prompt for done, and for the ended pane (states F)
+/// the exit Claude Code prints, left on screen by remain-on-exit.
 export function screenOf(a) {
-  if (SCREENS[a.session]) return SCREENS[a.session];
+  const said = `⏺ ${a.lastLine}`;
   switch (a.state) {
     case "waiting":
-      return [`⏺ ${a.lastLine}`, "", RULE, " Do you want to proceed?", " ❯ 1. Yes", "   2. No, and tell Claude what to do differently (esc)"].join("\n");
+      return [said, "", RULE, ...(DIALOGS[a.id] ?? [" Do you want to proceed?"]), " ❯ 1. Yes",
+        "   2. No, and tell Claude what to do differently (esc)"].join("\n");
     case "working":
-      return [`⏺ ${a.lastLine}`, "", "✶ Working… (esc to interrupt)"].join("\n");
+      return [said, "", "✶ Working… (esc to interrupt)"].join("\n");
+    case "ended":
+      return [said, "", RULE, "> /exit", RULE, "Total cost: $1.84", "Total duration (API): 6m 12s",
+        "Total code changes: +61 −9 lines"].join("\n");
     case "error":
-      return [`⏺ ${a.lastLine}`, "", "> "].join("\n");
+      return [said, "", "> "].join("\n");
     default:
-      return [`⏺ ${a.lastLine}`, "", "> "].join("\n");
+      return [said, "", "> "].join("\n");
   }
 }
 

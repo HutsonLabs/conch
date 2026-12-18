@@ -16,7 +16,7 @@
 import { test, expect, describe } from "bun:test";
 import { browserPath, playwright } from "./harness.js";
 import { bootPhone } from "./mobileFixture.js";
-import { scriptReview } from "./mockupStates.js";
+import { scriptReview, REVIEW_TARGET } from "./mockupStates.js";
 import {
   assertTargets, assertNames, assertReducedMotion, assertReducedTransparency, assertContrast,
 } from "./a11yChecks.js";
@@ -26,7 +26,7 @@ const ready = !!pw && !!browserPath();
 if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing — skipping (run `bun install` in ui/e2e)");
 
 const T = 60_000;
-const TARGET = "agent|hutson@studio:0|termhut-done";
+const TARGET = REVIEW_TARGET;
 const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
 /// A "·"-separated line as it reads: its parts with " · " between.
 const lines = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) =>
@@ -47,6 +47,20 @@ async function openReview(route = { view: "review", target: TARGET }) {
 }
 
 describe.skipIf(!ready)("the iPhone's Review", () => {
+  test("restored at launch, before any agents pass has reached studio, the review waits for the agent's card rather than calling it gone", async () => {
+    const ui = await openReview();
+    try {
+      // The agent is a pane on studio, whose state arrives after boot: its
+      // card comes with a later pass, and the review reads it then, by itself.
+      expect(await ui.page.textContent(".m-rv-sum h2")).toBe("Fixed: the key row no longer jumps when the keyboard docks");
+      expect(await ui.page.$(".m-rv-note.err")).toBeNull();
+      expect(await ui.page.evaluate(() => document.body.innerText.includes("That agent is gone"))).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("review A: the summary — state as shape and word, what it said, runtime · branch · server · turns, the totals", async () => {
     const ui = await openReview();
     try {

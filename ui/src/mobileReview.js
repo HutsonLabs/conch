@@ -24,7 +24,7 @@
 import { invoke } from "./tauri.js";
 import { el } from "./dom.js";
 import { toast } from "./toast.js";
-import { agentCards, agentCardsLoaded, refreshAgentCards } from "./agentStore.js";
+import { agentCards, agentCardsLoaded, onAgentCards, refreshAgentCards } from "./agentStore.js";
 import { reviewTarget, anchorOfCard, detachedStatus } from "./agentModel.js";
 import { turnsOf } from "./agentReview.js";
 import { anchorsSnapshot, connKey, activeAnchor, setActiveAnchor } from "./anchors.js";
@@ -54,18 +54,49 @@ function connFor(key) {
   return [...(s.servers ?? []), ...(s.anchors ?? []).map((a) => a.connection)].find((c) => c && connKey(c) === key) ?? null;
 }
 
-/// The card and the agent (agentModel.reviewTarget's shape) for a target.
+/// How long a review waits for its agent's card to come with a later pass:
+/// one restored at launch runs before the first pass has reached its server.
+const CARD_WAIT_MS = 15_000;
+
+/// The card with this id from the passes to come (agentStore.js
+/// onAgentCards), the one reviewable as soon as one has it; null after `ms`.
+function cardSoon(target, ms = CARD_WAIT_MS) {
+  return new Promise((resolve) => {
+    let off = null;
+    let done = false;
+    const finish = (card) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      off?.();
+      resolve(card);
+    };
+    const timer = setTimeout(() => finish(null), ms);
+    off = onAgentCards((cards) => {
+      const card = cards.find((c) => c.id === target);
+      if (card && reviewTarget(card)) finish(card);
+    });
+    if (done) off();
+  });
+}
+
+/// The card and the agent (agentModel.reviewTarget's shape) for a target:
+/// the card if a pass has it, else a detached agent's row (agents_list),
+/// else the card once a pass brings it (a server not reached yet).
 async function resolve(target) {
   if (!agentCardsLoaded()) await Promise.race([refreshAgentCards(), new Promise((r) => setTimeout(r, 4000))]);
   const card = agentCards().find((c) => c.id === target) ?? null;
   const agent = card ? reviewTarget(card) : null;
   if (agent) return { card, agent };
   const m = /^agent\|(.*)\|([^|]+)$/.exec(String(target ?? ""));
-  if (!m) return { card, agent: null };
-  const conn = connFor(m[1]);
-  const rows = await invoke("agents_list", { conn }).catch(() => null);
-  const row = (Array.isArray(rows) ? rows : []).find((r) => r.id === m[2]);
-  return { card, agent: row ? { ...row, conn } : null };
+  if (m) {
+    const conn = connFor(m[1]);
+    const rows = await invoke("agents_list", { conn }).catch(() => null);
+    const row = (Array.isArray(rows) ? rows : []).find((r) => r.id === m[2]);
+    if (row) return { card, agent: { ...row, conn } };
+  }
+  const later = await cardSoon(target);
+  return { card: later ?? card, agent: later ? reviewTarget(later) : null };
 }
 
 // --- reading the host ---------------------------------------------------------------
@@ -161,13 +192,17 @@ async function readReview(target) {
     conn, cwd, anchor, card,
     agent: {
       runtime: card?.agent ?? agent.meta.runtime ?? "claude",
-      project: card?.project ?? (anchor ? base(anchor.path) : base(cwd)),
+      // The project as it's named here (its folder); a pane's listing names
+      // it by its session-safe form ("term-hut").
+      project: anchor ? base(anchor.path) : card?.project ?? base(cwd),
       server: conn ? hostName(conn) : "",
       branch,
       status: card?.status ?? detachedStatus(agent, Date.now()) ?? "done",
       mtimeMs: agent.mtime ? agent.mtime * 1000 : null,
       turns: Math.max(agent.turns ?? 0, last?.turn ?? 0),
-      headline: agent.meta.lastLine ?? null,
+      // What it last said: a detached agent's meta has it, a session's card
+      // read it off its screen.
+      headline: agent.meta.lastLine ?? card?.lastLine ?? null,
     },
     said: last?.summary ?? "",
     files: out,

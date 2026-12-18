@@ -6,7 +6,7 @@ import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import { browserPath, playwright } from "./harness.js";
 import {
   assertTargets, assertNames, assertReducedMotion, assertReducedTransparency, assertContrast,
-  withIncreaseContrast, kitLightPalette, setAppearance, effectiveColors,
+  withIncreaseContrast, kitLightPalette, kitLightOwn, setAppearance, effectiveColors,
 } from "./a11yChecks.js";
 
 const pw = await playwright();
@@ -208,6 +208,10 @@ describe("the light source (Q30)", () => {
     expect(p.green).toEqual([120, 39, 36]);
     expect(Object.keys(p).length).toBeGreaterThanOrEqual(26);
   });
+
+  test("kitLightOwn is kit.css .light's own accent and magenta, which no palette slot carries", () => {
+    expect(kitLightOwn()).toEqual({ "--accent": "hsl(265, 40%, 52%)", "--magenta": "#a64d94" });
+  });
 });
 
 describe.skipIf(!ready)("in the app", () => {
@@ -220,8 +224,13 @@ describe.skipIf(!ready)("in the app", () => {
         getComputedStyle(document.documentElement).getPropertyValue("--ctp-peach").trim()]);
       expect(light[0]).toBe("light");
       expect(light[1].replace(/\s/g, "")).toBe("hsl(20,62%,46%)");
+      // The light source's own accent, so a light check measures the real
+      // one (no "undefined" left over from a palette with no accent slot).
+      const accent = () => ui.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
+      expect((await accent()).replace(/\s/g, "")).toBe("hsl(265,40%,52%)");
       await setAppearance(ui.page, "dark");
       expect(await ui.page.evaluate(() => document.documentElement.dataset.appearance)).toBe("dark");
+      expect(await accent()).not.toMatch(/undefined|^$|265,\s*40%/);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

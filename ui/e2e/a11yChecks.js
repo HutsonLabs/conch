@@ -324,16 +324,35 @@ export function kitLightPalette() {
   );
 }
 
+/// kit.css's `.light` tokens a palette slot doesn't carry — the accent and
+/// --magenta (themes.js OWN_KEYS), which makeTheme leaves to its caller — as
+/// `{ "--accent": "hsl(…)", "--magenta": "#…" }`. Without them a light check
+/// would measure `--accent: undefined`.
+export function kitLightOwn() {
+  const kit = readFileSync(KIT, "utf8");
+  const at = kit.indexOf("\n.light {");
+  const block = kit.slice(at, kit.indexOf("}", at));
+  const own = {};
+  for (const k of ["accent", "magenta"]) {
+    const m = new RegExp(`--${k}:\\s*([^;]+);`).exec(block);
+    if (m) own[`--${k}`] = m[1].trim();
+  }
+  return own;
+}
+
 /// Paint the app (a page booted by harness.js / mobileFixture.js) in the
 /// light source or in Default (dark), through themes.js applyTheme, as a
 /// theme pick does. Not a setting: nothing is stored.
 export async function setAppearance(page, which) {
   if (which !== "light" && which !== "dark") throw new Error(`setAppearance: "light" or "dark", not ${which}`);
   const palette = which === "light" ? kitLightPalette() : null;
-  await page.evaluate(async (palette) => {
+  const own = which === "light" ? kitLightOwn() : null;
+  await page.evaluate(async ([palette, own]) => {
     const t = await import("/src/themes.js");
-    t.applyTheme(palette
-      ? t.makeTheme({ id: "kit-light", name: "Default (light source)", appearance: "light", palette })
-      : t.resolveTheme(t.DEFAULT_THEME_ID));
-  }, palette);
+    if (!palette) return t.applyTheme(t.resolveTheme(t.DEFAULT_THEME_ID));
+    const theme = t.makeTheme({ id: "kit-light", name: "Default (light source)", appearance: "light", palette });
+    // The accent and magenta, as fromSource adds a source's own.
+    Object.assign(theme.tokens, own);
+    t.applyTheme(theme);
+  }, [palette, own]);
 }

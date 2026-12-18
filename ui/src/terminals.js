@@ -1805,15 +1805,18 @@ export function revealLinked(link, { near = true } = {}) {
 /// its own, attached to that install's legacy tmux window read-only (src-tauri
 /// legacy_tmux.rs), never saved, swept or killed by this device. Resolves
 /// to the tab, or null when there is no room or the workspace isn't on a
-/// server.
-export async function watchShell({ pane: key, install }) {
+/// server. `mode` "rw" (the phone, answering an agent) attaches it typing
+/// from the start — a read-only tab already open re-attaches as "Allow
+/// typing" does; the desktop's default is read-only.
+export async function watchShell({ pane: key, install, mode = "ro" }) {
   if (!anchor?.connection) return null;
   const existing = tabs.find((t) => t.watch && t.key === key);
   if (existing) {
+    if (mode === "rw" && existing.watch.mode === "ro") allowTyping(existing.tid);
     activate(existing);
     return existing;
   }
-  return newTab(null, { watch: { key, install, mode: "ro" } });
+  return newTab(null, { watch: { key, install, mode: mode === "rw" ? "rw" : "ro" } });
 }
 
 /// What a watched tab's title starts with (panels.js tabLook says it too).

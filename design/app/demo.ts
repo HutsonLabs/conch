@@ -298,6 +298,12 @@ export function backend(ctx: Ctx) {
     tmux_sessions: () => localWindows(),
     tmux_capture: ({ session }) => SCREENS[session] ?? "",
     tmux_capture_remote: ({ session }) => SCREENS[session] ?? "",
+    // The same, as the app asks today (holders, shellPersist.js).
+    pane_sessions: () => localWindows(),
+    pane_list: () => "",
+    pane_capture: ({ session }) => SCREENS[session] ?? "",
+    pane_kill: () => null,
+    pane_kill_remote: () => null,
     tmux_kill: () => null,
     tmux_kill_remote: () => null,
     tmux_style: () => null,
@@ -330,7 +336,15 @@ export function backend(ctx: Ctx) {
     resolve_local_dir: ({ path }) => path,
     ssh_realpath: ({ path }) => path,
     agents_list: (a) => (!a.conn ? [{ id: "ag0", live: true, meta: { cwd: REPO } }] : W.agents_list(a)),
+    // The agents read (ui/src/agentStore.js) on a server, the world's: every
+    // holder there, each pane's screen, and its Claude Code — so the phone
+    // (/app/?mobile=1) shows the mockups' agents. (REMOTE_WINDOWS' legacy
+    // tmux cast stays the desktop's, behind tmux_list_remote.) This Mac has
+    // no claude_state to read.
+    holders_probe_remote: ({ conn }) => ({ available: WORLD.serverOf(conn)?.state === "connected" }),
+    pane_list_remote: (a) => W.pane_list_remote(a),
     pane_capture_remote: (a) => W.pane_capture_remote(a),
+    claude_state: (a) => (a.conn ? W.claude_state(a) : null),
 
     fs_list: (a) => (a.conn ? W.fs_list(a) : list(a.path)),
     fs_read_text: (a) => {

@@ -552,6 +552,34 @@ export async function anchorRemote(connection, path) {
   return anchor.id;
 }
 
+/// File several projects under a server in one save, none of them made
+/// active: what Add server found there (mobileServerSheet.js; add-server D,
+/// "They're already in Projects too"). A path already a project on that
+/// server keeps its anchor and isn't saved again; the server is saved with
+/// them, as anchorRemote saves it. Resolves to each path's anchor id, in
+/// order (one per distinct path).
+export async function addRemoteProjects(connection, paths) {
+  const key = connKey(connection);
+  const ids = [];
+  const added = [];
+  for (const path of new Set(paths ?? [])) {
+    if (!path) continue;
+    const existing = state.anchors.find((a) => a.path === path && a.connection && connKey(a.connection) === key);
+    if (existing) {
+      ids.push(existing.id);
+      continue;
+    }
+    const anchor = makeAnchor(path, { connection });
+    state.anchors.push(anchor);
+    added.push(anchor);
+    ids.push(anchor.id);
+  }
+  if (!added.length) return ids;
+  render();
+  await apply([...added.map((anchor) => ({ op: "upsert", anchor })), { op: "upsertServer", server: connection }]);
+  return ids;
+}
+
 /// The connect dialog over a server already saved, to diagnose a connection
 /// that has stopped working.
 function checkServerConnection(conn) {

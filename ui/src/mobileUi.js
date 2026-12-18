@@ -72,7 +72,7 @@ import { ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint } from "./d
 import { serverAddress } from "./hostForm.js";
 import { openServerSheet, shareKey } from "./mobileServerSheet.js";
 import { loadNav, storeNav, deviceName, tabNames, setTabName } from "./mobileStore.js";
-import { initTyping } from "./mobileTyping.js";
+import { initTyping, compose as composeLine } from "./mobileTyping.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
 import { ICONS } from "./mobileIcons.js";
 import { onAgentCards, refreshAgentCards } from "./agentStore.js";
@@ -462,9 +462,9 @@ const ctx = {
   pop: () => setNav(pop(nav)),
   openSession: (ref) => openSession(ref),
   openReview: (target) => setNav(nav.tab === "search" ? openFromSearch(nav, { view: "review", target }) : push(nav, { view: "review", target })),
-  compose: () => {
-    throw new Error("ctx.compose: not wired yet");
-  },
+  // SES3's compose line over the terminal in front, `prefill` in it
+  // (mobileTyping.js compose): nothing is sent until Return.
+  compose: (prefill = "") => composeLine(prefill),
   // F6's sheet and pull-down menu (mobileSheet.js); a menu's icons are
   // ICONS or kit names (mobileIcons.js KIT_ICONS).
   sheet: (opts) => openSheet(opts),
@@ -1092,14 +1092,17 @@ function workspaceUp(a, pane = null, install = null) {
 
 /// A pane on the server by its holder's name (agentSessions.js cardRef):
 /// its tab if one shows it (this phone's, or the host layout's), else
-/// attached the way terminals.js watchShell attaches another device's shell.
+/// attached the way terminals.js watchShell attaches another device's shell
+/// — read-write, so a waiting agent is answered right there (no "Allow
+/// typing" step on the phone; the desktop's watch stays read-only).
 async function openHolder(s, a, name) {
   const h = parseHolder(name);
   if (!h) return toast("That session is gone", "info");
   await workspaceUp(a, h.key, h.install);
-  let tid = strips.term.list.find((t) => t.key === h.key)?.id;
+  const shown = strips.term.list.find((t) => t.key === h.key);
+  let tid = shown && shown.watch !== "ro" ? shown.id : null;
   if (tid == null) {
-    const tab = await watchShell({ pane: h.key, install: h.install });
+    const tab = await watchShell({ pane: h.key, install: h.install, mode: "rw" });
     if (!tab) return toast("No room for another terminal — close one and open it again.", "err", 6000);
     tid = tab.tid;
   }
