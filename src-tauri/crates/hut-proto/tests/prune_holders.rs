@@ -1,4 +1,4 @@
-//! Prune keeps only the latest `hut-server` version (and any newer one), and
+//! Prune keeps only the latest `conch-server` version (under either name) (and any newer one), and
 //! `th remote doctor`'s holder scan (#41).
 //! `cargo test -p hut-proto --test prune_holders` runs them all.
 //!
@@ -12,7 +12,7 @@ use std::process::Command;
 
 use hut_proto::install::{prune_candidates, prune_unused, Channel, LiveHolders, LIVE_HOLDERS_SCRIPT};
 
-const STABLE: &str = "hut-server-stable-";
+const STABLE: &str = "conch-server-stable-";
 
 fn names(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
@@ -21,11 +21,11 @@ fn names(v: &[&str]) -> Vec<String> {
 /// N = 26.11.5 current; N-1 previous; N-2 and N-3 old.
 fn installed() -> Vec<String> {
     names(&[
-        "hut-server-stable-26.11.5",
-        "hut-server-stable-26.11.4",
-        "hut-server-stable-26.11.3",
-        "hut-server-stable-26.11.2",
-        "hut-server-nightly-26.11.1",
+        "conch-server-stable-26.11.5",
+        "conch-server-stable-26.11.4",
+        "conch-server-stable-26.11.3",
+        "conch-server-stable-26.11.2",
+        "conch-server-nightly-26.11.1",
         "notes.txt",
     ])
 }
@@ -38,7 +38,7 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 #[test]
 fn prune_removes_every_older_version_of_the_channel() {
     let got = sorted(prune_unused(&installed(), STABLE, "26.11.5"));
-    assert_eq!(got, vec!["hut-server-stable-26.11.2", "hut-server-stable-26.11.3", "hut-server-stable-26.11.4"]);
+    assert_eq!(got, vec!["conch-server-stable-26.11.2", "conch-server-stable-26.11.3", "conch-server-stable-26.11.4"]);
     assert_eq!(got, sorted(prune_candidates(&installed(), Channel::Stable, "26.11.5")));
 }
 
@@ -46,7 +46,28 @@ fn prune_removes_every_older_version_of_the_channel() {
 fn prune_never_removes_a_newer_version() {
     // An older client on a shared host leaves the newer client's binary.
     let got = sorted(prune_unused(&installed(), STABLE, "26.11.3"));
-    assert_eq!(got, vec!["hut-server-stable-26.11.2"]);
+    assert_eq!(got, vec!["conch-server-stable-26.11.2"]);
+}
+
+/// A host upgraded across the rename holds both names: every older version
+/// goes under either, the current one stays under both (the legacy copy may
+/// be what a live daemon runs from), and a newer one stays whatever its name.
+#[test]
+fn prune_covers_the_legacy_name_too() {
+    let mixed = names(&[
+        "conch-server-stable-26.12.16",
+        "hut-server-stable-26.12.16",
+        "hut-server-stable-26.12.15",
+        "hut-server-stable-26.11.2",
+        "hut-server-stable-26.12.20",
+        "hut-server-nightly-26.11.1",
+        "hut-server-stable-26.12.15-download-41-0.gz",
+        "notes.txt",
+    ]);
+    let got = sorted(prune_candidates(&mixed, Channel::Stable, "26.12.16"));
+    assert_eq!(got, vec!["hut-server-stable-26.11.2", "hut-server-stable-26.12.15"]);
+    let got = sorted(prune_candidates(&mixed, Channel::Nightly, "26.12.16"));
+    assert_eq!(got, vec!["hut-server-nightly-26.11.1"]);
 }
 
 #[test]
@@ -62,6 +83,8 @@ fn parse_reads_versions_from_records_and_falls_back_to_argv() {
         // A record that matches its lock's pid.
         format!("100\t{}\t/home/u/.hutsonlabs/term.hut/server/hut-server-stable-26.11.3 hold --pane p1", rec(100, "26.11.3")),
         format!("101\t{}\t/x/hut-server-stable-26.11.3 hold --pane p2", rec(101, "26.11.3")),
+        // A new-named binary, mid-rewrite.
+        "107\t\t/home/u/.hutsonlabs/term.hut/server/conch-server-stable-26.12.16 hold --pane p7".to_string(),
         // Mid-rewrite: no record yet, so the binary it runs from says.
         "102\t\t/home/u/.hutsonlabs/term.hut/server/hut-server-nightly-26.11.4 hold --pane p3".to_string(),
         // A local copy.
@@ -77,7 +100,7 @@ fn parse_reads_versions_from_records_and_falls_back_to_argv() {
     .join("\n");
     let live = LiveHolders::parse(&scan);
     let by: Vec<(&str, u32)> = live.by_version.iter().map(|(v, n)| (v.as_str(), *n)).collect();
-    assert_eq!(by, vec![("26.10.9", 1), ("26.11.3", 2), ("26.11.4", 1)]);
+    assert_eq!(by, vec![("26.10.9", 1), ("26.11.3", 2), ("26.11.4", 1), ("26.12.16", 1)]);
     assert_eq!(live.unknown, 2);
 }
 

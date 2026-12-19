@@ -141,7 +141,7 @@ struct ClearHolders<'a>(&'a Fixture);
 
 impl Drop for ClearHolders<'_> {
     fn drop(&mut self) {
-        self.0.exec_as("root", "pkill -9 -f '[h]ut-server hold' || true");
+        self.0.exec_as("root", "pkill -9 -f '(hut|conch)-serve[r][^ ]* hold' || true");
     }
 }
 

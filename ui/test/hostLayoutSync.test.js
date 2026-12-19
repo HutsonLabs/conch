@@ -21,10 +21,10 @@ const settle = async () => {
 /// every client attached. `down` makes every request fail as the app's
 /// session does while disconnected.
 function fakeHost() {
-  const host = { doc: emptyLayout(P), log: [], clients: new Set(), down: false, calls: [], old: false };
+  const host = { doc: emptyLayout(P), log: [], clients: new Set(), down: false, downText: null, calls: [], old: false };
   host.request = (client) => async (cmd, args) => {
     host.calls.push({ client, cmd, args });
-    if (host.down) throw "hut-server unavailable: the connect step failed: no route";
+    if (host.down) throw host.downText ?? "conch-server unavailable: the connect step failed: no route";
     if (host.old) throw "unknown command: " + cmd;
     if (cmd === "layout.get") {
       const since = args.since_rev;
@@ -143,6 +143,30 @@ test("offline: the cached layout opens, edits apply to it, and replay on reconne
   expect(third.sync.view()).toEqual(host.doc);
   expect(third.store.get().offline).toEqual([]);
 });
+
+// The session's "did not run" text, in this app's wording and in an app's
+// from before the server was conch-server (a phone on an older desktop's
+// web server gets the latter): either keeps the edit queued, to replay.
+for (const text of [
+  "conch-server unavailable: the connect step failed: no route",
+  "hut-server unavailable: the connect step failed: no route",
+]) {
+  test(`an edit that did not run (${text.split(":")[0]}) stays queued and replays`, async () => {
+    const host = fakeHost();
+    const a = client(host, "A");
+    await a.sync.sync();
+    host.down = true;
+    host.downText = text;
+    a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" });
+    await settle();
+    expect(a.store.get().offline.length).toBe(1);
+    host.down = false;
+    await a.sync.sync();
+    await settle();
+    expect(panesOf(host.doc)).toEqual([[H("aaaaaa")]]);
+    expect(a.store.get().offline).toEqual([]);
+  });
+}
 
 test("offline edits that no longer fit the host's layout: an open beside a closed panel lands in the first, the rest go", async () => {
   const host = fakeHost();

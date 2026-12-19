@@ -8,7 +8,7 @@ trying the app who has no server of their own.
 What the reviewer gets: one unprivileged user (no sudo), a sample git project
 at `~/projects/hello-hut` with an uncommitted change, and tmux, git, curl and
 python3. The app uses the password once to install its own key, then signs in
-with that key. hut-server is downloaded from GitHub on first connect, so the
+with that key. conch-server is downloaded from GitHub on first connect, so the
 host needs outbound HTTPS.
 
 ## Run

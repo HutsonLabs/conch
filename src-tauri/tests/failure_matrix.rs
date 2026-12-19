@@ -162,7 +162,7 @@ const SHARED_ONLY: &[(&str, &str)] = &[
         SNAPSHOT_FLOOR,
     ),
     (
-        "Tailnet link drops mid-session (Tailscale down on either device, or `hut-server tailnet off`)",
+        "Tailnet link drops mid-session (Tailscale down on either device, or `conch-server tailnet off`)",
         TAILNET,
     ),
     (
@@ -363,7 +363,7 @@ fn forgive() -> Vec<Row> {
             ],
         },
         Row {
-            plan: "Tailnet link drops mid-session (Tailscale down on either device, or `hut-server tailnet off`)",
+            plan: "Tailnet link drops mid-session (Tailscale down on either device, or `conch-server tailnet off`)",
             ssh: vec![],
             shared: vec![
                 rust_test!(

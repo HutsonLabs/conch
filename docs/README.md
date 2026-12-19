@@ -2,7 +2,7 @@
 
 Three pages live here, because tests or the app's own help read them:
 
-- [remote-server.md](remote-server.md): installing `hut-server`, what it
+- [remote-server.md](remote-server.md): installing `conch-server`, what it
   needs from a host, and every button an incident offers.
   `src-tauri/tests/release_readiness.rs` checks it against the remedies and
   settings.

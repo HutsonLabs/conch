@@ -4,7 +4,7 @@
 //
 // The LocalAPI is HTTP on a local socket. Where it is depends on how
 // tailscaled was installed, and we look where the tailscale CLI looks:
-// - `HUT_SERVER_TAILSCALED`, a Unix socket path, first (tests, and a
+// - `CONCH_SERVER_TAILSCALED` (or `HUT_SERVER_TAILSCALED`), a Unix socket path, first (tests, and a
 //   tailscaled started with its own `--socket`);
 // - `/var/run/tailscale/tailscaled.sock` (Linux, and the open-source
 //   tailscaled on macOS);
@@ -32,7 +32,7 @@ use serde::Deserialize;
 
 /// Env var naming tailscaled's LocalAPI Unix socket, ahead of the usual
 /// places.
-pub const SOCKET_ENV: &str = "HUT_SERVER_TAILSCALED";
+pub const SOCKET_ENV: &str = "CONCH_SERVER_TAILSCALED";
 
 /// tailscaled's socket on Linux (and the open-source build on macOS).
 pub const DEFAULT_SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
@@ -91,7 +91,7 @@ impl LocalApi {
     /// Where tailscaled answers on this host, if anywhere (see the module
     /// comment).
     pub fn find() -> Option<LocalApi> {
-        if let Some(path) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
+        if let Some(path) = hut_proto::server_env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
             return Some(LocalApi::Unix(path.into()));
         }
         if Path::new(DEFAULT_SOCKET).exists() {

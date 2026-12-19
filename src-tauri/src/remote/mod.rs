@@ -42,5 +42,5 @@ pub fn local_only(conn: Option<&SshConn>) -> Result<(), String> {
 
 /// The error of a command for `conn` that wasn't sent to its session.
 pub fn unrouted(conn: &SshConn) -> String {
-    format!("{} is reached through its hut-server session, and this command wasn't sent there", conn.host)
+    format!("{} is reached through its conch-server session, and this command wasn't sent there", conn.host)
 }

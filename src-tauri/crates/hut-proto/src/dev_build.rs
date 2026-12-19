@@ -2,7 +2,7 @@
 // for the probed host and upload it, instead of installing a release asset
 // (docs/plans/remote-server.md, "Dev override" row and F2.1).
 //
-// Released binaries only match the committed hut-server-manifest.json until
+// Released binaries only match the committed conch-server-manifest.json until
 // hut-server's source changes, so agents, CI and the ServerSsh conformance
 // mode need a sanctioned way to put a fresh build on a host.
 // Zed's is `ZED_BUILD_REMOTE_SERVER` (zed `crates/remote/src/transport.rs`,
@@ -22,7 +22,7 @@
 //
 // The installer consults `plan` before `install::plan_install`, as Zed does:
 // a dev build is uploaded and extracted like a locally downloaded asset and
-// installed under the same `hut-server-{channel}-{version}` name, then
+// installed under the same `conch-server-{channel}-{version}` name, then
 // verified against its own hash. A later connect without the override sees
 // that hash missing from the manifest and reinstalls the release binary; a
 // later connect with an off value keeps it (the installer remembers the last
@@ -72,7 +72,7 @@ impl DevBuild {
 
     /// Where the build in `cargo_args` leaves the binary.
     pub fn binary_path(&self, target_dir: &Path) -> PathBuf {
-        target_dir.join(self.target.triple()).join("debug").join("hut-server")
+        target_dir.join(self.target.triple()).join("debug").join("conch-server")
     }
 }
 

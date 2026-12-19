@@ -186,7 +186,7 @@ fn a_proxy_that_exits_before_hello_fails_spawn_with_its_exit_error() {
     let fx = Fixture::up("plain", &[]);
     let client = Client::new(&fx);
     let manifest = plant_server(&fx, "exit 93");
-    let env = [("HUT_SERVER_MANIFEST", manifest.as_str())];
+    let env = [("CONCH_SERVER_MANIFEST", manifest.as_str())];
 
     let err = assert_fails_at(&client.doctor(&fx, &["--json"], &env), "spawn");
     let want = remote_error_for_exit(Some(93));
@@ -227,7 +227,7 @@ fn a_protocol_mismatch_fails_the_handshake() {
     let octal: String = encode_frame(&theirs).unwrap().iter().map(|b| format!("\\{b:03o}")).collect();
     let manifest = plant_server(&fx, &format!("printf '{octal}'; cat >/dev/null"));
 
-    let run = client.doctor(&fx, &["--json"], &[("HUT_SERVER_MANIFEST", &manifest)]);
+    let run = client.doctor(&fx, &["--json"], &[("CONCH_SERVER_MANIFEST", &manifest)]);
     let err = assert_fails_at(&run, "handshake");
     assert_eq!((err.stage, err.kind, err.remedy), (Stage::Handshake, Kind::Bug, Remedy::CopyDiagnostics), "{err:?}");
     assert_eq!(err.status, Some(ConnectStatus::Handshaking), "{err:?}");
@@ -279,7 +279,7 @@ fn wrong_sha_same_error_as_install() {
     let fx = Fixture::up("plain", &[]);
     let client = Client::new(&fx);
     let manifest = fx.release.wrong_manifest.to_string_lossy().into_owned();
-    same_error_as_install(&fx, &client, &[], &[("HUT_SERVER_MANIFEST", &manifest)], "install", || {});
+    same_error_as_install(&fx, &client, &[], &[("CONCH_SERVER_MANIFEST", &manifest)], "install", || {});
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn second_corruption_same_error_as_install() {
     let fx = Fixture::up("plain", &[]);
     let client = Client::new(&fx);
     let manifest = fx.release.wrong_manifest.to_string_lossy().into_owned();
-    same_error_as_install(&fx, &client, &[], &[("HUT_SERVER_MANIFEST", &manifest)], "install", || {
+    same_error_as_install(&fx, &client, &[], &[("CONCH_SERVER_MANIFEST", &manifest)], "install", || {
         fx.plant_corrupt_binary(&fx.default_binary());
     });
 }

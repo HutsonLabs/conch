@@ -1,11 +1,11 @@
-# Conch's remote server (hut-server)
+# Conch's remote server (conch-server)
 
 When you open a workspace on a remote server (server menu ▸
 **+ Connect a server…**, which opens **Connect to a remote server** and
 connects over SSH using your `~/.ssh` keys and config; after that, select the
 server in the server menu and use the project menu's **+ Open folder on
 {server}…** for each project), Conch runs a small server
-there, `hut-server`, the way Zed runs its remote server. It holds the files,
+there, `conch-server`, the way Zed runs its remote server. It holds the files,
 git, search, file watching and language servers for the workspace, and it keeps
 running across dropped connections. When your laptop sleeps or the Wi-Fi
 changes, Conch reconnects to the same server and resends whatever was in
@@ -15,13 +15,21 @@ server needs from a host, and what to do when it can't start.
 
 ## What gets installed, and where
 
-- **The binary.** `~/.hutsonlabs/term.hut/server/hut-server-{channel}-{version}`, for example
-  `~/.hutsonlabs/term.hut/server/hut-server-stable-26.9.11`. Its version always matches the
+- **The binary.** `~/.hutsonlabs/term.hut/server/conch-server-{channel}-{version}`, for example
+  `~/.hutsonlabs/term.hut/server/conch-server-stable-26.9.11`. Its version always matches the
   app's exactly, so updating Conch installs a new server the next time you
   connect. Only the latest version is kept: each install deletes older ones
   (a pane still running on one keeps running), and empties and removes
   `~/.hut_server`, where releases through 26.11.10 installed. A newer version
   stays, so an older Conch on another machine never deletes it.
+- **The old name.** Releases through 26.12.15 called the server `hut-server`
+  and installed `hut-server-{channel}-{version}`. A host set up by one of
+  those keeps working: a `hut-server-*` binary of this exact version is used
+  as it is, older ones are pruned like any other, and a daemon or shell still
+  running from one keeps running until you close it. Releases through
+  26.12.15 stay downloadable under their `hut-server-…` asset names. The
+  server's environment variables are `CONCH_SERVER_*`; the `HUT_SERVER_*`
+  name of each is still read when the new one is unset.
 - **Supported hosts.** Linux on `x86_64-unknown-linux-musl` or
   `aarch64-unknown-linux-musl` (static binaries that run on any distro,
   Alpine included), and Apple Silicon macOS (`aarch64-apple-darwin`). Other
@@ -32,7 +40,7 @@ server needs from a host, and what to do when it can't start.
   the GitHub release asset):
 
   ```
-  https://hutsonlabs.com/conch/releases/download/v<version>/hut-server-stable-<version>-<target>.gz
+  https://hutsonlabs.com/conch/releases/download/v<version>/conch-server-stable-<version>-<target>.gz
   ```
 
   If the host can't reach it, Conch downloads the asset on your machine
@@ -77,7 +85,7 @@ up the others.
 To see who a server is serving, run on the host:
 
 ```sh
-~/.hutsonlabs/term.hut/server/hut-server-stable-<version> status --identifier <id> [--json]
+~/.hutsonlabs/term.hut/server/conch-server-stable-<version> status --identifier <id> [--json]
 ```
 
 It prints whether the server runs, its pid, and the devices (client ids) it
@@ -87,17 +95,17 @@ line.
 ## Reaching a server over Tailscale (opt-in)
 
 SSH is the default and stays the only way to install a server. A host can
-also open a second door: a tailnet listener in hut-server that carries the
+also open a second door: a tailnet listener in conch-server that carries the
 same hut-proto frames into the same daemon, so a device with a Tailscale login
 but no SSH keys (an iPad, say) reaches the same sessions, replay and shells.
 
 - **Off by default.** Nothing listens until you turn it on for that host
-  (the server's Tailscale toggle in the app, or `hut-server tailnet on|off|status`
+  (the server's Tailscale toggle in the app, or `conch-server tailnet on|off|status`
   on the host).
 - **Tailnet addresses only.** It binds the host's own Tailscale addresses
   (`100.x.y.z`, `fd7a:115c:a1e0::/48`), never `0.0.0.0` or a LAN address.
 - **Who gets in: the host's owner, and only them.** For each connection
-  hut-server asks the host's `tailscaled` (its LocalAPI WhoIs) who is
+  conch-server asks the host's `tailscaled` (its LocalAPI WhoIs) who is
   calling, and admits it only when that is the Tailscale login that owns the
   host. Tagged devices, other users of the tailnet, a WhoIs that fails, and a
   host where `tailscaled` isn't running are all refused.
@@ -127,10 +135,10 @@ but no SSH keys (an iPad, say) reaches the same sessions, replay and shells.
 Terminals on a remote server don't go through the server. They use their own SSH
 channel, as in Zed, so **a terminal on the host still works when the server is
 down**. You can use it to fix whatever stopped the server. The channel runs
-`hut-server attach <pane>`, which joins the pane's shell holder (its own
-`hut-server hold` process, never the daemon). A holder pane lives on through a dropped connection, an app restart
+`conch-server attach <pane>`, which joins the pane's shell holder (its own
+`conch-server hold` process, never the daemon). A holder pane lives on through a dropped connection, an app restart
 and a killed daemon. From any plain terminal, `ssh -t <host>
-~/.hutsonlabs/term.hut/server/hut-server-stable-<version> attach <pane>` (the installed
+~/.hutsonlabs/term.hut/server/conch-server-stable-<version> attach <pane>` (the installed
 binary; see `remote.server_dir` for where else it may be) joins the same
 shell (`~.` after Enter detaches, leaving it running), and `… holders`
 lists the host's panes. A host the server can't be
@@ -190,7 +198,7 @@ have made are checked on the host, as after a crash. Open files, watches and
 language servers are given back to the new server.
 
 It is the one connect that replaces a server other devices share
-(`hut-server proxy --replace`); an ordinary connect would join it. Shells are
+(`conch-server proxy --replace`); an ordinary connect would join it. Shells are
 untouched, since they live in their holders. The other devices see their
 server go, find they can't resume their old session on the new one, and
 start a fresh session there, joining it, on their own.

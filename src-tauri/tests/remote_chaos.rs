@@ -27,7 +27,10 @@
 //!   is killed -9 under both; Restart server on one replaces the shared
 //!   daemon while the other recovers; and two app versions run two daemons
 //!   that reach the same holders (version skew). Either app's tab shows
-//!   every line the shell printed exactly once. hut-server's own
+//!   every line the shell printed exactly once. The rename: a host an
+//!   older app set up holds only a `hut-server-*` binary whose daemon owns a
+//!   live shell; a new app installs `conch-server-*`, prunes the old binary
+//!   and takes the shell over without losing a line. The server crate's own
 //!   tests/two_clients.rs runs the same stories without docker.
 //!
 //! Gated behind `HUT_SSH_IT=1`, in its own fixture scope (`chaos`). The
@@ -48,7 +51,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use support::daemon::{Daemon, WsClient};
-use support::install::{enabled, q, serial, Fixture};
+use support::install::{binary_name, enabled, q, serial, Fixture};
 use support::route::{
     app, call, clear_server_fault, conn, cut_link, daemons, drain_events, holder_pid, holders, named, pane_app_with,
     proxies, proxy_client, reset_servers, restore_link, server_logs, set_server_fault, spawn_pane, type_in,
@@ -98,7 +101,7 @@ impl Drop for Case {
         restore_link(self.fx);
         clear_server_fault(self.fx);
         // No shell a pane case opened outlives it.
-        self.fx.exec_as("root", "pkill -9 -f '[h]ut-server[^ ]* hold ' || true");
+        self.fx.exec_as("root", "pkill -9 -f '(hut|conch)-serve[r][^ ]* hold ' || true");
         // Nor the other version's install (`OtherVersion::install`).
         self.fx.exec_as("hut", "rm -f ~/.hutsonlabs/term.hut/server/hut-server-stable-0.0.1");
     }
@@ -699,6 +702,82 @@ impl Drop for OtherVersion {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The conch rename on a live host: an app from before it (26.12.15 and
+/// earlier) installed `hut-server-stable-<old>`, and that binary's daemon
+/// holds a shell with work in it. A new app connects: it installs
+/// `conch-server-stable-<this>` beside it, prunes the old binary (the
+/// daemon and holder running from it keep running from the deleted file),
+/// and opens the same pane on the same holder. Nothing typed before the
+/// upgrade is lost, the old client keeps seeing every line, and the new
+/// app's tab shows each line once.
+#[test]
+fn a_new_app_takes_a_shell_over_from_a_legacy_hut_server_daemon() {
+    if !enabled("remote_chaos") {
+        return;
+    }
+    let case = Case::start();
+    let fx = case.fx;
+    let dir = format!("{}/.hutsonlabs/term.hut/server", fx.home());
+
+    // The release binary on the host, then a host as the old app left it:
+    // only `hut-server-*`, no daemon of this version.
+    {
+        let warm = pane_app_with("chaos-legacy-warm", fx, &[]);
+        let mut c = warm.client();
+        connect_client(fx, &mut c, &[]);
+    }
+    reset_servers(fx);
+    let legacy = OtherVersion::install(fx);
+    fx.exec_as("hut", &format!("rm -f {}", q(&fx.default_binary())));
+    assert_eq!(fx.ls(&dir), ["hut-server-stable-0.0.1".to_string()]);
+
+    // The old app's daemon, and the shell it opened, with work in it.
+    let mut old = OtherVersion::start(fx, &legacy, "legacy-old");
+    let pane = "hut_chaosit_sh_legacy";
+    let spawn = json!({ "pane": pane, "cwd": fx.home(), "argv": ["/bin/sh"], "cols": 80, "rows": 24 });
+    old.call("term.spawn", spawn).expect("term.spawn on the legacy daemon");
+    let snap = old.call("term.snapshot", json!({ "pane": pane })).expect("term.snapshot");
+    old.next = snap["seq"].as_u64().expect("a snapshot seq");
+    old.call("term.attach", json!({ "pane": pane, "from_seq": old.next })).expect("term.attach");
+    let line = base64::engine::general_purpose::STANDARD.encode("echo m-$((1000+0))\n");
+    old.call("term.write", json!({ "pane": pane, "bytes": line })).expect("term.write");
+    old.until(0);
+    let holder = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
+    let old_daemon = daemons(fx);
+    assert!(old_daemon.iter().any(|(_, a)| a.contains("hut-server-stable-0.0.1 ")), "{old_daemon:?}");
+
+    // The new app: installs under the new name, prunes the legacy binary.
+    let app = pane_app_with("chaos-legacy-new", fx, &[("HUT_REMOTE_HEARTBEAT_MS", "1000")]);
+    let mut c = app.client();
+    connect_client(fx, &mut c, &[]);
+    assert_eq!(fx.ls(&dir), [binary_name(fx.release)], "conch-server installed, hut-server pruned");
+    let both = daemons(fx);
+    assert_eq!(both.len(), 2, "the legacy daemon runs on from its deleted binary: {both:?}");
+    assert!(both.iter().any(|(_, a)| a.contains(&binary_name(fx.release))), "{both:?}");
+
+    // The same shell, on the same holder: what was typed before is there.
+    let mut tab = Tab::new("new", "t-legacy");
+    spawn_pane(&mut c, fx, tab.term, pane);
+    assert_eq!(holder_pid(fx, pane), Some(holder), "the shell was not replaced");
+    tab.until(&mut c, 0);
+    for k in 1..5 {
+        if k % 2 == 1 {
+            type_marker(&mut c, tab.term, k);
+        } else {
+            let line = base64::engine::general_purpose::STANDARD.encode(format!("echo m-$((1000+{k}))\n"));
+            old.call("term.write", json!({ "pane": pane, "bytes": line })).expect("term.write");
+        }
+        tab.until(&mut c, k);
+        old.until(k);
+    }
+    tab.assert_each_once(&mut c, 0..5);
+    let _ = old.pump(Instant::now() + Duration::from_secs(1));
+    for k in 0..5 {
+        assert_eq!(old.text().matches(&marker(k)).count(), 1, "the old client: {} {:?}", marker(k), old.text());
+    }
+    assert_eq!(holder_pid(fx, pane), Some(holder), "the same holder throughout");
 }
 
 /// Version skew: the Mac on this version, the iPad on another. Two

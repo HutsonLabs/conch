@@ -139,7 +139,7 @@ function remedyFx(opts) {
     // The daemon's log opens as a read-only-in-spirit editor tab (a scratch
     // file), where it can be searched and copied: the panic text a Bug
     // incident points at.
-    showLog: (text, conn) => opts.showText(`hut-server log ${hostName(conn)}`, "log", text),
+    showLog: (text, conn) => opts.showText(`conch-server log ${hostName(conn)}`, "log", text),
     serverDir: opts.serverDir,
     // The terminal opens in the workspace the incident is about: switch to it
     // first when it isn't the one on screen.

@@ -350,7 +350,7 @@ fn the_listener_is_off_by_default() {
         serde_json::from_slice(&out.stdout).unwrap()
     };
     let mut home = home;
-    home.set_env("HUT_SERVER_TAILSCALED", home.scratch("ts").join("nobody.sock"));
+    home.set_env("CONCH_SERVER_TAILSCALED", home.scratch("ts").join("nobody.sock"));
     let s = status(&home);
     assert_eq!(s["tailnet"], "off", "{s}");
     assert_eq!(s["port"], tailnet::DEFAULT_PORT, "{s}");
@@ -369,7 +369,7 @@ fn the_listener_is_off_by_default() {
 fn a_daemon_with_the_setting_off_opens_no_listener() {
     let mut home = Home::new();
     let fake = FakeTailscaled::start(&home.scratch("ts"), &["100.64.0.7"], None, Whois::Fail(500, "x"));
-    home.set_env("HUT_SERVER_TAILSCALED", &fake.path);
+    home.set_env("CONCH_SERVER_TAILSCALED", &fake.path);
     let (p, mut child) = daemon(&home);
     std::thread::sleep(Duration::from_millis(600));
     let log = std::fs::read_to_string(&p.log_file).unwrap();
@@ -386,7 +386,7 @@ fn a_daemon_with_the_setting_on_binds_only_what_is_a_tailnet_address() {
     // test machine doesn't have, so that bind fails and is logged).
     let mut home = Home::new();
     let fake = FakeTailscaled::start(&home.scratch("ts"), &["127.0.0.1", "100.64.0.7"], None, Whois::Fail(500, "x"));
-    home.set_env("HUT_SERVER_TAILSCALED", &fake.path);
+    home.set_env("CONCH_SERVER_TAILSCALED", &fake.path);
     Settings { on: true, port: 7601 }.save(&home.data_dir()).unwrap();
     let (p, mut child) = daemon(&home);
     let log = || std::fs::read_to_string(&p.log_file).unwrap_or_default();

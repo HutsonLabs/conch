@@ -719,7 +719,7 @@ class ServerSheet {
     const facts = div("m-as-list");
     facts.append(kv("Address", serverAddress(this.conn), true));
     const os = [this.facts?.os, this.facts?.distro].filter(Boolean).join(" ");
-    if (os) facts.append(kv("Server", `hut-server · ${os}`));
+    if (os) facts.append(kv("Server", `conch-server · ${os}`));
     const s1 = div("m-as-section");
     s1.append(facts);
 

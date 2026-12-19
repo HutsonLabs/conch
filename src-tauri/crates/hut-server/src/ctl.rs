@@ -747,7 +747,7 @@ fn api(holders: &HoldersDir, verb: ApiVerb) -> Result<Option<String>, CtlError> 
         }
         ApiVerb::List { json: false } => {
             let header = match source {
-                "daemon" => format!("# hut-server {version}: the running daemon's methods"),
+                "daemon" => format!("# conch-server {version}: the running daemon's methods"),
                 _ => format!("# th {version}: no daemon answered, so this build's own methods"),
             };
             Ok(Some(hut_proto::api::render_list(&header, &methods).trim_end().to_string()))

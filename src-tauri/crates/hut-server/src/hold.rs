@@ -320,7 +320,7 @@ pub fn run(args: HoldArgs) -> ExitCode {
     match start(args) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("hut-server hold: {e}");
+            eprintln!("conch-server hold: {e}");
             ExitCode::FAILURE
         }
     }
@@ -335,7 +335,7 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
     let _ = dir.reap_stale();
     let lock_path = dir.lock_file(&args.pane);
     let Some(pid_lock) = PidLock::acquire(&lock_path)? else {
-        eprintln!("hut-server hold: pane {} already has a live holder", args.pane);
+        eprintln!("conch-server hold: pane {} already has a live holder", args.pane);
         return Ok(ExitCode::from(EXIT_PANE_HELD));
     };
     // Ours now: whatever socket is there is a dead holder's.

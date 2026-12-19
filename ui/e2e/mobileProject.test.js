@@ -75,7 +75,7 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
       // The server: its dot (a shape) and its name; the word is VoiceOver's.
       expect(await p.textContent(".m-pj-server")).toBe("studio");
       expect(await p.locator(".m-pj-server .m-glyph.ok").count()).toBe(1);
-      expect(await p.getAttribute(".m-pj-server", "aria-label")).toBe("Server studio, connected to hut-server");
+      expect(await p.getAttribute(".m-pj-server", "aria-label")).toBe("Server studio, connected to conch-server");
       // Back and ⋯, 44pt glass circles 16 in on the top row.
       expect(await p.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Projects");
       const more = await box(ui, ".m-pj-more");

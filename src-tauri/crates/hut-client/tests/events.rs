@@ -328,7 +328,7 @@ async fn events_dropped_past_the_budget_while_detached_are_reported_lost() {
     let root = std::fs::canonicalize(home.path()).unwrap().join("tree");
     std::fs::create_dir_all(&root).unwrap();
     let mut daemon = MemDaemon::new(&home, "ws");
-    daemon.transport = daemon.transport.with_env("HUT_SERVER_EVENT_BUDGET", "1");
+    daemon.transport = daemon.transport.with_env("CONCH_SERVER_EVENT_BUDGET", "1");
     let faulty = FaultyTransport::new(daemon);
     let gate = Arc::new(Gate { inner: faulty.clone(), refusing: std::sync::atomic::AtomicBool::new(false) });
     let mut cfg = config("ws", &["fs", "search", "git", "watch", "lsp", "agents"]);

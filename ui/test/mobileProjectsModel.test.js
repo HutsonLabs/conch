@@ -69,7 +69,7 @@ test("projects A: a section per server, in the servers' order, each head with it
   expect(m.sections.map((s) => s.name)).toEqual(["studio", "box", "pi"]);
   expect(m.sections.map((s) => s.key)).toEqual(GROUPS.map((g) => g.key));
   for (const s of m.sections) {
-    expect(s.health).toEqual({ kind: "done", word: "Connected", glyph: "ok", tone: "done", label: "connected to hut-server", live: false });
+    expect(s.health).toEqual({ kind: "done", word: "Connected", glyph: "ok", tone: "done", label: "connected to conch-server", live: false });
     expect(s.error).toBeNull();
     expect(s.collapsed).toBe(false);
     expect(s.foot).toBeNull();

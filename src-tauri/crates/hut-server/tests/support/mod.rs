@@ -29,7 +29,7 @@ use hut_proto::hello::{Hello, PROTO_VERSION};
 use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::Envelope;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_hut-server");
+pub const BIN: &str = env!("CARGO_BIN_EXE_conch-server");
 
 /// Generous bound for anything that should take milliseconds.
 pub const WAIT: Duration = Duration::from_secs(5);
@@ -39,10 +39,17 @@ pub const WAIT: Duration = Duration::from_secs(5);
 const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
-const SCRUBBED: [&str; 9] = [
+/// The server's own under both names (`hut_proto::server_env`).
+const SCRUBBED: [&str; 15] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
+    "CONCH_SERVER_FAULT",
+    "CONCH_SERVER_IDLE_MS",
+    "CONCH_SERVER_EVENT_BUDGET",
+    "CONCH_SERVER_SILENCE_MS",
+    "CONCH_SERVER_BACKLOG_BYTES",
+    "CONCH_SERVER_TAILSCALED",
     "HUT_SERVER_FAULT",
     "HUT_SERVER_IDLE_MS",
     "HUT_SERVER_EVENT_BUDGET",
@@ -68,7 +75,7 @@ impl Home {
     pub fn new() -> Self {
         let dir = tempfile::Builder::new().prefix("hs").tempdir_in("/tmp").expect("temp home");
         let home = dir.path().to_path_buf();
-        Self { dir, home, env: vec![("HUT_SERVER_IDLE_MS".into(), TEST_IDLE_MS.into())], extra_roots: Vec::new() }
+        Self { dir, home, env: vec![("CONCH_SERVER_IDLE_MS".into(), TEST_IDLE_MS.into())], extra_roots: Vec::new() }
     }
 
     /// A home whose path alone is ~120 bytes, so the default state dir's
@@ -97,6 +104,11 @@ impl Home {
         let v = v.as_ref().to_string_lossy().into_owned();
         self.env.retain(|(ek, _)| ek != k);
         self.env.push((k.into(), v));
+    }
+
+    /// Drop `k` from what the binary gets (one of the harness's defaults).
+    pub fn unset_env(&mut self, k: &str) {
+        self.env.retain(|(ek, _)| ek != k);
     }
 
     /// Sweep `root` for daemons on drop too.
@@ -313,7 +325,7 @@ pub fn wait_dead(pid: u32, timeout: Duration) -> bool {
 }
 
 pub fn kill_if_hut_server(pid: u32) {
-    if matches!(ps(pid), Some((_, cmd)) if cmd.contains("hut-server")) {
+    if matches!(ps(pid), Some((_, cmd)) if cmd.contains("conch-server") || cmd.contains("hut-server")) {
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
 }

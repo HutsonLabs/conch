@@ -126,7 +126,7 @@ fn host_tailnet(ssh: &SshManager, conn: &SshConn, opts: &super::install::Install
     let cmd = format!("{} tailnet {verb} --json", q(&installed.binary));
     match ssh.exec_within(conn, &cmd, EXEC_WAIT)? {
         (out, _, 0) => serde_json::from_str(out.trim()).map_err(|e| format!("{e}: {}", out.trim())),
-        (_, err, code) => Err(format!("hut-server tailnet {verb}: exit {code}: {}", err.trim())),
+        (_, err, code) => Err(format!("conch-server tailnet {verb}: exit {code}: {}", err.trim())),
     }
 }
 
@@ -134,7 +134,7 @@ fn host_tailnet(ssh: &SshManager, conn: &SshConn, opts: &super::install::Install
 pub fn probe_text(target: &Target, p: &Probe) -> (bool, String) {
     match (&p.reachable, &p.admitted) {
         (Err(why), _) => (false, why.clone()),
-        (Ok(()), Some(Ok(build))) => (true, format!("{}:{} answers (hut-server {build})", target.name, target.port)),
+        (Ok(()), Some(Ok(build))) => (true, format!("{}:{} answers (conch-server {build})", target.name, target.port)),
         (Ok(()), Some(Err(why))) => (false, why.clone()),
         (Ok(()), None) => (false, "no answer".into()),
     }
@@ -348,7 +348,7 @@ mod tests {
         };
         assert!(none.text().starts_with("on, not reachable (fail): nothing is listening"), "{}", none.text());
         let ok = DoctorTailnet { probe: Some(Probe { reachable: Ok(()), admitted: Some(Ok("26.11.5".into())) }), ..none.clone() };
-        assert_eq!(ok.text(), "on, reachable, admitted: 100.64.1.2:7488 answers (hut-server 26.11.5)");
+        assert_eq!(ok.text(), "on, reachable, admitted: 100.64.1.2:7488 answers (conch-server 26.11.5)");
         let refused = DoctorTailnet { probe: Some(Probe { reachable: Ok(()), admitted: Some(Err("refused".into())) }), ..none };
         assert_eq!(refused.text(), "on, reachable, not admitted (fail): refused");
         assert_eq!(DoctorTailnet { on: false, target: None, probe: None, why: None }.text(), "off");

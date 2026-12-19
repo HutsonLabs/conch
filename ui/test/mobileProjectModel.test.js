@@ -51,7 +51,7 @@ test("the header: the name, the branch capsule with ↑ ↓ against its upstream
     label: "Branch ios-now, 2 ahead, 1 behind. Branches and worktrees",
   });
   // Connected: the dot and the name; the word is VoiceOver's.
-  expect(h.server).toEqual({ name: "studio", glyph: "ok", tone: "done", word: "", label: "Server studio, connected to hut-server" });
+  expect(h.server).toEqual({ name: "studio", glyph: "ok", tone: "done", word: "", label: "Server studio, connected to conch-server" });
 });
 
 test("the header without an upstream count, without a branch, and with the server down", () => {

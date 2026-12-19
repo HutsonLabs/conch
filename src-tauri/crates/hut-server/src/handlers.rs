@@ -141,7 +141,7 @@ pub fn check(cmd: &str) -> Result<(), RemoteError> {
         }
     };
     Err(RemoteError::new(Stage::Command, Kind::Unsupported, Remedy::CopyDiagnostics).with_detail(format!(
-        "hut-server {} does not serve `{cmd}` of the `{}` capability yet",
+        "conch-server {} does not serve `{cmd}` of the `{}` capability yet",
         env!("CARGO_PKG_VERSION"),
         cap.name()
     )))

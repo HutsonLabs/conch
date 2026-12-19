@@ -20,7 +20,7 @@
 //   answers, its change applied as the host logged it. Reconciling by rev
 //   this way, the host's order wins whenever two clients edit at once.
 // - A mutation is never resent blindly (hut_proto::caps): only one the
-//   session says did not run (`hut-server unavailable`, i.e. disconnected,
+//   session says did not run (`conch-server unavailable`, or `hut-server unavailable` from an app before 27.1, i.e. disconnected,
 //   or `not done:`) stays queued. Anything else (refused, timed out,
 //   unverified) is dropped, and the copy asks the host what is true.
 // - Offline: queued ops wait, applied to the cached document, and the copy
@@ -47,7 +47,7 @@
 // saves `{doc, offline}`.
 import { applyOp, applyChanges, fromV1, leafIdsOf, panelIdsOf, SCHEMA } from "./hostLayout.js";
 
-const notRun = (e) => /^(hut-server unavailable|not done:)/.test(String(e));
+const notRun = (e) => /^((conch|hut)-server unavailable|not done:)/.test(String(e));
 const unsupported = (e) => /unknown command|newer than this build|older than this build/.test(String(e));
 
 export function createLayoutSync({ project, request, store, onView = () => {} }) {

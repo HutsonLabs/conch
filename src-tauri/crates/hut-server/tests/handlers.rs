@@ -1106,7 +1106,7 @@ fn twenty_requests_in_flight_are_all_answered() {
 #[test]
 fn a_handler_panic_fails_only_its_request() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_FAULT", "handler-panic@fs_list");
+    home.set_env("CONCH_SERVER_FAULT", "handler-panic@fs_list");
     let mut server = Server::start_in(home);
     let repo = server.repo("pan");
     let watched = server.dir("watched");

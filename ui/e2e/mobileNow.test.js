@@ -330,10 +330,10 @@ describe.skipIf(!ready)("Now's states", () => {
       await assertTargets(ui.page, ".m-now-first");
       await assertNames(ui.page.locator("#m-screen"));
       await assertContrast(ui.page, [".m-now-first h1", ".m-now-say", ".m-now-say b", ".m-now-n b", ".m-now-n small", ".m-now-link", ".m-now-primary span"]);
-      // How term.hut connects: a sheet; signing in, then hut-server.
+      // How term.hut connects: a sheet; signing in, then conch-server.
       await ui.page.click(".m-now-cta .m-now-link");
       await ui.page.waitForSelector(".m-sheet .m-now-help");
-      expect((await texts(ui, ".m-sheet .m-now-help")).join(" ")).toMatch(/signs in .* hut-server/);
+      expect((await texts(ui, ".m-sheet .m-now-help")).join(" ")).toMatch(/signs in .* conch-server/);
       await ui.page.keyboard.press("Escape");
       await ui.page.waitForFunction(() => !document.querySelector(".m-sheet .m-now-help"));
       // Add server opens ADD1's sheet, as Projects' + does.

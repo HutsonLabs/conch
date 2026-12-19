@@ -56,7 +56,7 @@ describe("connecting, in stages (B)", () => {
     expect(v.step).toEqual({ step: 2, of: 4 });
     expect(v.sub).toBe("Step 2 of 4 · the first time takes about 20 seconds");
     expect(v.stages.map((s) => s.label)).toEqual([
-      "Signed in over SSH", "Installing hut-server", "Starting hut-server", "Finding your projects",
+      "Signed in over SSH", "Installing conch-server", "Starting conch-server", "Finding your projects",
     ]);
     expect(v.stages.map((s) => s.glyph)).toEqual(["done", "working", "pending", "pending"]);
     expect(v.stages.map((s) => s.state)).toEqual(["done", "active", "pending", "pending"]);

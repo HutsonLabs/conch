@@ -70,10 +70,10 @@ mod zed_parity {
     #[test]
     fn daemon_idle() {
         assert_eq!(hut_server::IDLE_TIMEOUT, Duration::from_secs(600));
-        assert_eq!(hut_server::IDLE_ENV, "HUT_SERVER_IDLE_MS");
+        assert_eq!(hut_server::IDLE_ENV, "CONCH_SERVER_IDLE_MS");
 
         let mut home = Home::new();
-        home.set_env("HUT_SERVER_IDLE_MS", "300");
+        home.set_env("CONCH_SERVER_IDLE_MS", "300");
         let p = home.run_paths("s");
         let start = Instant::now();
         let mut daemon = home.spawn_run(&p);
@@ -84,6 +84,33 @@ mod zed_parity {
         let status = wait_child(&mut daemon, WAIT).expect("daemon exits once idle");
         assert!(status.success(), "an idle exit is a clean exit: {status:?}");
         assert!(start.elapsed() >= Duration::from_millis(300), "exited before the idle timeout");
+    }
+    /// The name releases through 26.12.15 read, `HUT_SERVER_IDLE_MS`, still
+    /// works when the new one is unset (`hut_proto::server_env`): a host's
+    /// environment set up for an older server keeps its effect.
+    #[test]
+    fn daemon_idle_under_the_legacy_name() {
+        let mut home = Home::new();
+        home.unset_env("CONCH_SERVER_IDLE_MS");
+        home.set_env("HUT_SERVER_IDLE_MS", "300");
+        let p = home.run_paths("s");
+        let start = Instant::now();
+        let mut daemon = home.spawn_run(&p);
+        let status = wait_child(&mut daemon, WAIT).expect("daemon exits once idle under the legacy name");
+        assert!(status.success(), "{status:?}");
+        assert!(start.elapsed() >= Duration::from_millis(300), "exited before the idle timeout");
+    }
+
+    /// Both set: the new name wins.
+    #[test]
+    fn daemon_idle_prefers_the_new_name() {
+        let mut home = Home::new();
+        home.set_env("CONCH_SERVER_IDLE_MS", "300");
+        home.set_env("HUT_SERVER_IDLE_MS", "600000");
+        let p = home.run_paths("s");
+        let mut daemon = home.spawn_run(&p);
+        let status = wait_child(&mut daemon, WAIT).expect("the new name's 300 ms, not the legacy 10 min");
+        assert!(status.success(), "{status:?}");
     }
 }
 
@@ -205,7 +232,7 @@ fn an_unknown_request_gets_an_error_reply() {
 #[test]
 fn a_connected_daemon_does_not_idle_out_and_a_disconnected_one_does() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_IDLE_MS", "300");
+    home.set_env("CONCH_SERVER_IDLE_MS", "300");
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);
     let mut link = connect(&p);
@@ -227,11 +254,11 @@ fn a_connected_daemon_does_not_idle_out_and_a_disconnected_one_does() {
 #[test]
 fn a_silent_connection_is_dropped_and_the_idle_timer_starts() {
     assert_eq!(hut_server::SILENCE_LIMIT, 3 * hut_proto::heartbeat::HEARTBEAT_INTERVAL);
-    assert_eq!(hut_server::SILENCE_ENV, "HUT_SERVER_SILENCE_MS");
+    assert_eq!(hut_server::SILENCE_ENV, "CONCH_SERVER_SILENCE_MS");
 
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_SILENCE_MS", "1000");
-    home.set_env("HUT_SERVER_IDLE_MS", "1500");
+    home.set_env("CONCH_SERVER_SILENCE_MS", "1000");
+    home.set_env("CONCH_SERVER_IDLE_MS", "1500");
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);
     let mut link = connect(&p);
@@ -302,7 +329,7 @@ fn running_out_of_descriptors_does_not_end_the_daemon() {
 #[test]
 fn a_talking_client_is_not_dropped_for_silence() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_SILENCE_MS", "1000");
+    home.set_env("CONCH_SERVER_SILENCE_MS", "1000");
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);
     let mut link = connect(&p);
@@ -433,7 +460,7 @@ fn an_oversized_log_is_rotated_when_the_daemon_starts() {
 #[test]
 fn a_panic_at_startup_is_written_to_the_log() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_FAULT", "panic@startup");
+    home.set_env("CONCH_SERVER_FAULT", "panic@startup");
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);
 
@@ -452,7 +479,7 @@ fn a_panic_at_startup_is_written_to_the_log() {
 #[test]
 fn a_panic_while_serving_is_logged_streamed_and_fatal() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_FAULT", "panic@fs_read");
+    home.set_env("CONCH_SERVER_FAULT", "panic@fs_read");
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);
     let mut link = connect(&p);
@@ -476,7 +503,7 @@ fn a_panic_while_serving_is_logged_streamed_and_fatal() {
 #[test]
 fn a_fault_for_another_command_does_not_fire() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_FAULT", "panic@fs_write");
+    home.set_env("CONCH_SERVER_FAULT", "panic@fs_write");
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);
     let mut link = connect(&p);

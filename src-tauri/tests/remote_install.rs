@@ -1,4 +1,4 @@
-//! Installing hut-server over real SSH (docs/plans/remote-server.md, T3.1,
+//! Installing conch-server over real SSH (docs/plans/remote-server.md, T3.1,
 //! T3.3, T3.4, and the `HUT_BUILD_REMOTE_SERVER` dev path of F2.1).
 //!
 //! Each case runs the app as `th remote install <host> --json`, which is the
@@ -14,7 +14,7 @@
 //! - what the app reported: the `RemoteError`'s stage, kind and remedy, its
 //!   `tried[]`, and the connection statuses in Zed's order (T3.3).
 //!
-//! The binary is the real hut-server for the fixture's architecture, built
+//! The binary is the real conch-server for the fixture's architecture, built
 //! and published by `support::install`. Gated behind `HUT_SSH_IT=1`:
 //!
 //! ```sh
@@ -25,7 +25,8 @@ mod support;
 
 use hut_proto::{ConnectStatus, Kind, Remedy, Stage};
 use support::install::{
-    assert_failed_during_last_stage, assert_zed_order, binary_name, enabled, serial, Client, Fixture, WRONG_SHA,
+    assert_failed_during_last_stage, assert_zed_order, binary_name, enabled, legacy_binary_name, serial, Client, Fixture,
+    WRONG_SHA,
 };
 
 const SUITE: &str = "remote_install";
@@ -61,8 +62,9 @@ fn assert_install_command(fx: &Fixture, detail: &str) {
 // --- T3.1: first connect ------------------------------------------------------------
 
 /// An install leaves only the latest version: older ones in the install dir
-/// go on every connect, not only on a full disk, as does the dir releases
-/// through 26.11.10 installed into (`~/.hut_server`).
+/// go on every connect, not only on a full disk, under either name
+/// (`conch-server-…`, and `hut-server-…` from releases through 26.12.15), as
+/// does the dir releases through 26.11.10 installed into (`~/.hut_server`).
 #[test]
 fn an_install_keeps_only_the_latest_and_removes_the_legacy_dir() {
     if !enabled(SUITE) {
@@ -73,7 +75,8 @@ fn an_install_keeps_only_the_latest_and_removes_the_legacy_dir() {
     let client = Client::new(&fx);
     fx.sh(
         "mkdir -p ~/.hutsonlabs/term.hut/server ~/.hut_server && \
-         for f in ~/.hutsonlabs/term.hut/server/hut-server-stable-0.0.1 ~/.hut_server/hut-server-stable-0.0.2; do \
+         for f in ~/.hutsonlabs/term.hut/server/hut-server-stable-0.0.1 ~/.hutsonlabs/term.hut/server/conch-server-stable-0.0.3 \
+                  ~/.hut_server/hut-server-stable-0.0.2; do \
            printf x > $f && chmod 755 $f; done",
     );
 
@@ -299,6 +302,52 @@ fn a_correct_existing_binary_means_no_transfer() {
     );
 }
 
+/// Read old, write new: a host an older release installed this exact
+/// version on holds it as `hut-server-stable-{version}`. It is used as it is
+/// (its daemon may hold live shells), with nothing transferred, and an
+/// install never adds a second copy under the new name beside it.
+#[test]
+fn this_version_under_its_legacy_name_is_reused() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    client.install(&fx, &[], &[]).assert_ok();
+    let dir = format!("{}/.hutsonlabs/term.hut/server", fx.home());
+    let legacy = format!("{dir}/{}", legacy_binary_name(fx.release));
+    fx.sh(&format!("mv {} {}", support::install::q(&fx.default_binary()), support::install::q(&legacy)));
+    fx.clear_log();
+
+    let run = client.install(&fx, &[], &[]);
+    assert_eq!(run.assert_ok(), legacy, "the legacy binary is the one used");
+    assert!(fx.log().is_empty(), "downloaded again: {:?}", fx.log());
+    assert_eq!(fx.ls(&dir), [legacy_binary_name(fx.release)], "nothing added beside it, nothing pruned");
+    assert_runs(&fx, &legacy);
+}
+
+/// A legacy-named binary of this version that fails verification is
+/// replaced by a fresh install under the new name.
+#[test]
+fn a_corrupt_legacy_binary_is_replaced_under_the_new_name() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    let dir = format!("{}/.hutsonlabs/term.hut/server", fx.home());
+    let legacy = format!("{dir}/{}", legacy_binary_name(fx.release));
+    fx.sh(&format!("mkdir -p {d} && printf corrupt > {l} && chmod 755 {l}", d = support::install::q(&dir), l = support::install::q(&legacy)));
+
+    let binary = client.install(&fx, &[], &[]).assert_ok();
+    assert_eq!(binary, fx.default_binary());
+    assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
+    assert!(!fx.exists(&legacy), "the corrupt legacy binary is still there");
+    assert_runs(&fx, &binary);
+}
+
 /// A binary whose hash the manifest doesn't list is rejected: after the one
 /// reinstall it is a `Bug` at `Verify`, and nothing is left at the final
 /// path to be run.
@@ -312,7 +361,7 @@ fn a_wrong_sha_is_rejected_and_nothing_is_installed() {
     let client = Client::new(&fx);
     let manifest = fx.release.wrong_manifest.to_string_lossy().into_owned();
 
-    let run = client.install(&fx, &[], &[("HUT_SERVER_MANIFEST", &manifest)]);
+    let run = client.install(&fx, &[], &[("CONCH_SERVER_MANIFEST", &manifest)]);
     let err = run.assert_err();
     assert_eq!((err.stage, err.kind, err.remedy), (Stage::Verify, Kind::Bug, Remedy::CopyDiagnostics), "{err:?}");
     assert!(!err.retryable);
@@ -504,7 +553,7 @@ fn a_second_corruption_is_a_bug() {
     let corrupt = fx.plant_corrupt_binary(&fx.default_binary());
     let manifest = fx.release.wrong_manifest.to_string_lossy().into_owned();
 
-    let run = client.install(&fx, &[], &[("HUT_SERVER_MANIFEST", &manifest)]);
+    let run = client.install(&fx, &[], &[("CONCH_SERVER_MANIFEST", &manifest)]);
     let err = run.assert_err();
     assert_eq!((err.stage, err.kind, err.remedy), (Stage::Verify, Kind::Bug, Remedy::CopyDiagnostics), "{err:?}");
     assert_eq!(err.tried.len(), 2, "{:?}", err.tried);
@@ -676,8 +725,8 @@ fn a_full_disk_prunes_old_versions_then_retries() {
     assert_eq!(
         left,
         [
-            "hut-server-nightly-0.0.1".to_string(),
             binary_name(fx.release),
+            "hut-server-nightly-0.0.1".to_string(),
         ],
         "prune keeps only the latest version, and other channels"
     );

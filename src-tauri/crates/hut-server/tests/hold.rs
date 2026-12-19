@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use hut_proto::hold::{read_frame, write_frame, Info, Reply, Request, HOLD_PROTO};
 use hut_server::holders::{spawn_with, HolderRecord, HoldersDir, SpawnOpts};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hut-server");
+const BIN: &str = env!("CARGO_BIN_EXE_conch-server");
 
 /// Generous bound for anything that should take milliseconds.
 const WAIT: Duration = Duration::from_secs(5);

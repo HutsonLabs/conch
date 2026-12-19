@@ -76,7 +76,7 @@ test("a probe that can't reach the host is not cached: the next call re-probes a
 test("a definite 'no' (hut-server can't be installed there) is kept for the run", async () => {
   const conn = host();
   const before = probes();
-  probe = async () => ({ available: false, reason: "hut-server could not be installed (Probe): unsupported" });
+  probe = async () => ({ available: false, reason: "conch-server could not be installed (Probe): unsupported" });
   expect(await sp.hostReady(conn)).toEqual({ available: false });
   expect(await sp.hostReady(conn)).toEqual({ available: false });
   expect(probes() - before).toBe(1);
@@ -102,7 +102,7 @@ test("a settled 'no' is asked again once a connection to the host comes up", asy
 test("an install that can't be done for now is retried, not cached", async () => {
   const conn = host();
   probe = async () => {
-    throw new Error("hut-server could not be installed (Connect): no route to host");
+    throw new Error("conch-server could not be installed (Connect): no route to host");
   };
   expect((await sp.hostReady(conn)).retry).toBe(true);
   probe = yes;

@@ -88,7 +88,7 @@ fn wait_change(c: &mut WsClient, root: &str, dir: &str, timeout: Duration) -> Op
 /// `hut-server run` daemon: the process was started by hut-server, not by
 /// the app's legacy SSH or local arms.
 fn under_daemon(ancestors: &[String]) -> bool {
-    ancestors.iter().any(|a| a.contains("hut-server") && a.contains(" run "))
+    ancestors.iter().any(|a| (a.contains("conch-server") || a.contains("hut-server")) && a.contains(" run "))
 }
 
 // --- server_mem -------------------------------------------------------------------

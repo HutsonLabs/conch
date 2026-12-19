@@ -9,11 +9,11 @@
 //! into the asset tree under the GitHub release layout, and listed in a test
 //! manifest the app is told to use instead of the embedded one:
 //!
-//! - `HUT_SERVER_RELEASE_BASE` is the download base as the host sees it
+//! - `CONCH_SERVER_RELEASE_BASE` is the download base as the host sees it
 //!   (`http://assets.hut.test:8080/<owner>/<repo>/releases/download`);
-//! - `HUT_SERVER_RELEASE_BASE_LOCAL` is the same base as this machine sees it,
+//! - `CONCH_SERVER_RELEASE_BASE_LOCAL` is the same base as this machine sees it,
 //!   for the client's local-download fallback;
-//! - `HUT_SERVER_MANIFEST` names the test manifest.
+//! - `CONCH_SERVER_MANIFEST` names the test manifest.
 //!
 //! Every install runs from its own isolated `$HOME` under `/tmp`, whose
 //! `~/.ssh` knows exactly one host, the fixture, and which holds the client's
@@ -87,7 +87,7 @@ pub struct Release {
     pub version: String,
     /// The fixture's target triple.
     pub target: String,
-    /// `hut-server-stable-{version}-{target}.gz`.
+    /// `conch-server-stable-{version}-{target}.gz`.
     pub asset: String,
     pub gz: PathBuf,
     pub gz_sha256: String,
@@ -114,8 +114,13 @@ impl Release {
 /// The binary hash the wrong manifest expects.
 pub const WRONG_SHA: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-/// `hut-server-stable-{version}`: the installed binary's file name.
+/// `conch-server-stable-{version}`: the installed binary's file name.
 pub fn binary_name(release: &Release) -> String {
+    format!("conch-server-stable-{}", release.version)
+}
+
+/// `hut-server-stable-{version}`: what releases through 26.12.15 named it.
+pub fn legacy_binary_name(release: &Release) -> String {
     format!("hut-server-stable-{}", release.version)
 }
 
@@ -153,13 +158,13 @@ fn build_release(platform: &str) -> Release {
         .output()
         .expect("run cargo zigbuild (cargo install cargo-zigbuild; brew install zig)");
     assert!(out.status.success(), "cargo zigbuild hut-server failed:\n{}", String::from_utf8_lossy(&out.stderr));
-    let bin = std::fs::read(target_dir.join(&target).join("release/hut-server")).unwrap();
+    let bin = std::fs::read(target_dir.join(&target).join("release/conch-server")).unwrap();
 
-    let asset = format!("hut-server-stable-{version}-{target}.gz");
+    let asset = format!("conch-server-stable-{version}-{target}.gz");
     let gz = work.join(&asset);
     let status = Command::new("sh")
         .args(["-c", "gzip -9 -n -c \"$0\" > \"$1\""])
-        .arg(target_dir.join(&target).join("release/hut-server"))
+        .arg(target_dir.join(&target).join("release/conch-server"))
         .arg(&gz)
         .status()
         .unwrap();
@@ -183,7 +188,7 @@ fn manifest_json(version: &str, target: &str, gz_sha: &str, bin_sha: &str) -> St
             let (sha, binary) = if *t == target { (gz_sha, bin_sha) } else { (&"0".repeat(64)[..], &"0".repeat(64)[..]) };
             serde_json::json!({
                 "target": t,
-                "name": format!("hut-server-stable-{version}-{t}.gz"),
+                "name": format!("conch-server-stable-{version}-{t}.gz"),
                 "sha256": sha,
                 "binary_sha256": binary,
             })
@@ -571,9 +576,9 @@ impl Client {
             .env_remove("SSH_AUTH_SOCK")
             .env_remove("HUT_BUILD_REMOTE_SERVER")
             .env_remove("XDG_DATA_HOME")
-            .env("HUT_SERVER_RELEASE_BASE", fx.remote_base())
-            .env("HUT_SERVER_RELEASE_BASE_LOCAL", fx.local_base())
-            .env("HUT_SERVER_MANIFEST", &fx.release.manifest)
+            .env("CONCH_SERVER_RELEASE_BASE", fx.remote_base())
+            .env("CONCH_SERVER_RELEASE_BASE_LOCAL", fx.local_base())
+            .env("CONCH_SERVER_MANIFEST", &fx.release.manifest)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

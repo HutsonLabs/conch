@@ -214,7 +214,7 @@ fn a_daemon_that_never_binds_times_out_after_ten_seconds() {
     assert_eq!(hut_server::proxy::SOCKET_WAIT_TIMEOUT, Duration::from_secs(10));
 
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_FAULT", "hang@startup");
+    home.set_env("CONCH_SERVER_FAULT", "hang@startup");
     let start = Instant::now();
     let mut proxy = Proxy::spawn(&home, "ws", false);
     let code = proxy.exit_code(Duration::from_secs(20));
@@ -230,7 +230,7 @@ fn a_daemon_that_never_binds_times_out_after_ten_seconds() {
 #[test]
 fn a_daemon_panic_reaches_the_client_and_the_proxy_exits_not_running() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_FAULT", "panic@fs_read");
+    home.set_env("CONCH_SERVER_FAULT", "panic@fs_read");
     let mut proxy = Proxy::spawn(&home, "ws", false);
     let mut s = Session::new();
     handshake(&mut proxy.link, &mut s);
@@ -453,7 +453,7 @@ fn a_daemon_stalled_right_after_locking_can_be_replaced() {
     let home = Home::new();
     let p = home.proxy_paths("ws");
     let mut cmd = home.run_command(&p);
-    cmd.env("HUT_SERVER_FAULT", "hang@locked");
+    cmd.env("CONCH_SERVER_FAULT", "hang@locked");
     let mut stalled = cmd.spawn_locked().unwrap();
     assert!(
         wait_until(WAIT, || read_pid(&p.pid_file) == Some(stalled.id())),

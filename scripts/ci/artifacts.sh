@@ -23,9 +23,9 @@ case "$KIND" in
     files=("releases/term.hut_${VERSION}.dmg"
            "releases/term.hut_${VERSION}.app.tar.gz" "releases/term.hut_${VERSION}.app.tar.gz.sig")
     for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
-      files+=("releases/hut-server-${HUT_SERVER_CHANNEL:-stable}-${VERSION}-$t.gz")
+      files+=("releases/conch-server-${CONCH_SERVER_CHANNEL:-${HUT_SERVER_CHANNEL:-stable}}-${VERSION}-$t.gz")
     done
-    files+=(src-tauri/hut-server-manifest.json) ;;
+    files+=(src-tauri/conch-server-manifest.json) ;;
   linux)
     case "$ARCH" in amd64) RPM_ARCH=x86_64 ;; arm64) RPM_ARCH=aarch64 ;; *) echo "$USAGE" >&2; exit 2 ;; esac
     DEB="releases/term.hut_${VERSION}_${ARCH}.deb"

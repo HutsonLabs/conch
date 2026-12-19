@@ -1,4 +1,4 @@
-// hut-proto: the wire protocol between term.hut and hut-server.
+// hut-proto: the wire protocol between Conch and conch-server (the hut-server crate).
 //
 // This crate holds the pure logic both ends of a remote connection share
 // (docs/plans/remote-server.md, "Architecture"): the prost `Envelope` and its
@@ -36,6 +36,7 @@ pub mod program_status;
 pub mod proxy_exit;
 pub mod recovery;
 pub mod replay;
+pub mod server_env;
 pub mod term;
 
 pub use envelope::Envelope;

@@ -633,7 +633,7 @@ pub fn cli(cmd: Command, json: bool) -> ExitCode {
     };
     if changed {
         if let Err(e) = setting.save(&data) {
-            eprintln!("hut-server: writing {}: {e}", data.join(SETTINGS_FILE).display());
+            eprintln!("conch-server: writing {}: {e}", data.join(SETTINGS_FILE).display());
             return ExitCode::FAILURE;
         }
     }

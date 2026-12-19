@@ -8,7 +8,7 @@
 # (scripts/version.sh: its UTC committer date and time, then its month's
 # commit count; the same scheme as Tesser). That ID is the app's version
 # everywhere: tauri.conf.json, every Cargo.toml (CARGO_PKG_VERSION,
-# hut-server's version), the updater, About, the packages and the tag,
+# the server's version), the updater, About, the packages and the tag,
 # v<ID> (the v kept so download URLs keep their shape). The iOS build's
 # CFBundleVersion is the ID too; only its marketing version differs
 # (scripts/testflight.sh). A commit whose ID is already tagged is refused.
@@ -21,8 +21,9 @@
 #        as its own step. In order:
 #          version     take HEAD's ID (or [version]) and bump every
 #                      manifest to it
-#          hut-server  cross-build hut-server and rewrite the manifest the app
-#                      embeds
+#          conch-server  cross-build conch-server and rewrite the manifest the
+#                      app embeds (`hut-server`, its name through 26.12.15,
+#                      is still accepted for one release; conch-rename D12)
 #          sign        unlock the signing keychain, check the identity, sign
 #                      the hold helper; build and sign kit
 #          app         cargo tauri build (signed .app, dmg, updater tarball)
@@ -42,7 +43,7 @@ CONF="$ROOT/src-tauri/tauri.conf.json"
 CARGO="$ROOT/src-tauri/Cargo.toml"
 CURRENT="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$CONF")"
 
-usage() { echo "usage: scripts/release.sh [--step version|hut-server|sign|app|verify|notarize|stage|linux] [YYMMDD.HHMM.N]" >&2; exit 1; }
+usage() { echo "usage: scripts/release.sh [--step version|conch-server|sign|app|verify|notarize|stage|linux] [YYMMDD.HHMM.N]" >&2; exit 1; }
 
 STEP=all
 VERSION=""
@@ -56,7 +57,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-case "$STEP" in all|version|hut-server|sign|app|verify|notarize|stage|linux) ;; *) usage ;; esac
+# `hut-server` is the step's old name: a pipeline that still says it runs
+# the same step. Kept for one release (conch-rename D12).
+[[ "$STEP" != hut-server ]] || { echo "release.sh: --step hut-server is now --step conch-server" >&2; STEP=conch-server; }
+case "$STEP" in all|version|conch-server|sign|app|verify|notarize|stage|linux) ;; *) usage ;; esac
 
 if [[ "$STEP" == all || "$STEP" == version ]]; then
   if [[ -z "$VERSION" ]]; then
@@ -96,7 +100,7 @@ step_version() {
   grep -q "\"$VERSION\"" "$CONF" || { echo "version bump failed in tauri.conf.json" >&2; exit 1; }
   grep -q "^version = \"$VERSION\"" "$CARGO" || { echo "version bump failed in Cargo.toml" >&2; exit 1; }
   # Workspace crates (src-tauri/crates/*) move in lockstep with the app:
-  # hut-server reports CARGO_PKG_VERSION, and the client only accepts a server
+  # conch-server reports CARGO_PKG_VERSION, and the client only accepts a server
   # whose version matches its own exactly.
   local CRATE_TOML
   for CRATE_TOML in "$ROOT"/src-tauri/crates/*/Cargo.toml; do
@@ -105,17 +109,18 @@ step_version() {
   done
 }
 
-# --- hut-server --------------------------------------------------------------
-# The app embeds src-tauri/hut-server-manifest.json (the hashes of the server
+# --- conch-server ------------------------------------------------------------
+# The app embeds src-tauri/conch-server-manifest.json (the hashes of the server
 # binaries it will install on remote hosts), so the server is cross-built
 # first, at the bumped version. The release commit includes the manifest, and
 # the CI debs built at the tag embed it as committed. The .gz assets are staged
-# in releases/ for publish-release.sh. HUT_SERVER_CHANNEL=nightly is the
-# hut-server nightly channel, for a separate train; CI releases ship on stable.
-# Its own dir under $TARGET, never the app's (build-hut-server.sh says why).
-step_hut_server() {
-  CARGO_TARGET_DIR="$TARGET/hut-server-release" \
-    "$ROOT/scripts/build-hut-server.sh" --out "$ROOT/releases" --channel "${HUT_SERVER_CHANNEL:-stable}"
+# in releases/ for publish-release.sh. CONCH_SERVER_CHANNEL=nightly (or its
+# old name, HUT_SERVER_CHANNEL) is the server's nightly channel, for a
+# separate train; CI releases ship on stable.
+# Its own dir under $TARGET, never the app's (build-conch-server.sh says why).
+step_conch_server() {
+  CARGO_TARGET_DIR="$TARGET/conch-server-release" \
+    "$ROOT/scripts/build-conch-server.sh" --out "$ROOT/releases" --channel "${CONCH_SERVER_CHANNEL:-${HUT_SERVER_CHANNEL:-stable}}"
 }
 
 # --- signing + notarization creds from .env ----------------------------------
@@ -171,7 +176,7 @@ load_signing() {
 # Every local shell runs under a holder (src-tauri/src/holders.rs), which is
 # the shell's TCC responsible process: Full Disk Access and Local Network are
 # granted to it, not to term.hut. So it ships as its own signed helper with
-# a fixed identity: the darwin hut-server built above (its `hold` is the
+# a fixed identity: the darwin conch-server built above (its `hold` is the
 # app's), Developer ID-signed with identifier HOLD_ID, at
 # Contents/Helpers/hold. The app copies it as it is to ~/.term-hut/bin/hold,
 # and TCC knows it by identifier + team, so a user's grant survives every
@@ -180,11 +185,11 @@ load_signing() {
 # the app without --deep, so this signature is the one that ships. The
 # remote asset itself stays unsigned (the manifest hashes it as built).
 HOLD_ID="com.hutsonlabs.termhut.hold"
-HOLD_SRC="$TARGET/hut-server-release/aarch64-apple-darwin/release/hut-server"
+HOLD_SRC="$TARGET/conch-server-release/aarch64-apple-darwin/release/conch-server"
 HOLD="$TARGET/hold-helper/hold"
 step_sign() {
   load_signing
-  [[ -f "$HOLD_SRC" ]] || { echo "expected darwin hut-server not found: $HOLD_SRC" >&2; exit 1; }
+  [[ -f "$HOLD_SRC" ]] || { echo "expected darwin conch-server not found: $HOLD_SRC" >&2; exit 1; }
   mkdir -p "$(dirname "$HOLD")"
   cp "$HOLD_SRC" "$HOLD"
   codesign --force --sign "$SIGNING_IDENTITY" --identifier "$HOLD_ID" \
@@ -314,7 +319,7 @@ step_stage() {
 
 # --- linux --------------------------------------------------------------------
 # The debs and rpms (amd64 + arm64, signed for the updater) build locally in
-# docker from this same tree, so they embed the same hut-server manifest as the
+# docker from this same tree, so they embed the same conch-server manifest as the
 # dmg. HUT_SKIP_LINUX=1 is for .workflows/release.yml, whose linux half builds
 # natively on the linux-amd64 and linux-arm64 runners.
 step_linux() {
@@ -328,7 +333,7 @@ if [[ "$STEP" != all ]]; then
 fi
 
 step_version
-step_hut_server
+step_conch_server
 step_sign
 step_app
 step_verify
@@ -337,6 +342,6 @@ step_stage
 [[ -n "${HUT_SKIP_LINUX:-}" ]] || step_linux
 
 echo "==> Done. Next: commit 'release $VERSION' (including"
-echo "    src-tauri/hut-server-manifest.json), tag v$VERSION, push, then"
+echo "    src-tauri/conch-server-manifest.json), tag v$VERSION, push, then"
 echo "    scripts/publish-release.sh $VERSION to upload the dmg, the linux"
-echo "    packages and hut-server (it ends by updating the Homebrew cask)."
+echo "    packages and conch-server (it ends by updating the Homebrew cask)."

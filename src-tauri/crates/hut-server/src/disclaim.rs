@@ -28,11 +28,11 @@ pub fn maybe_exec_trampoline() {
     }
     let argv: Vec<_> = args.collect();
     if argv.is_empty() {
-        eprintln!("hut-server: {ARG}: missing command");
+        eprintln!("conch-server: {ARG}: missing command");
         std::process::exit(127);
     }
     let err = imp::exec_disclaimed(&argv);
-    eprintln!("hut-server: exec {}: {err}", argv[0].to_string_lossy());
+    eprintln!("conch-server: exec {}: {err}", argv[0].to_string_lossy());
     std::process::exit(127);
 }
 

@@ -502,7 +502,7 @@ fn remote_install(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), Strin
                 println!("{}", err.detail);
                 print_remote_error("", &err);
             }
-            Err(format!("installing hut-server on {host} failed at {}", snake(&err.stage)))
+            Err(format!("installing conch-server on {host} failed at {}", snake(&err.stage)))
         }
     }
 }

@@ -145,8 +145,8 @@ test("add-server B: four stages, SSH done, installing active, the rest pending",
   const f = foldStages(rows);
   expect(f.map((g) => [g.id, g.state, g.label])).toEqual([
     ["ssh", "done", "Signed in over SSH"],
-    ["install", "active", "Installing hut-server"],
-    ["start", "pending", "Starting hut-server"],
+    ["install", "active", "Installing conch-server"],
+    ["start", "pending", "Starting conch-server"],
     ["projects", "pending", "Finding your projects"],
   ]);
   expect(f[1].current).toBe("downloading_server");
@@ -160,7 +160,7 @@ test("add-server: an install that wasn't needed stays a row, done, \"Already ins
   expect(f.map((g) => [g.id, g.state, g.label])).toEqual([
     ["ssh", "done", "Signed in over SSH"],
     ["install", "done", "Already installed"],
-    ["start", "active", "Starting hut-server"],
+    ["start", "active", "Starting conch-server"],
     ["projects", "pending", "Finding your projects"],
   ]);
   expect(f[2].detail).toBe("handshaking");
@@ -182,7 +182,7 @@ test("states B: a reconnect is three stages, and start says the install wasn't n
   const f = foldStages(rows, { then: "attach" });
   expect(f.map((g) => [g.id, g.state, g.label])).toEqual([
     ["ssh", "done", "Signed in over SSH"],
-    ["start", "active", "Starting hut-server"],
+    ["start", "active", "Starting conch-server"],
     ["attach", "pending", "Attach to the session"],
   ]);
   expect(f[1].detail).toBe("Already installed · handshaking");
@@ -244,7 +244,7 @@ test("connected: the last step runs until the caller says it's finished", () => 
   expect(folded(rows)).toEqual([["ssh", "done"], ["install", "done"], ["start", "done"], ["projects", "active"]]);
   expect(folded(rows, { finished: true })).toEqual([["ssh", "done"], ["install", "done"], ["start", "done"], ["projects", "done"]]);
   expect(foldStages(rows, { finished: true }).map((g) => g.label)).toEqual([
-    "Signed in over SSH", "Already installed", "Started hut-server", "Found your projects",
+    "Signed in over SSH", "Already installed", "Started conch-server", "Found your projects",
   ]);
   expect(foldStep(foldStages(rows, { finished: true }))).toEqual({ step: 4, of: 4 });
 });
@@ -254,5 +254,5 @@ test("a download that fell back to an upload is still one install stage", () => 
   expect(folded(rows)).toEqual([["ssh", "done"], ["install", "active"], ["start", "pending"], ["projects", "pending"]]);
   expect(foldStages(rows)[1].detail).toBe("uploading");
   const on = stageRows(["connecting", "authenticating", "probing", "downloading_server", "uploading_server", "starting_proxy"]);
-  expect(foldStages(on)[1]).toMatchObject({ state: "done", label: "Installed hut-server" });
+  expect(foldStages(on)[1]).toMatchObject({ state: "done", label: "Installed conch-server" });
 });

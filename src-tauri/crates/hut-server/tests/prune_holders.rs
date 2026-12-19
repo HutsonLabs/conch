@@ -12,7 +12,7 @@ use std::time::Duration;
 use hut_proto::install::{prune_unused, LiveHolders, LIVE_HOLDERS_SCRIPT};
 use hut_server::holders::{spawn_with, HolderRecord, HoldersDir, SpawnOpts};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hut-server");
+const BIN: &str = env!("CARGO_BIN_EXE_conch-server");
 
 /// A live holder; dropping it kills the holder and its shell.
 struct Held(HolderRecord);

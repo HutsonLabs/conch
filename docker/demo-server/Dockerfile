@@ -8,8 +8,8 @@
 # app's changed-key refusal.
 #
 # The app needs: password auth once (it installs its own key with it), then
-# key auth; an exec channel and a PTY; the sftp subsystem (hut-server upload
-# fallback); curl + gzip (the host downloads hut-server from GitHub itself);
+# key auth; an exec channel and a PTY; the sftp subsystem (conch-server upload
+# fallback); curl + gzip (the host downloads conch-server from GitHub itself);
 # tmux (every terminal is a `tmux -L hut` session); git (the changes view).
 FROM debian:trixie-slim
 

@@ -367,9 +367,9 @@ fn server_ssh_app(fx: &Host) -> &'static Daemon {
         let base = |url: &str| format!("{url}/{}/releases/download", fx.var("HUT_SSH_IT_ASSET_REPO"));
         let opts = DaemonOpts {
             env: vec![
-                ("HUT_SERVER_RELEASE_BASE".into(), base(fx.var("HUT_SSH_IT_ASSET_URL_REMOTE"))),
-                ("HUT_SERVER_RELEASE_BASE_LOCAL".into(), base(fx.var("HUT_SSH_IT_ASSET_URL"))),
-                ("HUT_SERVER_MANIFEST".into(), release.manifest.to_string_lossy().into_owned()),
+                ("CONCH_SERVER_RELEASE_BASE".into(), base(fx.var("HUT_SSH_IT_ASSET_URL_REMOTE"))),
+                ("CONCH_SERVER_RELEASE_BASE_LOCAL".into(), base(fx.var("HUT_SSH_IT_ASSET_URL"))),
+                ("CONCH_SERVER_MANIFEST".into(), release.manifest.to_string_lossy().into_owned()),
             ],
             ..Default::default()
         };

@@ -44,12 +44,12 @@ pub mod term;
 use std::time::Duration;
 
 /// How long the daemon waits for a connection before exiting (Zed's
-/// `IDLE_TIMEOUT`). Overridable with `HUT_SERVER_IDLE_MS` so tests don't wait
+/// `IDLE_TIMEOUT`). Overridable with `CONCH_SERVER_IDLE_MS` (or `HUT_SERVER_IDLE_MS`) so tests don't wait
 /// ten minutes.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Env var overriding `IDLE_TIMEOUT`, in milliseconds.
-pub const IDLE_ENV: &str = "HUT_SERVER_IDLE_MS";
+pub const IDLE_ENV: &str = "CONCH_SERVER_IDLE_MS";
 
 /// Env var injecting faults for the failure matrix: a comma-separated list of
 /// `panic@<point>` / `hang@<point>`, where a point is a request's `cmd`,
@@ -63,7 +63,7 @@ pub const IDLE_ENV: &str = "HUT_SERVER_IDLE_MS";
 /// An injected panic's message names its point, so the failure matrix can
 /// find it in the log. The proxy passes the variable on to the daemon it
 /// spawns through the environment.
-pub const FAULT_ENV: &str = "HUT_SERVER_FAULT";
+pub const FAULT_ENV: &str = "CONCH_SERVER_FAULT";
 
 /// Bytes of pushed events the daemon keeps for replay while no client is
 /// attached. Past it the oldest events are dropped (never a response), and
@@ -73,7 +73,7 @@ pub const EVENT_BUDGET: usize = 8 * 1024 * 1024;
 
 /// Env var overriding `EVENT_BUDGET`, in bytes, so tests can overflow it
 /// cheaply.
-pub const EVENT_BUDGET_ENV: &str = "HUT_SERVER_EVENT_BUDGET";
+pub const EVENT_BUDGET_ENV: &str = "CONCH_SERVER_EVENT_BUDGET";
 
 /// How long a write to the attached client may make no progress before the
 /// daemon treats the connection as gone: it drops it, and what piles up from
@@ -93,7 +93,7 @@ pub const SILENCE_LIMIT: Duration = Duration::from_secs(3 * hut_proto::heartbeat
 
 /// Env var overriding `SILENCE_LIMIT`, in milliseconds, so tests don't wait
 /// 15 s.
-pub const SILENCE_ENV: &str = "HUT_SERVER_SILENCE_MS";
+pub const SILENCE_ENV: &str = "CONCH_SERVER_SILENCE_MS";
 
 /// Bytes of pushed events waiting to be written to one client past which
 /// it is dropped as fallen behind (#53). Every event goes to every client,
@@ -107,4 +107,4 @@ pub const BACKLOG_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Env var overriding `BACKLOG_LIMIT`, in bytes, so tests can overflow it
 /// cheaply.
-pub const BACKLOG_ENV: &str = "HUT_SERVER_BACKLOG_BYTES";
+pub const BACKLOG_ENV: &str = "CONCH_SERVER_BACKLOG_BYTES";

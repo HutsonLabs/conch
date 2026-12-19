@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# Cross-build the hut-server release assets and write the manifest the app
+# Cross-build the conch-server release assets (the hut-server crate's binary) and write the manifest the app
 # embeds (docs/plans/remote-server.md, F2.1).
 #
-# The app compiles src-tauri/hut-server-manifest.json in (hut_proto::manifest)
+# The app compiles src-tauri/conch-server-manifest.json in (hut_proto::manifest)
 # and only installs a server whose hashes it lists, so this has to run before
 # the app build: release.sh calls it right after the version bump, and the
 # release commit includes the manifest it writes. The CI debs built at that
 # tag then embed the same hashes without rebuilding the server.
 #
-# Usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly]
-#                                     [--version ID]
+# Usage: scripts/build-conch-server.sh --out DIR [--manifest FILE] [--channel stable|nightly]
+#                                       [--version ID]
 #
-#   --out DIR        receives hut-server-{channel}-{version}-{target}.gz, one
+#   --out DIR        receives conch-server-{channel}-{version}-{target}.gz, one
 #                    per target, and nothing else
 #   --manifest FILE  where to write the manifest (default
-#                    src-tauri/hut-server-manifest.json)
+#                    src-tauri/conch-server-manifest.json)
 #   --channel C      stable (default) or nightly; part of every asset name
 #   --version V      build as release V instead of the checkout's version, to
 #                    rehearse a release that hasn't been cut; needs --manifest
 #
-# The version is hut-server's Cargo.toml version, which release.sh keeps in
+# The version is the hut-server crate's Cargo.toml version, which release.sh keeps in
 # lockstep with the app. With --version, the build runs in a scratch copy of
-# src-tauri/ whose workspace crates are bumped to V (hut-server reports
+# src-tauri/ whose workspace crates are bumped to V (the server reports
 # CARGO_PKG_VERSION, which no environment variable can override), so no
 # tracked file changes; the copy is removed when the script exits. The
 # committed manifest describes the checkout's own version, which is why a
@@ -47,13 +47,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAURI="$ROOT/src-tauri"
 LINUX_TARGETS=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
 MAC_TARGET=aarch64-apple-darwin
-USAGE="usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly] [--version ID]"
+USAGE="usage: scripts/build-conch-server.sh --out DIR [--manifest FILE] [--channel stable|nightly] [--version ID]"
 
-die() { echo "build-hut-server.sh: $*" >&2; exit 1; }
+die() { echo "build-conch-server.sh: $*" >&2; exit 1; }
 
 # --- arguments: all validated before anything is built or written -------------
 OUT=""
-MANIFEST="$TAURI/hut-server-manifest.json"
+MANIFEST="$TAURI/conch-server-manifest.json"
 MANIFEST_SET=""
 CHANNEL=stable
 VERSION=""
@@ -74,7 +74,7 @@ case "$CHANNEL" in
 esac
 if [[ -n "$VERSION" ]]; then
   [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version '$VERSION' is not a release version (expected the release ID YYMMDD.HHMM.N, e.g. 261216.54.3)"
-  [[ -n "$MANIFEST_SET" ]] || die "--version needs --manifest: src-tauri/hut-server-manifest.json is the checkout's own release"
+  [[ -n "$MANIFEST_SET" ]] || die "--version needs --manifest: src-tauri/conch-server-manifest.json is the checkout's own release"
 fi
 MANIFEST_DIR="$(dirname "$MANIFEST")"
 [[ -d "$MANIFEST_DIR" && -w "$MANIFEST_DIR" ]] \
@@ -99,7 +99,7 @@ done
 # uses, and a proc-macro dylib linked that way fails to load in the app build
 # ("mis-aligned LINKEDIT string pool", then "can't find crate"). Keeping the
 # two apart costs one extra dependency build per release.
-TARGET_DIR="${CARGO_TARGET_DIR:-$TAURI/target/hut-server-release}"
+TARGET_DIR="${CARGO_TARGET_DIR:-$TAURI/target/conch-server-release}"
 [[ "$TARGET_DIR" == /* ]] || TARGET_DIR="$TAURI/$TARGET_DIR"
 export CARGO_TARGET_DIR="$TARGET_DIR"
 
@@ -117,7 +117,7 @@ trap 'rm -rf ${SCRATCH[@]+"${SCRATCH[@]}"}' EXIT
 # remap below keeps its source paths the same as a checkout build's.
 WORK=""
 if [[ "$VERSION" != "$CURRENT" ]]; then
-  WORK="$(mktemp -d "${TMPDIR:-/tmp}/hut-server-build.XXXXXX")"
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/conch-server-build.XXXXXX")"
   SCRATCH+=("$WORK")
   mkdir "$WORK/src-tauri"
   for entry in "$TAURI"/* "$TAURI"/.[!.]*; do
@@ -163,7 +163,7 @@ CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$SEP
 export CARGO_ENCODED_RUSTFLAGS
 
 # --- build ------------------------------------------------------------------
-echo "==> building hut-server $VERSION ($CHANNEL)${WORK:+ in a scratch copy at $VERSION}"
+echo "==> building conch-server $VERSION ($CHANNEL)${WORK:+ in a scratch copy at $VERSION}"
 # Strip through cargo rather than a host `strip`, which can't read the linux
 # ELFs; rustc strips each binary at link time for its own target.
 export CARGO_PROFILE_RELEASE_STRIP=symbols
@@ -176,17 +176,17 @@ for t in "${LINUX_TARGETS[@]}"; do LINUX_ARGS+=(--target "$t"); done
 # Everything is staged next to its destination and moved into place only once
 # all three targets succeeded, so a failed run never leaves a partial set.
 mkdir -p "$OUT"
-STAGE="$(mktemp -d "$OUT/.hut-server-build.XXXXXX")"
-MANIFEST_TMP="$(mktemp "$MANIFEST_DIR/.hut-server-manifest.XXXXXX")"
+STAGE="$(mktemp -d "$OUT/.conch-server-build.XXXXXX")"
+MANIFEST_TMP="$(mktemp "$MANIFEST_DIR/.conch-server-manifest.XXXXXX")"
 SCRATCH+=("$STAGE" "$MANIFEST_TMP")
 
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
 ENTRIES=()
 for t in "${LINUX_TARGETS[@]}" "$MAC_TARGET"; do
-  BIN="$TARGET_DIR/$t/release/hut-server"
+  BIN="$TARGET_DIR/$t/release/conch-server"
   [[ -x "$BIN" ]] || die "expected binary not found: $BIN"
-  NAME="hut-server-$CHANNEL-$VERSION-$t.gz"
+  NAME="conch-server-$CHANNEL-$VERSION-$t.gz"
   gzip -9 -n -c "$BIN" > "$STAGE/$NAME"
   ENTRIES+=("$(printf '    {\n      "target": "%s",\n      "name": "%s",\n      "sha256": "%s",\n      "binary_sha256": "%s"\n    }' \
     "$t" "$NAME" "$(sha256 "$STAGE/$NAME")" "$(sha256 "$BIN")")")
@@ -204,6 +204,6 @@ done
 } > "$MANIFEST_TMP"
 chmod 644 "$MANIFEST_TMP"
 
-mv "$STAGE"/hut-server-*.gz "$OUT/"
+mv "$STAGE"/conch-server-*.gz "$OUT/"
 mv "$MANIFEST_TMP" "$MANIFEST"
 echo "==> wrote $MANIFEST"

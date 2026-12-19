@@ -1,10 +1,10 @@
-// The hut-server release manifest: which `.gz` asset serves each target, and
+// The conch-server release manifest: which `.gz` asset serves each target, and
 // the SHA-256 of both the asset and the binary inside it.
 //
-// scripts/build-hut-server.sh writes src-tauri/hut-server-manifest.json while
+// scripts/build-conch-server.sh writes src-tauri/conch-server-manifest.json while
 // cutting a release, before the app is built (docs/plans/remote-server.md,
 // F2.1), and the release commit includes it. The app compiles it in here, so
-// a client only ever runs a `hut-server` whose bytes it already knows. Zed
+// a client only ever runs a `conch-server` whose bytes it already knows. Zed
 // trusts its own HTTPS host instead; we check hashes as well ("Deviations
 // from Zed"). The one exception is an explicit `HUT_BUILD_REMOTE_SERVER` dev
 // build (`dev_build`), which `Manifest::verify` checks against its own hash.
@@ -18,15 +18,20 @@
 //   "assets": [
 //     {
 //       "target": "x86_64-unknown-linux-musl",
-//       "name": "hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz",
+//       "name": "conch-server-stable-26.9.10-x86_64-unknown-linux-musl.gz",
 //       "sha256": "<sha256 of the .gz, lowercase hex>",
 //       "binary_sha256": "<sha256 of the gunzipped binary, lowercase hex>"
 //     }
 //   ]
 // }
 // ```
+//
+// Releases through 26.12.15 named their assets `hut-server-…` (and the file
+// `hut-server-manifest.json`). A manifest naming either is valid, and the
+// installer downloads the name the manifest gives (`Asset::name`): those
+// releases' assets are never renamed or deleted.
 
-use crate::install::{binary_name, Channel, Target};
+use crate::install::{binary_name, legacy_binary_name, Channel, Target};
 use crate::recovery::StepOutcome;
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -49,7 +54,8 @@ pub struct Manifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asset {
     pub target: Target,
-    /// The asset's file name, `hut-server-{channel}-{version}-{target}.gz`.
+    /// The asset's file name, `conch-server-{channel}-{version}-{target}.gz`
+    /// (`hut-server-…` for releases through 26.12.15).
     pub name: String,
     /// SHA-256 of the `.gz`, lowercase hex.
     pub sha256: String,
@@ -97,9 +103,15 @@ impl Manifest {
     }
 }
 
-/// `hut-server-{channel}-{version}-{target}.gz`: the release asset's name.
+/// `conch-server-{channel}-{version}-{target}.gz`: the release asset's name.
 pub fn asset_name(channel: Channel, version: &str, target: Target) -> String {
     format!("{}-{}.gz", binary_name(channel, version), target.triple())
+}
+
+/// `hut-server-{channel}-{version}-{target}.gz`: what releases through
+/// 26.12.15 named it.
+pub fn legacy_asset_name(channel: Channel, version: &str, target: Target) -> String {
+    format!("{}-{}.gz", legacy_binary_name(channel, version), target.triple())
 }
 
 /// The file as written, before validation.
@@ -119,17 +131,17 @@ struct RawAsset {
 }
 
 /// Parse and validate a manifest: every target exactly once, names that
-/// follow [`asset_name`], and well-formed hashes.
+/// follow [`asset_name`] (or [`legacy_asset_name`]), and well-formed hashes.
 pub fn parse(json: &str) -> Result<Manifest, String> {
-    let raw: RawManifest = serde_json::from_str(json).map_err(|e| format!("hut-server manifest: {e}"))?;
+    let raw: RawManifest = serde_json::from_str(json).map_err(|e| format!("conch-server manifest: {e}"))?;
 
     let channel = match raw.channel.as_str() {
         "stable" => Channel::Stable,
         "nightly" => Channel::Nightly,
-        other => return Err(format!("hut-server manifest: unknown channel {other:?}")),
+        other => return Err(format!("conch-server manifest: unknown channel {other:?}")),
     };
     if raw.version.trim().is_empty() {
-        return Err("hut-server manifest: empty version".to_string());
+        return Err("conch-server manifest: empty version".to_string());
     }
 
     let mut assets: Vec<Asset> = Vec::with_capacity(raw.assets.len());
@@ -137,21 +149,21 @@ pub fn parse(json: &str) -> Result<Manifest, String> {
         let target = Target::ALL
             .into_iter()
             .find(|t| t.triple() == a.target)
-            .ok_or_else(|| format!("hut-server manifest: unsupported target {:?}", a.target))?;
+            .ok_or_else(|| format!("conch-server manifest: unsupported target {:?}", a.target))?;
         if assets.iter().any(|seen| seen.target == target) {
-            return Err(format!("hut-server manifest: {} listed twice", a.target));
+            return Err(format!("conch-server manifest: {} listed twice", a.target));
         }
         // The installer downloads `download_url`, whose last segment is
         // `asset_name`; a name that differs would verify one file and run
         // another.
         let expected = asset_name(channel, &raw.version, target);
-        if a.name != expected {
-            return Err(format!("hut-server manifest: {} is named {:?}, expected {expected:?}", a.target, a.name));
+        if a.name != expected && a.name != legacy_asset_name(channel, &raw.version, target) {
+            return Err(format!("conch-server manifest: {} is named {:?}, expected {expected:?}", a.target, a.name));
         }
         for (field, hash) in [("sha256", &a.sha256), ("binary_sha256", &a.binary_sha256)] {
             if !is_sha256_hex(hash) {
                 return Err(format!(
-                    "hut-server manifest: {} {field} {hash:?} is not 64 lowercase hex digits",
+                    "conch-server manifest: {} {field} {hash:?} is not 64 lowercase hex digits",
                     a.target
                 ));
             }
@@ -160,7 +172,7 @@ pub fn parse(json: &str) -> Result<Manifest, String> {
     }
 
     if let Some(missing) = Target::ALL.into_iter().find(|t| !assets.iter().any(|a| a.target == *t)) {
-        return Err(format!("hut-server manifest: no asset for {}", missing.triple()));
+        return Err(format!("conch-server manifest: no asset for {}", missing.triple()));
     }
 
     Ok(Manifest { version: raw.version, channel, assets })
@@ -181,7 +193,7 @@ fn is_sha256_hex(s: &str) -> bool {
 pub fn embedded() -> &'static Manifest {
     static EMBEDDED: OnceLock<Manifest> = OnceLock::new();
     EMBEDDED.get_or_init(|| {
-        parse(include_str!("../../../hut-server-manifest.json"))
-            .unwrap_or_else(|e| panic!("src-tauri/hut-server-manifest.json is invalid: {e}"))
+        parse(include_str!("../../../conch-server-manifest.json"))
+            .unwrap_or_else(|e| panic!("src-tauri/conch-server-manifest.json is invalid: {e}"))
     })
 }

@@ -146,7 +146,7 @@ impl Daemon {
                done
                for p in $(pgrep -f -- "${3##*/}/"); do
                  case "$(ps -o comm= -p "$p")" in
-                   *hut-server*) kill "$p" 2>/dev/null ;;
+                   *hut-server*|*conch-server*) kill "$p" 2>/dev/null ;;
                    # A local shell holder (the app's own binary, copied
                    # into the home as hold-<version>); its shell hangs
                    # up with it.

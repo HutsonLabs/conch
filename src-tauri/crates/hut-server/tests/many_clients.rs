@@ -239,8 +239,8 @@ impl Drop for Holders {
 fn a_client_that_falls_behind_is_dropped_and_told_what_it_lost() {
     const BACKLOG: usize = 256 * 1024;
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_EVENT_BUDGET", (64 * 1024).to_string());
-    home.set_env("HUT_SERVER_BACKLOG_BYTES", BACKLOG.to_string());
+    home.set_env("CONCH_SERVER_EVENT_BUDGET", (64 * 1024).to_string());
+    home.set_env("CONCH_SERVER_BACKLOG_BYTES", BACKLOG.to_string());
     let _holders = Holders(HoldersDir::at(home.data_dir().join("holders")));
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);

@@ -139,7 +139,7 @@ fn the_built_binary_is_the_debug_build_for_the_target() {
     let b = DevBuild { target: Target::Aarch64Linux, cargo: Cargo::Zigbuild, compress: true };
     assert_eq!(
         b.binary_path(Path::new("/tmp/hut-dev-target")),
-        Path::new("/tmp/hut-dev-target/aarch64-unknown-linux-musl/debug/hut-server"),
+        Path::new("/tmp/hut-dev-target/aarch64-unknown-linux-musl/debug/conch-server"),
     );
 }
 
@@ -148,7 +148,7 @@ fn the_built_binary_is_the_debug_build_for_the_target() {
 fn manifest() -> Manifest {
     let asset = |target: Target, gz: &str| Asset {
         target,
-        name: format!("hut-server-stable-26.9.10-{}.gz", target.triple()),
+        name: format!("conch-server-stable-26.9.10-{}.gz", target.triple()),
         sha256: gz.to_string(),
         binary_sha256: RELEASE_BIN.to_string(),
     };

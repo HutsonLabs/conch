@@ -16,7 +16,7 @@ One HTML/CSS/JS UI (`ui/`) and one Rust crate (`src-tauri/`), shipped as:
   mobile build and the same `ui/` in a WKWebView, reaching servers over SSH
   only (iOS can't spawn a local shell). iPhone gets its own navigation
   (`html.mobile`); iPad keeps the Mac layout (`html.ipad`).
-- **hut-server**: the headless daemon Conch installs on each remote host
+- **conch-server**: the headless daemon Conch installs on each remote host
   (Linux musl, Apple Silicon macOS); it holds files, git, LSP and shell
   holders for every device. No UI of its own.
 - **Browser** (`conch web`, and the container image): the same `ui/` served
@@ -88,11 +88,11 @@ and `~/.claude` credentials, so Conch contains zero Anthropic auth code.
   by side, open a new panel to the right (⌘D) or below (⌘⇧D) and drag the
   divider. Panels nest as deep as the window has room for, and a remote
   workspace's panels follow its host, so a Mac and an iPad on the same
-  hut-server show the same ones. The terminal session stays alive in every
+  conch-server show the same ones. The terminal session stays alive in every
   view.
 - Interactive agent work happens in the `claude` TUI running in an ordinary
   terminal tab, in the anchor's cwd or worktree. Persistence is the tier every
-  other shell in the app gets: a shell holder per shell (`hut-server hold`)
+  other shell in the app gets: a shell holder per shell (`conch-server hold`)
   reattaches the live TUI across a restart, and scrollback replays where a
   host can't run one — on a remote anchor as well as a local one, with the
   holder on whichever host owns the shell. Nothing to install. (Shells left
@@ -181,7 +181,7 @@ PolyForm Noncommercial; commercial use needs a separate license).
 - Shipped artifacts per release: a signed and notarized aarch64 dmg
   (`releases/term.hut_<version>.dmg`, minimum macOS 11.0) and its updater
   bundle; Linux deb, rpm and Flatpak bundle, plus the AUR package
-  `term-hut-bin` built from the debs (`packaging/aur/`); hut-server binaries
+  `term-hut-bin` built from the debs (`packaging/aur/`); conch-server binaries
   for each supported host; the container image; the iOS/iPadOS build on
   TestFlight (`scripts/testflight.sh`).
 - Distribution that exists: the download page at `hutsonlabs.com/conch`,

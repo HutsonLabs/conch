@@ -98,7 +98,7 @@ describe("stagesModel (states B)", () => {
     expect(m.step).toEqual({ step: 2, of: 3 });
     expect(m.rows.map((r) => [r.id, r.text, r.state, r.glyph])).toEqual([
       ["ssh", "Signed in over SSH", "done", "done"],
-      ["start", "Starting hut-server", "active", "working"],
+      ["start", "Starting conch-server", "active", "working"],
       ["attach", "Attach to the session", "pending", "pending"],
     ]);
   });
@@ -115,7 +115,7 @@ describe("stagesModel (states B)", () => {
   test("VoiceOver: each row as one sentence, shape in words", () => {
     expect(m.rows.map((r) => r.label)).toEqual([
       "Signed in over SSH, done in 0.6 s",
-      "Starting hut-server, in progress",
+      "Starting conch-server, in progress",
       "Attach to the session, not started",
     ]);
     expect(m.action).toEqual({ id: "cancel", label: "Cancel" });

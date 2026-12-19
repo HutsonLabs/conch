@@ -120,9 +120,9 @@ fn server_bin(ssh: &SshManager, conn: &SshConn) -> Result<String, RemoteError> {
 
 fn install_failed(e: &RemoteError) -> String {
     if e.detail.is_empty() {
-        format!("hut-server could not be installed ({:?})", e.stage)
+        format!("conch-server could not be installed ({:?})", e.stage)
     } else {
-        format!("hut-server could not be installed ({:?}): {}", e.stage, e.detail)
+        format!("conch-server could not be installed ({:?}): {}", e.stage, e.detail)
     }
 }
 
@@ -203,7 +203,7 @@ pub(super) fn spawn_script(
            if ! kill -0 $K 2>/dev/null; then \
              wait $K; r=$?; \
              if [ $r = {held} ]; then exit 0; fi; \
-             echo \"hut-server hold exited $r\" >&2; exit $r; \
+             echo \"conch-server hold exited $r\" >&2; exit $r; \
            fi; \
            sleep 0.05 2>/dev/null || sleep 1; i=$((i+1)); \
          done; \
@@ -279,10 +279,10 @@ struct HostPanes {
 
 impl HostPanes {
     fn parse(out: &str) -> Result<HostPanes, String> {
-        let (json, rest) = out.split_once(&format!("\n{PROJECTS_MARK}\n")).ok_or("hut-server holders said nothing")?;
+        let (json, rest) = out.split_once(&format!("\n{PROJECTS_MARK}\n")).ok_or("conch-server holders said nothing")?;
         let (projects, legacy) = rest.split_once(&format!("{LEGACY_MARK}\n")).unwrap_or((rest, ""));
         let all: Vec<HolderRecord> =
-            serde_json::from_str(json.trim()).map_err(|e| format!("reading `hut-server holders --json`: {e}"))?;
+            serde_json::from_str(json.trim()).map_err(|e| format!("reading `conch-server holders --json`: {e}"))?;
         Ok(HostPanes {
             holders: all.into_iter().filter(|r| check_session(&r.pane).is_ok()).collect(),
             projects: projects
@@ -341,7 +341,7 @@ fn plan(host: &HostPanes, pane: &str) -> Plan {
 fn list(ssh: &SshManager, conn: &SshConn, bin: &str) -> Result<HostPanes, String> {
     let (out, err, code) = exec(ssh, conn, bin, &list_script(bin))?;
     if code != 0 {
-        return Err(failed("hut-server holders", &err, code));
+        return Err(failed("conch-server holders", &err, code));
     }
     HostPanes::parse(&out)
 }
@@ -429,7 +429,7 @@ pub(crate) fn capture_remote(ssh: &SshManager, conn: &SshConn, pane: &str, histo
         return crate::legacy_tmux::capture_remote(ssh, conn, pane, history)
             .ok_or_else(|| format!("{pane} has no holder on {}", conn.host));
     }
-    Err(failed("hut-server holders --screen", &err, code))
+    Err(failed("conch-server holders --screen", &err, code))
 }
 
 /// What `holders_probe_remote` answers.

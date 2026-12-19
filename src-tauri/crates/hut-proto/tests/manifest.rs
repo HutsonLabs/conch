@@ -1,7 +1,7 @@
-//! F2.1: the hut-server release manifest compiled into the app.
+//! F2.1: the conch-server release manifest compiled into the app.
 //!
-//! docs/plans/remote-server.md, F2.1: scripts/build-hut-server.sh writes
-//! src-tauri/hut-server-manifest.json before the app build, and the release
+//! docs/plans/remote-server.md, F2.1: scripts/build-conch-server.sh writes
+//! src-tauri/conch-server-manifest.json before the app build, and the release
 //! commit includes it, so every build at a tag embeds the hashes of the exact
 //! `.gz` assets published for that tag. `embedded_*` pin what the committed
 //! file must say for the version being built; the rest pin the parser, whose
@@ -12,7 +12,7 @@
 //! release_server.rs), which builds all three targets.
 
 use hut_proto::install::{download_url, Channel, Target};
-use hut_proto::manifest::{asset_name, embedded, parse, Manifest};
+use hut_proto::manifest::{asset_name, embedded, legacy_asset_name, parse, Manifest};
 
 const TARGETS: [Target; 3] = [Target::X86_64Linux, Target::Aarch64Linux, Target::Aarch64Darwin];
 
@@ -38,7 +38,7 @@ fn doc(version: &str, channel: &str, entries: &[String]) -> String {
 
 /// A well-formed manifest for `channel`/`V`.
 fn good_entries(channel: &str) -> Vec<String> {
-    let t = |triple: &str, sha: &str| entry(triple, &format!("hut-server-{channel}-{V}-{triple}.gz"), sha, BIN);
+    let t = |triple: &str, sha: &str| entry(triple, &format!("conch-server-{channel}-{V}-{triple}.gz"), sha, BIN);
     vec![
         t("x86_64-unknown-linux-musl", GZ_X86),
         t("aarch64-unknown-linux-musl", GZ_ARM),
@@ -61,15 +61,15 @@ fn assert_rejected(json: &str, why: &str) {
 fn asset_name_is_binary_name_plus_target_dot_gz() {
     assert_eq!(
         asset_name(Channel::Stable, V, Target::X86_64Linux),
-        "hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz"
+        "conch-server-stable-26.9.10-x86_64-unknown-linux-musl.gz"
     );
     assert_eq!(
         asset_name(Channel::Nightly, V, Target::Aarch64Linux),
-        "hut-server-nightly-26.9.10-aarch64-unknown-linux-musl.gz"
+        "conch-server-nightly-26.9.10-aarch64-unknown-linux-musl.gz"
     );
     assert_eq!(
         asset_name(Channel::Stable, V, Target::Aarch64Darwin),
-        "hut-server-stable-26.9.10-aarch64-apple-darwin.gz"
+        "conch-server-stable-26.9.10-aarch64-apple-darwin.gz"
     );
 }
 
@@ -94,11 +94,25 @@ fn parses_a_well_formed_manifest() {
 
     let x86 = m.asset(Target::X86_64Linux).expect("x86_64 asset");
     assert_eq!(x86.target, Target::X86_64Linux);
-    assert_eq!(x86.name, "hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz");
+    assert_eq!(x86.name, "conch-server-stable-26.9.10-x86_64-unknown-linux-musl.gz");
     assert_eq!(x86.sha256, GZ_X86);
     assert_eq!(x86.binary_sha256, BIN);
     assert_eq!(m.asset(Target::Aarch64Linux).unwrap().sha256, GZ_ARM);
     assert_eq!(m.asset(Target::Aarch64Darwin).unwrap().sha256, GZ_MAC);
+}
+
+/// A release cut before the rename (26.12.15 and earlier) named its assets
+/// `hut-server-…`, and those stay published under that name: its manifest
+/// parses, and the entries keep the names the installer downloads.
+#[test]
+fn parses_a_manifest_with_legacy_asset_names() {
+    let legacy: Vec<String> = good_entries("stable").into_iter().map(|e| e.replace("conch-server-", "hut-server-")).collect();
+    let m = parse_ok(&doc(V, "stable", &legacy));
+    assert_eq!(m.asset(Target::X86_64Linux).unwrap().name, "hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz");
+    assert_eq!(legacy_asset_name(Channel::Stable, V, Target::X86_64Linux), "hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz");
+    // Any other prefix is still refused.
+    let other: Vec<String> = good_entries("stable").into_iter().map(|e| e.replace("conch-server-", "th-server-")).collect();
+    assert_rejected(&doc(V, "stable", &other), "an unknown prefix");
 }
 
 #[test]
@@ -107,7 +121,7 @@ fn parses_a_nightly_manifest() {
     assert_eq!(m.channel, Channel::Nightly);
     assert_eq!(
         m.asset(Target::Aarch64Darwin).unwrap().name,
-        "hut-server-nightly-26.9.10-aarch64-apple-darwin.gz"
+        "conch-server-nightly-26.9.10-aarch64-apple-darwin.gz"
     );
 }
 
@@ -138,7 +152,7 @@ fn rejects_an_unknown_channel() {
 fn rejects_an_empty_version() {
     let entries: Vec<String> = TARGETS
         .iter()
-        .map(|t| entry(t.triple(), &format!("hut-server-stable--{}.gz", t.triple()), GZ_X86, BIN))
+        .map(|t| entry(t.triple(), &format!("conch-server-stable--{}.gz", t.triple()), GZ_X86, BIN))
         .collect();
     assert_rejected(&doc("", "stable", &entries), "empty version");
 }
@@ -162,7 +176,7 @@ fn rejects_an_unsupported_target() {
     let mut entries = good_entries("stable");
     entries.push(entry(
         "x86_64-apple-darwin",
-        &format!("hut-server-stable-{V}-x86_64-apple-darwin.gz"),
+        &format!("conch-server-stable-{V}-x86_64-apple-darwin.gz"),
         GZ_X86,
         BIN,
     ));
@@ -176,7 +190,7 @@ fn rejects_an_asset_name_that_does_not_match_its_target() {
     // verify one file and run another.
     entries[0] = entry(
         "x86_64-unknown-linux-musl",
-        &format!("hut-server-stable-{V}-aarch64-unknown-linux-musl.gz"),
+        &format!("conch-server-stable-{V}-aarch64-unknown-linux-musl.gz"),
         GZ_X86,
         BIN,
     );
@@ -199,7 +213,7 @@ fn rejects_malformed_hashes() {
         let mut e = good_entries("stable");
         e[2] = entry(
             "aarch64-apple-darwin",
-            &format!("hut-server-stable-{V}-aarch64-apple-darwin.gz"),
+            &format!("conch-server-stable-{V}-aarch64-apple-darwin.gz"),
             sha,
             BIN,
         );
@@ -214,7 +228,7 @@ fn rejects_malformed_hashes() {
     let mut e = good_entries("stable");
     e[0] = entry(
         "x86_64-unknown-linux-musl",
-        &format!("hut-server-stable-{V}-x86_64-unknown-linux-musl.gz"),
+        &format!("conch-server-stable-{V}-x86_64-unknown-linux-musl.gz"),
         GZ_X86,
         "not-a-hash",
     );
@@ -238,10 +252,13 @@ fn embedded_manifest_lists_all_three_targets_with_hashes() {
     for target in TARGETS {
         let a = m.asset(target).unwrap_or_else(|| panic!("no asset for {}", target.triple()));
         assert_eq!(a.target, target);
-        assert_eq!(a.name, asset_name(m.channel, env!("CARGO_PKG_VERSION"), target));
-        assert_eq!(
-            a.name,
-            format!("hut-server-{}-{}-{}.gz", m.channel.as_str(), env!("CARGO_PKG_VERSION"), target.triple())
+        // The release it was cut for names it; 26.12.15 and earlier said
+        // `hut-server-…`, and those assets are downloaded under that name.
+        let v = env!("CARGO_PKG_VERSION");
+        assert!(
+            a.name == asset_name(m.channel, v, target) || a.name == legacy_asset_name(m.channel, v, target),
+            "{}",
+            a.name
         );
         assert!(is_sha256_hex(&a.sha256), "{}: sha256 {:?}", a.name, a.sha256);
         assert!(is_sha256_hex(&a.binary_sha256), "{}: binary_sha256 {:?}", a.name, a.binary_sha256);
@@ -251,6 +268,6 @@ fn embedded_manifest_lists_all_three_targets_with_hashes() {
 
 #[test]
 fn embedded_manifest_is_the_committed_file() {
-    let committed = include_str!("../../../hut-server-manifest.json");
+    let committed = include_str!("../../../conch-server-manifest.json");
     assert_eq!(embedded(), &parse_ok(committed));
 }

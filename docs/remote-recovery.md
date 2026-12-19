@@ -1,7 +1,7 @@
 # How Conch recovers a remote workspace
 
 What Conch does on its own when something goes wrong between the app and a
-remote host's `hut-server` ([remote-server.md](remote-server.md) covers
+remote host's `conch-server` ([remote-server.md](remote-server.md) covers
 installing it and the buttons you see when recovery runs out). This page used
 to be part of the remote-server design plan. `src-tauri/tests/failure_matrix.rs`
 reads the two sections below. Every row of the table and every guarantee must
@@ -19,7 +19,7 @@ forever, and never happens without leaving a record.
 | Interrupted transfer / partial `.gz` | Temp names plus atomic `mv` mean nothing half-written is ever used. The retry starts clean. |
 | Existing binary corrupt (hash mismatch, or `version` fails or prints the wrong version) | Delete it and reinstall **once**. A second failure is `Bug`, with both hashes in `tried[]`. |
 | `$HOME` mounted `noexec` / exec permission denied | Try `$XDG_DATA_HOME/term-hut/server`, then a `remote.server_dir` setting. If both fail, the error is `Fixable` and names the setting. |
-| Disk full / quota | Prune every `hut-server-*` version older than the current one (holders on an old one keep running from the deleted file; every successful install prunes the same way), then retry once. Otherwise `Fixable`, with the path and the free space. |
+| Disk full / quota | Prune every `conch-server-*` (and legacy `hut-server-*`) version older than the current one (holders on an old one keep running from the deleted file; every successful install prunes the same way), then retry once. Otherwise `Fixable`, with the path and the free space. |
 | Socket path too long (>~100 bytes) or `$HOME` on NFS | Short state dir at `$XDG_RUNTIME_DIR/hut` or `/tmp/hut-<uid>` (0700, owner-checked). |
 | Stale pid file / orphan sockets / old daemon still running | Clean up and restart (the Zed proxy behavior). |
 | Proto mismatch at handshake | Because of the exact-version rule, this means an old daemon is running: kill it, start the right one, retry once. |
@@ -27,13 +27,13 @@ forever, and never happens without leaving a record.
 | Link drop / sleep / Wi-Fi change | Zed's heartbeat, reconnect, and flush. **In addition,** after the 3 Zed attempts, keep a slow background retry (every 30 s, backing off to 5 min). The attempt counter resets on macOS wake and on network-reachability changes. |
 | Host outside the supported targets | `Unsupported`, detected at `Probe` before any download. |
 | Long sleep with a busy shell (its output outran the holder's buffer) | On wake the pane resumes from the last byte its tab showed (`from_seq`), on its own channel while the session reconnects. The holder answers `Gap`, so the pane gets the holder's snapshot and is repainted to its current screen, not left blank or started fresh. Modes a program left on (alternate screen, mouse) are turned off first, and scrollback stays. Then the pane goes back to the session. |
-| Daemon crash mid-output in a shell | The pane's own `hut-server attach` takes over from the last byte its tab showed. If the holder no longer has it, the `Gap` repaints the pane from the holder's snapshot. Once a fresh daemon runs, the pane goes back to it from where the tab is. |
+| Daemon crash mid-output in a shell | The pane's own `conch-server attach` takes over from the last byte its tab showed. If the holder no longer has it, the `Gap` repaints the pane from the holder's snapshot. Once a fresh daemon runs, the pane goes back to it from where the tab is. |
 | Another device on the same daemon drops and rejoins | Each device has its own session and replay buffer on the daemon it shares (one per host account × version), so one device's drop and `--reconnect` never touches another's. A pane both show is re-attached from where the rejoining tab is; the other tab drops the output it already showed, so neither loses or repeats a byte. |
 | Daemon crash with two devices on it | Both resumes find no daemon, so both connect afresh: the first starts a new daemon and the second joins it (the daemon records a device before its session answers, so a second fresh connect never takes the new daemon for nobody's and replaces it). Each pane re-attaches from where its tab is. |
 | Restart server while another device shares the daemon | Restart server (`proxy --replace`) is the one fresh connect that replaces a shared daemon. Holders keep every shell. The other devices' resumes are refused by the new daemon, so they start a fresh session there, joining it. |
 | Two app versions on one host account | Each version runs its own daemon (another identifier, another installed binary), and both reach the same shell holders, which belong to the account. One version's daemon dying leaves the other's devices working. |
 | Replay overflow (the daemon's event budget dropped a shell's output) | Output past the next byte the pane expected, or a `term.gap`, makes the pane ask for `term.snapshot` and repaint from it. Terminals are never forced fresh. When the session itself starts again with a fresh daemon, the rest of it restarts as before, while each pane attaches from where its tab is and repaints from a snapshot if the holder no longer has those bytes. |
-| Tailnet link drops mid-session (Tailscale down on either device, or `hut-server tailnet off`) | Each attempt dials the host's tailnet listener first and takes SSH when nothing answers there, so the session resumes over SSH: the same client and session, and the replay buffer delivers what was in flight once. When the tailnet answers again, the next resume goes back to it. Each pane re-attaches from where its tab is, so no output is lost or shown twice. |
+| Tailnet link drops mid-session (Tailscale down on either device, or `conch-server tailnet off`) | Each attempt dials the host's tailnet listener first and takes SSH when nothing answers there, so the session resumes over SSH: the same client and session, and the replay buffer delivers what was in flight once. When the tailnet answers again, the next resume goes back to it. Each pane re-attaches from where its tab is, so no output is lost or shown twice. |
 | Tailnet connection refused (another Tailscale login, a tagged node, a caller not on a tailnet address, the host's tailscaled unreachable) | The host closes the connection before reading a byte, and its log says why (`tailnet: refused <address>: <reason>`). The app takes that silence as a refusal and goes over SSH for the next 60 s, so a refusing listener never stands in front of a working SSH. While tailscaled can't be asked nobody is admitted; once it answers again the owner is, with no restart. |
 
 ### Never lose work

@@ -85,8 +85,8 @@ async function captureHolder(fixture, { onChunk }) {
       await onChunk(bytes, send);
     }
     const code = await attach.exited;
-    if (code !== 0 || !seen.includes(DONE)) throw new Error(`hut-server attach exited ${code}${seen.includes(DONE) ? "" : " (the fixture never finished)"}`);
-    return { version: `hut-server ${version}, holder protocol v1, attach --seq-marks` };
+    if (code !== 0 || !seen.includes(DONE)) throw new Error(`conch-server attach exited ${code}${seen.includes(DONE) ? "" : " (the fixture never finished)"}`);
+    return { version: `conch-server ${version}, holder protocol v1, attach --seq-marks` };
   } finally {
     clearTimeout(guard);
     attach?.kill();
@@ -99,10 +99,10 @@ async function captureHolder(fixture, { onChunk }) {
 /// `hut-server`, built (debug) if it needs to be; its path.
 function buildServer() {
   const manifest = join(ROOT, "src-tauri/Cargo.toml");
-  const build = Bun.spawnSync(["cargo", "build", "-q", "--manifest-path", manifest, "-p", "hut-server", "--bin", "hut-server"],
+  const build = Bun.spawnSync(["cargo", "build", "-q", "--manifest-path", manifest, "-p", "hut-server", "--bin", "conch-server"],
     { stdout: "inherit", stderr: "inherit" });
-  if (build.exitCode !== 0) throw new Error(`building hut-server exited ${build.exitCode}`);
-  return join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "src-tauri/target"), "debug/hut-server");
+  if (build.exitCode !== 0) throw new Error(`building conch-server exited ${build.exitCode}`);
+  return join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "src-tauri/target"), "debug/conch-server");
 }
 
 /// The holder over the `term` cap: the fidelity_term_cap example's JSON
@@ -149,7 +149,7 @@ async function captureHolderCap(fixture, { onChunk }) {
   } finally {
     clearTimeout(guard);
   }
-  return { version: `hut-server ${server}, holder protocol v1, term cap (in-process Terms)`, holes };
+  return { version: `conch-server ${server}, holder protocol v1, term cap (in-process Terms)`, holes };
 }
 
 const CAPTURE = { "holder-attach": captureHolder, "holder-cap": captureHolderCap };

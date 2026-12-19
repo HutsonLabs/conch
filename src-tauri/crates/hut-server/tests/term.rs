@@ -255,7 +255,7 @@ fn term_daemon_killed_mid_stream_leaves_holders_and_a_new_daemon_resumes_exactly
 #[test]
 fn term_output_past_the_event_budget_while_detached_is_trimmed_and_the_holder_still_has_it() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_EVENT_BUDGET", (64 * 1024).to_string());
+    home.set_env("CONCH_SERVER_EVENT_BUDGET", (64 * 1024).to_string());
     let holders = Holders::of(&home);
     let work = home.scratch("work");
     let printed = work.join("printed");

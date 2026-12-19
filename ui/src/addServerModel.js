@@ -42,7 +42,7 @@ const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 /// The small type under each stage, while it waits.
 const WAITING = {
   ssh: "Sign in and check the host key",
-  install: "Put hut-server on the server",
+  install: "Put conch-server on the server",
   start: "Start it and shake hands",
   projects: "Folders with a repo in them",
 };

@@ -1,4 +1,4 @@
-// Install `hut-server` on an SSH host (docs/plans/remote-server.md, T3.1,
+// Install `conch-server` on an SSH host (docs/plans/remote-server.md, T3.1,
 // T3.3, T3.4), the way Zed's `ensure_server_binary` does, plus the
 // self-healing of "Failure handling and forgiveness" §2.
 //
@@ -22,11 +22,17 @@
 // - a `noexec` install dir moves to `$XDG_DATA_HOME/term-hut/server`, then to
 //   the `remote.server_dir` setting, which must be absolute (or under `~/`)
 //   and private to the user, since nobody else may swap the binary between
-//   its verification and its launch; a full disk prunes old `hut-server-*`
-//   versions and stale transfer temps, and retries once;
+//   its verification and its launch; a full disk prunes old `conch-server-*`
+//   (and legacy `hut-server-*`) versions and stale transfer temps, and
+//   retries once;
 // - every install that ends `Done` prunes too, so only the latest version
 //   stays (holders on an old one keep running from the deleted file), and
 //   empties and removes the `~/.hut_server` of releases through 26.11.10;
+// - releases through 26.12.15 named the binary `hut-server-{channel}-
+//   {version}` (`planner::LEGACY_SERVER_PREFIX`): the probe finds this
+//   version under either name and reuses what it finds (its daemon may hold
+//   live shells), a fresh install writes `conch-server-…`, and the prune
+//   covers both names;
 // - a host outside the supported targets is refused at `Probe`, before a
 //   single byte moves.
 //
@@ -65,7 +71,7 @@ use hut_proto::dev_build::{self, DevBuild};
 use hut_proto::install::{self as planner, Downloader, InstallPlan, Probe, Target};
 use hut_proto::manifest::{self, Manifest, Source};
 use hut_proto::recovery::{InstallAction, InstallRecovery, RecoveryEnv, ServerDir, StepOutcome, UploadVia};
-use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+use hut_proto::{server_env, ConnectStatus, Kind, Remedy, RemoteError, Stage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -75,16 +81,19 @@ use crate::ssh::{quote_arg as q, Diagnosis, DialFailure, SshConn, SshManager};
 /// (`https://hutsonlabs.com/conch/releases/download`)
 /// for the tests' release-asset fixture. The host downloads
 /// `{base}/v{version}/{asset}`.
-pub const RELEASE_BASE_ENV: &str = "HUT_SERVER_RELEASE_BASE";
+pub const RELEASE_BASE_ENV: &str = "CONCH_SERVER_RELEASE_BASE";
 
 /// The same base as seen from this machine, for the local-download fallback,
 /// when it differs from what the host sees (the fixture's asset server has a
 /// different address inside the docker network). Defaults to
 /// `RELEASE_BASE_ENV`'s value. Tests only.
-pub const RELEASE_BASE_LOCAL_ENV: &str = "HUT_SERVER_RELEASE_BASE_LOCAL";
+pub const RELEASE_BASE_LOCAL_ENV: &str = "CONCH_SERVER_RELEASE_BASE_LOCAL";
 
 /// A manifest file to use instead of the embedded one. Tests only.
-pub const MANIFEST_ENV: &str = "HUT_SERVER_MANIFEST";
+pub const MANIFEST_ENV: &str = "CONCH_SERVER_MANIFEST";
+
+// Each of these is read through `hut_proto::server_env`, so the
+// `HUT_SERVER_*` name of releases through 26.12.15 still works.
 
 /// Zed's download timeouts: `--connect-timeout` for both tools. A transfer
 /// that stalls for `STALL_SECS` is abandoned rather than waited on forever.
@@ -182,17 +191,19 @@ impl InstallSettings {
     }
 }
 
-/// A verified, runnable `hut-server` on the host.
+/// A verified, runnable `conch-server` on the host (or a legacy
+/// `hut-server-…` binary of the exact version, which is the same server).
 #[derive(Debug, Clone, Serialize)]
 pub struct Installed {
-    /// Absolute path of the binary on the host.
+    /// Absolute path of the binary on the host, under whichever name it
+    /// was found or installed: the proxy execs exactly this path.
     pub binary: String,
     /// Recoveries that ran on the way, oldest first (empty on a clean
     /// install).
     pub tried: Vec<String>,
 }
 
-/// Make sure the exact `hut-server` this client needs is installed on
+/// Make sure the exact `conch-server` this client needs is installed on
 /// `conn`'s host, recovering from everything the fallback chain covers.
 /// `status` is called as each connection-UI stage starts.
 pub fn install(
@@ -264,7 +275,7 @@ impl<'a> Statuses<'a> {
 /// The manifest this client installs from: `MANIFEST_ENV`'s file, or the one
 /// compiled in.
 pub(crate) fn load_manifest() -> Result<Manifest, RemoteError> {
-    let Some(path) = std::env::var_os(MANIFEST_ENV) else {
+    let Some(path) = server_env::var_os(MANIFEST_ENV) else {
         return Ok(manifest::embedded().clone());
     };
     let unusable = |why: String| {
@@ -299,6 +310,25 @@ fn dial_error(failure: DialFailure) -> RemoteError {
     RemoteError::new(stage, kind, remedy).with_detail(failure.message)
 }
 
+/// Where this version goes, from what the probe found: `(dir, binary name,
+/// already there)`. An alternate dir that already holds it wins; otherwise
+/// the default dir, under the name it is installed under there (a legacy
+/// `hut-server-…` one is reused as is, since its daemon may hold live
+/// shells), or the current name for a fresh install. The proxy later execs
+/// `dir/name` exactly, whichever name that is.
+fn install_target(facts: &Facts, manifest: &Manifest) -> (String, String, bool) {
+    let (dir, found) = match &facts.existing_alternate {
+        Some((dir, name)) => (dir.clone(), Some(name.clone())),
+        None => (
+            format!("{}/{}", facts.home, planner::SERVER_DIR),
+            planner::installed_binary(&facts.probe.installed, manifest.channel, &manifest.version),
+        ),
+    };
+    let exists = found.is_some();
+    let name = found.unwrap_or_else(|| planner::binary_name(manifest.channel, &manifest.version));
+    (dir, name, exists)
+}
+
 /// What the probe learned about the host.
 struct Facts {
     home: String,
@@ -310,27 +340,33 @@ struct Facts {
     tools: Vec<(Downloader, String)>,
     /// An alternate install dir (the XDG dir, then the setting) that already
     /// holds this version, when the default dir doesn't: a `noexec` home
-    /// installed there last time.
-    existing_alternate: Option<String>,
+    /// installed there last time. With the name it holds it under (the
+    /// current one, else the legacy one).
+    existing_alternate: Option<(String, String)>,
 }
 
 /// Run the probe script: `$HOME`, the XDG data dir, `uname -sm`, the
 /// download tools, the default install dir's listing, and which alternate
 /// dirs already hold this version.
 fn probe(ssh: &SshManager, conn: &SshConn, manifest: &Manifest, opts: &InstallOptions) -> Result<Facts, RemoteError> {
-    let binary = q(&planner::binary_name(manifest.channel, &manifest.version));
+    // This version under either name, the current one first.
+    let names = [
+        planner::binary_name(manifest.channel, &manifest.version),
+        planner::legacy_binary_name(manifest.channel, &manifest.version),
+    ]
+    .map(|n| q(&n))
+    .join(" ");
     // The setting's dir only counts when it is one the install would accept.
-    let setting = opts.server_dir.as_deref().and_then(host_path_expr).map(|d| {
-        format!("\nd={d}; [ -f \"$d\"/{binary} ] && private \"$d\" && echo \"alt=$d\"")
-    });
+    let setting = opts.server_dir.as_deref().and_then(host_path_expr).map(|d| format!("\nd={d}; private \"$d\" && found \"$d\""));
     let script = format!(
         r#"{PRIVATE_DIR_FN}
+found() {{ for n in {names}; do [ -f "$1/$n" ] && {{ echo "alt=$1"; echo "altname=$n"; return 0; }}; done; return 1; }}
 echo "home=$HOME"
 echo "xdg=${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"
 echo "uname=$(uname -sm 2>/dev/null)"
 for t in curl wget; do p=$(command -v "$t" 2>/dev/null) && echo "tool=$p"; done
 ls -1 "$HOME/{SERVER_DIR}" 2>/dev/null | sed 's/^/ls=/'
-d="${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"; [ -f "$d"/{binary} ] && echo "alt=$d"{setting}
+d="${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"; found "$d"{setting}
 exit 0"#,
         setting = setting.unwrap_or_default(),
         SERVER_DIR = planner::SERVER_DIR,
@@ -361,7 +397,7 @@ exit 0"#,
             Some((*d, path.to_string()))
         })
         .collect();
-    let existing_alternate = field("alt").next().map(str::to_string);
+    let existing_alternate = field("alt").next().zip(field("altname").next()).map(|(d, n)| (d.to_string(), n.to_string()));
     Ok(Facts { home, xdg_dir, probe, tools, existing_alternate })
 }
 
@@ -428,7 +464,8 @@ struct Installer<'a> {
     manifest: Manifest,
     facts: Facts,
     opts: InstallOptions,
-    /// `hut-server-{channel}-{version}`.
+    /// `conch-server-{channel}-{version}`, or the legacy
+    /// `hut-server-{channel}-{version}` this version was found under.
     binary_name: String,
     /// The directory being installed into.
     dir: String,
@@ -453,10 +490,7 @@ impl<'a> Installer<'a> {
         facts: Facts,
         opts: &InstallOptions,
     ) -> Self {
-        let binary_name = planner::binary_name(manifest.channel, &manifest.version);
-        let dir =
-            facts.existing_alternate.clone().unwrap_or_else(|| format!("{}/{}", facts.home, planner::SERVER_DIR));
-        let exists = facts.existing_alternate.is_some() || facts.probe.installed.contains(&binary_name);
+        let (dir, binary_name, exists) = install_target(&facts, &manifest);
         let value = std::env::var(dev_build::ENV_VAR).ok();
         let target = facts.probe.target.as_ref().ok().copied();
         let dev = target.and_then(|t| dev_build::plan(value.as_deref(), t, Target::host(), exists));
@@ -519,14 +553,14 @@ impl<'a> Installer<'a> {
     /// the host download would have: fetch the asset to a temp name, then
     /// Zed's extract into the current dir.
     fn install_command(&self) -> String {
-        let tmp = format!("{}/{}-download", self.dir, self.binary_name);
+        let tmp = format!("{}-download", self.fresh_binary());
         format!(
             "mkdir -p {dir} && curl -fL {url} -o {gz} && gunzip -f {gz} && chmod 755 {tmp} && mv -f {tmp} {dst}",
             dir = q(&self.dir),
             url = q(&self.remote_url()),
             gz = q(&format!("{tmp}.gz")),
             tmp = q(&tmp),
-            dst = q(&self.binary()),
+            dst = q(&self.fresh_binary()),
         )
     }
 
@@ -608,6 +642,11 @@ impl<'a> Installer<'a> {
         format!("{}/{}", self.dir, self.binary_name)
     }
 
+    /// Where a transfer installs it: the current name in the current dir.
+    fn fresh_binary(&self) -> String {
+        format!("{}/{}", self.dir, planner::binary_name(self.manifest.channel, &self.manifest.version))
+    }
+
     /// Zed's temp name for a transfer, next to the final path so the `mv`
     /// is atomic, plus a per-transfer counter: the daemon is one long-lived
     /// process, and two connects to the same host (or doctor during a
@@ -616,7 +655,7 @@ impl<'a> Installer<'a> {
         static TRANSFERS: AtomicU64 = AtomicU64::new(0);
         let n = TRANSFERS.fetch_add(1, Ordering::Relaxed);
         let ext = if compressed { ".gz" } else { "" };
-        format!("{}/{}-download-{}-{n}{ext}", self.dir, self.binary_name, std::process::id())
+        format!("{}-download-{}-{n}{ext}", self.fresh_binary(), std::process::id())
     }
 
     fn target(&self) -> Target {
@@ -762,17 +801,23 @@ printf 'out=%s\n' "$out""#,
 
     /// Zed's extract: `gunzip -f && chmod && mv` from the temp name to the
     /// final path, all or nothing. `label` names the transfer in `tried`.
+    /// Whatever name this version was found under, a transfer installs it
+    /// under the current one (`fresh_binary`), and from then on that is the
+    /// binary.
     fn extract(&mut self, tmp: &str, compressed: bool, label: &str) -> StepOutcome {
         let unpacked = tmp.strip_suffix(".gz").filter(|_| compressed).unwrap_or(tmp);
         let unzip = if compressed { format!("gunzip -f {} && ", q(tmp)) } else { String::new() };
         let script = format!(
             "{unzip}chmod 755 {bin} && mv -f {bin} {dst} || {{ rc=$?; rm -f {tmp} {bin}; exit $rc; }}",
             bin = q(unpacked),
-            dst = q(&self.binary()),
+            dst = q(&self.fresh_binary()),
             tmp = q(tmp),
         );
         match self.ssh.exec(self.conn, &sh(&script)) {
-            Ok((_, _, 0)) => StepOutcome::Ok,
+            Ok((_, _, 0)) => {
+                self.binary_name = planner::binary_name(self.manifest.channel, &self.manifest.version);
+                StepOutcome::Ok
+            }
             Ok((_, err, rc)) => {
                 let what = if compressed { "extracting the .gz" } else { "installing the binary" };
                 self.write_failed(format!("{label}: {what} failed (exit {rc})"), &err, true)
@@ -837,19 +882,19 @@ printf 'out=%s\n' "$out""#,
         cached_release(&self.manifest, self.target())
     }
 
-    /// Build hut-server from this checkout for the host (`dev_build`); its
+    /// Build conch-server from this checkout for the host (`dev_build`); its
     /// own hash becomes the one verification expects.
     fn build_dev(&mut self, dev: &DevBuild) -> StepOutcome {
         let fail = |why: String| StepOutcome::Failed(format!("dev build: {why}"));
         let src = Path::new(env!("CARGO_MANIFEST_DIR"));
         if !src.join("crates/hut-server/Cargo.toml").is_file() {
-            return fail(format!("no hut-server source checkout at {}", src.display()));
+            return fail(format!("no conch-server source checkout at {}", src.display()));
         }
         let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
             Some(dir) => src.join(dir),
             None => src.join("target"),
         }
-        .join("hut-server-dev");
+        .join("conch-server-dev");
         // Cargo's own output goes to stderr: stdout is the caller's report.
         let status = Command::new("cargo")
             .args(dev.cargo_args(&target_dir))
@@ -928,13 +973,16 @@ printf 'out=%s\n' "$out""#,
         }
     }
 
-    /// Delete every older version of this channel (`prune_unused`), and
-    /// stale transfer temps of any version, from the current dir. Holders
-    /// still running from an old binary keep running.
+    /// Delete every older version of this channel under either name
+    /// (`prune_candidates`: `conch-server-…` and the legacy `hut-server-…`),
+    /// and stale transfer temps of any version, from the current dir. This
+    /// version stays under both names: a daemon of an older app may run from
+    /// the legacy copy. Holders still running from an old binary keep
+    /// running.
     fn prune(&mut self) -> StepOutcome {
         let script = format!(
-            "find {d} -maxdepth 1 -type f -name 'hut-server-*-download-*' -mmin +{STALE_TEMP_MINUTES} \
-             -exec rm -f {{}} \\; 2>/dev/null\nls -1 {d}",
+            "find {d} -maxdepth 1 -type f \\( -name 'conch-server-*-download-*' -o -name 'hut-server-*-download-*' \\) \
+             -mmin +{STALE_TEMP_MINUTES} -exec rm -f {{}} \\; 2>/dev/null\nls -1 {d}",
             d = q(&self.dir)
         );
         let listing = match self.exec(&script) {
@@ -942,8 +990,7 @@ printf 'out=%s\n' "$out""#,
             Err(e) => return StepOutcome::Failed(format!("prune {}: {e}", self.dir)),
         };
         let installed: Vec<String> = listing.lines().map(str::to_string).collect();
-        let prefix = planner::binary_prefix(self.manifest.channel);
-        let old = planner::prune_unused(&installed, &prefix, &self.manifest.version);
+        let old = planner::prune_candidates(&installed, self.manifest.channel, &self.manifest.version);
         if old.is_empty() {
             return StepOutcome::Ok;
         }
@@ -1017,30 +1064,31 @@ impl std::fmt::Display for ExecFailure {
 
 // ---- the release, as this machine gets it ----------------------------------------
 
+/// The file name of `manifest`'s asset for `target`: the name its release
+/// published it under (`hut-server-…` through 26.12.15, `conch-server-…`
+/// since), which the manifest records.
+pub(crate) fn asset_file(manifest: &Manifest, target: Target) -> String {
+    manifest
+        .asset(target)
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| manifest::asset_name(manifest.channel, &manifest.version, target))
+}
+
 /// `manifest`'s asset for `target` at the release base: `RELEASE_BASE_ENV`'s
 /// when set, GitHub's otherwise. The URL the host downloads.
 pub(crate) fn remote_url(manifest: &Manifest, target: Target) -> String {
-    match std::env::var(RELEASE_BASE_ENV).ok().filter(|b| !b.is_empty()) {
-        Some(base) => format!(
-            "{}/v{}/{}",
-            base.trim_end_matches('/'),
-            manifest.version,
-            manifest::asset_name(manifest.channel, &manifest.version, target)
-        ),
-        None => planner::download_url(manifest.channel, &manifest.version, target),
+    let asset = asset_file(manifest, target);
+    match server_env::var(RELEASE_BASE_ENV).filter(|b| !b.is_empty()) {
+        Some(base) => format!("{}/v{}/{asset}", base.trim_end_matches('/'), manifest.version),
+        None => planner::asset_url(&manifest.version, &asset),
     }
 }
 
 /// The same asset as this machine sees it (`RELEASE_BASE_LOCAL_ENV`, else
 /// [`remote_url`]).
 fn local_url(manifest: &Manifest, target: Target) -> String {
-    match std::env::var(RELEASE_BASE_LOCAL_ENV).ok().filter(|b| !b.is_empty()) {
-        Some(base) => format!(
-            "{}/v{}/{}",
-            base.trim_end_matches('/'),
-            manifest.version,
-            manifest::asset_name(manifest.channel, &manifest.version, target)
-        ),
+    match server_env::var(RELEASE_BASE_LOCAL_ENV).filter(|b| !b.is_empty()) {
+        Some(base) => format!("{}/v{}/{}", base.trim_end_matches('/'), manifest.version, asset_file(manifest, target)),
         None => remote_url(manifest, target),
     }
 }
@@ -1048,7 +1096,7 @@ fn local_url(manifest: &Manifest, target: Target) -> String {
 /// The cached `.gz` of `manifest`'s release for `target`, if its hash is the
 /// manifest's.
 pub(crate) fn cached_release(manifest: &Manifest, target: Target) -> Option<PathBuf> {
-    let path = cache_dir()?.join(manifest::asset_name(manifest.channel, &manifest.version, target));
+    let path = cache_dir()?.join(asset_file(manifest, target));
     let expected = &manifest.asset(target)?.sha256;
     (sha256_file(&path)? == *expected).then_some(path)
 }
@@ -1059,7 +1107,7 @@ pub(crate) fn cached_release(manifest: &Manifest, target: Target) -> Option<Path
 pub(crate) fn download_to_cache(manifest: &Manifest, target: Target) -> Result<PathBuf, String> {
     let dir = cache_dir().ok_or("local download: $HOME is not set")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("local download: {}: {e}", dir.display()))?;
-    let asset = manifest::asset_name(manifest.channel, &manifest.version, target);
+    let asset = asset_file(manifest, target);
     // One part file per transfer: two connects to hosts of the same target
     // may download at once, and neither may write into the file the other
     // is verifying or renaming.
@@ -1187,4 +1235,79 @@ fn dev_hash_file(target: Target) -> Option<PathBuf> {
 pub(crate) fn sha256_file(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     Some(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest() -> Manifest {
+        let mut m = manifest::embedded().clone();
+        m.version = "26.12.16".into();
+        m
+    }
+
+    fn facts(ls: &str, alt: Option<(&str, &str)>) -> Facts {
+        Facts {
+            home: "/home/u".into(),
+            xdg_dir: "/home/u/.local/share/term-hut/server".into(),
+            probe: Probe::parse("Linux x86_64", ls, "/usr/bin/curl"),
+            tools: Vec::new(),
+            existing_alternate: alt.map(|(d, n)| (d.to_string(), n.to_string())),
+        }
+    }
+
+    const DIR: &str = "/home/u/.hutsonlabs/term.hut/server";
+
+    #[test]
+    fn a_fresh_host_installs_under_the_new_name() {
+        let ch = manifest().channel.as_str().to_string();
+        let (dir, name, exists) = install_target(&facts("", None), &manifest());
+        assert_eq!((dir.as_str(), exists), (DIR, false));
+        assert_eq!(name, format!("conch-server-{ch}-26.12.16"));
+    }
+
+    #[test]
+    fn this_version_under_the_legacy_name_is_the_binary() {
+        let ch = manifest().channel.as_str().to_string();
+        let ls = format!("hut-server-{ch}-26.12.15\nhut-server-{ch}-26.12.16\n");
+        let (dir, name, exists) = install_target(&facts(&ls, None), &manifest());
+        assert_eq!((dir.as_str(), exists), (DIR, true));
+        assert_eq!(name, format!("hut-server-{ch}-26.12.16"), "the legacy binary is exec'd as it is");
+        // What the proxy then runs: that exact path.
+        let cmd = crate::remote::transport::proxy_command(
+            &format!("{dir}/{name}"),
+            "ws",
+            hut_client::Attempt { reconnect: false, replace: false, generation: 1, client: 0 },
+        );
+        assert!(cmd.contains(&format!("{DIR}/hut-server-{ch}-26.12.16")), "{cmd}");
+    }
+
+    #[test]
+    fn the_new_name_wins_when_both_are_there() {
+        let ch = manifest().channel.as_str().to_string();
+        let ls = format!("hut-server-{ch}-26.12.16\nconch-server-{ch}-26.12.16\n");
+        let (_, name, _) = install_target(&facts(&ls, None), &manifest());
+        assert_eq!(name, format!("conch-server-{ch}-26.12.16"));
+    }
+
+    #[test]
+    fn an_alternate_dir_keeps_the_name_it_was_found_under() {
+        let ch = manifest().channel.as_str().to_string();
+        let legacy = format!("hut-server-{ch}-26.12.16");
+        let (dir, name, exists) = install_target(&facts("", Some(("/opt/srv", &legacy))), &manifest());
+        assert_eq!((dir.as_str(), name.as_str(), exists), ("/opt/srv", legacy.as_str(), true));
+    }
+
+    #[test]
+    fn an_asset_is_downloaded_under_the_name_its_release_gave_it() {
+        // The committed manifest may be a release from before the rename,
+        // whose assets are `hut-server-…`: the URL uses the manifest's name.
+        let m = manifest::embedded();
+        for t in Target::ALL {
+            let name = &m.asset(t).unwrap().name;
+            assert_eq!(asset_file(m, t), *name);
+            assert!(planner::asset_url(&m.version, &asset_file(m, t)).ends_with(&format!("/{name}")));
+        }
+    }
 }

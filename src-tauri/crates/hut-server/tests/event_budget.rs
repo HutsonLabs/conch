@@ -168,7 +168,7 @@ fn diagnostics_text(events: &[Pushed]) -> String {
 #[test]
 fn the_default_budget_is_8_mib() {
     assert_eq!(hut_server::EVENT_BUDGET, 8 * 1024 * 1024);
-    assert_eq!(hut_server::EVENT_BUDGET_ENV, "HUT_SERVER_EVENT_BUDGET");
+    assert_eq!(hut_server::EVENT_BUDGET_ENV, "CONCH_SERVER_EVENT_BUDGET");
 }
 
 /// About 4 MB of diagnostics, published a second after the trigger, then

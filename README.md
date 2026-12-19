@@ -27,8 +27,8 @@ drag. The terminal session stays alive in every view.
 - **Shell integration without dotfiles.** A zsh, bash or fish shell gets
   OSC 133 command marks and OSC 7 cwd reports on spawn (command blocks,
   exit chips, prompt jump); your rc files still run as usual. Held shells
-  on a remote host get the same, installed by the host's hut-server
-  (`hut-server hold --shell-integration`).
+  on a remote host get the same, installed by the host's conch-server
+  (`conch-server hold --shell-integration`).
 - **First run** opens on a welcome rather than a bare terminal: what a
   project is, then Open a folder as a project…, Connect to a server…, Start
   an agent (⌥⌘T) and Open terminal.
@@ -51,13 +51,13 @@ has to guess from its bytes.
   itself, and the CLI's own TUI is simply better at it — while Conch already
   has an excellent pane for running programs. Persistence is the tier every
   other shell gets: each shell runs under its own shell holder
-  (`hut-server hold`, run as Conch's own binary), so a restart reattaches
+  (`conch-server hold`, run as Conch's own binary), so a restart reattaches
   the live TUI — nothing to install. That holds for remote anchors too, on
-  the phone and iPad as well as the Mac: the host's hut-server (installed
+  the phone and iPad as well as the Mac: the host's conch-server (installed
   over SSH on first use, SHA-checked) holds its shells, so they and their
   jobs survive a restart, the holder simply being on the far side of the SSH
-  connection; `hut-server attach <pane>` over a plain `ssh -t` joins one from
-  any terminal and `hut-server holders` lists them. A host the server can't
+  connection; `conch-server attach <pane>` over a plain `ssh -t` joins one from
+  any terminal and `conch-server holders` lists them. A host the server can't
   be installed on gets plain shells, with their scrollback replayed. Pane
   names carry the id of the Conch that minted them, so two machines
   sharing a host never reap each other's shells. Shells that were running in
@@ -89,7 +89,7 @@ has to guess from its bytes.
   prompts* on, Claude Code's prompts come up there with Allow and Deny,
   through a `PermissionRequest` hook Conch keeps in each host's
   `~/.claude/settings.json` (the hook is `~/.term-hut/bin/hut-hook`, this
-  app on the Mac and hut-server on a host). The terminal's own prompt stays
+  app on the Mac and conch-server on a host). The terminal's own prompt stays
   up meanwhile, and whichever you answer first wins. Inspired by
   [Vibe Notch](https://github.com/farouqaldori/vibe-notch).
 - **Auth is inherited**: the spawned CLI reads its own keychain /
@@ -286,7 +286,7 @@ forces the scan.
 
 Connect a remote server once (server menu ▸ **+ Connect a server…**, which
 opens **Connect to a remote server**; it connects over SSH using your `~/.ssh`
-keys and config) and Conch runs `hut-server` there, a small resident server
+keys and config) and Conch runs `conch-server` there, a small resident server
 modeled on Zed's remote server. It serves files, git, search, file watching
 and language servers. Because it outlives the connection, a laptop that
 sleeps or changes networks reconnects to the same server, nothing in flight
@@ -306,7 +306,7 @@ the like) and completes paths as you type. The titlebar reads server, folder,
 branch, then ahead/behind and line changes.
 
 - **Install.** The first connect installs the server to
-  `~/.hutsonlabs/term.hut/server/hut-server-stable-<version>`, at exactly the app's version.
+  `~/.hutsonlabs/term.hut/server/conch-server-stable-<version>`, at exactly the app's version.
   The host downloads it from the Conch GitHub releases with `curl` or
   `wget`, and Conch checks its SHA-256 against a manifest built into the
   app before running it.
@@ -317,7 +317,7 @@ branch, then ahead/behind and line changes.
   General ▸ Remote) installs somewhere else when the home directory is mounted `noexec`.
 - **Terminals don't need it.** SSH terminals use their own channel, never the
   server's daemon, so they still work when it is down. Use one to fix the
-  host. The channel runs `hut-server attach <pane>`; over a plain `ssh -t`
+  host. The channel runs `conch-server attach <pane>`; over a plain `ssh -t`
   it joins the same shell from any terminal.
 - **When it fails,** Conch retries on its own first, then shows one message
   per workspace with buttons (Retry, Reinstall server, Copy diagnostics, …).
@@ -450,7 +450,7 @@ bundles to them, and the Linux build keeps `productName` "term.hut"
 A release's version is the release ID of the commit it builds,
 `YYMMDD.HHMM.N` (`scripts/version.sh`: the commit's UTC date and time, then
 its count among that month's commits; the same scheme as Tesser), e.g.
-`261216.54.3`. It is the version everywhere: the app, hut-server, the updater,
+`261216.54.3`. It is the version everywhere: the app, conch-server, the updater,
 the packages, and the tag, which keeps its `v` (`v261216.54.3`) so download
 URLs keep their shape. It sorts above the `26.M.N` releases before it. The
 iOS TestFlight build's number is the same ID; its marketing version is App

@@ -19,7 +19,7 @@ pub fn server_bin() -> PathBuf {
         let profile_dir = exe.parent().and_then(Path::parent).expect("target/<profile>").to_path_buf();
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut cmd = Command::new(cargo);
-        cmd.args(["build", "--quiet", "-p", "hut-server", "--bin", "hut-server"])
+        cmd.args(["build", "--quiet", "-p", "hut-server", "--bin", "conch-server"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("CARGO_TARGET_DIR", profile_dir.parent().expect("target dir"));
         if profile_dir.file_name().is_some_and(|n| n == "release") {
@@ -27,7 +27,7 @@ pub fn server_bin() -> PathBuf {
         }
         let status = cmd.status().expect("run cargo build -p hut-server");
         assert!(status.success(), "building hut-server failed");
-        let bin = profile_dir.join("hut-server");
+        let bin = profile_dir.join("conch-server");
         assert!(bin.exists(), "no hut-server at {}", bin.display());
         bin
     })

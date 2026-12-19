@@ -245,9 +245,9 @@ test("no servers: first run (states A), the app's model in one sentence and one 
   expect(FIRST_RUN.label).toBe("For example: the server studio has the project term.hut on branch main, with a claude session and a zsh terminal");
   expect(FIRST_RUN.cta).toBe("Add server");
   expect(FIRST_RUN.help).toBe("How Conch connects");
-  // Signing in is the first step; the rest is hut-server's. The word SSH
+  // Signing in is the first step; the rest is conch-server's. The word SSH
   // stays with the connect stage (remoteNaming.test.js).
-  expect(HOW_IT_CONNECTS.join(" ")).toMatch(/signs in .* hut-server/);
+  expect(HOW_IT_CONNECTS.join(" ")).toMatch(/signs in .* conch-server/);
   expect([...FIRST_RUN.say, ...HOW_IT_CONNECTS].join(" ")).not.toMatch(/\bSSH\b/);
 });
 

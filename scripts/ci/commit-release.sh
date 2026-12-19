@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI (release job): commit the version bump and the hut-server manifest
+# CI (release job): commit the version bump and the conch-server manifest
 # release.sh rewrote as `release $VERSION`, with every commit since $LAST as
 # its body, tag it v$VERSION, and push both (git auth from scripts/ci/git-auth.sh).
 #
@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../.."
 git config user.name "release-ci"
 git config user.email "hutson@qflow.com"
 git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/crates/*/Cargo.toml src-tauri/Cargo.lock \
-  src-tauri/hut-server-manifest.json
+  src-tauri/conch-server-manifest.json
 if [[ -n "${LAST:-}" ]]; then BULLETS="$(git log --format='- %s' "$LAST"..HEAD)"; else BULLETS="- first release from CI"; fi
 git commit -q -m "release $VERSION" -m "$BULLETS"
 git tag "v$VERSION"

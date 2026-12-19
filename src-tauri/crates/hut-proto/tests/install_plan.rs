@@ -1,7 +1,7 @@
 //! T1.4: the install planner, from canned probe output.
 //!
 //! Zed parity (docs/plans/remote-server.md, "Zed behavior we copy exactly"):
-//! - `zed_parity::binary_location` — "~/.hutsonlabs/term.hut/server/hut-server-{channel}-{version}"
+//! - `zed_parity::binary_location` — "~/.hutsonlabs/term.hut/server/conch-server-{channel}-{version}"
 //! - `zed_parity::version_rule`    — "exact match to the client, or install"
 //! - `zed_parity::install_source`  — "remote host downloads from the GitHub
 //!   release asset, curl then wget"
@@ -12,7 +12,8 @@
 //! targets → Unsupported, detected at Probe before any download".
 
 use hut_proto::install::{
-    binary_name, download_url, plan_install, Channel, Downloader, InstallPlan, Probe, Target,
+    asset_url, binary_name, download_url, installed_binary, legacy_binary_name, plan_install, Channel, Downloader,
+    InstallPlan, Probe, Target,
 };
 
 const V: &str = "26.9.10";
@@ -21,7 +22,7 @@ const NO_DIR: &str = "ls: cannot access '/home/hutson/.hutsonlabs/term.hut/serve
 
 fn url(channel: &str, target: &str) -> String {
     format!(
-        "https://hutsonlabs.com/conch/releases/download/v{V}/hut-server-{channel}-{V}-{target}.gz"
+        "https://hutsonlabs.com/conch/releases/download/v{V}/conch-server-{channel}-{V}-{target}.gz"
     )
 }
 
@@ -34,27 +35,32 @@ mod zed_parity {
 
     #[test]
     fn binary_location() {
-        assert_eq!(binary_name(Channel::Stable, V), "hut-server-stable-26.9.10");
-        assert_eq!(binary_name(Channel::Nightly, V), "hut-server-nightly-26.9.10");
+        assert_eq!(binary_name(Channel::Stable, V), "conch-server-stable-26.9.10");
+        assert_eq!(binary_name(Channel::Nightly, V), "conch-server-nightly-26.9.10");
+        assert_eq!(legacy_binary_name(Channel::Stable, V), "hut-server-stable-26.9.10");
         assert_eq!(Channel::Stable.as_str(), "stable");
         assert_eq!(Channel::Nightly.as_str(), "nightly");
     }
 
     #[test]
     fn version_rule() {
-        let ls = "hut-server-stable-26.9.10\n";
+        let ls = "conch-server-stable-26.9.10\n";
         assert_eq!(
             plan("Linux x86_64", ls, CURL_AND_WGET, false),
-            InstallPlan::UseExisting { binary: "hut-server-stable-26.9.10".into() }
+            InstallPlan::UseExisting { binary: "conch-server-stable-26.9.10".into() }
         );
         // Anything but the exact name is an install: an older or newer
         // version, the other channel, a leftover temp download.
         for ls in [
+            "conch-server-stable-26.9.9\n",
+            "conch-server-stable-26.9.11\n",
+            "conch-server-nightly-26.9.10\n",
+            "conch-server-stable-26.9.10.gz\n",
+            "conch-server-stable-26.9.100\n",
             "hut-server-stable-26.9.9\n",
-            "hut-server-stable-26.9.11\n",
             "hut-server-nightly-26.9.10\n",
             "hut-server-stable-26.9.10.gz\n",
-            "hut-server-stable-26.9.100\n",
+            "conch-server-stable-26.9.10-download-12-0.gz\n",
             NO_DIR,
             "",
         ] {
@@ -86,8 +92,8 @@ mod zed_parity {
         assert_eq!(plan("Linux aarch64", NO_DIR, "", false), local, "no curl, no wget");
         assert_eq!(plan("Linux aarch64", NO_DIR, CURL_AND_WGET, true), local, "upload_binary_over_ssh forces it");
         assert_eq!(
-            plan("Linux aarch64", "hut-server-stable-26.9.10\n", CURL_AND_WGET, true),
-            InstallPlan::UseExisting { binary: "hut-server-stable-26.9.10".into() },
+            plan("Linux aarch64", "conch-server-stable-26.9.10\n", CURL_AND_WGET, true),
+            InstallPlan::UseExisting { binary: "conch-server-stable-26.9.10".into() },
             "an installed exact version needs no transfer at all"
         );
     }
@@ -127,7 +133,7 @@ fn target_triples_and_urls() {
 #[test]
 fn unsupported_hosts_are_refused_before_any_transfer() {
     for uname in ["Darwin x86_64", "FreeBSD amd64", "Linux armv7l", "Linux i686", "Linux riscv64", "MINGW64_NT-10.0 x86_64", ""] {
-        for (ls, upload) in [(NO_DIR, false), ("hut-server-stable-26.9.10\n", false), (NO_DIR, true)] {
+        for (ls, upload) in [(NO_DIR, false), ("conch-server-stable-26.9.10\n", false), ("hut-server-stable-26.9.10\n", false), (NO_DIR, true)] {
             match plan(uname, ls, CURL_AND_WGET, upload) {
                 InstallPlan::Unsupported { why } => assert!(!why.is_empty(), "uname {uname:?}: say why"),
                 other => panic!("uname {uname:?} ls {ls:?}: expected Unsupported, got {other:?}"),
@@ -138,15 +144,51 @@ fn unsupported_hosts_are_refused_before_any_transfer() {
 
 #[test]
 fn probe_parsing() {
-    let p = Probe::parse("Linux x86_64\n", "hut-server-stable-26.9.9\nhut-server-stable-26.9.10\n", "/usr/bin/curl\n");
+    let p = Probe::parse("Linux x86_64\n", "hut-server-stable-26.9.9\nconch-server-stable-26.9.10\n", "/usr/bin/curl\n");
     assert_eq!(p.target, Ok(Target::X86_64Linux));
-    assert_eq!(p.installed, vec!["hut-server-stable-26.9.9", "hut-server-stable-26.9.10"]);
+    assert_eq!(p.installed, vec!["hut-server-stable-26.9.9", "conch-server-stable-26.9.10"]);
     assert_eq!(p.downloaders, vec![Downloader::Curl]);
 
     let p = Probe::parse("Linux x86_64", NO_DIR, "/usr/local/bin/wget\n/usr/bin/curl\n");
-    assert!(p.installed.iter().all(|e| !e.starts_with("hut-server-")), "an ls error lists nothing installed");
+    assert!(p.installed.is_empty(), "an ls error lists nothing installed");
     assert_eq!(p.downloaders, vec![Downloader::Curl, Downloader::Wget], "Zed's preference order, not probe order");
 
     assert!(Probe::parse("FreeBSD amd64", "", "").target.is_err());
     assert!(Probe::parse("Linux x86_64", "", "").downloaders.is_empty());
+}
+
+/// Read old, write new: a host an older release (through 26.12.15) installed
+/// this exact version on holds it as `hut-server-…`, and that binary — maybe
+/// with live shells under its daemon — is used as is rather than installed
+/// again under the new name. The new name wins when both are there.
+#[test]
+fn the_exact_version_under_the_legacy_name_is_reused() {
+    let legacy = "hut-server-stable-26.9.10\n";
+    assert_eq!(
+        plan("Linux x86_64", legacy, CURL_AND_WGET, false),
+        InstallPlan::UseExisting { binary: "hut-server-stable-26.9.10".into() }
+    );
+    let both = "hut-server-stable-26.9.10\nconch-server-stable-26.9.10\n";
+    assert_eq!(
+        plan("Linux x86_64", both, CURL_AND_WGET, false),
+        InstallPlan::UseExisting { binary: "conch-server-stable-26.9.10".into() }
+    );
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(installed_binary(&names(&["hut-server-stable-26.9.9"]), Channel::Stable, V), None);
+    assert_eq!(installed_binary(&names(&["hut-server-nightly-26.9.10"]), Channel::Stable, V), None);
+    assert_eq!(
+        installed_binary(&names(&["hut-server-nightly-26.9.10"]), Channel::Nightly, V).as_deref(),
+        Some("hut-server-nightly-26.9.10")
+    );
+}
+
+/// A release's assets keep the name they were published under: the URL of a
+/// legacy-named asset is the same base with that name.
+#[test]
+fn asset_urls_take_the_name_they_are_given() {
+    assert_eq!(
+        asset_url("26.12.15", "hut-server-stable-26.12.15-x86_64-unknown-linux-musl.gz"),
+        "https://hutsonlabs.com/conch/releases/download/v26.12.15/hut-server-stable-26.12.15-x86_64-unknown-linux-musl.gz"
+    );
+    assert_eq!(asset_url(V, "conch-server-stable-26.9.10-aarch64-apple-darwin.gz"), url("stable", "aarch64-apple-darwin"));
 }

@@ -254,7 +254,7 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       expect(await ui.page.textContent(`${sheetSel} .m-as-stages h3`)).toBe("Setting up lab");
       expect(await ui.page.textContent(`${sheetSel} .m-as-sub`)).toBe("Step 2 of 4 · the first time takes about 20 seconds");
       expect(await texts(ui, `${sheetSel} .m-as-stage b`)).toEqual([
-        "Signed in over SSH", "Installing hut-server", "Starting hut-server", "Finding your projects",
+        "Signed in over SSH", "Installing conch-server", "Starting conch-server", "Finding your projects",
       ]);
       expect(await ui.page.$$eval(`${sheetSel} .m-as-stage .m-glyph`, (g) => g.map((e) => e.className.replace("m-glyph lg ", ""))))
         .toEqual(["done", "working", "pending", "pending"]);
@@ -288,7 +288,7 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       for (const s of ["installing", "starting_proxy"]) await state(ui, LAB, "connecting", { status: s });
       await ui.page.waitForFunction(() => document.querySelector(".m-as-sub")?.textContent.startsWith("Step 3 of 4"));
       expect(await texts(ui, `${sheetSel} .m-as-stage b`)).toEqual([
-        "Signed in over SSH", "Installed hut-server", "Starting hut-server", "Finding your projects",
+        "Signed in over SSH", "Installed conch-server", "Starting conch-server", "Finding your projects",
       ]);
       await state(ui, LAB, "connecting", { status: "handshaking" });
       await state(ui, LAB, "connected");
@@ -297,7 +297,7 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       expect(await ui.page.getAttribute(sheetSel, "aria-label")).toBe("lab is ready");
       expect(await ui.page.textContent(`${sheetSel} .m-as-hero h3`)).toBe("lab is ready");
       expect(await ui.page.textContent(`${sheetSel} .m-as-hero p`)).toMatch(/^Set up with iPhone's key in \d+ s\. Next time it takes under a second\.$/);
-      expect(await texts(ui, `${sheetSel} .m-as-kv .m-as-val`)).toEqual(["dev@lab.tail9c2.ts.net", "hut-server · Linux"]);
+      expect(await texts(ui, `${sheetSel} .m-as-kv .m-as-val`)).toEqual(["dev@lab.tail9c2.ts.net", "conch-server · Linux"]);
       expect(await texts(ui, `${sheetSel} .m-as-section-head`)).toEqual(["Found 3 projects"]);
       expect(await texts(ui, `${sheetSel} .m-as-project .m-as-title`)).toEqual(["hut-server", "vtparse", "dotfiles"]);
       expect(await texts(ui, `${sheetSel} .m-as-project .m-as-meta`)).toEqual([
@@ -345,7 +345,7 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       await connectThrough(ui, ["connecting", "authenticating", "probing", "starting_proxy"]);
       await ui.page.waitForFunction(() => document.querySelector(".m-as-sub")?.textContent.startsWith("Step 3 of 4"));
       expect(await texts(ui, `${sheetSel} .m-as-stage b`)).toEqual([
-        "Signed in over SSH", "Already installed", "Starting hut-server", "Finding your projects",
+        "Signed in over SSH", "Already installed", "Starting conch-server", "Finding your projects",
       ]);
       await state(ui, LAB, "connected");
       await waitView(ui, "ready");

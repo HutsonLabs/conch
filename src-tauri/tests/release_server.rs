@@ -1,13 +1,13 @@
-//! F2.1/F2.2: the hut-server release plumbing (docs/plans/remote-server.md).
+//! F2.1/F2.2: the conch-server release plumbing (docs/plans/remote-server.md).
 //!
 //! The checks live in scripts/test-release-server.sh, because what they test
-//! is shell: build-hut-server.sh, release.sh, publish-release.sh and the CI
+//! is shell: build-conch-server.sh, release.sh, publish-release.sh and the CI
 //! workflows. This file runs it from `cargo test` so a broken release path
 //! fails the suite rather than a release.
 //!
 //! - `release_scripts_static_checks` always runs (`--no-build`, seconds):
 //!   build order in release.sh, the server assets in publish-release.sh's
-//!   upload list, the release workflows, and build-hut-server.sh's argument
+//!   upload list, the release workflows, and build-conch-server.sh's argument
 //!   errors.
 //! - `release_build_produces_verified_assets` cross-builds all three targets
 //!   and checks the `.gz` files, the binaries and the manifest hashes. It
@@ -58,7 +58,7 @@ fn release_scripts_static_checks() {
 #[test]
 fn release_build_produces_verified_assets() {
     if std::env::var("HUT_BUILD_IT").as_deref() != Ok("1") {
-        eprintln!("skipping: set HUT_BUILD_IT=1 to cross-build hut-server and check the release assets");
+        eprintln!("skipping: set HUT_BUILD_IT=1 to cross-build conch-server and check the release assets");
         return;
     }
     run(&[]);

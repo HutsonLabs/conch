@@ -1,8 +1,8 @@
-//! Release readiness for hut-server (docs/plans/remote-server.md, F8.3 and
+//! Release readiness for conch-server (docs/plans/remote-server.md, F8.3 and
 //! the "ship" half of Phase 8): the checks a release has to pass before the
-//! first one that installs hut-server on users' hosts goes out.
+//! first one that installs conch-server on users' hosts goes out.
 //!
-//! - **Build.** `scripts/build-hut-server.sh --version V` builds the three
+//! - **Build.** `scripts/build-conch-server.sh --version V` builds the three
 //!   assets for a release that hasn't been cut yet into a scratch directory,
 //!   without touching a tracked file, so a release can be rehearsed on any
 //!   checkout. The cross build itself takes minutes and needs cargo-zigbuild
@@ -10,7 +10,7 @@
 //!   argument handling runs always, against stub toolchains.
 //! - **Publish.** `scripts/publish-release.sh --dry-run V` verifies the staged
 //!   assets exactly as a real publish does, then prints every asset it would
-//!   upload and the URL each hut-server installer will download from, and
+//!   upload and the URL each conch-server installer will download from, and
 //!   touches neither the network nor the credential store.
 //! - **Release.** `scripts/release.sh` builds the server after the version
 //!   bump and before the app, and a failed server build stops the release
@@ -54,12 +54,12 @@ fn script(name: &str) -> PathBuf {
     repo_root().join("scripts").join(name)
 }
 
-/// The version every crate is at in this checkout (hut-server's Cargo.toml).
+/// The version every crate is at in this checkout (conch-server's Cargo.toml).
 fn current_version() -> String {
     let toml = fs::read_to_string(repo_root().join("src-tauri/crates/hut-server/Cargo.toml")).unwrap();
     toml.lines()
         .find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')))
-        .expect("hut-server version")
+        .expect("conch-server version")
         .to_string()
 }
 
@@ -191,9 +191,9 @@ fn remedy_id(r: Remedy) -> String {
     serde_json::to_value(r).unwrap().as_str().unwrap().to_string()
 }
 
-// --- (1) build-hut-server.sh --version -----------------------------------------
+// --- (1) build-conch-server.sh --version -----------------------------------------
 
-/// Stub `cargo`, `cargo-zigbuild` and `rustup` for build-hut-server.sh: the
+/// Stub `cargo`, `cargo-zigbuild` and `rustup` for build-conch-server.sh: the
 /// tool checks pass, and every cargo call is logged to `cargo.log` and fails,
 /// so the build stops right after it starts.
 fn stub_toolchain(s: &Scratch) -> PathBuf {
@@ -211,7 +211,7 @@ fn stub_toolchain(s: &Scratch) -> PathBuf {
 fn run_build(s: &Scratch, args: &[&str]) -> Output {
     let path = format!("{}:/usr/bin:/bin", stub_toolchain(s).display());
     Command::new("bash")
-        .arg(script("build-hut-server.sh"))
+        .arg(script("build-conch-server.sh"))
         .args(args)
         .env("PATH", path)
         .env("CARGO_TARGET_DIR", s.path("target"))
@@ -271,11 +271,11 @@ fn build_for_the_next_version_leaves_the_checkout_alone_even_when_cargo_fails() 
         describe(&out)
     );
     assert_eq!(git_status(), before, "a rehearsal build changed the checkout");
-    assert_eq!(current_version(), current_version_from_git(), "hut-server's Cargo.toml was left bumped");
+    assert_eq!(current_version(), current_version_from_git(), "conch-server's Cargo.toml was left bumped");
     assert!(!manifest.exists(), "a failed build writes no manifest");
 }
 
-/// hut-server's version as committed at HEAD.
+/// conch-server's version as committed at HEAD.
 fn current_version_from_git() -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -293,19 +293,19 @@ fn current_version_from_git() -> String {
 #[test]
 fn build_for_the_next_version_produces_verified_assets() {
     if std::env::var("HUT_BUILD_IT").as_deref() != Ok("1") {
-        eprintln!("skipping: set HUT_BUILD_IT=1 to cross-build hut-server for the next version");
+        eprintln!("skipping: set HUT_BUILD_IT=1 to cross-build conch-server for the next version");
         return;
     }
     let s = Scratch::new("build-it");
     let version = next_version();
     let before = git_status();
-    let committed = repo_root().join("src-tauri/hut-server-manifest.json");
+    let committed = repo_root().join("src-tauri/conch-server-manifest.json");
     let committed_sha = sha256(&committed);
     let out_dir = s.path("out");
     let manifest_path = s.path("manifest.json");
 
     let out = Command::new("bash")
-        .arg(script("build-hut-server.sh"))
+        .arg(script("build-conch-server.sh"))
         .args(["--out", out_dir.to_str().unwrap(), "--manifest", manifest_path.to_str().unwrap()])
         .args(["--version", &version])
         .stdin(Stdio::null())
@@ -383,7 +383,7 @@ fn linux_packages() -> Vec<String> {
 
 /// A scratch repo shaped like this one for publish-release.sh: the script
 /// (it resolves its root from its own path), a staged dmg, updater tarball and
-/// signature, the three hut-server assets and their manifest, committed and
+/// signature, the three conch-server assets and their manifest, committed and
 /// tagged v$PV, with the tag pushed to a local bare origin. `curl` is a stub
 /// that logs to `curl.log` and fails, so any network call shows.
 struct PublishFixture {
@@ -419,7 +419,7 @@ impl PublishFixture {
             let gz = root.join("releases").join(&name);
             let status = Command::new("sh")
                 .arg("-c")
-                .arg(format!("printf 'hut-server {}\\n' | gzip -9 -n > '{}'", t.triple(), gz.display()))
+                .arg(format!("printf 'conch-server {}\\n' | gzip -9 -n > '{}'", t.triple(), gz.display()))
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -432,7 +432,7 @@ impl PublishFixture {
         }
         let manifest = serde_json::json!({"version": PV, "channel": "stable", "assets": assets});
         fs::write(
-            root.join("src-tauri/hut-server-manifest.json"),
+            root.join("src-tauri/conch-server-manifest.json"),
             serde_json::to_string_pretty(&manifest).unwrap() + "\n",
         )
         .unwrap();
@@ -513,7 +513,7 @@ fn publish_dry_run_lists_every_asset_and_each_installer_url() {
         format!("term.hut_{PV}.app.tar.gz"),
         format!("term.hut_{PV}.app.tar.gz.sig"),
         "latest.json".to_string(),
-        "hut-server-manifest.json".to_string(),
+        "conch-server-manifest.json".to_string(),
     ];
     uploads.extend(linux_packages());
     uploads.extend(Target::ALL.iter().map(|t| asset_name(Channel::Stable, PV, *t)));
@@ -547,13 +547,13 @@ fn publish_dry_run_still_refuses_a_tampered_asset() {
 #[test]
 fn publish_dry_run_still_refuses_a_manifest_for_another_version() {
     let f = PublishFixture::new("publish-dry-version");
-    let path = f.root().join("src-tauri/hut-server-manifest.json");
+    let path = f.root().join("src-tauri/conch-server-manifest.json");
     let mut m: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     m["version"] = "26.9.98".into();
     fs::write(&path, serde_json::to_string_pretty(&m).unwrap()).unwrap();
     let out = f.publish(&["--dry-run", PV]);
     assert!(!out.status.success(), "{}", describe(&out));
-    assert!(text(&out.stderr).contains("hut-server-manifest.json"), "{}", describe(&out));
+    assert!(text(&out.stderr).contains("conch-server-manifest.json"), "{}", describe(&out));
     assert_eq!(f.curl_calls(), "", "a refused dry run makes no network call");
 }
 
@@ -597,7 +597,7 @@ const PINNED_IDENTITY: &str = "DABE738AA854E6CE4FA33E69C1F0AFC5830C8646";
 /// version, with every tool that builds, signs or notarizes stubbed: each
 /// logs `name args` to `calls.log`. The stub `kit` knows `kit sign`, and its
 /// `sign unlock` fails while the file `locked` exists. The stub `cargo` fails every call when
-/// `server_ok` is false; otherwise it writes a placeholder hut-server for
+/// `server_ok` is false; otherwise it writes a placeholder conch-server for
 /// each `--target` it is given, a placeholder kit for `--profile kit`, and
 /// fails `cargo tauri`, which ends the run right where the app build starts.
 struct ReleaseFixture {
@@ -609,7 +609,7 @@ impl ReleaseFixture {
         let s = Scratch::new(tag);
         let root = s.path("repo");
         let v = current_version();
-        for name in ["release.sh", "build-hut-server.sh", "lib/signing.sh"] {
+        for name in ["release.sh", "build-conch-server.sh", "lib/signing.sh"] {
             write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
         }
         stub_runner_guard(&root);
@@ -644,8 +644,8 @@ impl ReleaseFixture {
                  \x20 fi\n\
                  \x20 if [ \"$1\" = --target ]; then\n\
                  \x20   mkdir -p \"$CARGO_TARGET_DIR/$2/release\"\n\
-                 \x20   printf 'placeholder %s\\n' \"$2\" > \"$CARGO_TARGET_DIR/$2/release/hut-server\"\n\
-                 \x20   chmod +x \"$CARGO_TARGET_DIR/$2/release/hut-server\"\n\
+                 \x20   printf 'placeholder %s\\n' \"$2\" > \"$CARGO_TARGET_DIR/$2/release/conch-server\"\n\
+                 \x20   chmod +x \"$CARGO_TARGET_DIR/$2/release/conch-server\"\n\
                  \x20 fi\n\
                  \x20 shift\n\
                  done\nexit 0\n",
@@ -724,9 +724,14 @@ impl ReleaseFixture {
     }
 
     fn release_with(&self, version: &str, envs: &[(&str, &str)]) -> Output {
+        self.run(&[version], envs)
+    }
+
+    /// `release.sh ARGS…` in the fixture.
+    fn run(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
         Command::new("bash")
             .arg(self.root().join("scripts/release.sh"))
-            .arg(version)
+            .args(args)
             .current_dir(self.root())
             .env_remove("APPLE_SIGNING_IDENTITY")
             .envs(envs.iter().copied())
@@ -737,6 +742,7 @@ impl ReleaseFixture {
             .env_remove("CI")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("CONCH_SERVER_CHANNEL")
             .env_remove("HUT_SERVER_CHANNEL")
             .stdin(Stdio::null())
             .output()
@@ -856,7 +862,7 @@ fn release_aborts_before_signing_when_the_server_build_fails() {
         .map(|d| d.map(|e| e.unwrap().file_name()).collect())
         .unwrap_or_default();
     assert!(staged.is_empty(), "nothing is staged: {staged:?}");
-    assert!(!f.root().join("src-tauri/hut-server-manifest.json").exists(), "no manifest is written");
+    assert!(!f.root().join("src-tauri/conch-server-manifest.json").exists(), "no manifest is written");
 }
 
 #[test]
@@ -867,7 +873,7 @@ fn release_builds_the_server_after_the_bump_and_before_the_app() {
     let calls = f.calls();
     assert!(!out.status.success(), "the stub `cargo tauri` ends the run:\n{}", describe(&out));
 
-    let manifest = fs::read_to_string(f.root().join("src-tauri/hut-server-manifest.json"))
+    let manifest = fs::read_to_string(f.root().join("src-tauri/conch-server-manifest.json"))
         .unwrap_or_else(|e| panic!("release.sh wrote the manifest ({e}):\n{}", describe(&out)));
     let manifest = hut_proto::manifest::parse(&manifest).unwrap();
     assert_eq!(manifest.version, v, "the server is built at the bumped version");
@@ -891,6 +897,27 @@ fn release_builds_the_server_after_the_bump_and_before_the_app() {
         conf["bundle"]["macOS"]["files"]["MacOS/kit"].as_str().is_some_and(|p| p.ends_with("kit-helper/kit")),
         "the signed kit ships at Contents/MacOS/kit: {conf}"
     );
+}
+
+/// The server step is `--step conch-server`; `--step hut-server`, its name
+/// through 26.12.15, still runs it (for one release, conch-rename D12), so a
+/// pipeline that wasn't updated yet still builds the server and its manifest.
+#[test]
+fn the_server_step_runs_under_its_new_name_and_its_old_one() {
+    for step in ["conch-server", "hut-server"] {
+        let f = ReleaseFixture::new(&format!("release-step-{step}"), true);
+        let v = current_version();
+        let out = f.run(&["--step", step], &[]);
+        assert!(out.status.success(), "--step {step}:\n{}", describe(&out));
+        let manifest = fs::read_to_string(f.root().join("src-tauri/conch-server-manifest.json"))
+            .unwrap_or_else(|e| panic!("--step {step} wrote the manifest ({e}):\n{}", describe(&out)));
+        assert_eq!(hut_proto::manifest::parse(&manifest).unwrap().version, v);
+        for t in Target::ALL {
+            let gz = f.root().join("releases").join(asset_name(Channel::Stable, &v, t));
+            assert!(gz.exists(), "--step {step} staged {}", gz.display());
+        }
+        assert_eq!(text(&out.stderr).contains("now --step conch-server"), step == "hut-server", "{}", describe(&out));
+    }
 }
 
 // --- (4) the signing identity ---------------------------------------------------
@@ -1042,7 +1069,7 @@ fn readme_has_a_remote_development_section() {
     let body = section(&readme, "## Remote development").expect("README.md has a `## Remote development` section");
     let lower = body.to_lowercase();
     for needle in [
-        "hut-server",
+        "conch-server",
         "~/.hutsonlabs/term.hut/server",
         "remote.upload_binary_over_ssh",
         "remote.server_dir",

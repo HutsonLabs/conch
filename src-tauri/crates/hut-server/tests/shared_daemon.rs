@@ -155,7 +155,7 @@ fn a_stray_fresh_proxy_into_a_shared_daemon_is_still_superseded() {
 #[test]
 fn a_forgotten_client_no_longer_holds_the_daemon() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_IDLE_MS", "600");
+    home.set_env("CONCH_SERVER_IDLE_MS", "600");
     let (mut mac, mut mac_s) = fresh(&home, "aa", 1);
     let daemon = home.daemon_pid("ws");
     let (mut ipad, _) = fresh(&home, "bb", 1);

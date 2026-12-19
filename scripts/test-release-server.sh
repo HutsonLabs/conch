@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Tests for the hut-server release plumbing (docs/plans/remote-server.md,
+# Tests for the conch-server release plumbing (docs/plans/remote-server.md,
 # F2.1/F2.2). Run by src-tauri/tests/release_server.rs.
 #
 #   scripts/test-release-server.sh --no-build   static checks, seconds
 #   scripts/test-release-server.sh              also builds all three targets
 #
-# The full run drives scripts/build-hut-server.sh into a temp dir, the way
+# The full run drives scripts/build-conch-server.sh into a temp dir, the way
 # release.sh does before the app build, and checks what it produced:
 #
-#   - one hut-server-{channel}-{version}-{target}.gz per target, each passing
+#   - one conch-server-{channel}-{version}-{target}.gz per target, each passing
 #     `gunzip -t`;
 #   - the linux binaries are static ELF executables of the right arch, so they
 #     run on any glibc or musl host (Alpine included);
@@ -17,7 +17,7 @@
 #     hashes of the .gz files and of the binaries inside them;
 #   - --channel nightly renames the assets and the manifest's channel;
 #   - --manifest keeps the build from touching the committed
-#     src-tauri/hut-server-manifest.json;
+#     src-tauri/conch-server-manifest.json;
 #   - no binary contains this machine's $HOME: the build remaps the checkout
 #     and the cargo registry paths rustc embeds in panic locations and debug
 #     info (--remap-path-prefix), so a release doesn't publish the builder's
@@ -25,11 +25,11 @@
 #
 # The build script's interface, as these tests pin it:
 #
-#   scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly]
+#   scripts/build-conch-server.sh --out DIR [--manifest FILE] [--channel stable|nightly]
 #
 # DIR receives the three .gz files; FILE (default
-# src-tauri/hut-server-manifest.json) receives the manifest; the channel
-# defaults to stable; the version is hut-server's Cargo.toml version. A bad
+# src-tauri/conch-server-manifest.json) receives the manifest; the channel
+# defaults to stable; the version is conch-server's Cargo.toml version. A bad
 # argument exits non-zero with a message and builds nothing.
 #
 # The static checks cover the rest of F2.1/F2.2 at grep level: release.sh
@@ -46,10 +46,10 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="$ROOT/scripts/build-hut-server.sh"
+BUILD="$ROOT/scripts/build-conch-server.sh"
 PUBLISH="$ROOT/scripts/publish-release.sh"
 RELEASE="$ROOT/scripts/release.sh"
-COMMITTED="$ROOT/src-tauri/hut-server-manifest.json"
+COMMITTED="$ROOT/src-tauri/conch-server-manifest.json"
 TARGETS=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin)
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/src-tauri/crates/hut-server/Cargo.toml" | head -1)"
 
@@ -68,26 +68,26 @@ sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
 # --- static checks ------------------------------------------------------------
 
-check "build-hut-server.sh exists and is executable" test -x "$BUILD"
-check "hut-server version is readable from Cargo.toml" test -n "$VERSION"
+check "build-conch-server.sh exists and is executable" test -x "$BUILD"
+check "conch-server version is readable from Cargo.toml" test -n "$VERSION"
 
 # release.sh must build the server (and so write the manifest) before
 # `cargo tauri build` embeds it.
 release_builds_server_first() {
   local server app
-  server="$(grep -n 'build-hut-server\.sh' "$RELEASE" | grep -v '^[0-9]*:[[:space:]]*#' | head -1 | cut -d: -f1)"
+  server="$(grep -n 'build-conch-server\.sh' "$RELEASE" | grep -v '^[0-9]*:[[:space:]]*#' | head -1 | cut -d: -f1)"
   app="$(grep -n 'cargo tauri build' "$RELEASE" | grep -v '^[0-9]*:[[:space:]]*#' | head -1 | cut -d: -f1)"
   [[ -n "$server" && -n "$app" && "$server" -lt "$app" ]]
 }
-check "release.sh runs build-hut-server.sh before cargo tauri build" release_builds_server_first
+check "release.sh runs build-conch-server.sh before cargo tauri build" release_builds_server_first
 
-check "publish-release.sh uploads the hut-server .gz assets" \
-  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -Eq "hut-server-[^[:space:]]*\.gz"' _ "$PUBLISH"
-check "publish-release.sh uploads hut-server-manifest.json" \
-  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q "hut-server-manifest\.json"' _ "$PUBLISH"
+check "publish-release.sh uploads the conch-server .gz assets" \
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -Eq "conch-server-[^[:space:]]*\.gz"' _ "$PUBLISH"
+check "publish-release.sh uploads conch-server-manifest.json" \
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q "conch-server-manifest\.json"' _ "$PUBLISH"
 # The server assets must go into the same upload list as the dmg.
 check "publish-release.sh adds the server assets to ASSETS" \
-  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -E "ASSETS\+?=" | grep -q "hut-server\|HUT_SERVER\|SERVER"' _ "$PUBLISH"
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -E "ASSETS\+?=" | grep -q "conch-server\|HUT_SERVER\|SERVER"' _ "$PUBLISH"
 
 # Argument validation: fails fast, writes nothing, and says why. Only
 # meaningful once the script exists, so these fail with it rather than pass
@@ -102,9 +102,9 @@ rejects() {
     not_ok "$name (exit $status, stderr: ${err:-<empty>})"
   fi
 }
-rejects "build-hut-server.sh rejects an unknown channel" --out "$SCRATCH/unused" --manifest "$SCRATCH/unused.json" --channel beta
-rejects "build-hut-server.sh rejects a missing --out" --manifest "$SCRATCH/unused.json"
-rejects "build-hut-server.sh rejects an unknown flag" --out "$SCRATCH/unused" --manifest "$SCRATCH/unused.json" --bogus
+rejects "build-conch-server.sh rejects an unknown channel" --out "$SCRATCH/unused" --manifest "$SCRATCH/unused.json" --channel beta
+rejects "build-conch-server.sh rejects a missing --out" --manifest "$SCRATCH/unused.json"
+rejects "build-conch-server.sh rejects an unknown flag" --out "$SCRATCH/unused" --manifest "$SCRATCH/unused.json" --bogus
 check "rejected runs wrote no manifest" test ! -e "$SCRATCH/unused.json"
 
 # A --manifest whose directory doesn't exist is an argument error too, and is
@@ -119,11 +119,11 @@ rejects_bad_manifest_dir() {
   fi
   [[ "$err" == *"$dir"* && -z "$(ls -A "$SCRATCH/unused" 2>/dev/null)" ]]
 }
-check "build-hut-server.sh rejects a --manifest in a missing directory before building" rejects_bad_manifest_dir
+check "build-conch-server.sh rejects a --manifest in a missing directory before building" rejects_bad_manifest_dir
 
 # The build remaps $HOME-rooted source paths (the checkout, ~/.cargo and
 # ~/.rustup) out of the binaries; the full build below checks the result.
-check "build-hut-server.sh builds with --remap-path-prefix" \
+check "build-conch-server.sh builds with --remap-path-prefix" \
   bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q -- "--remap-path-prefix"' _ "$BUILD"
 
 # The remap goes in CARGO_ENCODED_RUSTFLAGS, which makes cargo ignore
@@ -145,16 +145,20 @@ keeps_rustflags() {
   flags="$(tr '\037' '\n' < "$seen")"
   [[ "$flags" == *$'-C\ntarget-feature=+crt-static\n-Dwarnings\n'* && "$flags" == *--remap-path-prefix* ]]
 }
-check "build-hut-server.sh keeps RUSTFLAGS alongside the remap" keeps_rustflags
+check "build-conch-server.sh keeps RUSTFLAGS alongside the remap" keeps_rustflags
 
 # release.sh passes the channel through, and the release workflow commits the
 # manifest release.sh rewrote, so the tag embeds the hashes of the assets it
 # publishes (.workflows/release.yml runs scripts/ci/commit-release.sh).
-check "release.sh forwards HUT_SERVER_CHANNEL as --channel" \
-  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep "build-hut-server\.sh" | grep -q -- "--channel[[:space:]]*\"\${HUT_SERVER_CHANNEL"' _ "$RELEASE"
-check "release.yml commits src-tauri/hut-server-manifest.json" \
+check "release.sh forwards CONCH_SERVER_CHANNEL as --channel" \
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep "build-conch-server\.sh" | grep -q -- "--channel[[:space:]]*\"\${CONCH_SERVER_CHANNEL"' _ "$RELEASE"
+check "release.sh still reads HUT_SERVER_CHANNEL, the old name" \
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep "build-conch-server\.sh" | grep -q "HUT_SERVER_CHANNEL:-stable"' _ "$RELEASE"
+check "release.sh takes --step hut-server as --step conch-server (for one release)" \
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q "STEP=conch-server"' _ "$RELEASE"
+check "release.yml commits src-tauri/conch-server-manifest.json" \
   bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q "scripts/ci/commit-release\.sh" &&
-           grep -v "^[[:space:]]*#" "$2" | grep -q "src-tauri/hut-server-manifest\.json"' \
+           grep -v "^[[:space:]]*#" "$2" | grep -q "src-tauri/conch-server-manifest\.json"' \
   _ "$ROOT/.workflows/release.yml" "$ROOT/scripts/ci/commit-release.sh"
 
 # --- the Homebrew cask step (scripts/ci/brew-cask.sh) -------------------------
@@ -243,13 +247,13 @@ publish_fixture() {
   done
   local entries=()
   for t in "${TARGETS[@]}"; do
-    local gz="$root/releases/hut-server-stable-$PV-$t.gz"
-    printf 'hut-server %s\n' "$t" | gzip -9 -n > "$gz"
+    local gz="$root/releases/conch-server-stable-$PV-$t.gz"
+    printf 'conch-server %s\n' "$t" | gzip -9 -n > "$gz"
     entries+=("$(jq -n --arg t "$t" --arg n "$(basename "$gz")" --arg s "$(sha256 "$gz")" \
       '{target: $t, name: $n, sha256: $s, binary_sha256: ("0" * 64)}')")
   done
   jq -n --arg v "$PV" --argjson a "$(printf '%s\n' "${entries[@]}" | jq -s .)" \
-    '{version: $v, channel: "stable", assets: $a}' > "$root/src-tauri/hut-server-manifest.json"
+    '{version: $v, channel: "stable", assets: $a}' > "$root/src-tauri/conch-server-manifest.json"
   git init -q "$root" && git init -q --bare "$root.origin.git"
   git -C "$root" remote add origin "$root.origin.git"
   (cd "$root" && recommit "release $PV")
@@ -280,17 +284,17 @@ publish_case() {
   fi
 }
 
-M=src-tauri/hut-server-manifest.json
+M=src-tauri/conch-server-manifest.json
 publish_case "publish-release.sh accepts matching assets (reaches the origin check)" \
   "not on origin" ":" happy
 publish_case "publish-release.sh refuses a manifest for another version" \
   "not for $PV" "jq '.version = \"26.9.98\"' $M > m && mv m $M && recommit wrong-version" wrong-version
 publish_case "publish-release.sh refuses a missing .gz" \
-  "hut-server-stable-$PV-aarch64-unknown-linux-musl.gz" \
-  "rm releases/hut-server-stable-$PV-aarch64-unknown-linux-musl.gz" missing-gz
+  "conch-server-stable-$PV-aarch64-unknown-linux-musl.gz" \
+  "rm releases/conch-server-stable-$PV-aarch64-unknown-linux-musl.gz" missing-gz
 publish_case "publish-release.sh refuses a .gz whose sha256 is not the manifest's" \
-  "hut-server-stable-$PV-x86_64-unknown-linux-musl.gz" \
-  "printf tampered | gzip -n > releases/hut-server-stable-$PV-x86_64-unknown-linux-musl.gz" tampered-gz
+  "conch-server-stable-$PV-x86_64-unknown-linux-musl.gz" \
+  "printf tampered | gzip -n > releases/conch-server-stable-$PV-x86_64-unknown-linux-musl.gz" tampered-gz
 # The linux debs are built from the tag, so they embed the tag's manifest: a
 # release commit that left the manifest out ships stale hashes even though the
 # working tree matches the assets.
@@ -390,13 +394,13 @@ build_and_check() {
   local channel="$1" out="$SCRATCH/$1" manifest="$SCRATCH/$1-manifest.json"
   mkdir -p "$out"
   if ! "$BUILD" --out "$out" --manifest "$manifest" ${2:+--channel "$2"}; then
-    not_ok "[$channel] build-hut-server.sh exits zero"
+    not_ok "[$channel] build-conch-server.sh exits zero"
     return
   fi
-  ok "[$channel] build-hut-server.sh exits zero"
+  ok "[$channel] build-conch-server.sh exits zero"
 
   local expected=() t
-  for t in "${TARGETS[@]}"; do expected+=("hut-server-$channel-$VERSION-$t.gz"); done
+  for t in "${TARGETS[@]}"; do expected+=("conch-server-$channel-$VERSION-$t.gz"); done
   check "[$channel] out dir holds exactly the three .gz assets" \
     bash -c 'diff <(ls -1 "$1" | sort) <(printf "%s\n" "${@:2}" | sort)' _ "$out" "${expected[@]}"
 
@@ -409,7 +413,7 @@ build_and_check() {
     bash -c '[[ "$(jq ".assets | length" "$1")" == 3 ]]' _ "$manifest"
 
   for t in "${TARGETS[@]}"; do
-    local gz="$out/hut-server-$channel-$VERSION-$t.gz" bin="$SCRATCH/$channel-$t.bin"
+    local gz="$out/conch-server-$channel-$VERSION-$t.gz" bin="$SCRATCH/$channel-$t.bin"
     [[ -f "$gz" ]] || { not_ok "[$channel] $t: .gz exists"; continue; }
     check "[$channel] $t: gunzip -t passes" gunzip -t "$gz"
     gunzip -c "$gz" > "$bin" 2>/dev/null && chmod +x "$bin"

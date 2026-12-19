@@ -207,7 +207,7 @@ async fn a_killed_daemon_is_replaced_by_a_fresh_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mutation_that_panics_the_daemon_comes_back_unverified() {
     let home = MemHome::new();
-    let transport = home.transport("ws").with_env("HUT_SERVER_FAULT", "panic@new_agent_launch");
+    let transport = home.transport("ws").with_env("CONCH_SERVER_FAULT", "panic@new_agent_launch");
     let (client, events) = client_over(Arc::new(transport)).await;
 
     let res = tokio::time::timeout(WAIT, client.request("new_agent_launch", json!({"dir": "/p"})))

@@ -89,11 +89,11 @@ export const FOLDS = [
   {
     id: "install",
     of: ["probing", "downloading_server", "uploading_server", "installing"],
-    label: "Installing hut-server",
-    done: "Installed hut-server",
+    label: "Installing conch-server",
+    done: "Installed conch-server",
     needs: ["downloading_server", "uploading_server", "installing"],
   },
-  { id: "start", of: ["starting_proxy", "handshaking"], label: "Starting hut-server", done: "Started hut-server" },
+  { id: "start", of: ["starting_proxy", "handshaking"], label: "Starting conch-server", done: "Started conch-server" },
 ];
 
 const ALREADY = "Already installed";

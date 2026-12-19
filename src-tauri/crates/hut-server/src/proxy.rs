@@ -96,7 +96,7 @@ pub enum Mode {
 /// Run the proxy for `identifier`; the exit status is the process's.
 pub fn run(identifier: &str, mode: Mode, attempt: opener::Attempt) -> ExitCode {
     let (exit, why) = proxy(identifier, mode, attempt);
-    write_stderr_line(&format!("hut-server proxy: {why}\n"));
+    write_stderr_line(&format!("conch-server proxy: {why}\n"));
     ExitCode::from(exit.code() as u8)
 }
 

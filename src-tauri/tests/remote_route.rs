@@ -521,7 +521,7 @@ fn a_binary_removed_from_the_host_is_installed_again() {
     let mut obs = app.client();
 
     fx.exec_as("root", &format!("rm -f {}", q(&fx.default_binary())));
-    fx.exec_as("root", "pkill -9 -f '[h]ut-server' || true");
+    fx.exec_as("root", "pkill -9 -f '(hut|conch)-serve[r]' || true");
 
     // The client's own recovery may get there by itself; if it gives up,
     // Retry must.
@@ -568,7 +568,7 @@ impl Drop for ClearPanes<'_> {
     fn drop(&mut self) {
         self.0.exec_as(
             "root",
-            "pkill -9 -f '[h]ut-server hold' || true; pkill -9 -u hut -f '[t]mux' || true",
+            "pkill -9 -f '(hut|conch)-serve[r][^ ]* hold' || true; pkill -9 -u hut -f '[t]mux' || true",
         );
     }
 }

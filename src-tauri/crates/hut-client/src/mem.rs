@@ -22,10 +22,18 @@ use crate::transport::{Attempt, BoxFuture, Connection, StatusSink, Transport};
 
 /// Env vars never inherited from the developer's shell: they would move the
 /// daemon's files out of the temp home or inject faults nobody asked for.
-pub const SCRUBBED_ENV: [&str; 5] =
-    ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "HUT_SERVER_FAULT", "HUT_SERVER_IDLE_MS"];
+/// The server's own appear under both names (`hut_proto::server_env`).
+pub const SCRUBBED_ENV: [&str; 7] = [
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+    "CONCH_SERVER_FAULT",
+    "CONCH_SERVER_IDLE_MS",
+    "HUT_SERVER_FAULT",
+    "HUT_SERVER_IDLE_MS",
+];
 
-/// Runs `hut-server proxy --identifier <id> [--reconnect|--replace] --generation <n>`
+/// Runs `conch-server proxy --identifier <id> [--reconnect|--replace] --generation <n>`
 /// locally.
 #[derive(Debug, Clone)]
 pub struct MemTransport {
@@ -36,7 +44,7 @@ pub struct MemTransport {
     /// The `--identifier`, one daemon per identifier.
     pub identifier: String,
     /// Extra environment (after `SCRUBBED_ENV` is removed), e.g.
-    /// `HUT_SERVER_FAULT` or `HUT_SERVER_IDLE_MS`.
+    /// `CONCH_SERVER_FAULT` or `CONCH_SERVER_IDLE_MS`.
     pub env: Vec<(String, String)>,
 }
 

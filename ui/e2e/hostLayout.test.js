@@ -36,14 +36,14 @@ function makeHost() {
   host.serve = (b) => {
     host.backends.add(b);
     b.on("layout.get", ({ project, since_rev }) => {
-      if (host.down) throw "hut-server unavailable: the connect step failed: no route to host";
+      if (host.down) throw "conch-server unavailable: the connect step failed: no route to host";
       if (project !== ROOT) return { rev: 0, doc: emptyLayout(project) };
       if (since_rev != null && since_rev <= host.doc.rev) return { rev: host.doc.rev, ops: host.log.filter((c) => c.rev > since_rev) };
       return { rev: host.doc.rev, doc: host.doc };
     });
     for (const op of ["open", "close", "move", "rename", "resize"]) {
       b.on(`layout.${op}`, ({ conn: _c, project: _p, ...fields }) => {
-        if (host.down) throw "hut-server unavailable: the connect step failed: no route to host";
+        if (host.down) throw "conch-server unavailable: the connect step failed: no route to host";
         let r;
         try {
           r = applyOp(host.doc, { op, ...fields });

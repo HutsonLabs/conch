@@ -110,7 +110,7 @@ fn dial_error(target: &Target, e: &std::io::Error) -> String {
     let at = target.label();
     match e.kind() {
         std::io::ErrorKind::ConnectionRefused => format!(
-            "nothing is listening on {at}: the host's tailnet listener runs only while a hut-server daemon started over SSH is up there"
+            "nothing is listening on {at}: the host's tailnet listener runs only while a conch-server daemon started over SSH is up there"
         ),
         std::io::ErrorKind::TimedOut => {
             format!("{at} did not answer within {} s: is Tailscale up on both devices?", CONNECT_TIMEOUT.as_secs())
@@ -342,7 +342,7 @@ pub struct Probe {
 const PROBE_CLIENT: u64 = u64::from_le_bytes(*b"probe\0th");
 
 /// What a probe says when the host closed the connection unanswered.
-const REFUSED: &str = "the host closed the connection without answering: it refused this device (its hut-server \
+const REFUSED: &str = "the host closed the connection without answering: it refused this device (its conch-server \
                        log says why: another Tailscale login, or a tagged node)";
 
 /// Whether `e` is the peer closing the connection.

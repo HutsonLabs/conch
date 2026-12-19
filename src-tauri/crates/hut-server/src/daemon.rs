@@ -171,11 +171,11 @@ pub fn run(args: RunArgs) -> ExitCode {
     let _pid_lock = match PidLock::acquire(&args.pid_file) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            eprintln!("hut-server: another daemon holds {}", args.pid_file.display());
+            eprintln!("conch-server: another daemon holds {}", args.pid_file.display());
             return ExitCode::FAILURE;
         }
         Err(e) => {
-            eprintln!("hut-server: pid file {}: {e}", args.pid_file.display());
+            eprintln!("conch-server: pid file {}: {e}", args.pid_file.display());
             return ExitCode::FAILURE;
         }
     };
@@ -185,18 +185,18 @@ pub fn run(args: RunArgs) -> ExitCode {
     // removes those before starting us, and a `--reconnect` retries.
     faults.fire("locked");
     if let Err(e) = remove_stale_sockets(&args) {
-        eprintln!("hut-server: preparing {}: {e}", args.pid_file.display());
+        eprintln!("conch-server: preparing {}: {e}", args.pid_file.display());
         return ExitCode::FAILURE;
     }
     let server_log = match ServerLog::init(&args.log_file) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("hut-server: log file {}: {e}", args.log_file.display());
+            eprintln!("conch-server: log file {}: {e}", args.log_file.display());
             return ExitCode::FAILURE;
         }
     };
     install_panic_hook(server_log);
-    log(Level::Info, format_args!("hut-server {} starting, pid {}", env!("CARGO_PKG_VERSION"), std::process::id()));
+    log(Level::Info, format_args!("conch-server {} starting, pid {}", env!("CARGO_PKG_VERSION"), std::process::id()));
 
     faults.report_malformed();
     faults.fire("startup");
@@ -233,24 +233,24 @@ pub fn run(args: RunArgs) -> ExitCode {
     status
 }
 
-/// `EVENT_BUDGET`, or `HUT_SERVER_EVENT_BUDGET` when set.
+/// `EVENT_BUDGET`, or `CONCH_SERVER_EVENT_BUDGET` (or `HUT_SERVER_EVENT_BUDGET`) when set.
 fn event_budget() -> usize {
-    std::env::var(EVENT_BUDGET_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(EVENT_BUDGET)
+    hut_proto::server_env::var(EVENT_BUDGET_ENV).and_then(|v| v.parse().ok()).unwrap_or(EVENT_BUDGET)
 }
 
-/// `BACKLOG_LIMIT`, or `HUT_SERVER_BACKLOG_BYTES` when set.
+/// `BACKLOG_LIMIT`, or `CONCH_SERVER_BACKLOG_BYTES` (or `HUT_SERVER_BACKLOG_BYTES`) when set.
 fn backlog_limit() -> usize {
-    std::env::var(BACKLOG_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(BACKLOG_LIMIT)
+    hut_proto::server_env::var(BACKLOG_ENV).and_then(|v| v.parse().ok()).unwrap_or(BACKLOG_LIMIT)
 }
 
-/// `SILENCE_LIMIT`, or `HUT_SERVER_SILENCE_MS` when set.
+/// `SILENCE_LIMIT`, or `CONCH_SERVER_SILENCE_MS` (or `HUT_SERVER_SILENCE_MS`) when set.
 fn silence_limit() -> Duration {
-    std::env::var(SILENCE_ENV).ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(SILENCE_LIMIT)
+    hut_proto::server_env::var(SILENCE_ENV).and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(SILENCE_LIMIT)
 }
 
-/// `IDLE_TIMEOUT`, or `HUT_SERVER_IDLE_MS` when set.
+/// `IDLE_TIMEOUT`, or `CONCH_SERVER_IDLE_MS` (or `HUT_SERVER_IDLE_MS`) when set.
 fn idle_timeout() -> Duration {
-    std::env::var(IDLE_ENV).ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(IDLE_TIMEOUT)
+    hut_proto::server_env::var(IDLE_ENV).and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(IDLE_TIMEOUT)
 }
 
 thread_local! {
@@ -359,7 +359,7 @@ enum FaultAction {
     HandlerPanic,
 }
 
-/// The `HUT_SERVER_FAULT` points (see `FAULT_ENV`).
+/// The `CONCH_SERVER_FAULT` (or `HUT_SERVER_FAULT`) points (see `FAULT_ENV`).
 struct Faults {
     points: Vec<(FaultAction, String)>,
     /// Entries that didn't parse, logged once the log is up.
@@ -368,7 +368,7 @@ struct Faults {
 
 impl Faults {
     fn from_env() -> Self {
-        let spec = std::env::var(FAULT_ENV).unwrap_or_default();
+        let spec = hut_proto::server_env::var(FAULT_ENV).unwrap_or_default();
         let (mut points, mut malformed) = (Vec::new(), Vec::new());
         for item in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             match item.split_once('@') {

@@ -83,7 +83,7 @@ export const FIRST_RUN = {
 /// (The word SSH stays out: ui/test/remoteNaming.test.js keeps it to the
 /// connect stage and the key strings.)
 export const HOW_IT_CONNECTS = [
-  "Conch signs in to each server with a key made on this iPhone, then starts hut-server there and talks to it from then on.",
+  "Conch signs in to each server with a key made on this iPhone, then starts conch-server there and talks to it from then on.",
   "Your agents and terminals run on the server, so they keep going when you put the phone down, and every device you use sees the same ones.",
   "Nothing goes through a relay and there's no account: just your servers and this phone.",
 ];

@@ -12,7 +12,7 @@
 //
 // A server's connection is hut-server's: SSH only starts it (the first
 // connect stage, connectStages.js), so no word here says SSH, and a
-// connected server reads "Connected", its label "connected to hut-server".
+// connected server reads "Connected", its label "connected to conch-server".
 // A server that was never connected (Add server) is NOT_CONNECTED.
 //
 // `glyph` names the shape states.css draws (`.m-glyph.<glyph>`), `tone` the
@@ -46,7 +46,7 @@ const AGENT = {
 };
 
 const SERVER = {
-  connected: S("done", "Connected", "ok", "done", "connected to hut-server"),
+  connected: S("done", "Connected", "ok", "done", "connected to conch-server"),
   connecting: CONNECTING,
   // states C: the title says Disconnected; the banner says it's reconnecting.
   reconnecting: DISCONNECTED,

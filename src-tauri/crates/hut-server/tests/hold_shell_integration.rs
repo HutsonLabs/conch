@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use hut_proto::hold::{read_frame, write_frame, Reply, Request, HOLD_PROTO};
 use hut_server::holders::{spawn_with, HolderRecord, HoldersDir, SpawnOpts};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hut-server");
+const BIN: &str = env!("CARGO_BIN_EXE_conch-server");
 const WAIT: Duration = Duration::from_secs(15);
 
 const A: &str = "\x1b]133;A\x07";

@@ -3,7 +3,7 @@
 The iOS/iPadOS app ships (TestFlight, from the same `src-tauri` crate); this
 was its design spec and is kept because the code cites its sections. Where it
 and the code disagree, the code wins. Since it was written, remote terminals
-moved from tmux to `hut-server` shell holders (`hut-server attach <pane>`),
+moved from tmux to `conch-server` shell holders (`conch-server attach <pane>`),
 so read "tmux window" below as "holder pane". Android was never built.
 `?mobile=1` previews the phone layout in any browser, and
 `bun ui/e2e/mobileShots.js` renders it.
@@ -21,7 +21,7 @@ December 2026 is 27.1, each with its own build number.
 ## What it is
 
 Conch for iPhone, iPad and Android: the desktop app minus "this machine".
-It connects over SSH **straight to each server**, runs the same `hut-server`
+It connects over SSH **straight to each server**, runs the same `conch-server`
 there, and attaches to the same shell holders. Nothing else needs to be up:
 no `conch web` host, no relay, and no Mac left awake. The one dependency is the
 server you're working on, because that is where the code and the agents live.
@@ -57,8 +57,8 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 | Shell | Tauri 2 mobile from the **same `src-tauri` crate**, with a mobile entry point; iOS 17+, Android 10+ | new target |
 | Local-only code | A `cfg(mobile)` switch turns off `portable-pty`, local shells, `conch` CLI and install, `conch web`, local LSP, fonts and the updater | done |
 | SSH | `russh` + `russh-sftp` in `ssh.rs`. Pure Rust, never runs the system `ssh` | exists |
-| Remote server | `hut-proto`, `hut-client`, `hut-server`, `remote/transport.rs`, `remote/wake.rs` | exists |
-| Terminals | SSH exec channel running `hut-server attach <pane>` into the pane's shell holder | exists |
+| Remote server | `hut-proto`, `hut-client`, `hut-server` (the `conch-server` binary), `remote/transport.rs`, `remote/wake.rs` | exists |
+| Terminals | SSH exec channel running `conch-server attach <pane>` into the pane's shell holder | exists |
 | UI | Same `ui/` over real Tauri IPC, plus an `html.mobile` layout | new layout |
 | Keys | A P-256 key in the Secure Enclave or Android Keystore (`ecdsa-sha2-nistp256`), with a signer behind the same interface the ssh-agent path uses | new |
 | Host config | An in-app server list replaces `~/.ssh/config`; known hosts in app storage | new |
@@ -105,7 +105,7 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
    window focus or tab switch. Other devices letterbox the pane.
 7. **Foreground = wake.** Feed the app-resumed event into `remote/wake.rs`,
    so each connected server does a `--reconnect`. Server installs are keyed by
-   an id per app install, so the phone runs its own `hut-server` instance and
+   an id per app install, so the phone runs its own `conch-server` instance and
    never replaces the desktop's.
 
 ### UI

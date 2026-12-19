@@ -391,7 +391,7 @@ pub fn print_screen(dir: Option<PathBuf>, pane: &str, history: u32) -> ExitCode 
                 Ended::NotFound(m) | Ended::HolderGone(m) | Ended::Mismatch(m) => m.clone(),
                 other => format!("{other:?}"),
             };
-            eprintln!("hut-server holders: {why}");
+            eprintln!("conch-server holders: {why}");
             ExitCode::from(e.exit().code() as u8)
         }
     }
@@ -443,7 +443,7 @@ pub fn run(args: AttachArgs) -> ExitCode {
     };
     if let Some(why) = why {
         // A raw terminal would not return the carriage itself.
-        eprint!("\r\nhut-server attach: {why}\r\n");
+        eprint!("\r\nconch-server attach: {why}\r\n");
     }
     ExitCode::from(ended.exit().code() as u8)
 }
@@ -533,7 +533,7 @@ pub fn list(dir: Option<PathBuf>, json: bool) -> ExitCode {
     let recs = match dir.list() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("hut-server holders: {}: {e}", dir.dir.display());
+            eprintln!("conch-server holders: {}: {e}", dir.dir.display());
             return ExitCode::FAILURE;
         }
     };
@@ -541,7 +541,7 @@ pub fn list(dir: Option<PathBuf>, json: bool) -> ExitCode {
         match serde_json::to_string(&recs) {
             Ok(s) => println!("{s}"),
             Err(e) => {
-                eprintln!("hut-server holders: {e}");
+                eprintln!("conch-server holders: {e}");
                 return ExitCode::FAILURE;
             }
         }

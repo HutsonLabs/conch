@@ -1,7 +1,7 @@
 [package]
 name = "hut-server"
 # Must equal the app version: the client installs the server whose version
-# matches its own exactly (Zed's rule), and `hut-server version` reports this
+# matches its own exactly (Zed's rule), and `conch-server version` reports this
 # value via CARGO_PKG_VERSION. scripts/release.sh bumps it with the app.
 version = "26.12.15"
 edition = "2021"
@@ -11,8 +11,9 @@ license = "PolyForm-Noncommercial-1.0.0"
 name = "hut_server"
 path = "src/lib.rs"
 
+# The binary is `conch-server` (the crate keeps its name, conch-rename D5).
 [[bin]]
-name = "hut-server"
+name = "conch-server"
 path = "src/main.rs"
 
 [dependencies]

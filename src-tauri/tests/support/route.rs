@@ -43,9 +43,9 @@ pub fn dead_conn() -> Value {
 pub fn app(name: &str, fx: &Fixture, env: &[(&str, &str)]) -> Daemon {
     let mut opts = DaemonOpts {
         env: vec![
-            ("HUT_SERVER_RELEASE_BASE".into(), fx.remote_base()),
-            ("HUT_SERVER_RELEASE_BASE_LOCAL".into(), fx.local_base()),
-            ("HUT_SERVER_MANIFEST".into(), fx.release.manifest.to_string_lossy().into_owned()),
+            ("CONCH_SERVER_RELEASE_BASE".into(), fx.remote_base()),
+            ("CONCH_SERVER_RELEASE_BASE_LOCAL".into(), fx.local_base()),
+            ("CONCH_SERVER_MANIFEST".into(), fx.release.manifest.to_string_lossy().into_owned()),
         ],
         ..Default::default()
     };
@@ -111,7 +111,7 @@ pub fn wait_state(c: &mut WsClient, conn: &Value, state: &str, timeout: Duration
 /// still wrapping one (`sh -c '<binary> proxy ...'`) is not a process of its
 /// own.
 pub fn server_procs(fx: &Fixture) -> Vec<(u32, String)> {
-    fx.exec_as("root", "ps -eo pid=,args= | grep '[h]ut-server' || true")
+    fx.exec_as("root", "ps -eo pid=,args= | grep -E '(hut|conch)-serve[r]' || true")
         .lines()
         .filter_map(|l| {
             let (pid, args) = l.trim().split_once(' ')?;
@@ -134,7 +134,7 @@ pub fn daemons(fx: &Fixture) -> Vec<(u32, String)> {
 /// Kill every hut-server process and remove its state and logs, so a case
 /// starts from a host no app has connected to (the installed binary stays).
 pub fn reset_servers(fx: &Fixture) {
-    fx.exec_as("root", "pkill -9 -f '[h]ut-server' || true; sleep 0.2");
+    fx.exec_as("root", "pkill -9 -f '(hut|conch)-serve[r]' || true; sleep 0.2");
     fx.exec_as(
         "hut",
         "rm -rf ~/.local/share/term-hut/server_state ~/.local/share/term-hut/logs /tmp/hut-1000 ~/.ssh/environment",
@@ -183,9 +183,9 @@ pub fn clear_latency(fx: &Fixture) {
 }
 
 /// Make every daemon started from now on (by a fresh proxy) run with
-/// `HUT_SERVER_FAULT=<spec>`, through sshd's `PermitUserEnvironment`.
+/// `CONCH_SERVER_FAULT=<spec>`, through sshd's `PermitUserEnvironment`.
 pub fn set_server_fault(fx: &Fixture, spec: &str) {
-    fx.exec_as("hut", &format!("mkdir -p ~/.ssh && printf 'HUT_SERVER_FAULT=%s\\n' {} > ~/.ssh/environment", q(spec)));
+    fx.exec_as("hut", &format!("mkdir -p ~/.ssh && printf 'CONCH_SERVER_FAULT=%s\\n' {} > ~/.ssh/environment", q(spec)));
 }
 
 /// Undo [`set_server_fault`].

@@ -204,7 +204,7 @@ pub fn new_agent_launch(
     conn: Option<Value>,
 ) -> Result<LaunchReport, String> {
     if conn.as_ref().is_some_and(|c| !c.is_null()) {
-        return Err("a launch on another machine runs on its hut-server session, and this one wasn't sent there".into());
+        return Err("a launch on another machine runs on its conch-server session, and this one wasn't sent there".into());
     }
     validate_command(&command)?;
     validate_prompt_path(&prompt_path)?;

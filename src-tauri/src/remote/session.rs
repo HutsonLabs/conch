@@ -872,7 +872,7 @@ impl Sessions {
     /// has outstanding, then the last [`DIAGNOSTIC_LOG_LINES`] app-log lines
     /// about `conn` (by host, and by the workspace id hut-client logs).
     fn diagnostics(&self, conn: &SshConn) -> String {
-        let mut out = String::from("\n--- hut-server session ---\n");
+        let mut out = String::from("\n--- conch-server session ---\n");
         out.push_str(&format!("chip      {}\n", self.state(conn)));
         if let Some(session) = lock(&self.sessions).get(conn).cloned() {
             let client = &session.client;
@@ -1534,9 +1534,9 @@ fn server_event(name: &str) -> bool {
 fn unavailable(error: &RemoteError) -> String {
     let stage = serde_json::to_value(error.stage).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     if error.detail.is_empty() {
-        format!("hut-server unavailable: the {stage} step failed")
+        format!("conch-server unavailable: the {stage} step failed")
     } else {
-        format!("hut-server unavailable: the {stage} step failed: {}", error.detail)
+        format!("conch-server unavailable: the {stage} step failed: {}", error.detail)
     }
 }
 
@@ -1544,7 +1544,7 @@ fn unavailable(error: &RemoteError) -> String {
 /// client's detail ("the server didn't answer <cmd> in N s"), and that it
 /// may still finish there.
 fn timed_out(error: &RemoteError) -> String {
-    format!("hut-server timed out: {}; it may still finish on the host", error.detail)
+    format!("conch-server timed out: {}; it may still finish on the host", error.detail)
 }
 
 /// How a command's server result becomes the app's.
@@ -2141,11 +2141,15 @@ fn identifier_for(build: &str, conn: &SshConn) -> String {
     short_name(&format!("{build}\0{}", conn.key()))
 }
 
-/// The server this app installs, `hut-server-{channel}-{version}`, with
-/// `-dev` for a debug build.
+/// The server build this app runs, as the daemon identifier hashes it:
+/// `hut-server-{channel}-{version}`, with `-dev` for a debug build. It keeps
+/// the binary's pre-rename name (`legacy_binary_name`) on purpose: the
+/// identifier is a live daemon's address on the host, and an app of the
+/// version it was computed for must keep finding it, whichever name
+/// (`conch-server-…` or `hut-server-…`) the binary it runs from has.
 fn server_build() -> String {
     let manifest = hut_proto::manifest::embedded();
-    let name = hut_proto::install::binary_name(manifest.channel, &manifest.version);
+    let name = hut_proto::install::legacy_binary_name(manifest.channel, &manifest.version);
     if cfg!(debug_assertions) {
         format!("{name}-dev")
     } else {
@@ -2207,14 +2211,14 @@ mod tests {
             let profile_dir = exe.parent().and_then(Path::parent).expect("target/<profile>").to_path_buf();
             let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
             let mut cmd = std::process::Command::new(cargo);
-            cmd.args(["build", "--quiet", "-p", "hut-server", "--bin", "hut-server"])
+            cmd.args(["build", "--quiet", "-p", "hut-server", "--bin", "conch-server"])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .env("CARGO_TARGET_DIR", profile_dir.parent().expect("target dir"));
             if profile_dir.file_name().is_some_and(|n| n == "release") {
                 cmd.arg("--release");
             }
             assert!(cmd.status().expect("run cargo build -p hut-server").success(), "building hut-server failed");
-            profile_dir.join("hut-server")
+            profile_dir.join("conch-server")
         })
         .clone()
     }
@@ -2318,7 +2322,7 @@ mod tests {
             let transport_for: TransportFor = Arc::new(move |conn: &SshConn| {
                 let t = Arc::new(Counting {
                     inner: MemTransport { identifier: identifier(conn), ..isolated.clone() }
-                        .with_env("HUT_SERVER_IDLE_MS", "20000"),
+                        .with_env("CONCH_SERVER_IDLE_MS", "20000"),
                     fresh: AtomicUsize::new(0),
                     reconnects: AtomicUsize::new(0),
                 });
@@ -2434,6 +2438,10 @@ mod tests {
         let me = SshConn { host: "box".into(), user: Some("me".into()), port: None };
         assert_ne!(identifier_for(v1, &a), identifier_for(v1, &me), "another account doesn't");
         assert_eq!(identifier(&a), identifier_for(&server_build(), &a), "this app's own version");
+        // The rename to conch-server moved no daemon: the identifier hashes
+        // the build as it was always named.
+        let m = hut_proto::manifest::embedded();
+        assert!(server_build().starts_with(&format!("hut-server-{}-{}", m.channel.as_str(), m.version)), "{}", server_build());
         assert!(server_build().contains(&hut_proto::manifest::embedded().version));
     }
 
@@ -2638,7 +2646,7 @@ mod tests {
         h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.unwrap();
         let text = h.sessions.remedy(&conn("box"), "copy_diagnostics").await.expect("copy_diagnostics");
         let text = text.as_str().expect("text");
-        for want in ["--- hut-server session ---", "link      Connected", "connected true", "pending   0", "timeouts  0 in a row", "--- app log, last "] {
+        for want in ["--- conch-server session ---", "link      Connected", "connected true", "pending   0", "timeouts  0 in a row", "--- app log, last "] {
             assert!(text.contains(want), "{want:?} in {text}");
         }
     }
@@ -2890,7 +2898,7 @@ mod tests {
             Arc::new(Self {
                 inner: home
                     .isolate(MemTransport::new(server_bin(), home.path().to_path_buf(), identifier(conn)))
-                    .with_env("HUT_SERVER_IDLE_MS", "20000"),
+                    .with_env("CONCH_SERVER_IDLE_MS", "20000"),
                 refusing: std::sync::atomic::AtomicBool::new(false),
                 cut: tokio::sync::watch::channel(0).0,
                 muted: Arc::default(),
@@ -3063,7 +3071,7 @@ mod tests {
             Arc::new(Self {
                 inner: home
                     .isolate(MemTransport::new(server_bin(), home.path().to_path_buf(), identifier(conn)))
-                    .with_env("HUT_SERVER_IDLE_MS", "20000"),
+                    .with_env("CONCH_SERVER_IDLE_MS", "20000"),
                 connects: AtomicUsize::new(0),
                 hold_next: std::sync::atomic::AtomicBool::new(false),
                 fail_held: std::sync::atomic::AtomicBool::new(false),
@@ -3789,7 +3797,7 @@ mod tests {
         let home = Home::new();
         let c = conn("box");
         let (sessions, _switch, events) =
-            switched_recording(&home, &c, &[("HUT_SERVER_FAULT", "panic@new_agent_launch")]).await;
+            switched_recording(&home, &c, &[("CONCH_SERVER_FAULT", "panic@new_agent_launch")]).await;
         let got = tokio::time::timeout(
             Duration::from_secs(30),
             sessions.call(&c, "new_agent_launch", agent_launch("crashed", "crashed", false)),
@@ -4815,7 +4823,7 @@ mod tests {
     async fn lost_events_ask_the_window_to_refresh() {
         let home = Home::new();
         let c = conn("box");
-        let (sessions, switch, events) = switched_recording(&home, &c, &[("HUT_SERVER_EVENT_BUDGET", "1")]).await;
+        let (sessions, switch, events) = switched_recording(&home, &c, &[("CONCH_SERVER_EVENT_BUDGET", "1")]).await;
         let root = home.path().join("tree");
         std::fs::create_dir_all(&root).unwrap();
         sessions.call_as("gui", &c, "fs_watch", json!({ "path": root.to_string_lossy() })).await.expect("fs_watch");

@@ -83,14 +83,14 @@ describe.skipIf(!ready)("the session's states (states B, C, F)", () => {
         await sleep(120);
       }
       await p.waitForFunction(() => document.querySelector(".m-sst-sub")?.textContent.startsWith("Step 2 of 3"));
-      expect(await texts(ui, ".m-sst-row b")).toEqual(["Signed in over SSH", "Starting hut-server", "Attach to the session"]);
+      expect(await texts(ui, ".m-sst-row b")).toEqual(["Signed in over SSH", "Starting conch-server", "Attach to the session"]);
       expect(await p.$$eval(".m-sst-row", (els) => els.map((e) => e.dataset.state))).toEqual(["done", "active", "pending"]);
       expect(await p.$$eval(".m-sst-row .m-glyph", (els) => els.map((e) => e.className.replace("m-glyph lg ", "")))).toEqual(["done", "working", "pending"]);
       expect(await texts(ui, ".m-sst-row small")).toEqual(["studio · this phone's key", "Already installed · handshaking", "Restore the scrollback, then go live"]);
       expect(await p.textContent(".m-sst-row .m-sst-t")).toMatch(/^\d+\.\d s$/);
       // VoiceOver: a polite live region; each row one sentence.
       expect(await p.getAttribute(".m-sst-stages", "aria-live")).toBe("polite");
-      expect(await p.getAttribute('.m-sst-row[data-stage="start"]', "aria-label")).toBe("Starting hut-server, in progress");
+      expect(await p.getAttribute('.m-sst-row[data-stage="start"]', "aria-label")).toBe("Starting conch-server, in progress");
       // No terminal yet: a still skeleton; the session bar gives way to Cancel.
       expect(await p.isVisible(".m-sst-skel")).toBe(true);
       expect(await p.isVisible(".m-ses-bar")).toBe(false);

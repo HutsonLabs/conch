@@ -3017,7 +3017,7 @@ mod pool_tests {
         assert_eq!(server.stats.channels(), 2);
 
         let (m, c) = (mgr.clone(), conn.clone());
-        let opened = tokio::spawn(async move { m.open_exec(&c, "hut-server proxy", Some(Duration::from_secs(5))).await })
+        let opened = tokio::spawn(async move { m.open_exec(&c, "conch-server proxy", Some(Duration::from_secs(5))).await })
             .await
             .unwrap();
         let (channel, _kill) = opened.expect("the proxy channel on a fresh connection");
@@ -3038,7 +3038,7 @@ mod pool_tests {
         let server = TestServer::start(0).await;
         let (mgr, conn) = (Arc::new(SshManager::default()), server.conn());
         let (m, c) = (mgr.clone(), conn.clone());
-        let opened = tokio::spawn(async move { m.open_exec(&c, "hut-server proxy", None).await }).await.unwrap();
+        let opened = tokio::spawn(async move { m.open_exec(&c, "conch-server proxy", None).await }).await.unwrap();
         match opened {
             Err(ExecOpenError::Refused(why)) => assert!(why.contains("MaxSessions"), "{why}"),
             Err(other) => panic!("expected Refused, got {other:?}"),

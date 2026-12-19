@@ -78,7 +78,7 @@ test("a server reads as its health: connected, connecting, disconnected, unknown
   // The connection is hut-server's (SSH was only how it started): the word
   // is plain "Connected", and VoiceOver hears what it's connected to.
   expect(stateOf({ state: "connected" })).toEqual({
-    kind: "done", word: "Connected", glyph: "ok", tone: "done", label: "connected to hut-server",
+    kind: "done", word: "Connected", glyph: "ok", tone: "done", label: "connected to conch-server",
   });
   expect(stateOf({ state: "connecting", status: "authenticating" })).toEqual({
     kind: "working", word: "Connecting", glyph: "working", tone: "working", label: "connecting",

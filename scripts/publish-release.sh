@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish the staged artifacts (macOS dmg, hut-server assets, linux deb) as
+# Publish the staged artifacts (macOS dmg, conch-server assets, linux deb) as
 # release assets on the GitHub release repo, HutsonLabs/term.hut, and on Spaces
 # (repos.hutson.cloud/HutsonLabs/term.hut), the release of record.
 # Run after the release commit is tagged and pushed (see scripts/release.sh):
@@ -10,11 +10,11 @@
 # leaving a draft.
 #
 # Everything users fetch — the updater tarball, the dmg, the deb, and the
-# hut-server binaries remote hosts download — lives on the releases repo, not
+# conch-server binaries remote hosts download — lives on the releases repo, not
 # the source repo: the updater endpoint and every published download URL point
 # there, and installed clients keep fetching from it. The minisign signature
 # inside latest.json is what clients trust (and the embedded manifest's hashes,
-# for hut-server); GitHub is just dumb hosting.
+# for conch-server); GitHub is just dumb hosting.
 #
 # The release repo is private and releases-only (a single README commit on
 # main; nothing mirrors into it), so GitHub 404s its assets for the public.
@@ -35,9 +35,9 @@
 # Usage: scripts/publish-release.sh [--dry-run] <version>   e.g. scripts/publish-release.sh 26.7.4
 #
 # --dry-run runs every local check a publish runs (staged artifacts, the
-# manifest committed at the tag, each hut-server .gz against its hash, the tag
+# manifest committed at the tag, each conch-server .gz against its hash, the tag
 # on origin, checked over git), then prints each asset it would upload and the
-# URL each hut-server installer downloads from, and stops: it reads no
+# URL each conch-server installer downloads from, and stops: it reads no
 # credential, writes no latest.json, makes no API call and uploads
 # nothing. It may appear before or after the version.
 #
@@ -88,9 +88,11 @@ ASSETS=("$ROOT/releases/term.hut_${VERSION}.dmg")
 UPDATER="$ROOT/releases/term.hut_${VERSION}.app.tar.gz"
 [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
 ASSETS+=("$UPDATER" "$UPDATER.sig")
-# hut-server: the three .gz assets release.sh cross-built and staged, and the
-# manifest it committed. Installers on remote hosts download the .gz files
-# from here by name (hut_proto::install::download_url); the app checks them
+# conch-server: the three .gz assets release.sh cross-built and staged, and
+# the manifest it committed. Installers on remote hosts download the .gz files
+# from here by the name the manifest gives them (hut_proto::install::asset_url;
+# releases through 26.12.15 named them hut-server-*, and those stay published
+# under that name forever); the app checks them
 # against its embedded copy of the manifest, which is uploaded alongside for
 # reference. The channel is the one the manifest was built for.
 #
@@ -98,20 +100,22 @@ ASSETS+=("$UPDATER" "$UPDATER.sig")
 # built from the tag and embed it. A release commit that left the manifest out
 # would tag the previous release's hashes while the working tree still matched
 # the assets, so the working-tree file must be the tag's, byte for byte.
-SERVER_MANIFEST="$ROOT/src-tauri/hut-server-manifest.json"
+SERVER_MANIFEST="$ROOT/src-tauri/conch-server-manifest.json"
 git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
   || { echo "tag $TAG not found locally — commit and tag the release first" >&2; exit 1; }
-git -C "$ROOT" show "$TAG:src-tauri/hut-server-manifest.json" | cmp -s - "$SERVER_MANIFEST" \
-  || { echo "src-tauri/hut-server-manifest.json differs from the one committed at $TAG — the release commit must include it" >&2; exit 1; }
+git -C "$ROOT" show "$TAG:src-tauri/conch-server-manifest.json" | cmp -s - "$SERVER_MANIFEST" \
+  || { echo "src-tauri/conch-server-manifest.json differs from the one committed at $TAG — the release commit must include it" >&2; exit 1; }
 [[ "$(jq -r .version "$SERVER_MANIFEST")" == "$VERSION" ]] \
-  || { echo "hut-server-manifest.json is not for $VERSION — rerun release.sh" >&2; exit 1; }
+  || { echo "conch-server-manifest.json is not for $VERSION — rerun release.sh" >&2; exit 1; }
 SERVER_CHANNEL="$(jq -r .channel "$SERVER_MANIFEST")"
 SERVER_ASSETS=()
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
-  GZ="$ROOT/releases/hut-server-${SERVER_CHANNEL}-${VERSION}-$t.gz"
-  [[ -f "$GZ" ]] || { echo "hut-server asset not found: $GZ" >&2; exit 1; }
+  GZ="$ROOT/releases/conch-server-${SERVER_CHANNEL}-${VERSION}-$t.gz"
+  [[ "$(jq -r --arg t "$t" '.assets[] | select(.target == $t) | .name' "$SERVER_MANIFEST")" == "$(basename "$GZ")" ]] \
+    || { echo "conch-server-manifest.json does not name $(basename "$GZ") for $t — rerun release.sh" >&2; exit 1; }
+  [[ -f "$GZ" ]] || { echo "conch-server asset not found: $GZ" >&2; exit 1; }
   [[ "$(shasum -a 256 "$GZ" | cut -d' ' -f1)" == "$(jq -r --arg t "$t" '.assets[] | select(.target == $t) | .sha256' "$SERVER_MANIFEST")" ]] \
-    || { echo "$GZ does not match hut-server-manifest.json — rerun release.sh" >&2; exit 1; }
+    || { echo "$GZ does not match conch-server-manifest.json — rerun release.sh" >&2; exit 1; }
   SERVER_ASSETS+=("$GZ")
 done
 ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
@@ -161,7 +165,7 @@ if [[ -n "$DRY_RUN" ]]; then
   echo "==> dry run: $TAG passes every check; a publish would title it \"$TITLE\" and upload to $GH_REPO and $SPACES/$SPACES_REPO:"
   for f in "${ASSETS[@]}"; do echo "    $(basename "$f")"; done
   echo "    latest.json (generated at publish time)"
-  echo "==> hut-server installers download:"
+  echo "==> conch-server installers download:"
   for gz in "${SERVER_ASSETS[@]}"; do echo "    $DOWNLOADS/$(basename "$gz")"; done
   exit 0
 fi

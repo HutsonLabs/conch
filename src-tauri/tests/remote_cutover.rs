@@ -137,7 +137,7 @@ struct ClearHolders<'a>(&'a Fixture);
 
 impl Drop for ClearHolders<'_> {
     fn drop(&mut self) {
-        self.0.exec_as("root", "pkill -9 -f '[h]ut-server hold' || true");
+        self.0.exec_as("root", "pkill -9 -f '(hut|conch)-serve[r][^ ]* hold' || true");
     }
 }
 
@@ -156,7 +156,7 @@ fn type_in(c: &mut WsClient, term: &str, text: &str) {
 
 /// The host's `hut-server attach` runs: one per pane on its own channel.
 fn attaches(fx: &Fixture) -> usize {
-    let out = fx.exec_as("hut", &format!("pgrep -f {} || true", q("[h]ut-server[^ ]* attach ")));
+    let out = fx.exec_as("hut", &format!("pgrep -f {} || true", q("(hut|conch)-serve[r][^ ]* attach ")));
     out.lines().filter(|l| !l.trim().is_empty()).count()
 }
 

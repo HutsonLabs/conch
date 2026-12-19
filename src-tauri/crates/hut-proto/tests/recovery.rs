@@ -44,7 +44,7 @@ fn s(secs: u64) -> Duration {
 
 // ---- install fallback chain ------------------------------------------------
 
-const URL: &str = "https://hutsonlabs.com/conch/releases/download/v26.9.10/hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz";
+const URL: &str = "https://hutsonlabs.com/conch/releases/download/v26.9.10/conch-server-stable-26.9.10-x86_64-unknown-linux-musl.gz";
 
 fn remote_plan(tools: &[Downloader]) -> InstallPlan {
     InstallPlan::RemoteDownload { url: URL.into(), tools: tools.to_vec() }
@@ -55,7 +55,7 @@ fn local_plan() -> InstallPlan {
 }
 
 fn existing_plan() -> InstallPlan {
-    InstallPlan::UseExisting { binary: "hut-server-stable-26.9.10".into() }
+    InstallPlan::UseExisting { binary: "conch-server-stable-26.9.10".into() }
 }
 
 fn env() -> RecoveryEnv {
@@ -548,12 +548,12 @@ fn download_backoff_constants() {
 #[test]
 fn prune_keeps_current_and_previous_by_version_not_by_string() {
     let installed: Vec<String> = [
-        "hut-server-stable-26.9.9",
-        "hut-server-stable-26.10.0",
-        "hut-server-stable-26.9.10",
-        "hut-server-stable-26.8.54",
-        "hut-server-nightly-26.9.1",
-        "hut-server-stable-26.10.0.gz",
+        "conch-server-stable-26.9.9",
+        "conch-server-stable-26.10.0",
+        "conch-server-stable-26.9.10",
+        "conch-server-stable-26.8.54",
+        "conch-server-nightly-26.9.1",
+        "conch-server-stable-26.10.0.gz",
         "notes.txt",
     ]
     .iter()
@@ -561,12 +561,12 @@ fn prune_keeps_current_and_previous_by_version_not_by_string() {
     .collect();
     let mut got = prune_candidates(&installed, Channel::Stable, "26.10.0");
     got.sort();
-    assert_eq!(got, vec!["hut-server-stable-26.8.54", "hut-server-stable-26.9.10", "hut-server-stable-26.9.9"]);
+    assert_eq!(got, vec!["conch-server-stable-26.8.54", "conch-server-stable-26.9.10", "conch-server-stable-26.9.9"]);
 }
 
 #[test]
 fn prune_with_nothing_old_is_empty() {
-    let installed = vec!["hut-server-stable-26.9.10".to_string()];
+    let installed = vec!["conch-server-stable-26.9.10".to_string(), "hut-server-stable-26.9.10".to_string()];
     assert!(prune_candidates(&installed, Channel::Stable, "26.9.10").is_empty());
 }
 

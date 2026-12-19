@@ -5,7 +5,7 @@ use std::process::Command;
 
 #[test]
 fn version_prints_the_app_version_and_exits_zero() {
-    let out = Command::new(env!("CARGO_BIN_EXE_hut-server"))
+    let out = Command::new(env!("CARGO_BIN_EXE_conch-server"))
         .arg("version")
         .output()
         .expect("spawn hut-server");
