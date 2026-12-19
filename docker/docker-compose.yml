@@ -24,7 +24,7 @@ services:
       # HUT_NO_TOKEN: "1"               # disable auth (trusted networks only)
       # HUT_BASE_PATH: /termhut         # behind a reverse proxy subpath
       # HUT_NAME: nas-hut               # instance name in status
-      # HUT_WORKSPACE: /home/hut/main.term.hut.workspace
+      # HUT_WORKSPACE: /home/hut/main.conch.workspace
       # HUT_LOG_LEVEL: info
     volumes:
       - termhut-home:/home/hut

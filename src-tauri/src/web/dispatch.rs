@@ -1103,7 +1103,7 @@ mod tests {
         ),
         (
             "take_pending_spaces_links",
-            "termhut:// links THIS machine's browser handed the app; spacesLinkUi.js gates on __TAURI__",
+            "conch:// links THIS machine's browser handed the app; spacesLinkUi.js gates on __TAURI__",
         ),
         (
             "spaces_key",

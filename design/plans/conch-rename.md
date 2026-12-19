@@ -247,6 +247,77 @@ launch of the renamed build, if running from `term.hut.app` and no `Conch.app` e
 bundle in place, relaunch, and fix the Dock item. If it's fragile, accept the old path for upgraded
 installs; fresh installs get `Conch.app`.
 
+**Verdict (spike, 2026-12-19): fragile — not shipped. Upgraded installs keep
+`/Applications/term.hut.app`; fresh installs (dmg, cask) get `Conch.app`.** D7's "one-time
+relaunch-from-new-path step" is dropped. What the spike found:
+
+- *The updater would follow a move* — not the blocker. tauri-plugin-updater 2.10.1
+  (`updater.rs` `extract_path_from_executable`) takes the bundle from
+  `tauri::utils::platform::current_exe()` (two `parent()`s up from `Contents/MacOS`), and its
+  macOS `install_inner` unpacks the tarball with its top directory stripped
+  (`entry.path().iter().skip(1)`) into that path. So an update replaces whatever bundle is
+  running, under whatever name: `term.hut.app` keeps updating as `term.hut.app`, and a renamed
+  bundle would keep updating as `Conch.app`.
+- *No symlink bridge is possible.* Tauri's `current_exe` canonicalizes and, on macOS, **errors**
+  when the exe path contains a symlink (`tauri-utils` `starting_binary.rs`, without the
+  `process-relaunch-dangerous-allow-symlink-macos` feature). Leaving `term.hut.app → Conch.app`
+  would make every launch through the old path (the LaunchAgent's `Program`, a CLI link that
+  becomes the GUI through single-instance) fail the updater and `holders.rs` `hold_exe` (local
+  panes).
+- *Without a bridge, everything that embeds the bundle path dangles at once:*
+  - `/usr/local/bin/{conch,th}` link to `…/term.hut.app/Contents/MacOS/term-hut`.
+    `ensure_cli_symlink` repoints them only where the write is quiet; on Apple Silicon
+    `/usr/local/bin` is root-owned (the settings button installed them through an admin prompt),
+    so the links stay dead until the user finds Settings → CLI. Crontabs and scripts that say
+    `th agent run` break silently — §0 rule 1 forbids exactly that. Asking for an admin password
+    on the first launch after an update, unprompted, is worse.
+  - `~/.local/bin/kit` (`kit_link_plan`) links into the bundle the same way.
+  - The `conch web install-login` LaunchAgent's `Program` is `current_exe()` at install time
+    (cli.rs `install_login_launchd`, part A's code): a `KeepAlive` agent whose program is gone
+    respawn-fails until `conch web install-login` is run again.
+  - The Dock's persistent-apps entry holds a bookmark plus `_CFURLString`; it usually follows a
+    same-volume rename, but fixing it for sure means rewriting `com.apple.dock` and `killall Dock`.
+- *What would have survived:* TCC and Local Network grants and the helpers' signing ids (D4) are
+  keyed on the code-signing requirement (bundle id + team), not the path; LaunchServices
+  re-registers the URL schemes and document types from the new path on its first launch;
+  `~/Library/Application Support/com.hutsonlabs.termhut` and WebKit storage are keyed on the
+  bundle id (D1). Live holders run from `~/.term-hut/bin` copies, not from the bundle.
+
+So the rename buys a folder name in `/Applications` at the price of the CLI, the login item and
+an admin prompt. Instead, every lookup is relative to the running executable and indifferent to
+the bundle's name — tested under both names: `kit.rs` `candidates`, `holders.rs` `bundled_hold`,
+`cli.rs` `cli_plans`/`retire_legacy_cli_symlink`/`kit_link_plan` (any `.app/Contents/MacOS/`).
+Fresh-install paths: `release.sh` builds `${productName}.app` = `Conch.app` and the dmg holds it;
+`testflight.sh` archives `Conch.app`; no script names `term.hut.app`. **Open for slice 6:** the
+live `hl-termhut` cask in `hutsonlabs/tap` must say `app "Conch.app"` for any dmg built since
+`productName` became "Conch" (slice 2) — a cask still saying `app "term.hut.app"` fails to install
+it.
+
+### 6.4 Workspace files and the link scheme — as built (slice 5, part B)
+
+- **Workspace files** (`src/workspace.rs` `locate`/`open_doc`): a directory gets
+  `conch.workspace`; `x.term.hut.workspace` is saved as its sibling `x.conch.workspace`; any other
+  name is used as named. The new file is read when it exists, else the old one, which is then
+  copied to the new name and **left in place** (it is the user's, and an older build on another
+  machine sharing the file may still read it; nothing is ever deleted). Every save writes the new
+  name; the watcher watches the new name, so a later hand edit to the old file is not seen (the
+  copy prints one line saying where the document now lives). A missing `x.term.hut.workspace` is
+  created as `x.conch.workspace`. Finder: one `workspace` extension entry in `Info.plist`
+  covers both (LaunchServices reads the part after the last dot). Linux has no mime type for
+  `.workspace`; the JSON content sniffs as `application/json`, which the desktop entry claims.
+- **Link scheme**: `conch://` and `termhut://` are both registered (`tauri.conf.json`
+  deep-link desktop + mobile — which also feeds the deb/rpm/AppImage desktop entry and the
+  plugin's argv check on Linux —, the committed iOS `Info.plist`, and the Flatpak's own desktop
+  entry, now `Exec=term-hut %U` with `x-scheme-handler/{conch,termhut}`; `launch_paths_from` turns
+  the `file://` URIs `%U` brings back into paths). Both are parsed forever
+  (`spaces_link.rs` `SCHEMES`, `lineLinks.js` `parseLineLink`); only `conch://` is made
+  (`buildLineLink`). Tests: `cargo test --test link_schemes` (registration), `spaces_link`
+  and `ui/test/lineLinks.test.js` (parsing and generation).
+- **Spaces** (another repo): see the Spaces row in §8.6 — its "Open in" link has to keep sending
+  `termhut://clone` until the D12 sunset (an app from before this release can't open
+  `conch://`), then switch; the redeem endpoint the app posts to stays
+  `api/space/v1/termhut/redeem` until Spaces also answers a `conch` path.
+
 ## 7. Slice 6 — Packaging, release, updater
 
 - **Linux binary/package** (`src-tauri/Cargo.toml:11` `term-hut` → `conch`, lib `conch_lib`,

@@ -25,7 +25,8 @@ crate-type = ["staticlib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# The termhut:// scheme, declared in tauri.conf.json (desktop: the macOS
+# The conch:// scheme, and termhut:// (its name before the rename, read
+# forever), declared in tauri.conf.json (desktop: the macOS
 # bundle's CFBundleURLTypes; mobile: the iOS app's, gen/apple Info.plist).
 # On every platform: links follow you to the iPad (docs/mockups/ipad-parity).
 tauri-plugin-deep-link = "2"
@@ -105,8 +106,8 @@ portable-pty = "0.9"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
-# `deep-link`: a second launch carrying a termhut:// link forwards it to the
-# running app (Open in term.hut from Spaces, src/spaces_link.rs).
+# `deep-link`: a second launch carrying a conch:// link forwards it to the
+# running app (Open in Conch from Spaces, src/spaces_link.rs).
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # serve-web: `th web` serves the same ui/ to a browser over HTTP + WebSocket
 # (the app's own embedded frontendDist, read through tauri's asset resolver).

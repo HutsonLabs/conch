@@ -238,7 +238,8 @@ pub struct WebOpts {
     /// URL prefix when behind a reverse proxy.
     #[arg(long, default_value = "/")]
     pub base_path: String,
-    /// Load a term.hut.workspace file.
+    /// Load a .conch.workspace file (or a directory, which gets one; an old
+    /// .term.hut.workspace is read and saved under the new name).
     #[arg(long)]
     pub workspace: Option<String>,
     /// Folder to open when no workspace is given.
@@ -279,11 +280,20 @@ pub enum Launch {
 /// subcommand). `conch open <path>` lands here too — `Cmd::Open` returns
 /// `Launch::Gui` and [`strip_open_verb`] takes the verb back off, so both
 /// spellings reach the queue as the same list of paths.
+///
+/// A `file://` URI is its path: the Linux desktop entry launches with `%U`
+/// (so the same entry can take `conch://` links), and a file manager then
+/// hands files over as URIs. Any other URI (`conch://…`, which the deep-link
+/// plugin reads from argv itself) names no path here and is dropped.
 pub fn launch_paths_from(args: &[String], cwd: &Path) -> Vec<String> {
     strip_open_verb(args)
         .iter()
         .filter(|a| !a.starts_with('-'))
-        .map(|a| cwd.join(a))
+        .map(|a| match a.strip_prefix("file:") {
+            Some(_) => tauri::Url::parse(a).ok().and_then(|u| u.to_file_path().ok()).unwrap_or_default(),
+            None => cwd.join(a),
+        })
+        .filter(|p| !p.as_os_str().is_empty())
         .filter(|p| p.exists())
         .map(|p| p.to_string_lossy().into_owned())
         .collect()
@@ -2557,6 +2567,17 @@ mod tests {
         let got = launch_paths_from(&["open".to_string(), "open".to_string()], &dir);
         assert_eq!(got.len(), 1, "the second `open` is the file");
         assert!(got[0].ends_with("open"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_uri_is_its_path_and_a_link_is_no_path() {
+        let dir = open_temp("uri");
+        std::fs::write(dir.join("my notes.md"), "x").unwrap();
+        let uri = tauri::Url::from_file_path(dir.join("my notes.md")).unwrap().to_string();
+        assert!(uri.contains("%20"), "{uri}");
+        let got = launch_paths_from(&[uri, "conch://pane/sh_lx2k9a7q3f?line=1".into()], Path::new("/elsewhere"));
+        assert_eq!(got, vec![dir.join("my notes.md").to_string_lossy().into_owned()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

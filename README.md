@@ -332,7 +332,8 @@ and for troubleshooting.
 On a repository, file, issue or pull request page in
 [Spaces](https://github.com/HutsonLabs/spaces), **Open in Conch** opens
 the repository in the desktop app on your own computer, through a
-`termhut://clone` link. The first link from a Spaces site asks whether to
+`conch://clone` link (Conch still answers the `termhut://` links an older
+Spaces sends). The first link from a Spaces site asks whether to
 open from it. Then Conch makes `~/.ssh/id_ed25519` if you have none and
 gives Spaces its public key (so clone, fetch and push over Spaces SSH work
 from your machine), asks where the repository should go (starting in the

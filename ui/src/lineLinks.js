@@ -1,12 +1,12 @@
-// Links to a terminal line (#25): `termhut://pane/<id>?line=<n>`, and across
+// Links to a terminal line (#25): `conch://pane/<id>?line=<n>`, and across
 // devices (docs/mockups/ipad-parity) with where the shell lives and what the
 // line says:
 //
-//   termhut://pane/<id>?line=<n>&hash=<h>&prev=<h>&host=<user@host:port>
+//   conch://pane/<id>?line=<n>&hash=<h>&prev=<h>&host=<user@host:port>
 //     &path=<project>&install=<installId>
 //
 // `host`, `path` and `install` say which server, which project on it and
-// which term.hut made the shell (its pane is `hut_<install>_<id>`,
+// which Conch made the shell (its pane is `hut_<install>_<id>`,
 // shellKeys.js sessionName), so another device can open that project and
 // watch the window. A shell on the Mac itself has none of them: only that
 // Mac can follow its links. `hash` and `prev` are short hashes of the line's
@@ -21,8 +21,12 @@
 // it keeps naming the same line while scrollback trims the top away (the
 // tracker below counts what was trimmed).
 //
+// Links are made with `conch://`; `termhut://`, the scheme before the
+// rename, is read the same forever (an older build on another device, a
+// link saved in a note). Both are registered with the OS.
+//
 // The OS hands the link to the backend (src-tauri/src/spaces_link.rs, the
-// same queue as termhut://clone), which raises the main window; the
+// same queue as conch://clone), which raises the main window; the
 // frontend (spacesLinkUi.js) finds the pane and terminals.js revealLine
 // scrolls to the line and flashes it.
 //
@@ -32,6 +36,11 @@ import { isPaneKey } from "./shellKeys.js";
 /// Lines past this are not lines anyone wrote (and not a safe integer much
 /// further on).
 const MAX_LINE = 2 ** 40;
+
+/// The schemes a line link may come in: what this build makes, and the
+/// name before the rename (spaces_link.rs SCHEMES).
+export const LINK_SCHEME = "conch";
+const SCHEMES = new Set(["conch:", "termhut:"]);
 
 const okLine = (n) => Number.isInteger(n) && n >= 1 && n <= MAX_LINE;
 
@@ -69,7 +78,7 @@ export function buildLineLink(paneId, line, where = {}) {
     q.set("path", path);
     q.set("install", install);
   }
-  return `termhut://pane/${paneId}?${q}`;
+  return `${LINK_SCHEME}://pane/${paneId}?${q}`;
 }
 
 /// `{ pane, line }` from a link, or null for anything that isn't a well-made
@@ -82,7 +91,7 @@ export function parseLineLink(raw) {
   } catch {
     return null;
   }
-  if (url.protocol !== "termhut:" || url.host !== "pane") return null;
+  if (!SCHEMES.has(url.protocol) || url.host !== "pane") return null;
   const pane = url.pathname.replace(/^\/|\/$/g, "");
   if (!isPaneKey(pane)) return null;
   const spelled = url.searchParams.get("line") ?? "";

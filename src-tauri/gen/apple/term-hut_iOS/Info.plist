@@ -27,6 +27,7 @@
 			<string>com.hutsonlabs.termhut</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
+				<string>conch</string>
 				<string>termhut</string>
 			</array>
 		</dict>

@@ -1,6 +1,6 @@
 // Open in term.hut from Spaces, pure: what a redeemed launch becomes
 // (docs/plans/spaces-open.md, "term.hut"). The backend checks the
-// termhut://clone link, redeems its ticket and clones the repository on
+// conch://clone link, redeems its ticket and clones the repository on
 // this computer or on a server (src-tauri/src/spaces_link.rs);
 // spacesLinkUi.js shows one sheet — where it goes, the forge's trust folded
 // in — and then walks the steps below in the same panel. This module is the

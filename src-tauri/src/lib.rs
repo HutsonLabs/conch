@@ -79,7 +79,7 @@ mod clipboard;
 mod config;
 mod panes;
 mod shells;
-// Open in term.hut from Spaces: the termhut:// link, the ticket redeem and
+// Open in Conch from Spaces: the conch:// link, the ticket redeem and
 // the clone, on this computer or on a server (docs/plans/spaces-open.md).
 // On every platform: the iPad clones onto its servers.
 mod spaces_link;
@@ -273,7 +273,7 @@ fn pty_spawn(
 }
 
 /// Whether a spawn watches another term.hut's shell rather than running its
-/// own (a termhut://pane link followed on another device): `"ro"` read-only,
+/// own (a conch://pane link followed on another device): `"ro"` read-only,
 /// `"rw"` with typing allowed. A host's legacy panes only (legacy_tmux.rs
 /// remote_watch_cmd).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -410,7 +410,7 @@ pub(crate) fn pty_spawn_impl(
             if let Some(l) = &lang {
                 inherit.push(("LANG".into(), l.clone()));
             }
-            // Which pane this shell is in, for termhut://pane/<id>?line=<n>
+            // Which pane this shell is in, for conch://pane/<id>?line=<n>
             // links (#25). To a pane's holder too.
             let pane_env = spaces_link::pane_env(&term_id);
             if let Some((k, v)) = &pane_env {
@@ -2847,8 +2847,9 @@ pub fn run() {
 
     // The desktop's own plugins; a phone has no updater (the App Store is),
     // no global hotkey and no window frame to remember.
-    // termhut:// links (spaces_link.rs), on every platform: a link to a
-    // shell on a server follows you to the iPad. On the desktop after
+    // conch:// links, and termhut:// (the name before the rename), on
+    // every platform (spaces_link.rs): a link to a shell on a server
+    // follows you to the iPad. On the desktop after
     // single-instance, whose `deep-link` feature hands a second launch's
     // link to this plugin.
     let builder = builder.plugin(tauri_plugin_deep_link::init());
@@ -2977,7 +2978,7 @@ pub fn run() {
             app.manage(lsp::LspState::default());
             app.manage(lsp_install::Installs::default());
             app.manage(PendingOpen::default());
-            // termhut:// links (Open in term.hut from Spaces), queued like
+            // conch:// links (Open in Conch from Spaces), queued like
             // the opens above: one that launched the app (get_current) and
             // every one after (on_open_url). A link seen twice is dropped.
             {

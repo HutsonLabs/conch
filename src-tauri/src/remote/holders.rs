@@ -25,7 +25,7 @@
 //   holder's snapshot, then live. The seq marks are taken out before the
 //   bytes reach the tab (panes::SeqMarks), which keeps the seq they say.
 // - The pane id (`hut_…`) is the holder's id, so the page's reconcile and
-//   termhut://pane links see one pane.
+//   conch://pane links see one pane.
 // - Which project a pane is in is kept beside it on the host, one file per
 //   pane (`~/.term-hut/panes/<id>.project`), as holders.rs keeps local ones.
 // - A pane made before the upgrade to holders is legacy (legacy_tmux.rs): a

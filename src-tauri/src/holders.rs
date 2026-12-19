@@ -1329,16 +1329,20 @@ mod tests {
 
     #[test]
     fn the_bundled_hold_is_found_beside_the_executable() {
-        let tmp = tempfile::tempdir().unwrap();
-        let contents = tmp.path().join("term.hut.app/Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        let exe = contents.join("MacOS/term-hut");
-        std::fs::write(&exe, b"app").unwrap();
-        assert_eq!(bundled_hold(&exe), None);
-        std::fs::create_dir_all(contents.join("Helpers")).unwrap();
-        std::fs::write(contents.join("Helpers/hold"), b"hold").unwrap();
-        let want = cfg!(target_os = "macos").then(|| contents.join("Helpers/hold"));
-        assert_eq!(bundled_hold(&exe), want);
+        // Conch.app, or term.hut.app for an install updated in place from
+        // before the rename: found by where the executable is, not by name.
+        for app in ["Conch.app", "term.hut.app"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let contents = tmp.path().join(app).join("Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            let exe = contents.join("MacOS/term-hut");
+            std::fs::write(&exe, b"app").unwrap();
+            assert_eq!(bundled_hold(&exe), None);
+            std::fs::create_dir_all(contents.join("Helpers")).unwrap();
+            std::fs::write(contents.join("Helpers/hold"), b"hold").unwrap();
+            let want = cfg!(target_os = "macos").then(|| contents.join("Helpers/hold"));
+            assert_eq!(bundled_hold(&exe), want, "{app}");
+        }
     }
 
     /// A copy made before copies were re-signed has no mark, and is

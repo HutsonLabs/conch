@@ -226,6 +226,10 @@
 				<string>webmanifest</string>
 				<string>http</string>
 				<string>rest</string>
+				<!-- Workspace documents, *.conch.workspace and the pre-rename
+				     *.term.hut.workspace: LaunchServices reads the part after
+				     the last dot, so one entry claims both names. -->
+				<string>workspace</string>
 			</array>
 		</dict>
 		<!-- 3. Anything at all, listed but never a default. -->

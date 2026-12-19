@@ -743,7 +743,7 @@ async function reconcileTabs(doc) {
   saveTabs();
 }
 
-/// Where a `termhut://pane` link's shell is in the front workspace's host
+/// Where a `conch://pane` link's shell is in the front workspace's host
 /// layout, once that is up to date: `{panel, holder}`, or null (no layout
 /// here, or not in it). Its tab is on screen by the time this answers.
 export async function linkedPane(link) {

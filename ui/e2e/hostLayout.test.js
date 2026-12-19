@@ -183,7 +183,7 @@ describe.skipIf(!ready)("host layout", () => {
       // B is on another project; the link names A's pane on build-box.
       b = await device(host, "bbbb2", { active: "a2" });
       await until(async () => (await b.xterms()) === 1);
-      const url = `termhut://pane/${key}?line=1&host=dev@build-box:22&path=${encodeURIComponent(ROOT)}&install=aaaa1`;
+      const url = `conch://pane/${key}?line=1&host=dev@build-box:22&path=${encodeURIComponent(ROOT)}&install=aaaa1`;
       await b.page.evaluate(async (u) => (await import("/src/paneLinkUi.js")).followPaneLink({ url: u }), url);
       await until(async () => (await b.page.evaluate(async () => (await import("/src/terminals.js")).activeTermId())) === key);
       expect(b.sessions()).toContain(holder);

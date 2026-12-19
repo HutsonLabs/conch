@@ -714,7 +714,7 @@ async function bootstrap() {
   // once kept its server names in localStorage; they move to the anchors doc.
   if (isPhone || isIpad || !hasLocalMachine) import("./mobileStore.js").then((m) => m.migrateServerNames()).catch(() => {});
   // Files from Finder / `th <path>`: this machine's
-  // business, and a phone has no "this machine". termhut:// links are every
+  // business, and a phone has no "this machine". conch:// links are every
   // device's: a line link to a shell on a server follows you to the iPad
   // (paneLinkUi.js), a clone link lands on a server there. A line link needs
   // the terminal on screen to show its line.
@@ -727,7 +727,7 @@ async function bootstrap() {
   // which must override — not race — the active anchor initAnchors just
   // restored.
   initOpenWith();
-  // Open in term.hut from Spaces: a termhut:// link waiting from the browser.
+  // Open in Conch from Spaces: a conch:// link waiting from the browser.
   // After the opens above, for the same reason.
   initSpacesLink(linkOpts);
 }

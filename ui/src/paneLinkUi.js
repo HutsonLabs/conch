@@ -1,4 +1,4 @@
-// Following a termhut://pane link, on any device (docs/mockups/ipad-parity).
+// Following a conch://pane link, on any device (docs/mockups/ipad-parity).
 //
 // lineLinks.js says what a link carries. Here is where it goes:
 //

@@ -1,5 +1,5 @@
 // Links to a terminal line (ui/src/lineLinks.js, #25):
-// termhut://pane/<id>?line=<n>, built and read back, and where such a line
+// conch://pane/<id>?line=<n>, built and read back (termhut:// read too), and where such a line
 // is in a pane's buffer once scrollback has trimmed some of it away.
 import { test, expect } from "bun:test";
 import { buildLineLink, parseLineLink, lineAt, resolveLine, trimTracker } from "../src/lineLinks.js";
@@ -8,11 +8,20 @@ const PANE = "sh_lx2k9a7q3f";
 
 test("a link names the pane and the 1-based line, and reads back", () => {
   const url = buildLineLink(PANE, 42);
-  expect(url).toBe(`termhut://pane/${PANE}?line=42`);
+  expect(url).toBe(`conch://pane/${PANE}?line=42`);
   expect(parseLineLink(url)).toEqual({ pane: PANE, line: 42 });
   expect(parseLineLink(buildLineLink(PANE, 1))).toEqual({ pane: PANE, line: 1 });
   // Spelled a little differently, it is the same link.
-  expect(parseLineLink(` termhut://pane/${PANE}/?line=7&x=1 `)).toEqual({ pane: PANE, line: 7 });
+  expect(parseLineLink(` conch://pane/${PANE}/?line=7&x=1 `)).toEqual({ pane: PANE, line: 7 });
+});
+
+test("a link made before the rename, termhut://, reads the same forever", () => {
+  expect(parseLineLink(`termhut://pane/${PANE}?line=42`)).toEqual({ pane: PANE, line: 42 });
+  const made = buildLineLink(PANE, 9, { hash: "0123abcd", host: "dev@box:2222", path: "/x", install: "k3f9x2m1p0qa" });
+  expect(made.startsWith("conch://")).toBe(true);
+  expect(parseLineLink(made.replace(/^conch:/, "termhut:"))).toEqual(parseLineLink(made));
+  expect(parseLineLink(`conchx://pane/${PANE}?line=1`)).toBeNull();
+  expect(parseLineLink(`hut://pane/${PANE}?line=1`)).toBeNull();
 });
 
 test("only a pane key and a positive whole line make a link", () => {
@@ -23,16 +32,16 @@ test("only a pane key and a positive whole line make a link", () => {
   for (const bad of [
     "",
     "not a url",
-    `termhut://pane/${PANE}`,
-    `termhut://pane/${PANE}?line=`,
-    `termhut://pane/${PANE}?line=0`,
-    `termhut://pane/${PANE}?line=-3`,
-    `termhut://pane/${PANE}?line=1e3`,
-    `termhut://pane/${PANE}?line=99999999999999999999`,
-    "termhut://pane/?line=3",
-    "termhut://pane/sh_BAD!?line=3",
-    `termhut://pane/${PANE}/extra?line=3`,
-    `termhut://clone/${PANE}?line=3`,
+    `conch://pane/${PANE}`,
+    `conch://pane/${PANE}?line=`,
+    `conch://pane/${PANE}?line=0`,
+    `conch://pane/${PANE}?line=-3`,
+    `conch://pane/${PANE}?line=1e3`,
+    `conch://pane/${PANE}?line=99999999999999999999`,
+    "conch://pane/?line=3",
+    "conch://pane/sh_BAD!?line=3",
+    `conch://pane/${PANE}/extra?line=3`,
+    `conch://clone/${PANE}?line=3`,
     `https://pane/${PANE}?line=3`,
     null,
     undefined,

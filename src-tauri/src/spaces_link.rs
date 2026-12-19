@@ -1,7 +1,10 @@
-// Open in term.hut from Spaces (docs/plans/spaces-open.md, "term.hut").
+// Open in Conch from Spaces (docs/plans/spaces-open.md, "term.hut").
 //
-// A repository page's **Open in term.hut** sends the browser to
-// `termhut://clone?forge=<root_url>&ticket=<ticket>`. The OS hands that to
+// A repository page's **Open in Conch** sends the browser to
+// `conch://clone?forge=<root_url>&ticket=<ticket>` (`termhut://` from a
+// Spaces that predates the rename: both schemes are registered and parsed,
+// forever — a saved link or an old forge can't be updated). The app itself
+// only ever makes `conch://` links. The OS hands that to
 // us (tauri-plugin-deep-link: `get_current` for a cold start, `on_open_url`
 // once running; single-instance's `deep-link` feature forwards a second
 // launch's link). This module is the backend half of what happens next:
@@ -37,6 +40,25 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 
+/// The link schemes this app answers: `conch`, the one it makes, and
+/// `termhut`, the name before the rename, which old forges, saved line links
+/// and other devices' older builds still send.
+pub(crate) const SCHEMES: [&str; 2] = ["conch", "termhut"];
+
+/// Whether `scheme` is one of ours.
+pub(crate) fn our_scheme(scheme: &str) -> bool {
+    SCHEMES.contains(&scheme)
+}
+
+/// Whether a raw deep link is ours (before parsing: `file://` opens and the
+/// rest belong to queue_opens).
+pub(crate) fn is_our_link(raw: &str) -> bool {
+    let raw = raw.trim_start();
+    SCHEMES.iter().any(|s| {
+        raw.len() > s.len() && raw.as_bytes()[s.len()] == b':' && raw[..s.len()].eq_ignore_ascii_case(s)
+    })
+}
+
 /// A launch link, checked: the forge's root URL (always ending in `/`) and
 /// the one-time ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,13 +67,14 @@ pub(crate) struct Link {
     pub ticket: String,
 }
 
-/// Check a `termhut://clone?forge=&ticket=` link. The forge must be `https`,
-/// or `http` to localhost / 127.0.0.1 for development: the ticket is a
+/// Check a `conch://clone?forge=&ticket=` (or `termhut://…`) link. The
+/// forge must be `https`, or `http` to localhost / 127.0.0.1 for
+/// development: the ticket is a
 /// credential, so it never crosses a network in the clear. Anything else is
 /// an Err with the sentence the toast shows.
 pub(crate) fn parse_link(raw: &str) -> Result<Link, String> {
     let url = tauri::Url::parse(raw.trim()).map_err(|_| "That Conch link isn't valid.".to_string())?;
-    if url.scheme() != "termhut" || url.host_str() != Some("clone") {
+    if !our_scheme(url.scheme()) || url.host_str() != Some("clone") {
         return Err(format!(
             "Conch doesn't know what to do with {}://{}",
             url.scheme(),
@@ -90,8 +113,8 @@ pub(crate) fn forge_root(raw: &str) -> Result<String, String> {
 
 // --- Line links (#25) --------------------------------------------------------
 
-/// A link to a terminal line, `termhut://pane/<id>?line=<n>`, checked: the
-/// pane's durable key (ui/src/shellKeys.js, exported to its shell as
+/// A link to a terminal line, `conch://pane/<id>?line=<n>` (or
+/// `termhut://…`), checked: the pane's durable key (ui/src/shellKeys.js, exported to its shell as
 /// $TERMHUT_PANE_ID) and the 1-based absolute line (ui/src/lineLinks.js).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaneLink {
@@ -114,11 +137,12 @@ pub(crate) fn pane_env(term_id: &str) -> Option<(&'static str, String)> {
     pane_key_ok(term_id).then(|| ("TERMHUT_PANE_ID", term_id.to_string()))
 }
 
-/// Check a `termhut://pane/<id>?line=<n>` link; Err is the toast's sentence.
+/// Check a `conch://pane/<id>?line=<n>` (or `termhut://…`) link; Err is
+/// the toast's sentence.
 pub(crate) fn parse_pane_link(raw: &str) -> Result<PaneLink, String> {
     let bad = || "That link to a terminal line isn't valid.".to_string();
     let url = tauri::Url::parse(raw.trim()).map_err(|_| bad())?;
-    if url.scheme() != "termhut" || url.host_str() != Some("pane") {
+    if !our_scheme(url.scheme()) || url.host_str() != Some("pane") {
         return Err(bad());
     }
     let pane = url.path().trim_start_matches('/');
@@ -167,10 +191,10 @@ impl PendingLinks {
         let mut added = false;
         for raw in urls {
             // file:// opens and anything not ours belong to queue_opens.
-            if !raw.starts_with("termhut:") {
+            if !is_our_link(raw) {
                 continue;
             }
-            // Routed by host: termhut://pane/… is a line link, everything
+            // Routed by host: conch://pane/… is a line link, everything
             // else goes to parse_link (which names what it doesn't know).
             let is_pane = tauri::Url::parse(raw.trim()).is_ok_and(|u| u.host_str() == Some("pane"));
             if is_pane {
@@ -903,6 +927,44 @@ mod tests {
         assert_eq!(items[1], json!({ "forge": "https://s.example/", "ticket": "t1" }));
         assert!(items[2]["error"].is_string(), "a bad line link is toasted");
         assert!(items[3]["error"].as_str().unwrap().contains("termhut://somewhere"));
+    }
+
+    #[test]
+    fn conch_links_and_termhut_links_read_the_same_forever() {
+        // conch:// is what the app makes; termhut:// is what an old Spaces,
+        // a saved link or another device's older build still sends.
+        for scheme in ["conch", "termhut", "CONCH"] {
+            let l = parse_link(&format!("{scheme}://clone?forge=https://s.example&ticket=t1")).unwrap();
+            assert_eq!(l, Link { forge: "https://s.example/".into(), ticket: "t1".into() }, "{scheme}");
+            let p = parse_pane_link(&format!("{scheme}://pane/sh_lx2k9a7q3f?line=9")).unwrap();
+            assert_eq!(p, PaneLink { pane: "sh_lx2k9a7q3f".into(), line: 9 }, "{scheme}");
+        }
+        for bad in ["conchx://clone?forge=https://s.example&ticket=t1", "hut://pane/sh_lx2k9a7q3f?line=9"] {
+            assert!(parse_link(bad).is_err() && parse_pane_link(bad).is_err(), "{bad}");
+        }
+        assert!(is_our_link("conch://pane/x") && is_our_link(" termhut:x") && is_our_link("Conch://x"));
+        assert!(!is_our_link("conch") && !is_our_link("conchx://x") && !is_our_link("file:///conch:x"));
+    }
+
+    #[test]
+    fn the_queue_takes_both_schemes_and_leaves_the_rest() {
+        let q = PendingLinks::default();
+        let t0 = Instant::now();
+        assert!(q.push_at(
+            &[
+                "conch://pane/sh_lx2k9a7q3f?line=7".into(),
+                "termhut://pane/sh_lx2k9a7q3f?line=8".into(),
+                "conch://clone?forge=https://s.example/&ticket=c1".into(),
+                "file:///tmp/conch.rs".into(),
+                "https://s.example/".into(),
+            ],
+            t0,
+        ));
+        let items = q.take();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["url"], "conch://pane/sh_lx2k9a7q3f?line=7");
+        assert_eq!(items[1]["line"], 8);
+        assert_eq!(items[2], json!({ "forge": "https://s.example/", "ticket": "c1" }));
     }
 
     #[test]

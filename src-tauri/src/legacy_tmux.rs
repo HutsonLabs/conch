@@ -13,7 +13,7 @@
 //! * attach a tab to it, through the pane's own grouped client session as
 //!   before, its output shown as plain PTY output (no stream fixes, no
 //!   generated config, no OSC tap);
-//! * watch another install's legacy pane on a host (a termhut://pane link,
+//! * watch another install's legacy pane on a host (a conch://pane link,
 //!   crate::Watch), read-only unless typing is allowed;
 //! * read its screen (capture-pane, wrapped lines joined) for the Sessions
 //!   view's agent cards, as a holder pane's is read from its holder;
@@ -470,7 +470,7 @@ fn remote_attach_cmd(session: &str, project: &str) -> Result<String, String> {
     )))
 }
 
-/// Watch another term.hut's legacy pane on this host (a termhut://pane
+/// Watch another term.hut's legacy pane on this host (a conch://pane
 /// link followed on another device): find the window whose `@hut` is
 /// `session` — `hut_<their install>_<pane key>`, which this install never
 /// sweeps or kills — and attach it through a throwaway session of our own

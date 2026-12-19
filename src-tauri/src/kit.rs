@@ -15,7 +15,8 @@
 //! * `kit jj adopt --json PATH`: "Use jj for this repo".
 //!
 //! Where the binary is ([`locate`]):
-//!   - macOS: `term.hut.app/Contents/MacOS/kit`, beside the app's own
+//!   - macOS: `Conch.app/Contents/MacOS/kit` (`term.hut.app` for an install
+//!     updated in place from before the rename), beside the app's own
 //!     executable; Developer ID-signed by scripts/release.sh.
 //!   - a deb, rpm or Arch package: `/usr/lib/term-hut/kit` (the app is
 //!     `/usr/bin/term-hut`; scripts/build-linux.sh). The Flatpak:
@@ -541,8 +542,12 @@ esac
 
     #[test]
     fn candidates_cover_the_bundle_the_packages_and_a_dev_target() {
-        let mac = candidates(Path::new("/Applications/term.hut.app/Contents/MacOS/term-hut"));
-        assert_eq!(mac[0], PathBuf::from("/Applications/term.hut.app/Contents/MacOS/kit"));
+        // A fresh install's Conch.app, and an install updated in place from
+        // before the rename, still term.hut.app: the kit beside either.
+        for app in ["Conch.app", "term.hut.app"] {
+            let mac = candidates(&Path::new("/Applications").join(app).join("Contents/MacOS/term-hut"));
+            assert_eq!(mac[0], Path::new("/Applications").join(app).join("Contents/MacOS/kit"), "{app}");
+        }
 
         let deb = candidates(Path::new("/usr/bin/term-hut"));
         assert_eq!(deb, vec![PathBuf::from("/usr/lib/term-hut/kit")], "never a bare /usr/bin/kit");

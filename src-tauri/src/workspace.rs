@@ -1,5 +1,11 @@
-// term.hut.workspace — one portable JSON file carrying configuration and
+// conch.workspace — one portable JSON file carrying configuration and
 // folder setup, reloaded live whenever the file changes.
+//
+// Named `*.conch.workspace`; before the rename it was `*.term.hut.workspace`,
+// and that name is read forever (`locate` below): a legacy document is
+// copied to its new name on open and written there from then on. The old
+// file is left where it was — it is the user's, and an older build on
+// another machine may still be reading it — so nothing is ever deleted.
 //
 // The document is `{"version":1,"name":…,"rev":<u64>,"origin":…}` plus any
 // number of opaque top-level sections (folders, layout, ssh, prefs, …).
@@ -15,7 +21,7 @@
 // bump rev to max(local, highest rev ever seen)+1 and stamp our origin, so a
 // write always outranks everything we've observed.
 //
-// The document lives in one file, loaded with `th web --workspace` and
+// The document lives in one file, loaded with `conch web --workspace` and
 // watched there: an edit in a text editor, or a copy another machine wrote to
 // shared storage, reloads it under the rule above. Nothing here listens or
 // dials: the WebSocket that once took the document from other instances
@@ -30,7 +36,38 @@ use std::sync::Mutex;
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager, State};
 
-const FILE_NAME: &str = "term.hut.workspace";
+/// The file a directory gets, and the suffix a named document is saved under.
+const FILE_NAME: &str = "conch.workspace";
+/// The same two before the rename: read, never written.
+const LEGACY_FILE_NAME: &str = "term.hut.workspace";
+
+/// Where a named workspace lives: `path`, the file read when it exists and
+/// written always, and `legacy`, the pre-rename file read when `path` doesn't
+/// exist yet.
+///  - a directory: `conch.workspace` inside it (`term.hut.workspace` read);
+///  - `x.term.hut.workspace` (or a bare `term.hut.workspace`): saved as its
+///    sibling `x.conch.workspace`, the named file read;
+///  - any other file name is used as named, with no legacy.
+#[derive(Debug, PartialEq, Eq)]
+struct Located {
+    path: PathBuf,
+    legacy: Option<PathBuf>,
+}
+
+fn locate(named: &Path) -> Located {
+    if named.is_dir() {
+        return Located { path: named.join(FILE_NAME), legacy: Some(named.join(LEGACY_FILE_NAME)) };
+    }
+    let name = named.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = if name == LEGACY_FILE_NAME { Some("") } else { name.strip_suffix(&format!(".{LEGACY_FILE_NAME}")) };
+    match stem {
+        Some(stem) => {
+            let new = if stem.is_empty() { FILE_NAME.to_string() } else { format!("{stem}.{FILE_NAME}") };
+            Located { path: named.with_file_name(new), legacy: Some(named.to_path_buf()) }
+        }
+        None => Located { path: named.to_path_buf(), legacy: None },
+    }
+}
 
 // --- state ------------------------------------------------------------------
 
@@ -254,18 +291,37 @@ pub fn workspace_update(
 
 // --- init -------------------------------------------------------------------
 
-/// Resolve what `--workspace` names and read the document there. A directory
-/// gets `term.hut.workspace` inside it. A missing file is created on the spot
-/// with a minimal doc stamped `instance`, so `workspace_load` has something to
-/// say. A file that isn't a JSON object is reported and left alone (None), so
-/// a typo'd path never overwrites someone's unrelated file.
+/// Resolve what `--workspace` names (`locate`) and read the document there.
+/// The document is read from its own file when that exists, else from the
+/// pre-rename one, which is then copied to the new name (and left in place:
+/// see the top of the file). A missing document is created on the spot at the
+/// new name with a minimal doc stamped `instance`, so `workspace_load` has
+/// something to say. A file that isn't a JSON object is reported and left
+/// alone (None), so a typo'd path never overwrites someone's unrelated file.
+/// The answer is the path every later write goes to.
 fn open_doc(named: &Path, instance: &str) -> (PathBuf, Option<Value>) {
-    let path = if named.is_dir() { named.join(FILE_NAME) } else { named.to_path_buf() };
-    let doc = match std::fs::read_to_string(&path) {
+    let Located { path, legacy } = locate(named);
+    let from = match legacy {
+        Some(old) if !path.exists() && old.is_file() => old,
+        _ => path.clone(),
+    };
+    let doc = match std::fs::read_to_string(&from) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(v) if v.is_object() => Some(v),
+            Ok(v) if v.is_object() => {
+                if from != path {
+                    match persist(&path, &v) {
+                        Ok(()) => eprintln!(
+                            "workspace: {} is now saved as {} (the old file is left as it was)",
+                            from.display(),
+                            path.display()
+                        ),
+                        Err(e) => eprintln!("workspace: cannot write {}: {e}", path.display()),
+                    }
+                }
+                Some(v)
+            }
             _ => {
-                eprintln!("workspace: {} is not a JSON object — ignored", path.display());
+                eprintln!("workspace: {} is not a JSON object — ignored", from.display());
                 None
             }
         },
@@ -283,14 +339,14 @@ fn open_doc(named: &Path, instance: &str) -> (PathBuf, Option<Value>) {
     (path, doc)
 }
 
-/// Called when `th web --workspace` starts serving (directly, or forwarded
+/// Called when `conch web --workspace` starts serving (directly, or forwarded
 /// to the running app) and names a document: load or create it (`open_doc`)
 /// and watch it from then on.
 /// Without `--workspace` there is no document and this does nothing.
 pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
     let state = app.state::<WorkspaceState>();
     if state.cfg.lock_unpoisoned().is_some() {
-        return; // a second `th web` forwarded through single-instance
+        return; // a second `conch web` forwarded through single-instance
     }
     let Some(named) = &opts.workspace else { return };
     let instance = opts.instance_name();
@@ -358,7 +414,7 @@ mod tests {
     #[test]
     fn an_existing_document_loads() {
         let dir = scratch("existing");
-        let file = dir.join("main.term.hut.workspace");
+        let file = dir.join("main.conch.workspace");
         let doc = json!({ "version": 1, "name": "main", "rev": 7, "origin": "other", "folders": [1] });
         std::fs::write(&file, doc.to_string()).unwrap();
 
@@ -372,7 +428,7 @@ mod tests {
     #[test]
     fn a_missing_document_is_created() {
         let dir = scratch("missing");
-        let file = dir.join("nested").join("new.term.hut.workspace");
+        let file = dir.join("nested").join("new.conch.workspace");
 
         let (path, loaded) = open_doc(&file, "here");
         assert_eq!(path, file);
@@ -394,7 +450,7 @@ mod tests {
     #[test]
     fn a_non_object_file_is_ignored_and_left_untouched() {
         let dir = scratch("non-object");
-        let file = dir.join("odd.term.hut.workspace");
+        let file = dir.join("odd.conch.workspace");
         for text in ["[1, 2, 3]", "not json at all"] {
             std::fs::write(&file, text).unwrap();
             let (path, loaded) = open_doc(&file, "here");
@@ -402,6 +458,85 @@ mod tests {
             assert_eq!(loaded, None, "{text:?} is not a workspace document");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the file must not be overwritten");
         }
+    }
+
+    // --- the name before the rename ---
+
+    #[test]
+    fn where_each_kind_of_name_is_read_and_saved() {
+        let dir = scratch("locate");
+        assert_eq!(
+            locate(&dir),
+            Located { path: dir.join("conch.workspace"), legacy: Some(dir.join("term.hut.workspace")) }
+        );
+        assert_eq!(
+            locate(&dir.join("main.term.hut.workspace")),
+            Located { path: dir.join("main.conch.workspace"), legacy: Some(dir.join("main.term.hut.workspace")) }
+        );
+        assert_eq!(
+            locate(&dir.join("term.hut.workspace")),
+            Located { path: dir.join("conch.workspace"), legacy: Some(dir.join("term.hut.workspace")) }
+        );
+        for plain in ["main.conch.workspace", "conch.workspace", "notes.json", "xterm.hut.workspace.bak"] {
+            assert_eq!(locate(&dir.join(plain)), Located { path: dir.join(plain), legacy: None }, "{plain}");
+        }
+    }
+
+    #[test]
+    fn an_old_document_is_read_saved_under_the_new_name_and_left_in_place() {
+        let dir = scratch("legacy-file");
+        let old = dir.join("main.term.hut.workspace");
+        let new = dir.join("main.conch.workspace");
+        let doc = json!({ "version": 1, "name": "main", "rev": 7, "origin": "other", "folders": [1] });
+        std::fs::write(&old, doc.to_string()).unwrap();
+
+        let state = configured(&old, "here");
+        assert_eq!(state.inner.lock_unpoisoned().clone(), Some(doc.clone()));
+        assert_eq!(on_disk(&new), doc, "copied to the new name on open");
+        let saved = state.mutate(patch(json!({ "folders": [1, 2] })), false).unwrap();
+        assert_eq!(on_disk(&new), saved, "a save writes the new name");
+        assert_eq!(on_disk(&old), doc, "the old file is never written or deleted");
+
+        // The next launch, still naming the old file, reads the new one.
+        let (path, again) = open_doc(&old, "here");
+        assert_eq!(path, new);
+        assert_eq!(again, Some(saved));
+    }
+
+    #[test]
+    fn a_directory_reads_its_old_document_and_prefers_the_new_one() {
+        let dir = scratch("legacy-dir");
+        let old_doc = json!({ "version": 1, "name": "old", "rev": 3, "origin": "a" });
+        std::fs::write(dir.join("term.hut.workspace"), old_doc.to_string()).unwrap();
+        let (path, loaded) = open_doc(&dir, "here");
+        assert_eq!(path, dir.join("conch.workspace"));
+        assert_eq!(loaded, Some(old_doc.clone()));
+
+        let new_doc = json!({ "version": 1, "name": "new", "rev": 9, "origin": "b" });
+        std::fs::write(dir.join("conch.workspace"), new_doc.to_string()).unwrap();
+        assert_eq!(open_doc(&dir, "here").1, Some(new_doc), "both there: the new one wins");
+        assert_eq!(on_disk(&dir.join("term.hut.workspace")), old_doc);
+    }
+
+    #[test]
+    fn a_missing_old_name_is_created_under_the_new_one() {
+        let dir = scratch("legacy-missing");
+        let (path, loaded) = open_doc(&dir.join("x.term.hut.workspace"), "here");
+        assert_eq!(path, dir.join("x.conch.workspace"));
+        assert_eq!(loaded, Some(minimal_doc("here")));
+        assert!(path.is_file());
+        assert!(!dir.join("x.term.hut.workspace").exists());
+    }
+
+    #[test]
+    fn an_old_file_that_isnt_a_document_is_left_alone_and_not_copied() {
+        let dir = scratch("legacy-odd");
+        let old = dir.join("odd.term.hut.workspace");
+        std::fs::write(&old, "not json").unwrap();
+        let (_, loaded) = open_doc(&old, "here");
+        assert_eq!(loaded, None);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "not json");
+        assert!(!dir.join("odd.conch.workspace").exists());
     }
 
     /// A configured state over `file`, loaded the way `init` loads it (no
@@ -432,7 +567,7 @@ mod tests {
     #[test]
     fn a_stale_echo_of_an_earlier_write_is_not_re_adopted() {
         let dir = scratch("sequential");
-        let file = dir.join("seq.term.hut.workspace");
+        let file = dir.join("seq.conch.workspace");
         let state = configured(&file, "here");
 
         let first = state.mutate(patch(json!({ "prefs": { "theme": "dark" } })), false).unwrap();
@@ -453,7 +588,7 @@ mod tests {
     #[test]
     fn concurrent_mutations_leave_the_file_at_the_in_memory_rev() {
         let dir = scratch("concurrent");
-        let file = dir.join("conc.term.hut.workspace");
+        let file = dir.join("conc.conch.workspace");
         let state = configured(&file, "here");
         std::thread::scope(|s| {
             for t in 0..4 {
@@ -482,7 +617,7 @@ mod tests {
     #[test]
     fn hand_edits_and_newer_copies_are_still_adopted() {
         let dir = scratch("hand-edit");
-        let file = dir.join("edit.term.hut.workspace");
+        let file = dir.join("edit.conch.workspace");
         let state = configured(&file, "here");
         let cur = state.mutate(patch(json!({ "folders": ["a"] })), false).unwrap();
 

@@ -1,4 +1,5 @@
-// Open in term.hut from Spaces: the termhut://clone link, from the browser
+// Open in Conch from Spaces: the conch://clone link (termhut:// from an
+// older Spaces), from the browser
 // to a checkout on this computer or on a server, opened as a project there
 // (docs/plans/spaces-open.md, "term.hut").
 //
@@ -92,7 +93,7 @@ async function drain() {
   await running;
 }
 
-/// termhut://pane/<id>?line=<n> (lineLinks.js): the backend has put the
+/// conch://pane/<id>?line=<n> (lineLinks.js; termhut:// too): the backend has put the
 /// window up; bring the terminal forward and the pane's line into view.
 /// Dynamic import: terminals.js reaches this module's imports in turn.
 let revealTerminal = () => {};
