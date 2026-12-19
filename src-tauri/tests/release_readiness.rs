@@ -29,6 +29,9 @@
 //!   to the conch assets under the keys it already reads, the deb and rpm
 //!   replace `term-hut`, and `/usr/bin/term-hut`, the Mac's
 //!   `Contents/MacOS/term-hut` and the `th` link stay.
+//! - **Container image.** No Dockerfile gives `TARGETARCH` a default, which
+//!   would hide the platform's arch from BuildKit (the arm64 image got the
+//!   amd64 deb).
 //! - **Docs.** The README's "Remote development" section, and
 //!   docs/remote-server.md, which explains every remedy button the incident
 //!   message can show.
@@ -1346,4 +1349,46 @@ fn every_release_entry_point_is_runner_only() {
     assert!(!String::from_utf8_lossy(&refused.stdout).contains("past-the-guard"));
     let allowed = run("m4mini64");
     assert!(allowed.status.success() && String::from_utf8_lossy(&allowed.stdout).contains("past-the-guard"), "the M4 mini runs");
+}
+
+// --- (6) container image ---------------------------------------------------------
+
+fn dockerfiles(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            dockerfiles(&path, out);
+        } else if name == "Dockerfile" || name.ends_with(".Dockerfile") {
+            out.push(path);
+        }
+    }
+}
+
+/// No Dockerfile gives `TARGETARCH` a default: BuildKit's platform value
+/// doesn't override one, so `ARG TARGETARCH=amd64` built the arm64 image
+/// around the amd64 deb (and apt refused it). The arch comes from the
+/// platform, else from dpkg, in the RUN that uses it.
+#[test]
+fn no_dockerfile_defaults_targetarch() {
+    let mut files = Vec::new();
+    dockerfiles(&repo_root().join("docker"), &mut files);
+    assert!(files.iter().any(|f| f.ends_with("docker/Dockerfile")), "found the image's Dockerfile");
+    let mut found = Vec::new();
+    for path in &files {
+        let text = fs::read_to_string(path).unwrap();
+        for (i, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with('#') {
+                continue;
+            }
+            let decl = code.split_whitespace().collect::<Vec<_>>().join(" ");
+            if decl.starts_with("ARG TARGETARCH=") || decl.contains("ARG TARGETARCH =") {
+                found.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "TARGETARCH has a default, which hides the platform's arch:\n{}", found.join("\n"));
+    let image = fs::read_to_string(repo_root().join("docker/Dockerfile")).unwrap();
+    assert!(image.contains("${TARGETARCH:-$(dpkg --print-architecture)}"), "the image resolves the arch from the platform, else dpkg");
 }

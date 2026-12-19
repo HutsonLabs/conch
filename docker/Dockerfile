@@ -32,7 +32,11 @@ LABEL org.opencontainers.image.title="Conch" \
 ARG VERSION
 RUN test -n "$VERSION" || { echo "--build-arg VERSION=<release ID> is required" >&2; exit 1; }
 # The platform's arch, set by buildx (amd64 or arm64): the deb names' arch too.
-ARG TARGETARCH=amd64
+# No default: BuildKit's platform value doesn't override a declared default,
+# so `ARG TARGETARCH=amd64` made the arm64 image fetch the amd64 deb. Each RUN
+# that needs it resolves ${TARGETARCH:-$(dpkg --print-architecture)}, so a
+# plain `docker build` (no TARGETARCH) takes the base image's arch.
+ARG TARGETARCH
 
 # Pinned so a rebuild of an old VERSION reproduces; bump deliberately.
 ARG MAPLE_VERSION=v7.9
@@ -47,9 +51,10 @@ ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 # apt first.
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends ca-certificates curl \
+    && arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && base="https://hutsonlabs.com/conch/releases/download/v${VERSION}" \
-    && { curl -fsSL -o /tmp/conch.deb "$base/conch_${VERSION}_${TARGETARCH}.deb" \
-         || curl -fsSL -o /tmp/conch.deb "$base/term.hut_${VERSION}_${TARGETARCH}.deb"; } \
+    && { curl -fsSL -o /tmp/conch.deb "$base/conch_${VERSION}_${arch}.deb" \
+         || curl -fsSL -o /tmp/conch.deb "$base/term.hut_${VERSION}_${arch}.deb"; } \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/conch.deb xvfb ca-certificates zsh curl unzip git \
         # The shell in the browser is a real working shell, so it gets the
@@ -70,9 +75,12 @@ RUN apt-get update -qq \
 
 # delta (the git pager) ships in trixie as `git-delta`, not bookworm — and
 # bookworm's `delta` is an unrelated binary-diff tool, so the name is a trap.
-# Upstream publishes its own deb; take that.
-ADD https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${TARGETARCH}.deb /tmp/git-delta.deb
-RUN apt-get update -qq \
+# Upstream publishes its own deb; take that. Fetched with curl rather than
+# ADD, which can't run the shell that resolves the arch.
+RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && curl -fsSL -o /tmp/git-delta.deb \
+        "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${arch}.deb" \
+    && apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends /tmp/git-delta.deb \
     && rm -rf /var/lib/apt/lists/* /tmp/git-delta.deb \
     && delta --version
