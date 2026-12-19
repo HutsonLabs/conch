@@ -44,7 +44,7 @@ fn sanitize(title: &str) -> String {
 /// ~/.term-hut/scratch
 pub fn scratch_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".term-hut/scratch"))
+    Some(hut_core::app_dir::under(&PathBuf::from(home)).join("scratch"))
 }
 
 /// The first free path for `title`.`ext` in `dir`: "git-diff.diff", then

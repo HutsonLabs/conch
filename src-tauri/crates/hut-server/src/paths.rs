@@ -4,8 +4,9 @@
 // three sockets, and the log is `<logs>/server-<id>.log`, where `<data>` is
 // `~/Library/Application Support/term-hut` on macOS and
 // `$XDG_DATA_HOME/term-hut` (default `~/.local/share/term-hut`) elsewhere, and
-// `<logs>` is `~/Library/Logs/term-hut` on macOS and `<data>/logs` elsewhere —
-// Zed's `data_dir`/`logs_dir` split.
+// `<logs>` is `~/Library/Logs/Conch` on macOS and `<data>/logs` elsewhere —
+// Zed's `data_dir`/`logs_dir` split. (Releases through 26.12.15 logged to
+// `~/Library/Logs/term-hut`, left as it is; a log has no reader to keep.)
 //
 // Unix socket paths are limited (104 bytes on macOS, 108 on Linux), so a long
 // `$HOME` would make `bind` fail, and a data dir on a network filesystem (an
@@ -215,7 +216,7 @@ pub fn data_dir(env: &PathEnv) -> PathBuf {
 /// `<logs>`: where `server-<id>.log` lives (see the module comment).
 pub fn logs_dir(env: &PathEnv) -> PathBuf {
     if cfg!(target_os = "macos") {
-        env.home.join("Library/Logs/term-hut")
+        env.home.join("Library/Logs/Conch")
     } else {
         data_dir(env).join("logs")
     }

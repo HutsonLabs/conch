@@ -178,7 +178,7 @@ load_signing() {
 # granted to it, not to term.hut. So it ships as its own signed helper with
 # a fixed identity: the darwin conch-server built above (its `hold` is the
 # app's), Developer ID-signed with identifier HOLD_ID, at
-# Contents/Helpers/hold. The app copies it as it is to ~/.term-hut/bin/hold,
+# Contents/Helpers/hold. The app copies it as it is to ~/.conch/bin/hold,
 # and TCC knows it by identifier + team, so a user's grant survives every
 # update. Changing HOLD_ID drops those grants once. Signed here, before the
 # bundle: Tauri copies bundle.macOS.files without re-signing them and signs

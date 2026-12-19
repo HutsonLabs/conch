@@ -4,7 +4,7 @@
 //
 // The pane edits the config file's `keybind` lines and nothing else
 // (configSync.js writeKeybinds), so what it shows and what a hand edit of
-// ~/.config/term.hut/config.toml shows are one thing, and a hand edit
+// ~/.config/conch/config.toml shows are one thing, and a hand edit
 // repaints it. The rules — ids, chords, what a rebind writes — are
 // keybinds.js's; this is the DOM.
 import { hasConfigFile } from "./platform.js";
@@ -17,7 +17,7 @@ import { chordLabel, effectiveKeys, eventChord, findConflict, isChanged, matchAc
 export function renderKeyBindings(host) {
   host.appendChild(div("settings-pane-blurb", hasConfigFile
     ? "Every shortcut that runs something. Record a new chord to rebind it — the change is " +
-      "written to ~/.config/term.hut/config.toml as a keybind line, and a line typed there " +
+      "written to ~/.config/conch/config.toml as a keybind line, and a line typed there " +
       "shows up here."
     : "Every shortcut that runs something, for a hardware keyboard. Record a new chord to rebind it."));
   const bar = div("kb-bar");

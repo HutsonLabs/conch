@@ -245,7 +245,7 @@ export const KEYMAP = [
       // synced folder that swaps the directory). Sent as events like Ports,
       // so the keymap doesn't load the editor's graph for them. No file on
       // the phone or the iPad, so no rows there.
-      { keys: "", label: "Open config file — ~/.config/term.hut/config.toml", hide: () => !hasConfigFile,
+      { keys: "", label: "Open config file — ~/.config/conch/config.toml", hide: () => !hasConfigFile,
         run: () => window.dispatchEvent(new CustomEvent("config-open")) },
       { keys: "", label: "Reload config", hide: () => !hasConfigFile,
         run: () => window.dispatchEvent(new CustomEvent("config-reload")) },

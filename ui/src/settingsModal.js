@@ -205,7 +205,7 @@ export const SECTIONS = [
       ] },
       { title: "Remote", fields: [
         { key: "remoteServerDir", type: "text", label: "Server directory",
-          placeholder: "~/.hutsonlabs/term.hut/server (default)",
+          placeholder: "~/.hutsonlabs/conch/server (default)",
           hint: "Where Conch installs its server on remote servers, for a host whose home " +
             "directory can't run programs (mounted noexec). An absolute path, or one under ~/. " +
             "Used for every install from the next connect on.",

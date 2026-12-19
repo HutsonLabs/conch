@@ -22,7 +22,7 @@
 //   local Mac pane has no host layout to follow, so a new pane there would
 //   show nowhere). The verb keeps the name `split` from when panes split a
 //   tab; agents call it by that name. The caller's
-//   `~/.term-hut/panes/<id>.project` (a remote host's) or `.json` (the
+//   `~/.conch/panes/<id>.project` (a remote host's) or `.json` (the
 //   Mac's) is copied for the new pane, so listings group it with the
 //   caller. A layout change that fails ends the new pane.
 // - `pane.send{pane, text}`: `Write` the bytes to the pane's holder, then
@@ -57,8 +57,9 @@
 //
 // The CLI (`main_from`) is `hut-server conch …` (or `hut-server th …`), and
 // `conch …` itself when the binary is run under that name, or `th …`, its
-// name before 27.1: every daemon keeps `~/.term-hut/bin/conch` and
-// `~/.term-hut/bin/th` pointing at itself (`link_th`), and holders put that
+// name before 27.1: every daemon keeps `~/.conch/bin/conch` and
+// `~/.conch/bin/th` pointing at itself (`link_th`; the app dir, under its old
+// name `~/.term-hut` on a host set up before 27.1), and holders put that
 // dir first on their shells' PATH (hold.rs), so an agent in a pane on the
 // host just runs `conch` (or `th`). Its help lists these verbs and
 // `conch api`, and nothing else. The app's own `conch` forwards them here, so on the Mac they work the same
@@ -92,12 +93,12 @@ pub const SEND: &str = "pane.send";
 pub const READ: &str = "term.read";
 pub const WAIT: &str = "term.wait";
 
-/// The links, under $HOME, every daemon points at its own binary, so the pane
-/// CLI is at a fixed place on the host under both its names — `conch`, and
-/// `th` from before 27.1 (scripts and agents' habits say `th`, forever);
-/// hold puts their dir on each shell's PATH.
-pub const CONCH_LINK: &str = ".term-hut/bin/conch";
-pub const TH_LINK: &str = ".term-hut/bin/th";
+/// The links, under the app dir (hut_core::app_dir), every daemon points at
+/// its own binary, so the pane CLI is at a fixed place on the host under both
+/// its names — `conch`, and `th` from before 27.1 (scripts and agents' habits
+/// say `th`, forever); hold puts their dir on each shell's PATH.
+pub const CONCH_LINK: &str = "bin/conch";
+pub const TH_LINK: &str = "bin/th";
 /// The names the pane CLI answers to as argv[0].
 pub const CLI_NAMES: [&str; 2] = ["conch", "th"];
 
@@ -307,7 +308,7 @@ impl Ctl {
     }
 
     fn panes_dir(&self) -> PathBuf {
-        self.home.join(".term-hut/panes")
+        hut_core::app_dir::under(&self.home).join("panes")
     }
 
     /// Record `new`'s project as `caller`'s is recorded, in whichever form.
@@ -604,8 +605,9 @@ pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sy
 /// is re-pointed by the next start.
 fn link_th() {
     let (Some(home), Ok(exe)) = (std::env::home_dir(), std::env::current_exe()) else { return };
+    let dir = hut_core::app_dir::under(&home);
     for link in [CONCH_LINK, TH_LINK] {
-        if let Err(e) = hut_core::notch::swap_link(&home.join(link), &exe) {
+        if let Err(e) = hut_core::notch::swap_link(&dir.join(link), &exe) {
             log(Level::Warn, format_args!("{link}: {e}"));
         }
     }

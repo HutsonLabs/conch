@@ -135,7 +135,7 @@ fn a_hook_that_goes_away_retires_its_ask() {
     let (broker, events) = broker(true);
     broker.listen(&home.0).unwrap();
     // A hook killed mid-wait (Esc in the terminal): connect, ask, hang up.
-    let dir = home.0.join(".term-hut/notch");
+    let dir = home.0.join(".conch/notch");
     let sock = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
     let mut s = std::os::unix::net::UnixStream::connect(sock).unwrap();
     use std::io::Write;
@@ -155,7 +155,7 @@ fn the_first_answer_wins_and_the_other_notch_lets_go() {
     // process can bind only one name per dir (its pid), so b listens under
     // a second home and a relay socket in this home's dir reaches it.
     let (b, b_events) = broker(true);
-    let other = home.0.join(".term-hut/notch");
+    let other = home.0.join(".conch/notch");
     let second = other.join("second.sock");
     let listener = std::os::unix::net::UnixListener::bind(&second).unwrap();
     // Relay the second socket into broker b's own (bound under another home).

@@ -142,7 +142,7 @@ fn assert_integrated(h: &mut Held) {
     h.run("false");
     assert!(h.saw("\x1b]133;D;1\x07"), "no D with false's status: {:?}", h.output());
     assert!(h.output().contains(C), "{:?}", h.output());
-    h.run("echo \"guard[$TERM_HUT_SHELL_INTEGRATION]-$((6*7))\"");
+    h.run("echo \"guard[$CONCH_SHELL_INTEGRATION$TERM_HUT_SHELL_INTEGRATION]-$((6*7))\"");
     assert!(h.saw("guard[]-42"), "the guard leaked to the shell's children: {:?}", h.output());
     assert!(h.scripts().join("bash/term-hut.bash").is_file(), "the scripts are under the host's HOME");
 }

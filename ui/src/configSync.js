@@ -1,4 +1,4 @@
-// The config file's wiring: ask the backend for ~/.config/term.hut/config.toml
+// The config file's wiring: ask the backend for ~/.config/conch/config.toml
 // at launch, re-apply it on every save (`config://changed`, from config.rs's
 // watcher), and write the modal's changes to the keys the file pins back into
 // it. The sorting and the precedence are configFile.js's; this only moves

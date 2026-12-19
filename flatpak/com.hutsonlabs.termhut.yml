@@ -93,7 +93,7 @@ modules:
       - install -Dm755 usr/bin/term-hut /app/bin/term-hut
       # kit (Settings › Repo standards): /app/lib/term-hut/kit, where the
       # app looks beside /app/bin. The host can't see /app, so the app runs
-      # a copy of it from ~/.term-hut/bin (src-tauri/src/kit.rs). A deb from
+      # a copy of it from ~/.conch/bin (src-tauri/src/kit.rs). A deb from
       # before kit shipped has none.
       - if [ -f usr/lib/term-hut/kit ]; then install -Dm755 usr/lib/term-hut/kit /app/lib/term-hut/kit; fi
       - install -Dm644 usr/share/icons/hicolor/512x512/apps/term-hut.png

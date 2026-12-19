@@ -1070,7 +1070,7 @@ fn readme_has_a_remote_development_section() {
     let lower = body.to_lowercase();
     for needle in [
         "conch-server",
-        "~/.hutsonlabs/term.hut/server",
+        "~/.hutsonlabs/conch/server",
         "remote.upload_binary_over_ssh",
         "remote.server_dir",
         "conch remote doctor",
@@ -1127,7 +1127,7 @@ fn troubleshooting_doc_covers_the_doctor_and_the_settings() {
         "conch remote doctor",
         "remote.upload_binary_over_ssh",
         "remote.server_dir",
-        "~/.hutsonlabs/term.hut/server",
+        "~/.hutsonlabs/conch/server",
         "Copy diagnostics",
     ] {
         assert!(doc.contains(needle), "docs/remote-server.md mentions {needle}");

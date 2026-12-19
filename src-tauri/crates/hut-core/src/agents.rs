@@ -4,7 +4,7 @@
 // through here; its spawn and the new-agent launch still run the app's own
 // copies of the same snippets.
 //
-// An agent is a process in a directory: `$HOME/.term-hut/agents/<id>/`
+// An agent is a process in a directory: `~/.conch/agents/<id>/` (`app_dir`)
 // holds the FIFO it reads (`in`), its NDJSON stream (`out.ndjson`),
 // `err.log`, `meta.jsonl` (JSON patches, merged last-wins), and `pid` +
 // `fp` (the process start-time fingerprint, so a recycled pid never reads
@@ -14,7 +14,7 @@
 // write is the same shape.
 //
 // `new_agent_launch` is the new-agent dialog's seam: it writes the opening
-// prompt under `~/.term-hut/prompts/` and runs the printed
+// prompt under `~/.term-hut/prompts/` (the app dir's, by either name) and runs the printed
 // `conch agent run …` line verbatim (`th agent run …` too), after refusing
 // anything that isn't one.
 
@@ -27,11 +27,11 @@ use serde_json::{json, Value};
 
 use crate::CoreError;
 
-/// Where agent dirs live, under `$HOME`.
-pub const AGENTS_DIR: &str = ".term-hut/agents";
+/// Where agent dirs live, under the app dir (`crate::app_dir`).
+pub const AGENTS_DIR: &str = "agents";
 
-/// Where opening prompts live, under `$HOME`.
-pub const PROMPT_DIR: &str = ".term-hut/prompts";
+/// Where opening prompts live, under the app dir.
+pub const PROMPT_DIR: &str = "prompts";
 
 /// Dead agents untouched for this long are pruned by `list`.
 const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
@@ -40,7 +40,7 @@ const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
 const DEFAULT_RUNTIME: &str = "claude";
 
 /// The machine's environment the agent scripts run in: the home whose
-/// `.term-hut` they use, and the PATH that resolves `claude` and `th`.
+/// app dir they use, and the PATH that resolves `claude` and `th`.
 #[derive(Debug, Clone)]
 pub struct Host {
     pub home: PathBuf,
@@ -150,8 +150,11 @@ fn check_env_name(name: &str) -> Result<(), CoreError> {
     }
 }
 
+/// The agent's dir, for a script that ran [`app_dir::SHELL_RESOLVE`].
+///
+/// [`app_dir::SHELL_RESOLVE`]: crate::app_dir::SHELL_RESOLVE
 fn dir_expr(id: &str) -> String {
-    format!("\"$HOME/{AGENTS_DIR}/{id}\"")
+    format!("\"$HUT_APP_DIR/{AGENTS_DIR}/{id}\"")
 }
 
 // Create the agent dir + FIFO, write the launcher, and nohup it. Echoes
@@ -178,7 +181,7 @@ fn spawn_script(
     let exports = env.iter().map(|(k, v)| format!("export {k}={}\n", q(v))).collect::<String>();
     format!(
         r#"set -e
-{fns}AGDIR={dir}
+{fns}{app_dir}AGDIR={dir}
 HUT_CWD={cwd}
 HUT_CLAUDE={bin}
 mkdir -p "$AGDIR"
@@ -203,7 +206,7 @@ hut_fp "$!" > "$AGDIR/fp"
 if kill -0 "$!" 2>/dev/null && [ ! -s "$AGDIR/fp" ]; then
   kill "$!" 2>/dev/null || true
   case "$AGDIR" in
-    */.term-hut/agents/*) rm -rf "$AGDIR" ;;
+    */.conch/agents/*|*/.term-hut/agents/*) rm -rf "$AGDIR" ;;
   esac
   echo "cannot fingerprint agent process on this host (no 'ps -o lstart=' and no /proc) — refusing to start an untrackable agent" >&2
   exit 1
@@ -211,6 +214,7 @@ fi
 printf 'HUT_PID %s\n' "$!"
 "#,
         fns = LIVENESS_FNS,
+        app_dir = crate::app_dir::SHELL_RESOLVE,
         dir = dir_expr(id),
         cwd = q(cwd),
         bin = q(claude_bin),
@@ -223,7 +227,7 @@ printf 'HUT_PID %s\n' "$!"
 // agent dirs; the rm only ever sees a path the glob produced.
 fn list_script() -> String {
     format!(
-        r#"{fns}root="$HOME/{agents}"
+        r#"{fns}{app_dir}root="$HUT_APP_DIR/{agents}"
 [ -d "$root" ] || exit 0
 now=$(date +%s)
 for d in "$root"/*/; do
@@ -245,6 +249,7 @@ for d in "$root"/*/; do
 done
 "#,
         fns = LIVENESS_FNS,
+        app_dir = crate::app_dir::SHELL_RESOLVE,
         agents = AGENTS_DIR,
         prune = PRUNE_AFTER_SECS,
     )
@@ -430,7 +435,7 @@ fn script_failure(stderr: &str, fallback: &str) -> CoreError {
 /// untouched for 14 days are pruned on the way.
 pub fn list(host: &Host) -> Result<Vec<Value>, CoreError> {
     let (out, _) = host.run(&list_script())?;
-    let dir = host.home.join(AGENTS_DIR);
+    let dir = crate::app_dir::under(&host.home).join(AGENTS_DIR);
     let mut agents: Vec<Value> = out
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -544,17 +549,28 @@ pub fn agent_run_args(command: &str) -> Option<&str> {
 /// that runs `th`. The printed line itself still runs verbatim.
 pub const CONCH_FALLBACK: &str = "command -v conch >/dev/null 2>&1 || conch() { th \"$@\"; }";
 
-/// `~/.term-hut/prompts/<slug>.md`, slug in [a-z0-9-]: the only place a
-/// launch will ever write.
-fn validate_prompt_path(p: &str) -> Result<&str, String> {
-    let slug = p
-        .strip_prefix("~/.term-hut/prompts/")
-        .and_then(|rest| rest.strip_suffix(".md"))
+/// `~/.term-hut/prompts/<slug>.md` (what the dialog writes, which every
+/// release reads) or `~/.conch/prompts/<slug>.md`, slug in [a-z0-9-]: the
+/// only places a launch will ever write. The app dir name and the slug.
+pub fn validate_prompt_path(p: &str) -> Result<(&'static str, &str), String> {
+    let (name, rest) = [crate::app_dir::LEGACY_NAME, crate::app_dir::NAME]
+        .into_iter()
+        .find_map(|name| Some((name, p.strip_prefix("~/")?.strip_prefix(name)?.strip_prefix("/prompts/")?)))
         .ok_or_else(|| format!("prompt path must be ~/.term-hut/prompts/<slug>.md, got {p}"))?;
+    let slug = rest.strip_suffix(".md").ok_or_else(|| format!("prompt path must be ~/.term-hut/prompts/<slug>.md, got {p}"))?;
     if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
         return Err(format!("prompt file name must be a [a-z0-9-] slug, got {slug:?}"));
     }
-    Ok(slug)
+    Ok((name, slug))
+}
+
+/// The file a launch's prompt path names under `home`, exactly where the
+/// launch line will read it. The app dir is resolved first, so on a fresh
+/// home `~/.term-hut` is already the link to `~/.conch` (`app_dir::under`).
+pub fn prompt_file(home: &std::path::Path, prompt_path: &str) -> Result<PathBuf, String> {
+    let (name, slug) = validate_prompt_path(prompt_path)?;
+    crate::app_dir::under(home);
+    Ok(home.join(name).join(PROMPT_DIR).join(format!("{slug}.md")))
 }
 
 /// Pull (agent_id, pid) out of `th agent run`'s report, whose first line is
@@ -574,14 +590,15 @@ fn parse_spawn(out: &str) -> (Option<String>, Option<u32>) {
 /// Write the prompt, then (unless write-only) run the command on `host`.
 pub fn new_agent_launch(host: &Host, req: &LaunchRequest) -> Result<LaunchReport, CoreError> {
     validate_command(&req.command).map_err(CoreError::Refused)?;
-    let slug = validate_prompt_path(&req.prompt_path).map_err(CoreError::Refused)?;
+    let file = prompt_file(&host.home, &req.prompt_path).map_err(CoreError::Refused)?;
     if req.prompt.trim().is_empty() {
         // The CLI's own refusal, verbatim.
         return Err(CoreError::Refused("the prompt is empty — the agent would sit idle forever".into()));
     }
-    let dir = host.home.join(PROMPT_DIR);
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join(format!("{slug}.md")), &req.prompt)?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&file, &req.prompt)?;
     if req.write_only {
         return Ok(LaunchReport {
             agent_id: None,
@@ -608,6 +625,36 @@ pub fn new_agent_launch(host: &Host, req: &LaunchRequest) -> Result<LaunchReport
 // `ps` without `lstart`, a fake /proc, another locale), which `Host::run`
 // doesn't pass through.
 #[cfg(test)]
+mod app_dir_tests {
+    use super::*;
+
+    /// The agent dir is the host's app dir by whichever name it has, and the
+    /// rm guard after a failed fingerprint accepts both.
+    #[test]
+    fn the_spawn_scripts_resolve_the_app_dir_and_guard_both_names() {
+        let s = spawn_script("ag_x", "/w", "", &[], "{}", &[]);
+        assert!(s.contains(crate::app_dir::SHELL_RESOLVE), "{s}");
+        assert!(s.contains("AGDIR=\"$HUT_APP_DIR/agents/ag_x\""), "{s}");
+        assert!(s.contains("*/.conch/agents/*|*/.term-hut/agents/*) rm -rf \"$AGDIR\" ;;"), "{s}");
+        assert!(list_script().contains("root=\"$HUT_APP_DIR/agents\""));
+    }
+
+    #[test]
+    fn a_prompt_path_under_either_name_is_written_where_it_names() {
+        let home = std::env::temp_dir().join(format!("hut-pp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let old = prompt_file(&home, "~/.term-hut/prompts/a-b.md").unwrap();
+        assert_eq!(old, home.join(".term-hut/prompts/a-b.md"));
+        assert_eq!(prompt_file(&home, "~/.conch/prompts/a-b.md").unwrap(), home.join(".conch/prompts/a-b.md"));
+        // Fresh: resolving made ~/.conch, and the old name is its link.
+        assert!(std::fs::symlink_metadata(home.join(".term-hut")).unwrap().file_type().is_symlink());
+        assert!(prompt_file(&home, "~/.conch/agents/x.md").is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
 mod liveness_tests {
     use super::*;
     use std::path::Path;
@@ -629,7 +676,7 @@ mod liveness_tests {
     }
 
     fn mk_agent_dir(home: &Path, id: &str) -> PathBuf {
-        let d = home.join(".term-hut/agents").join(id);
+        let d = crate::app_dir::under(home).join("agents").join(id);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("meta.jsonl"), format!("{{\"agent_id\":\"{id}\"}}\n")).unwrap();
         std::fs::write(d.join("out.ndjson"), "").unwrap();

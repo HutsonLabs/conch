@@ -21,7 +21,7 @@
 // host's tools are found: the one search a language server's install,
 // probe and launch share, here and on every SSH host. `history` is the
 // local history (improvement #6): every save and watched change of a text
-// file, kept in `~/.term-hut/history/` on the host that owns the file.
+// file, kept in `~/.conch/history/` (`app_dir`) on the host that owns the file.
 // `layout` is a project's panel layout kept on the host (a tree of panels,
 // each with its ordered tabs of holder panes and agents, and a revision),
 // which every client of the daemon edits and follows. `vcs` says whether a
@@ -34,11 +34,13 @@
 // from the picked colors, and the `theme` setting that selects it.
 
 pub mod agent_context;
+pub mod app_dir;
 pub mod atomic;
 pub mod claude_skin;
 pub mod agents;
 pub mod claude_cli;
 pub mod claude_state;
+pub mod env;
 pub mod error;
 pub mod events;
 pub mod fs;

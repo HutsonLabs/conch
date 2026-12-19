@@ -130,7 +130,7 @@ struct RemoteOpts {
 
 /// The unattended half of the agent story: `conch agent run` spawns a detached
 /// agent and exits — the app never runs. The agent dir it writes
-/// (~/.term-hut/agents/<id>/) is the same contract an agent started by hand
+/// (~/.conch/agents/<id>/) is the same contract an agent started by hand
 /// writes, so a cron-spawned run is listed (`agents_list`, ⌘⇧Y review) like
 /// any other.
 #[derive(Args)]
@@ -608,7 +608,9 @@ fn agent_run(opts: &AgentRunOpts) -> Result<(), String> {
         started_by_now(),
         crate::agents::run_local,
     )?;
-    for line in spawn_report(&agent_id, pid) {
+    let app = hut_core::app_dir::under(Path::new(&home));
+    let app = app.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| hut_core::app_dir::NAME.into());
+    for line in spawn_report(&agent_id, pid, &app) {
         println!("{line}");
     }
     Ok(())
@@ -653,7 +655,7 @@ fn started_by_now() -> &'static str {
 
 /// Everything of `conch agent run` that isn't stdout: resolve the prompt and
 /// cwd, mint an id, spawn through `run`, deliver the opening prompt into the
-/// agent's FIFO. `home` is where ~/.term-hut lives for the FIFO write — the
+/// agent's FIFO. `home` is where the app dir lives for the FIFO write — the
 /// spawn script itself resolves $HOME from the runner's environment, so tests
 /// pass a runner that pins both to the same scratch dir.
 fn agent_run_at(
@@ -713,7 +715,7 @@ fn agent_run_at(
 /// overnight anyway.
 fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), String> {
     use std::io::Write;
-    let fifo = home.join(".term-hut/agents").join(agent_id).join("in");
+    let fifo = hut_core::app_dir::under(home).join("agents").join(agent_id).join("in");
     let msg = serde_json::json!({
         "type": "user",
         "message": { "role": "user", "content": prompt },
@@ -773,10 +775,11 @@ fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), Strin
 
 /// The two lines `conch agent run` prints — exactly the mockup's shape
 /// (docs/mockups/agentic-os/04-unattended.html): where the agent lives, then
-/// the one fact that matters, that this shell is now free to go away.
-fn spawn_report(agent_id: &str, pid: u32) -> [String; 2] {
+/// the one fact that matters, that this shell is now free to go away. `app`
+/// is the app dir's name under `~` (`.conch`, or `.term-hut` until moved).
+fn spawn_report(agent_id: &str, pid: u32, app: &str) -> [String; 2] {
     [
-        format!("{agent_id} · spawned · pid {pid} · ~/.term-hut/agents/{agent_id}/"),
+        format!("{agent_id} · spawned · pid {pid} · ~/{app}/agents/{agent_id}/"),
         "✓ detached — it keeps running after this shell exits".into(),
     ]
 }
@@ -829,11 +832,15 @@ impl WebOpts {
 
 // --- paths ------------------------------------------------------------------
 
-/// The web daemon's dir: `~/.hutsonlabs/term.hut/web` (hut_proto's ROOT_DIR).
+/// The web daemon's dir: `~/.hutsonlabs/conch/web` (hut_proto's ROOT_DIR).
 pub fn data_dir() -> Result<PathBuf, String> {
+    data_dir_in(&PathBuf::from(std::env::var("HOME").map_err(|_| "no HOME")?))
+}
+
+/// [`data_dir`] under `home`, after moving any older install's dirs there.
+fn data_dir_in(home: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
-    let home = PathBuf::from(std::env::var("HOME").map_err(|_| "no HOME")?);
-    tidy_legacy_home(&home);
+    tidy_legacy_home(home);
     let dir = home.join(hut_proto::install::ROOT_DIR).join("web");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Holds the connection token and the control secret: owner-only.
@@ -841,18 +848,45 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// What releases through 26.11.10 kept in `~/.term.hut`, moved under
+/// The dirs older releases kept the web daemon's state in, moved under
 /// hut_proto's ROOT_DIR once: `web/` (the token and state.json, which paired
-/// browsers and phones need kept) and `wsl/` (scripts/wsl). `remote/` held
-/// an install id nothing reads any more (shells::install_id keeps its own);
-/// it goes. `~/.term.hut` itself goes once nothing else is in it. Best
-/// effort, and a no-op after the first run.
+/// browsers and phones need kept) and `wsl/` (scripts/wsl).
+///
+/// - Releases through 26.12.15 kept them under `~/.hutsonlabs/term.hut`
+///   (LEGACY_ROOT_DIR). Each moves when the new root doesn't have it yet, and
+///   its old path is left a link to the new one, so an older binary or WSL
+///   script still running (a `conch web` daemon from before the update) keeps
+///   finding the same token and state. The old root's `server/` (this
+///   machine as an SSH host) is the remote installer's to tidy.
+/// - Releases through 26.11.10 kept them in `~/.term.hut`. `remote/` held an
+///   install id nothing reads any more (shells::install_id keeps its own); it
+///   goes. `~/.term.hut` itself goes once nothing else is in it.
+///
+/// Best effort, and a no-op after the first run.
 pub fn tidy_legacy_home(home: &Path) {
+    let root = home.join(hut_proto::install::ROOT_DIR);
+    let old_root = home.join(hut_proto::install::LEGACY_ROOT_DIR);
+    for sub in ["web", "wsl"] {
+        let (old, new) = (old_root.join(sub), root.join(sub));
+        let is_dir = std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir());
+        if is_dir && std::fs::symlink_metadata(&new).is_err() && std::fs::create_dir_all(&root).is_ok() {
+            match std::fs::rename(&old, &new) {
+                Ok(()) => {
+                    // Both roots are in ~/.hutsonlabs: `../conch/web`.
+                    let target = Path::new("..").join(Path::new(hut_proto::install::ROOT_DIR).file_name().unwrap_or_default()).join(sub);
+                    if let Err(e) = std::os::unix::fs::symlink(&target, &old) {
+                        tracing::warn!(old = %old.display(), "could not link a moved dir: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!(old = %old.display(), new = %new.display(), "could not move a legacy dir: {e}"),
+            }
+        }
+    }
+
     let legacy = home.join(".term.hut");
     if !legacy.is_dir() {
         return;
     }
-    let root = home.join(hut_proto::install::ROOT_DIR);
     for sub in ["web", "wsl"] {
         let (old, new) = (legacy.join(sub), root.join(sub));
         if old.is_dir() && !new.exists() && std::fs::create_dir_all(&root).is_ok() {
@@ -876,14 +910,17 @@ pub fn token_path() -> Result<PathBuf, String> {
 
 /// The persisted token, minted on first use. 0600, same as VS Code's.
 pub fn load_or_mint_token() -> Result<String, String> {
-    let path = token_path()?;
-    if let Ok(t) = std::fs::read_to_string(&path) {
+    load_or_mint_token_at(&token_path()?)
+}
+
+fn load_or_mint_token_at(path: &Path) -> Result<String, String> {
+    if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         if !t.is_empty() {
             return Ok(t);
         }
     }
-    mint_token(&path)
+    mint_token(path)
 }
 
 /// Write a secret-bearing file with owner-only permissions. A fresh file is
@@ -1353,35 +1390,93 @@ fn uninstall_login() -> Result<(), String> {
     return uninstall_login_launchd();
 }
 
-#[cfg(not(target_os = "linux"))]
-const AGENT_LABEL: &str = "com.qflow.termhut.web";
+// Both login items are named for Conch: the LaunchAgent
+// `com.hutsonlabs.conch.web`, the user unit `conch-web.service`. Releases
+// through 26.12.15 installed `com.qflow.termhut.web` and
+// `termhut-web.service`: an install stops and deletes the old one first (two
+// would fight over the port), and an uninstall removes both. Each is a plan
+// of `LoginStep`s, so the sequence is tested without touching launchd or
+// systemd.
 
-#[cfg(not(target_os = "linux"))]
-fn agent_plist_path() -> Result<PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "no HOME")?;
-    let dir = PathBuf::from(home).join("Library/LaunchAgents");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join(format!("{AGENT_LABEL}.plist")))
+/// One step of installing or removing a login item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoginStep {
+    /// Run `argv`; when `must`, a failure fails the whole install.
+    Run { argv: Vec<String>, must: bool },
+    /// Delete the file, if it is there.
+    Remove(PathBuf),
+    /// Write the file.
+    Write(PathBuf, String),
 }
 
-#[cfg(not(target_os = "linux"))]
-fn install_login_launchd(tail: &[String]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    // `Program` is what launchd execs; argv[0] is then free to be a display
-    // name. That matters because this daemon can *become* the GUI through the
-    // single-instance handoff, and AppKit names a non-bundle launch's menu
-    // bar after argv[0]'s basename — a plist that put the binary path in
-    // ProgramArguments[0] is why the menu bar used to read "th".
-    let mut args: Vec<String> = vec!["Conch".into(), "web".into()];
-    args.extend(tail.iter().cloned());
+impl LoginStep {
+    fn run(argv: &[&str], must: bool) -> LoginStep {
+        LoginStep::Run { argv: argv.iter().map(|a| a.to_string()).collect(), must }
+    }
+}
 
+/// Carry out `steps`, running each command through `exec`. Answers the
+/// files removed.
+fn perform_login_steps(steps: &[LoginStep], exec: impl Fn(&[String]) -> Result<(), String>) -> Result<Vec<PathBuf>, String> {
+    let mut removed = Vec::new();
+    for step in steps {
+        match step {
+            LoginStep::Run { argv, must } => {
+                if let Err(e) = exec(argv) {
+                    if *must {
+                        return Err(e);
+                    }
+                }
+            }
+            LoginStep::Remove(path) => match std::fs::remove_file(path) {
+                Ok(()) => removed.push(path.clone()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            },
+            LoginStep::Write(path, text) => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(path, text).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// What an uninstall says: each file it removed, or that there was none.
+fn report_removed(removed: &[PathBuf]) {
+    if removed.is_empty() {
+        println!("not installed");
+    }
+    for path in removed {
+        println!("removed: {}", path.display());
+    }
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+const AGENT_LABEL: &str = "com.hutsonlabs.conch.web";
+
+/// The LaunchAgent's label through 26.12.15.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+const LEGACY_AGENT_LABEL: &str = "com.qflow.termhut.web";
+
+#[cfg(not(target_os = "linux"))]
+fn launch_agents_dir() -> Result<PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "no HOME")?;
+    Ok(PathBuf::from(home).join("Library/LaunchAgents"))
+}
+
+/// The LaunchAgent for `conch web` at login: `exe` with `args` (argv[0]
+/// first), logging to `log`.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn launchd_plist(exe: &str, args: &[String], log: &str) -> String {
     let xml_escape = |a: &str| a.replace('&', "&amp;").replace('<', "&lt;");
     let xml_args: String = args
         .iter()
         .map(|a| format!("    <string>{}</string>\n", xml_escape(a)))
         .collect();
-    let log = data_dir()?.join("login.log");
-    let plist = format!(
+    format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1398,52 +1493,111 @@ fn install_login_launchd(tail: &[String]) -> Result<(), String> {
 </dict>
 </plist>
 "#,
-        exe = xml_escape(&exe.to_string_lossy()),
-        log = log.to_string_lossy(),
-    );
-    let path = agent_plist_path()?;
-    std::fs::write(&path, plist).map_err(|e| e.to_string())?;
-    // bootout first so re-install picks up new flags; ignore "not loaded".
-    let uid = unsafe { libc::getuid() };
-    let _ = std::process::Command::new("launchctl")
-        .args(["bootout", &format!("gui/{uid}/{AGENT_LABEL}")])
-        .output();
-    let out = std::process::Command::new("launchctl")
-        .args(["bootstrap", &format!("gui/{uid}"), &path.to_string_lossy()])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!(
-            "launchctl bootstrap failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        exe = xml_escape(exe),
+        log = xml_escape(log),
+    )
+}
+
+/// Installing the LaunchAgent: the old one booted out and deleted, the new
+/// plist written, booted out (so a re-install picks up new flags; "not
+/// loaded" is fine) and bootstrapped.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn launchd_install_steps(uid: u32, agents: &Path, plist: String) -> Vec<LoginStep> {
+    let path = agents.join(format!("{AGENT_LABEL}.plist"));
+    vec![
+        LoginStep::run(&["launchctl", "bootout", &format!("gui/{uid}/{LEGACY_AGENT_LABEL}")], false),
+        LoginStep::Remove(agents.join(format!("{LEGACY_AGENT_LABEL}.plist"))),
+        LoginStep::Write(path.clone(), plist),
+        LoginStep::run(&["launchctl", "bootout", &format!("gui/{uid}/{AGENT_LABEL}")], false),
+        LoginStep::run(&["launchctl", "bootstrap", &format!("gui/{uid}"), &path.to_string_lossy()], true),
+    ]
+}
+
+/// Removing it: both labels booted out, both plists deleted.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn launchd_uninstall_steps(uid: u32, agents: &Path) -> Vec<LoginStep> {
+    [AGENT_LABEL, LEGACY_AGENT_LABEL]
+        .into_iter()
+        .flat_map(|label| {
+            [
+                LoginStep::run(&["launchctl", "bootout", &format!("gui/{uid}/{label}")], false),
+                LoginStep::Remove(agents.join(format!("{label}.plist"))),
+            ]
+        })
+        .collect()
+}
+
+/// `launchctl …`, its stderr the error.
+#[cfg(not(target_os = "linux"))]
+fn run_launchctl(argv: &[String]) -> Result<(), String> {
+    let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} {} failed: {}", argv[0], argv[1], String::from_utf8_lossy(&out.stderr).trim()))
     }
-    println!("installed: {}", path.display());
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_login_launchd(tail: &[String]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // `Program` is what launchd execs; argv[0] is then free to be a display
+    // name. That matters because this daemon can *become* the GUI through the
+    // single-instance handoff, and AppKit names a non-bundle launch's menu
+    // bar after argv[0]'s basename — a plist that put the binary path in
+    // ProgramArguments[0] is why the menu bar used to read "th".
+    let mut args: Vec<String> = vec!["Conch".into(), "web".into()];
+    args.extend(tail.iter().cloned());
+    let log = data_dir()?.join("login.log");
+    let plist = launchd_plist(&exe.to_string_lossy(), &args, &log.to_string_lossy());
+    let agents = launch_agents_dir()?;
+    let uid = unsafe { libc::getuid() };
+    perform_login_steps(&launchd_install_steps(uid, &agents, plist), run_launchctl)?;
+    println!("installed: {}", agents.join(format!("{AGENT_LABEL}.plist")).display());
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
 fn uninstall_login_launchd() -> Result<(), String> {
     let uid = unsafe { libc::getuid() };
-    let _ = std::process::Command::new("launchctl")
-        .args(["bootout", &format!("gui/{uid}/{AGENT_LABEL}")])
-        .output();
-    let path = agent_plist_path()?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => {
-            println!("removed: {}", path.display());
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("not installed");
-            Ok(())
-        }
-        Err(e) => Err(e.to_string()),
-    }
+    let removed = perform_login_steps(&launchd_uninstall_steps(uid, &launch_agents_dir()?), run_launchctl)?;
+    report_removed(&removed);
+    Ok(())
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) const SYSTEMD_UNIT: &str = "termhut-web.service";
+pub(crate) const SYSTEMD_UNIT: &str = "conch-web.service";
+
+/// The user unit's name through 26.12.15.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) const LEGACY_SYSTEMD_UNIT: &str = "termhut-web.service";
+
+/// Installing the user unit in `units` (~/.config/systemd/user): the old
+/// unit disabled, stopped and deleted, the new one written, enabled and
+/// restarted (not started: a re-install must pick up new flags).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn systemd_install_steps(units: &Path, unit: String) -> Vec<LoginStep> {
+    vec![
+        LoginStep::run(&["systemctl", "--user", "disable", "--now", LEGACY_SYSTEMD_UNIT], false),
+        LoginStep::Remove(units.join(LEGACY_SYSTEMD_UNIT)),
+        LoginStep::Write(units.join(SYSTEMD_UNIT), unit),
+        LoginStep::run(&["systemctl", "--user", "daemon-reload"], true),
+        LoginStep::run(&["systemctl", "--user", "enable", SYSTEMD_UNIT], true),
+        LoginStep::run(&["systemctl", "--user", "restart", SYSTEMD_UNIT], true),
+    ]
+}
+
+/// Removing it: both units disabled and stopped, both files deleted, then a
+/// reload (best effort throughout: a unit never loaded has nothing to disable).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn systemd_uninstall_steps(units: &Path) -> Vec<LoginStep> {
+    let mut steps: Vec<LoginStep> = [SYSTEMD_UNIT, LEGACY_SYSTEMD_UNIT]
+        .into_iter()
+        .flat_map(|u| [LoginStep::run(&["systemctl", "--user", "disable", "--now", u], false), LoginStep::Remove(units.join(u))])
+        .collect();
+    steps.push(LoginStep::run(&["systemctl", "--user", "daemon-reload"], false));
+    steps
+}
 
 /// Quote one ExecStart word for systemd: plain words pass through; anything
 /// else is double-quoted with `\` and `"` escaped. `%` (a unit specifier) and
@@ -1509,6 +1663,13 @@ WantedBy={wanted_by}
     )
 }
 
+/// A plan's `systemctl --user …` step, run as [`systemctl_user`].
+#[cfg(target_os = "linux")]
+fn run_systemctl(argv: &[String]) -> Result<(), String> {
+    let args: Vec<&str> = argv.iter().skip(2).map(String::as_str).collect();
+    systemctl_user(&args)
+}
+
 /// `systemctl --user …` on the host (through flatpak-spawn under Flatpak).
 #[cfg(target_os = "linux")]
 fn systemctl_user(args: &[&str]) -> Result<(), String> {
@@ -1528,17 +1689,17 @@ fn systemctl_user(args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// ~/.config/systemd/user/termhut-web.service. `$HOME`, not
+/// ~/.config/systemd/user, where the units go. `$HOME`, not
 /// `$XDG_CONFIG_HOME`, under Flatpak: there the latter is redirected into the
 /// app's own ~/.var directory, where the host's systemd never looks.
 #[cfg(target_os = "linux")]
-fn systemd_unit_path() -> Result<PathBuf, String> {
+fn systemd_units_dir() -> Result<PathBuf, String> {
     let home = std::env::var("HOME").map_err(|_| "no HOME")?;
     let config = match std::env::var("XDG_CONFIG_HOME") {
         Ok(c) if !c.is_empty() && !crate::hostspawn::under_flatpak() => PathBuf::from(c),
         _ => PathBuf::from(home).join(".config"),
     };
-    Ok(config.join("systemd/user").join(SYSTEMD_UNIT))
+    Ok(config.join("systemd/user"))
 }
 
 #[cfg(target_os = "linux")]
@@ -1576,16 +1737,9 @@ fn install_login_systemd(tail: &[String]) -> Result<(), String> {
         }
     }
 
-    let path = systemd_unit_path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, systemd_unit(&exec, headless)).map_err(|e| e.to_string())?;
-    systemctl_user(&["daemon-reload"])?;
-    systemctl_user(&["enable", SYSTEMD_UNIT])?;
-    // restart, not start: a re-install must pick up new flags.
-    systemctl_user(&["restart", SYSTEMD_UNIT])?;
-    println!("installed: {}", path.display());
+    let units = systemd_units_dir()?;
+    perform_login_steps(&systemd_install_steps(&units, systemd_unit(&exec, headless)), run_systemctl)?;
+    println!("installed: {}", units.join(SYSTEMD_UNIT).display());
     if headless {
         println!(
             "  headless: it starts when you log in; to start it at boot without a login, \
@@ -1599,21 +1753,9 @@ fn install_login_systemd(tail: &[String]) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn uninstall_login_systemd() -> Result<(), String> {
-    let path = systemd_unit_path()?;
-    // Best-effort: a unit that was never loaded has nothing to disable.
-    let _ = systemctl_user(&["disable", "--now", SYSTEMD_UNIT]);
-    match std::fs::remove_file(&path) {
-        Ok(()) => {
-            let _ = systemctl_user(&["daemon-reload"]);
-            println!("removed: {}", path.display());
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("not installed");
-            Ok(())
-        }
-        Err(e) => Err(e.to_string()),
-    }
+    let removed = perform_login_steps(&systemd_uninstall_steps(&systemd_units_dir()?), run_systemctl)?;
+    report_removed(&removed);
+    Ok(())
 }
 
 // --- daemon / logs / install-cli -------------------------------------------
@@ -2160,6 +2302,49 @@ mod tests {
     }
 
     #[test]
+    fn the_web_token_survives_the_move_to_the_conch_root() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let old = h.join(".hutsonlabs/term.hut");
+        std::fs::create_dir_all(old.join("web")).unwrap();
+        std::fs::create_dir_all(old.join("wsl")).unwrap();
+        std::fs::create_dir_all(old.join("server")).unwrap();
+        std::fs::write(old.join("web/token"), "paired-token\n").unwrap();
+        std::fs::write(old.join("web/state.json"), "{}").unwrap();
+        std::fs::write(old.join("wsl/serve.log"), "x").unwrap();
+
+        // The daemon's dir is the new one, and it holds the same token: what
+        // `conch web` serves and every paired browser and phone presents.
+        let dir = data_dir_in(h).unwrap();
+        assert_eq!(dir, h.join(".hutsonlabs/conch/web"));
+        assert_eq!(load_or_mint_token_at(&dir.join("token")).unwrap(), "paired-token");
+        assert!(std::fs::symlink_metadata(&dir).unwrap().is_dir(), "the new path is the real dir");
+        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/conch/wsl/serve.log")).unwrap(), "x");
+        // The old paths still lead there, for a daemon or WSL script from
+        // before the update; the old server/ is left to the remote installer.
+        assert_eq!(std::fs::read_link(old.join("web")).unwrap(), PathBuf::from("../conch/web"));
+        assert_eq!(std::fs::read_to_string(old.join("web/token")).unwrap(), "paired-token\n");
+        assert!(old.join("server").is_dir());
+
+        // Again: nothing moves, the token is still the one.
+        assert_eq!(load_or_mint_token_at(&data_dir_in(h).unwrap().join("token")).unwrap(), "paired-token");
+    }
+
+    #[test]
+    fn a_web_dir_already_at_the_conch_root_is_never_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        for (root, tok) in [(".hutsonlabs/term.hut", "old"), (".hutsonlabs/conch", "new")] {
+            std::fs::create_dir_all(h.join(root).join("web")).unwrap();
+            std::fs::write(h.join(root).join("web/token"), tok).unwrap();
+        }
+        tidy_legacy_home(h);
+        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/conch/web/token")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/term.hut/web/token")).unwrap(), "old");
+        assert!(std::fs::symlink_metadata(h.join(".hutsonlabs/term.hut/web")).unwrap().is_dir());
+    }
+
+    #[test]
     fn legacy_term_hut_dirs_move_under_the_root_once() {
         let home = tempfile::tempdir().unwrap();
         let h = home.path();
@@ -2168,7 +2353,7 @@ mod tests {
         std::fs::create_dir_all(h.join(".term.hut/remote")).unwrap();
         std::fs::write(h.join(".term.hut/remote/install-id"), "x").unwrap();
         tidy_legacy_home(h);
-        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/term.hut/web/token")).unwrap(), "tok");
+        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/conch/web/token")).unwrap(), "tok");
         assert!(!h.join(".term.hut").exists());
 
         // A dir the new root already has is not overwritten, and anything
@@ -2177,7 +2362,7 @@ mod tests {
         std::fs::create_dir_all(h.join(".term.hut/peer")).unwrap();
         std::fs::write(h.join(".term.hut/web/token"), "stale").unwrap();
         tidy_legacy_home(h);
-        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/term.hut/web/token")).unwrap(), "tok");
+        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/conch/web/token")).unwrap(), "tok");
         assert!(h.join(".term.hut/peer").is_dir());
     }
     #[test]
@@ -2360,13 +2545,13 @@ mod tests {
         // Its output goes to a log, since nobody is left to read it.
         let args = ["web".to_string(), "--port".into(), "7000".into()];
         assert_eq!(
-            flatpak_daemon_argv("com.hutsonlabs.termhut", &args, "/home/u/.hutsonlabs/term.hut/web/daemon.log"),
+            flatpak_daemon_argv("com.hutsonlabs.termhut", &args, "/home/u/.hutsonlabs/conch/web/daemon.log"),
             [
                 "sh",
                 "-c",
                 r#"log=$1; shift; exec setsid -f "$@" >>"$log" 2>&1 </dev/null"#,
                 "sh",
-                "/home/u/.hutsonlabs/term.hut/web/daemon.log",
+                "/home/u/.hutsonlabs/conch/web/daemon.log",
                 "flatpak",
                 "run",
                 "com.hutsonlabs.termhut",
@@ -2375,6 +2560,115 @@ mod tests {
                 "7000"
             ]
         );
+    }
+
+    // --- launch at login: the LaunchAgent and the user unit, replacing the old ---
+
+    fn runs(steps: &[LoginStep]) -> Vec<String> {
+        steps
+            .iter()
+            .map(|s| match s {
+                LoginStep::Run { argv, must } => format!("{}{}", if *must { "!" } else { "" }, argv.join(" ")),
+                LoginStep::Remove(p) => format!("rm {}", p.display()),
+                LoginStep::Write(p, _) => format!("write {}", p.display()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_launch_agent_is_conchs_and_its_argv0_names_it() {
+        let plist = launchd_plist("/Applications/Conch.app/Contents/MacOS/term-hut", &["Conch".into(), "web".into(), "--port".into(), "7000".into()], "/h/l.log");
+        assert!(plist.contains("<key>Label</key><string>com.hutsonlabs.conch.web</string>"), "{plist}");
+        assert!(plist.contains("<key>Program</key><string>/Applications/Conch.app/Contents/MacOS/term-hut</string>"), "{plist}");
+        assert!(plist.contains("<array>\n    <string>Conch</string>\n    <string>web</string>\n    <string>--port</string>"), "{plist}");
+        assert!(!plist.contains("termhut"), "{plist}");
+    }
+
+    #[test]
+    fn installing_the_launch_agent_boots_out_and_deletes_the_old_one_first() {
+        let steps = launchd_install_steps(501, Path::new("/h/Library/LaunchAgents"), "<plist/>".into());
+        assert_eq!(
+            runs(&steps),
+            [
+                "launchctl bootout gui/501/com.qflow.termhut.web",
+                "rm /h/Library/LaunchAgents/com.qflow.termhut.web.plist",
+                "write /h/Library/LaunchAgents/com.hutsonlabs.conch.web.plist",
+                "launchctl bootout gui/501/com.hutsonlabs.conch.web",
+                "!launchctl bootstrap gui/501 /h/Library/LaunchAgents/com.hutsonlabs.conch.web.plist",
+            ]
+        );
+    }
+
+    #[test]
+    fn uninstalling_the_launch_agent_removes_both() {
+        let steps = launchd_uninstall_steps(501, Path::new("/A"));
+        assert_eq!(
+            runs(&steps),
+            [
+                "launchctl bootout gui/501/com.hutsonlabs.conch.web",
+                "rm /A/com.hutsonlabs.conch.web.plist",
+                "launchctl bootout gui/501/com.qflow.termhut.web",
+                "rm /A/com.qflow.termhut.web.plist",
+            ]
+        );
+    }
+
+    #[test]
+    fn installing_the_user_unit_disables_and_removes_the_old_one_first() {
+        let steps = systemd_install_steps(Path::new("/h/.config/systemd/user"), "[Unit]\n".into());
+        assert_eq!(
+            runs(&steps),
+            [
+                "systemctl --user disable --now termhut-web.service",
+                "rm /h/.config/systemd/user/termhut-web.service",
+                "write /h/.config/systemd/user/conch-web.service",
+                "!systemctl --user daemon-reload",
+                "!systemctl --user enable conch-web.service",
+                "!systemctl --user restart conch-web.service",
+            ]
+        );
+    }
+
+    #[test]
+    fn uninstalling_the_user_unit_removes_both() {
+        let steps = systemd_uninstall_steps(Path::new("/u"));
+        assert_eq!(
+            runs(&steps),
+            [
+                "systemctl --user disable --now conch-web.service",
+                "rm /u/conch-web.service",
+                "systemctl --user disable --now termhut-web.service",
+                "rm /u/termhut-web.service",
+                "systemctl --user daemon-reload",
+            ]
+        );
+    }
+
+    /// The plan carried out on real files, with a recording `launchctl`: the
+    /// old plist goes, the new one is written, a failed bootout of a label
+    /// that isn't loaded doesn't stop the install, and a failed bootstrap does.
+    #[test]
+    fn a_login_plan_replaces_the_old_file_and_only_a_must_step_fails_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("com.qflow.termhut.web.plist"), "old").unwrap();
+        let calls = std::sync::Mutex::new(Vec::new());
+        let exec = |argv: &[String]| {
+            calls.lock().unwrap().push(argv.join(" "));
+            if argv[1] == "bootout" { Err("not loaded".to_string()) } else { Ok(()) }
+        };
+        let removed = perform_login_steps(&launchd_install_steps(7, &agents, "new".into()), exec).unwrap();
+        assert_eq!(removed, [agents.join("com.qflow.termhut.web.plist")]);
+        assert!(!agents.join("com.qflow.termhut.web.plist").exists());
+        assert_eq!(std::fs::read_to_string(agents.join("com.hutsonlabs.conch.web.plist")).unwrap(), "new");
+        assert_eq!(calls.lock().unwrap().len(), 3);
+
+        let failing = |argv: &[String]| if argv[1] == "bootstrap" { Err("bootstrap failed: 5".to_string()) } else { Ok(()) };
+        assert_eq!(perform_login_steps(&launchd_install_steps(7, &agents, "new".into()), failing).unwrap_err(), "bootstrap failed: 5");
+
+        let removed = perform_login_steps(&launchd_uninstall_steps(7, &agents), |_: &[String]| Ok(())).unwrap();
+        assert_eq!(removed, [agents.join("com.hutsonlabs.conch.web.plist")]);
     }
 
     // --- launch at login on Linux: a systemd user unit -------------------------
@@ -2713,8 +3007,8 @@ mod tests {
     fn the_spawn_report_is_exactly_the_mockup_shape() {
         // 04-unattended.html, character for character (middle dots, the em
         // dash) — any drift here is a mockup that lied.
-        let [l1, l2] = spawn_report("ag_m1kv38q2h4", 4821);
-        assert_eq!(l1, "ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/");
+        let [l1, l2] = spawn_report("ag_m1kv38q2h4", 4821, ".conch");
+        assert_eq!(l1, "ag_m1kv38q2h4 · spawned · pid 4821 · ~/.conch/agents/ag_m1kv38q2h4/");
         assert_eq!(l2, "✓ detached — it keeps running after this shell exits");
     }
 
@@ -2778,7 +3072,7 @@ mod tests {
         let stub = stub_claude(&home);
         let (id, pid) =
             agent_run_at(&opts, &home, &stub, "cron", home_runner(&home)).expect("spawn");
-        let d = home.join(".term-hut/agents").join(&id);
+        let d = home.join(".conch/agents").join(&id);
         assert!(d.is_dir(), "agent dir must exist for any device to discover");
         // The CLI process (this test) did not exit, but the runner closure
         // has: the agent must be alive on its own.
@@ -2833,7 +3127,7 @@ mod tests {
         let (id, pid) =
             agent_run_at(&opts, &home, &stub, "user", home_runner(&home)).expect("spawn");
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-        assert!(home.join(".term-hut/agents").join(&id).is_dir());
+        assert!(home.join(".conch/agents").join(&id).is_dir());
 
         // A missing file must fail before anything spawns — cron's mail is
         // the only place the error can land.

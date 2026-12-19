@@ -3,8 +3,10 @@
 #
 # bash ran this as its --rcfile, which a login bash would ignore, so the
 # startup files a login bash reads are read here, as it would.
-__th_si_on=$TERM_HUT_SHELL_INTEGRATION
-unset TERM_HUT_SHELL_INTEGRATION
+# The go-ahead under either name: CONCH_SHELL_INTEGRATION, or the
+# TERM_HUT_SHELL_INTEGRATION a launcher through 26.12.15 sets.
+__th_si_on=${CONCH_SHELL_INTEGRATION:-${TERM_HUT_SHELL_INTEGRATION-}}
+unset CONCH_SHELL_INTEGRATION TERM_HUT_SHELL_INTEGRATION
 if [ -r /etc/profile ]; then . /etc/profile; fi
 for __th_si_f in ~/.bash_profile ~/.bash_login ~/.profile; do
   if [ -r "$__th_si_f" ]; then . "$__th_si_f"; break; fi

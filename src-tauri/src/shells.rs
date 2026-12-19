@@ -58,9 +58,9 @@ fn home() -> Result<PathBuf, String> {
     std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| "no HOME".to_string())
 }
 
-/// `$HOME/.term-hut`.
+/// The app dir: `~/.conch` (hut_core::app_dir; `~/.term-hut` until moved).
 fn hut_dir() -> Result<PathBuf, String> {
-    Ok(home()?.join(".term-hut"))
+    Ok(hut_core::app_dir::under(&home()?))
 }
 
 /// The deadline on the remote pane questions a workspace waits on (a

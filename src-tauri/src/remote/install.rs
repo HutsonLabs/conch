@@ -9,7 +9,7 @@
 //
 // - the host downloads the release asset itself with `curl`, then `wget`,
 //   with the chain's backoff between tries;
-// - otherwise the client downloads it into `~/.term-hut/server-cache/`
+// - otherwise the client downloads it into `~/.conch/server-cache/`
 //   (verified against the manifest, and reused for the next host) and
 //   uploads it over SFTP, falling back to SCP; `remote.upload_binary_over_ssh`
 //   forces this path;
@@ -33,6 +33,11 @@
 //   version under either name and reuses what it finds (its daemon may hold
 //   live shells), a fresh install writes `conch-server-…`, and the prune
 //   covers both names;
+// - they also installed into `~/.hutsonlabs/term.hut/server`
+//   (`planner::LEGACY_ROOT_SERVER_DIR`), now `~/.hutsonlabs/conch/server`:
+//   this version found only in the old dir is run from there, a fresh
+//   install goes to the new one, and every `Done` prunes the old dir's older
+//   versions too and removes it (and `~/.hutsonlabs/term.hut`) once empty;
 // - a host outside the supported targets is refused at `Probe`, before a
 //   single byte moves.
 //
@@ -311,18 +316,19 @@ fn dial_error(failure: DialFailure) -> RemoteError {
 }
 
 /// Where this version goes, from what the probe found: `(dir, binary name,
-/// already there)`. An alternate dir that already holds it wins; otherwise
-/// the default dir, under the name it is installed under there (a legacy
-/// `hut-server-…` one is reused as is, since its daemon may hold live
-/// shells), or the current name for a fresh install. The proxy later execs
+/// already there)`. The default dir when it holds it, under the name it is
+/// installed under there (a legacy `hut-server-…` one is reused as is, since
+/// its daemon may hold live shells); else an alternate dir that holds it
+/// (the 26.12.15 default dir, the XDG dir, the setting's); else the default
+/// dir under the current name, for a fresh install. The proxy later execs
 /// `dir/name` exactly, whichever name that is.
 fn install_target(facts: &Facts, manifest: &Manifest) -> (String, String, bool) {
-    let (dir, found) = match &facts.existing_alternate {
-        Some((dir, name)) => (dir.clone(), Some(name.clone())),
-        None => (
-            format!("{}/{}", facts.home, planner::SERVER_DIR),
-            planner::installed_binary(&facts.probe.installed, manifest.channel, &manifest.version),
-        ),
+    let default = format!("{}/{}", facts.home, planner::SERVER_DIR);
+    let in_default = planner::installed_binary(&facts.probe.installed, manifest.channel, &manifest.version);
+    let (dir, found) = match (in_default, &facts.existing_alternate) {
+        (Some(name), _) => (default, Some(name)),
+        (None, Some((dir, name))) => (dir.clone(), Some(name.clone())),
+        (None, None) => (default, None),
     };
     let exists = found.is_some();
     let name = found.unwrap_or_else(|| planner::binary_name(manifest.channel, &manifest.version));
@@ -338,10 +344,11 @@ struct Facts {
     probe: Probe,
     /// Absolute paths of the download tools, as `command -v` found them.
     tools: Vec<(Downloader, String)>,
-    /// An alternate install dir (the XDG dir, then the setting) that already
-    /// holds this version, when the default dir doesn't: a `noexec` home
-    /// installed there last time. With the name it holds it under (the
-    /// current one, else the legacy one).
+    /// An alternate install dir (the 26.12.15 default dir, the XDG dir, then
+    /// the setting) that already holds this version: an older release
+    /// installed it, or a `noexec` home installed there last time. With the
+    /// name it holds it under (the current one, else the legacy one).
+    /// `install_target` uses it when the default dir doesn't hold it.
     existing_alternate: Option<(String, String)>,
 }
 
@@ -366,10 +373,12 @@ echo "xdg=${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"
 echo "uname=$(uname -sm 2>/dev/null)"
 for t in curl wget; do p=$(command -v "$t" 2>/dev/null) && echo "tool=$p"; done
 ls -1 "$HOME/{SERVER_DIR}" 2>/dev/null | sed 's/^/ls=/'
+found "$HOME/{LEGACY_ROOT_SERVER_DIR}"
 d="${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"; found "$d"{setting}
 exit 0"#,
         setting = setting.unwrap_or_default(),
         SERVER_DIR = planner::SERVER_DIR,
+        LEGACY_ROOT_SERVER_DIR = planner::LEGACY_ROOT_SERVER_DIR,
     );
     let (out, err, code) = ssh.exec(conn, &sh(&script)).map_err(probe_failed)?;
     if code != 0 {
@@ -528,6 +537,7 @@ impl<'a> Installer<'a> {
                         tracing::warn!("remote install: {e}");
                     }
                     self.remove_legacy_dir();
+                    self.tidy_legacy_root();
                     return Ok(Installed { binary: self.binary(), tried: recovery.tried().to_vec() });
                 }
                 InstallAction::GiveUp(mut err) => {
@@ -973,6 +983,25 @@ printf 'out=%s\n' "$out""#,
         }
     }
 
+    /// Prune the 26.12.15 default dir (`LEGACY_ROOT_SERVER_DIR`) as
+    /// [`prune`] does the current one, unless this version runs from it,
+    /// then remove it and `~/.hutsonlabs/term.hut` if that left them empty.
+    /// This version and newer ones stay: an older app sharing the host (or
+    /// a daemon of one) still uses the old dir. Best effort.
+    fn tidy_legacy_root(&self) {
+        if self.dir == format!("{}/{}", self.facts.home, planner::LEGACY_ROOT_SERVER_DIR) {
+            return;
+        }
+        let listing = match self.exec(&format!("ls -1 \"$HOME/{}\" 2>/dev/null\nexit 0", planner::LEGACY_ROOT_SERVER_DIR)) {
+            Ok(out) => out,
+            Err(e) => return tracing::warn!("remote install: listing ~/{}: {e}", planner::LEGACY_ROOT_SERVER_DIR),
+        };
+        let script = legacy_root_tidy_script(&listing, self.manifest.channel, &self.manifest.version);
+        if let Err(e) = self.exec(&script) {
+            tracing::warn!("remote install: tidying ~/{}: {e}", planner::LEGACY_ROOT_SERVER_DIR);
+        }
+    }
+
     /// Delete every older version of this channel under either name
     /// (`prune_candidates`: `conch-server-…` and the legacy `hut-server-…`),
     /// and stale transfer temps of any version, from the current dir. This
@@ -1031,6 +1060,24 @@ printf 'out=%s\n' "$out""#,
 
 /// Whether a tool's (or an OS error's) words say the disk or the quota is
 /// full.
+/// The script that tidies the 26.12.15 default dir, given its listing:
+/// remove its versions older than `version` (under either name), then the
+/// dir and `~/.hutsonlabs/term.hut` if nothing else is left in them.
+fn legacy_root_tidy_script(listing: &str, channel: planner::Channel, version: &str) -> String {
+    let installed: Vec<String> = listing.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let old = planner::prune_candidates(&installed, channel, version);
+    let rm = if old.is_empty() {
+        String::new()
+    } else {
+        format!("rm -f -- {}\n", old.iter().map(|n| q(n)).collect::<Vec<_>>().join(" "))
+    };
+    format!(
+        "cd \"$HOME/{dir}\" 2>/dev/null || exit 0\n{rm}cd \"$HOME\" && rmdir \"{dir}\" \"{root}\" 2>/dev/null\nexit 0",
+        dir = planner::LEGACY_ROOT_SERVER_DIR,
+        root = planner::LEGACY_ROOT_DIR,
+    )
+}
+
 pub(crate) fn says_disk_full(text: &str) -> bool {
     ["No space left", "Disk quota exceeded", "quota exceeded"].iter().any(|m| text.contains(m))
 }
@@ -1218,11 +1265,11 @@ pub(crate) fn exit_meaning(tool: Downloader, rc: i32) -> &'static str {
     }
 }
 
-/// `~/.term-hut/server-cache`: verified release assets, kept for the next
+/// `~/.conch/server-cache`: verified release assets, kept for the next
 /// host that needs the same one.
 fn cache_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".term-hut/server-cache"))
+    Some(hut_core::app_dir::under(&PathBuf::from(home)).join("server-cache"))
 }
 
 /// Where the last dev build for `target` left its binary's hash:
@@ -1257,7 +1304,67 @@ mod tests {
         }
     }
 
-    const DIR: &str = "/home/u/.hutsonlabs/term.hut/server";
+    const DIR: &str = "/home/u/.hutsonlabs/conch/server";
+    const OLD_DIR: &str = "/home/u/.hutsonlabs/term.hut/server";
+
+    #[test]
+    fn this_version_in_the_old_root_is_run_from_there() {
+        let ch = manifest().channel.as_str().to_string();
+        let legacy = format!("hut-server-{ch}-26.12.16");
+        let (dir, name, exists) = install_target(&facts("", Some((OLD_DIR, &legacy))), &manifest());
+        assert_eq!((dir.as_str(), name.as_str(), exists), (OLD_DIR, legacy.as_str(), true));
+    }
+
+    #[test]
+    fn this_version_in_the_new_root_wins_over_an_alternate() {
+        let ch = manifest().channel.as_str().to_string();
+        let ls = format!("conch-server-{ch}-26.12.16\n");
+        let alt = format!("hut-server-{ch}-26.12.16");
+        let (dir, name, exists) = install_target(&facts(&ls, Some((OLD_DIR, &alt))), &manifest());
+        assert_eq!((dir.as_str(), exists), (DIR, true));
+        assert_eq!(name, format!("conch-server-{ch}-26.12.16"));
+    }
+
+    #[test]
+    fn the_old_roots_older_versions_go_and_then_the_dir_if_empty() {
+        let ch = manifest().channel;
+        let c = ch.as_str();
+        let ls = format!("hut-server-{c}-26.12.15\nconch-server-{c}-26.12.10\nhut-server-{c}-26.12.16\nhut-server-{c}-27.1.1\nnotes.txt\n");
+        let script = legacy_root_tidy_script(&ls, ch, "26.12.16");
+        let rm = script.lines().find(|l| l.starts_with("rm ")).expect(&script);
+        assert!(rm.contains(&format!("hut-server-{c}-26.12.15")) && rm.contains(&format!("conch-server-{c}-26.12.10")), "{rm}");
+        for kept in [format!("hut-server-{c}-26.12.16"), format!("hut-server-{c}-27.1.1"), "notes.txt".into()] {
+            assert!(!rm.contains(&kept), "{kept} must stay: {rm}");
+        }
+        assert!(script.starts_with("cd \"$HOME/.hutsonlabs/term.hut/server\" 2>/dev/null || exit 0\n"), "{script}");
+        assert!(script.contains("rmdir \".hutsonlabs/term.hut/server\" \".hutsonlabs/term.hut\""), "{script}");
+        // Nothing to prune: only the empty dirs go.
+        assert!(!legacy_root_tidy_script("", ch, "26.12.16").contains("rm "));
+    }
+
+    /// The tidy really leaves an old binary of this version, and anything not
+    /// ours, and removes an emptied dir (run against a temp $HOME).
+    #[test]
+    fn the_old_root_tidy_script_runs() {
+        let home = tempfile::tempdir().unwrap();
+        let ch = manifest().channel;
+        let c = ch.as_str();
+        let old = home.path().join(".hutsonlabs/term.hut/server");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(format!("hut-server-{c}-26.12.15")), "").unwrap();
+        let run = |listing: &str| {
+            let script = legacy_root_tidy_script(listing, ch, "26.12.16");
+            let ok = std::process::Command::new("sh").args(["-c", &script]).env("HOME", home.path()).status().unwrap();
+            assert!(ok.success(), "{script}");
+        };
+        run(&format!("hut-server-{c}-26.12.15\n"));
+        assert!(!home.path().join(".hutsonlabs/term.hut").exists(), "the emptied old root stays");
+        // Its web/ (an app on this host, not moved yet) keeps the root.
+        std::fs::create_dir_all(old.parent().unwrap().join("web")).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        run("");
+        assert!(!old.exists() && old.parent().unwrap().join("web").is_dir());
+    }
 
     #[test]
     fn a_fresh_host_installs_under_the_new_name() {

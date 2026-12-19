@@ -180,7 +180,7 @@ impl Services {
         hut_core::vcs::warm();
         Services {
             // The tree watches record the local history of the files they
-            // see change, in this host's ~/.term-hut/history.
+            // see change, in this host's ~/.conch/history.
             watches: Watches::new(sink.clone()).with_history(history::History::from_env()),
             statuses: Statuses::new(sink.clone()),
             worktrees: Worktrees::new(sink.clone()),

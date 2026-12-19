@@ -27,7 +27,7 @@
 // - The pane id (`hut_…`) is the holder's id, so the page's reconcile and
 //   conch://pane links see one pane.
 // - Which project a pane is in is kept beside it on the host, one file per
-//   pane (`~/.term-hut/panes/<id>.project`), as holders.rs keeps local ones.
+//   pane (`~/.conch/panes/<id>.project`), as holders.rs keeps local ones.
 // - A pane made before the upgrade to holders is legacy (legacy_tmux.rs): a
 //   listing carries the host's holders and its legacy panes, and a pane with
 //   a legacy window but no holder is attached, listed and stopped there.
@@ -55,8 +55,9 @@ use crate::panes::{HeldPane, RemoteAttach, RemotePane};
 use crate::shells::{check_project, check_session, REMOTE_PANE_DEADLINE};
 use crate::ssh::{quote_arg as q, SshConn, SshManager};
 
-/// Where a host keeps which project each holder pane is in, under `$HOME`.
-const PANES_DIR: &str = ".term-hut/panes";
+/// Where a host keeps which project each holder pane is in, under its app
+/// dir (`$HUT_APP_DIR`, hut_core::app_dir::SHELL_RESOLVE).
+const PANES_DIR: &str = "panes";
 
 /// The listing script's section markers (see `list_script`).
 const PROJECTS_MARK: &str = "#hut-projects";
@@ -161,13 +162,14 @@ fn record_needle(pane: &str) -> String {
 /// a host with none). Fails only with the holders listing.
 fn list_script(bin: &str) -> String {
     format!(
-        "{bin} holders --json || exit $?; \
+        "{resolve}{bin} holders --json || exit $?; \
          echo '{PROJECTS_MARK}'; \
-         for f in \"$HOME\"/{PANES_DIR}/hut_*.project; do \
+         for f in \"$HUT_APP_DIR\"/{PANES_DIR}/hut_*.project; do \
            [ -f \"$f\" ] || continue; n=${{f##*/}}; printf '%s\\t%s\\n' \"${{n%.project}}\" \"$(cat \"$f\")\"; \
          done; \
          echo '{LEGACY_MARK}'; \
          ( {legacy} ) 2>/dev/null; true",
+        resolve = hut_core::app_dir::SHELL_RESOLVE,
         bin = q(bin),
         legacy = crate::legacy_tmux::remote_list_script(),
     )
@@ -192,8 +194,8 @@ pub(super) fn spawn_script(
     let dir = cwd.filter(|c| !c.is_empty()).unwrap_or("");
     let integrate = if integration { " --shell-integration" } else { "" };
     format!(
-        "H={bin}; \
-         mkdir -p \"$HOME/{PANES_DIR}\" && printf '%s' {project} > \"$HOME/{PANES_DIR}/\"{pane}.project; \
+        "{resolve}H={bin}; \
+         mkdir -p \"$HUT_APP_DIR/{PANES_DIR}\" && printf '%s' {project} > \"$HUT_APP_DIR/{PANES_DIR}/\"{pane}.project; \
          D={dir}; if [ -z \"$D\" ] || ! cd \"$D\" 2>/dev/null; then D=\"$HOME\"; cd; fi; \
          nohup \"$H\" hold --pane {pane} --cwd \"$D\" --cols {cols} --rows {rows}{integrate} -- \"${{SHELL:-/bin/sh}}\" -l \
            </dev/null >/dev/null 2>&1 & \
@@ -208,6 +210,7 @@ pub(super) fn spawn_script(
            sleep 0.05 2>/dev/null || sleep 1; i=$((i+1)); \
          done; \
          echo 'the holder was not up in time' >&2; exit 124",
+        resolve = hut_core::app_dir::SHELL_RESOLVE,
         bin = q(bin),
         pane = q(pane),
         project = q(project),
@@ -237,11 +240,11 @@ fn screen_script(bin: &str, pane: &str, history: u32) -> String {
 /// holder is still the same one. The sleeper's stdio is closed, so the
 /// channel ends without waiting for it. Their projects go too.
 fn kill_script(bin: &str, holders: &[&HolderRecord]) -> String {
-    let mut s = format!("H={}; ", q(bin));
+    let mut s = format!("{}H={}; ", hut_core::app_dir::SHELL_RESOLVE, q(bin));
     for h in holders {
         let (pane, shell) = (q(&h.pane), h.shell_pid);
         s.push_str(&format!(
-            "rm -f \"$HOME/{PANES_DIR}/\"{pane}.project; \
+            "rm -f \"$HUT_APP_DIR/{PANES_DIR}/\"{pane}.project; \
              kill -HUP -{shell} 2>/dev/null || kill -HUP {shell} 2>/dev/null; "
         ));
     }

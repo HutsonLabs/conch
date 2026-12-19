@@ -75,7 +75,7 @@ mod scratch;
 mod secure_input;
 #[cfg(desktop)]
 mod clipboard;
-// ~/.config/term.hut/config.toml: parse, write-back and the watcher.
+// ~/.config/conch/config.toml: parse, write-back and the watcher.
 mod config;
 mod panes;
 mod shells;
@@ -412,9 +412,13 @@ pub(crate) fn pty_spawn_impl(
             }
             // Which pane this shell is in, for conch://pane/<id>?line=<n>
             // links (#25). To a pane's holder too.
-            let pane_env = spaces_link::pane_env(&term_id);
-            if let Some((k, v)) = &pane_env {
-                inherit.push(((*k).into(), v.clone()));
+            // CONCH_PANE_ID, and TERMHUT_PANE_ID as through 26.12.15 for the
+            // scripts that read it (hut_core::env).
+            let pane_env: Vec<(String, String)> = spaces_link::pane_env(&term_id)
+                .map(|(_, v)| hut_core::env::names(hut_core::env::PANE_ID).into_iter().map(|k| (k.to_string(), v.clone())).collect())
+                .unwrap_or_default();
+            for (k, v) in &pane_env {
+                inherit.push((k.clone(), v.clone()));
             }
 
             // Persistent shell (Tier 3a): the pane backend (panes.rs) holds the
@@ -503,7 +507,7 @@ pub(crate) fn pty_spawn_impl(
             if let Some(l) = &lang {
                 cmd.env("LANG", l);
             }
-            if let Some((k, v)) = &pane_env {
+            for (k, v) in &pane_env {
                 cmd.env(k, v);
             }
             // Let `claude` launched inside this terminal auto-connect to our IDE
@@ -2931,13 +2935,17 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // ~/.term-hut becomes ~/.conch, once, while no holder runs from
+            // its bin/ (hut_core::app_dir); first, before anything opens it.
+            #[cfg(desktop)]
+            holders::move_app_dir();
             #[cfg(desktop)]
             cli::ensure_cli_symlink();
             // An update leaves the previous version's idle, detached
             // holders behind; stop them once the windows have reattached.
             #[cfg(desktop)]
             holders::sweep_stale_after_update();
-            // ~/.term.hut's leftovers, moved under ~/.hutsonlabs/term.hut.
+            // Older installs' web and wsl dirs, moved under ~/.hutsonlabs/conch.
             #[cfg(desktop)]
             if let Some(home) = std::env::var_os("HOME") {
                 cli::tidy_legacy_home(std::path::Path::new(&home));
@@ -2952,6 +2960,8 @@ pub fn run() {
             app.manage(workspace::WorkspaceState::default());
             // The config file, watched from launch (the phone has none).
             app.manage(config::ConfigState::default());
+            #[cfg(desktop)]
+            config::move_legacy_dir();
             #[cfg(desktop)]
             config::watch(app.handle());
             #[cfg(target_os = "linux")]

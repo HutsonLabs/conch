@@ -17,7 +17,7 @@ const ready = !!pw && !!browserPath();
 if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing — skipping (run `bun install` in ui/e2e)");
 
 const T = 60_000;
-const PATH = "/home/me/.config/term.hut/config.toml";
+const PATH = "/home/me/.config/conch/config.toml";
 const report = (entries) => ({
   path: PATH,
   exists: true,

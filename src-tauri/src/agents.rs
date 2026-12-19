@@ -7,7 +7,7 @@
 // lifecycle, not the conversation.
 //
 // A spawned process no longer lives or dies with the app. It runs `nohup`'d
-// behind a FIFO in $HOME/.term-hut/agents/<agent_id>/, writing its NDJSON
+// behind a FIFO in ~/.conch/agents/<agent_id>/ (hut_core::app_dir), writing its NDJSON
 // stdout to an append-only out.ndjson. Nothing here holds that stream open:
 // readers derive what they need from the directory on demand (agent_context.rs).
 //
@@ -101,8 +101,9 @@ fn check_id(id: &str) -> Result<(), String> {
     }
 }
 
+/// The agent's dir, for a script that ran hut_core::app_dir::SHELL_RESOLVE.
 fn dir_expr(id: &str) -> String {
-    format!("\"$HOME/.term-hut/agents/{id}\"")
+    format!("\"$HUT_APP_DIR/agents/{id}\"")
 }
 
 // Create the agent dir + FIFO, write the launcher, and nohup it. Echoes
@@ -136,7 +137,7 @@ fn spawn_script(
         .collect::<String>();
     format!(
         r#"set -e
-{fns}AGDIR={dir}
+{fns}{app_dir}AGDIR={dir}
 HUT_CWD={cwd}
 HUT_CLAUDE={bin}
 mkdir -p "$AGDIR"
@@ -161,7 +162,7 @@ hut_fp "$!" > "$AGDIR/fp"
 if kill -0 "$!" 2>/dev/null && [ ! -s "$AGDIR/fp" ]; then
   kill "$!" 2>/dev/null || true
   case "$AGDIR" in
-    */.term-hut/agents/*) rm -rf "$AGDIR" ;;
+    */.conch/agents/*|*/.term-hut/agents/*) rm -rf "$AGDIR" ;;
   esac
   echo "cannot fingerprint agent process on this host (no 'ps -o lstart=' and no /proc) — refusing to start an untrackable agent" >&2
   exit 1
@@ -169,6 +170,7 @@ fi
 printf 'HUT_PID %s\n' "$!"
 "#,
         fns = LIVENESS_FNS,
+        app_dir = hut_core::app_dir::SHELL_RESOLVE,
         dir = dir_expr(id),
         cwd = q(cwd),
         bin = q(claude_bin),
@@ -407,6 +409,18 @@ pub fn spawn_with(
 }
 
 #[cfg(test)]
+mod app_dir_tests {
+    /// src/agents.rs's own spawn (the app's, local and over SSH) resolves the
+    /// host's app dir and its rm guard accepts both names.
+    #[test]
+    fn the_spawn_script_resolves_the_app_dir_and_guards_both_names() {
+        let s = super::spawn_script("ag_x", "/w", "", &[], "{}", &[]);
+        assert!(s.contains(hut_core::app_dir::SHELL_RESOLVE), "{s}");
+        assert!(s.contains("*/.conch/agents/*|*/.term-hut/agents/*) rm -rf \"$AGDIR\" ;;"), "{s}");
+    }
+}
+
+#[cfg(test)]
 mod liveness_tests {
     use super::*;
     use std::path::{Path, PathBuf};
@@ -428,7 +442,7 @@ mod liveness_tests {
     }
 
     // Run a snippet exactly the way run_script's local arm does, but under a
-    // scratch $HOME so the tests never touch the real ~/.term-hut.
+    // scratch $HOME so the tests never touch the real ~/.conch.
     fn sh_home(home: &Path, script: &str) -> (String, String) {
         let out = Command::new("/bin/sh")
             .arg("-c")
@@ -501,7 +515,7 @@ mod liveness_tests {
             ("HUT_PROC", format!("{}/nonexistent", home.display())),
         ];
         let (out, err) = sh_home_env(&home, &script, &env);
-        let pid: Option<u32> = std::fs::read_to_string(home.join(".term-hut/agents/ag_pfail1/pid"))
+        let pid: Option<u32> = std::fs::read_to_string(home.join(".conch/agents/ag_pfail1/pid"))
             .ok()
             .and_then(|s| s.trim().parse().ok());
         std::thread::sleep(Duration::from_millis(300));
@@ -512,7 +526,7 @@ mod liveness_tests {
         // The failed attempt must not leave a dead-agent row behind: without
         // cleanup every retry adds a corpse dir that agents_list shows (and
         // only prunes after 14 days).
-        let debris = home.join(".term-hut/agents/ag_pfail1").exists();
+        let debris = home.join(".conch/agents/ag_pfail1").exists();
         let _ = std::fs::remove_dir_all(&home);
         assert!(
             !out.contains("HUT_PID"),
@@ -538,7 +552,7 @@ mod liveness_tests {
             .find_map(|l| l.strip_prefix("HUT_PID "))
             .and_then(|p| p.trim().parse().ok())
             .unwrap_or_else(|| panic!("no HUT_PID; out={out:?} err={err:?}"));
-        let fp = std::fs::read_to_string(home.join(".term-hut/agents/ag_spawn1/fp")).unwrap();
+        let fp = std::fs::read_to_string(home.join(".conch/agents/ag_spawn1/fp")).unwrap();
         assert!(!fp.trim().is_empty(), "spawn must record a start-time fingerprint");
         assert_eq!(fp.trim(), lstart_of(pid), "recorded fingerprint must be the process start time");
         assert!(
@@ -558,7 +572,7 @@ mod liveness_tests {
 // The headless spawn path: spawn_with + a plain runner must produce the exact
 // agent-dir contract the GUI path produces, with no Tauri app anywhere. These
 // run under a scratch $HOME (the runner closure pins it), so they never touch
-// the real ~/.term-hut.
+// the real ~/.conch.
 #[cfg(test)]
 mod headless_spawn_tests {
     use super::*;
@@ -616,7 +630,7 @@ mod headless_spawn_tests {
             ..Default::default()
         };
         let pid = spawn_with(&p, home_runner(&home)).expect("headless spawn");
-        let d = home.join(".term-hut/agents/ag_headless1");
+        let d = home.join(".conch/agents/ag_headless1");
         // The layout every reader of an agent dir expects: FIFO in,
         // out.ndjson, err.log, meta.jsonl, pid, fp.
         use std::os::unix::fs::FileTypeExt;

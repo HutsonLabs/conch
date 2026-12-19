@@ -95,7 +95,7 @@ has to guess from its bytes.
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so Conch has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs
-  `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on whichever host it
+  `nohup`'d behind a FIFO in `~/.conch/agents/<id>/` on whichever host it
   belongs to, appending its stream to `out.ndjson`. Closing Conch leaves the
   agent running; the next time you open the app — on that machine or another one
   over ssh — its directory is still there, because the directory is the
@@ -138,7 +138,7 @@ The app never runs. `conch agent run` spawns the agent `nohup`'d behind its
 FIFO, prints where it lives, and exits:
 
 ```
-ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/
+ag_m1kv38q2h4 · spawned · pid 4821 · ~/.conch/agents/ag_m1kv38q2h4/
 ✓ detached — it keeps running after this shell exits
 ```
 
@@ -306,7 +306,7 @@ the like) and completes paths as you type. The titlebar reads server, folder,
 branch, then ahead/behind and line changes.
 
 - **Install.** The first connect installs the server to
-  `~/.hutsonlabs/term.hut/server/conch-server-stable-<version>`, at exactly the app's version.
+  `~/.hutsonlabs/conch/server/conch-server-stable-<version>`, at exactly the app's version.
   The host downloads it from the Conch GitHub releases with `curl` or
   `wget`, and Conch checks its SHA-256 against a manifest built into the
   app before running it.
@@ -356,7 +356,7 @@ edit under `ui/` is live: reload the page to pick it up.
 Settings › Repo standards (kit) runs the `kit` the app ships (Contents/MacOS/kit
 in the .app, /usr/lib/term-hut/kit in the Linux packages; `conch install-cli` links
 it beside `conch`). A dev build uses `target/<profile>/kit`: `cargo build -p
-hut-kit` once, or point `TERM_HUT_KIT` at another.
+hut-kit` once, or point `CONCH_KIT` at another.
 
 ### Linux
 
@@ -390,9 +390,11 @@ Tags: `:latest` and `:<version>`, one per release.
 
 `conch web install-login [flags]` runs `conch web` as a daemon: it starts at login
 and restarts if it dies, with the flags you give it. On macOS that's a
-LaunchAgent; on Linux (any package, or the Flatpak) a systemd user unit, bound to the
-desktop session when there is one and running under `xvfb-run` when there
-isn't. `conch web uninstall-login` removes it.
+LaunchAgent (`com.hutsonlabs.conch.web`); on Linux (any package, or the Flatpak) a
+systemd user unit (`conch-web.service`), bound to the desktop session when there is
+one and running under `xvfb-run` when there isn't. One installed by a release
+through 26.12.15 (`com.qflow.termhut.web`, `termhut-web.service`) is stopped and
+removed first. `conch web uninstall-login` removes either.
 
 ### Windows (WSL 2)
 
@@ -401,8 +403,10 @@ Flatpak into a WSL 2 distro, starts `conch web` there in a hidden `wsl.exe`, and
 opens it: as a window through WSLg if it's available, otherwise in the Windows
 browser via WSL's localhost forwarding. Run it again to update or restart;
 `-Stop` stops the server, `-Browser` skips WSLg, and `-Daemon` makes it start
-at sign-in and restart if it dies (`-RemoveDaemon` undoes that). Without a
-checkout:
+at sign-in and restart if it dies (`-RemoveDaemon` undoes that), as the task
+"Conch web (WSL)". Run on a machine set up by a release through 26.12.15, it
+removes that release's "term.hut web (WSL)" task and `~/.local/bin/termhut-wsl`,
+and puts its own task in place of the old one. Without a checkout:
 
 ```powershell
 & ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/termhut-wsl.ps1)))

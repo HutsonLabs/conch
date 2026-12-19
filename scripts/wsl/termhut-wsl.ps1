@@ -116,26 +116,54 @@ if ($kernel -notmatch 'WSL2|microsoft-standard') {
 }
 
 $LinuxHome = (Invoke-Wsl printenv HOME | Select-Object -First 1).Trim()
-$Bin = "$LinuxHome/.local/bin/termhut-wsl"
+$Bin = "$LinuxHome/.local/bin/conch-wsl"
 
 # --- daemon: a sign-in task running a restart loop ----------------------------
-$TaskName = 'term.hut web (WSL)'
-$TaskPath = '\term.hut\'
-$Launcher = Join-Path $env:LOCALAPPDATA 'term.hut\wsl-daemon.ps1'
+$TaskName = 'Conch web (WSL)'
+$TaskPath = '\Conch\'
+$Launcher = Join-Path $env:LOCALAPPDATA 'Conch\wsl-daemon.ps1'
 $task = Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue
+
+# --- what releases through 26.12.15 installed --------------------------------
+# The sign-in task 'term.hut web (WSL)', its launcher, and the script in the
+# distro as ~/.local/bin/termhut-wsl. This installer removes them (two tasks
+# would fight over the port), stopping the server they run; a user who had
+# the task gets the new one in its place.
+$OldBin = "$LinuxHome/.local/bin/termhut-wsl"
+$OldTaskName = 'term.hut web (WSL)'
+$OldTaskPath = '\term.hut\'
+$OldLauncher = Join-Path $env:LOCALAPPDATA 'term.hut\wsl-daemon.ps1'
+function Remove-LegacyInstall {
+    $old = Get-ScheduledTask -TaskName $OldTaskName -TaskPath $OldTaskPath -ErrorAction SilentlyContinue
+    if ($old) {
+        Stop-ScheduledTask -TaskName $OldTaskName -TaskPath $OldTaskPath -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $OldTaskName -TaskPath $OldTaskPath -Confirm:$false
+    }
+    if (Test-Path $OldLauncher) {
+        Remove-Item -Force -ErrorAction SilentlyContinue $OldLauncher
+        Remove-Item -ErrorAction SilentlyContinue (Split-Path $OldLauncher)
+    }
+    # No double quotes in a native argument: Windows PowerShell 5.1 drops them.
+    & wsl.exe @Base -e sh -c '[ -e $1 ] || exit 0; $1 stop; rm -f $1' sh $OldBin | Out-Host
+    if ($old) { Write-Host "==> removed the term.hut sign-in task" }
+    return [bool]$old
+}
 
 if ($RemoveDaemon) {
     if ($task) { Unregister-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Confirm:$false }
     Remove-Item -Force -ErrorAction SilentlyContinue $Launcher
-    Invoke-Wsl $Bin stop
-    Write-Host "==> removed the term.hut sign-in task"
+    Invoke-Wsl sh -c '[ -e $1 ] || exit 0; $1 stop' sh $Bin
+    $null = Remove-LegacyInstall
+    Write-Host "==> removed the Conch sign-in task"
     return
 }
 
 if ($Stop) {
-    Invoke-Wsl $Bin stop
+    Invoke-Wsl sh -c 'for b in $@; do [ -e $b ] && exec $b stop; done' sh $Bin $OldBin
     return
 }
+
+if (Remove-LegacyInstall) { $Daemon = $true }
 
 if ($Daemon) {
     # The loop lives in a file rather than the task's argument string: no
@@ -168,9 +196,9 @@ while (`$true) {
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     $task = Register-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Force `
         -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
-        -Description 'Starts the term.hut web server in WSL at sign-in and restarts it if it dies.'
+        -Description 'Starts the Conch web server in WSL at sign-in and restarts it if it dies.'
     if (-not $task) { Fail "couldn't register the sign-in task" }
-    Write-Host "==> term.hut will start at sign-in and restart if it dies (-RemoveDaemon to undo)"
+    Write-Host "==> Conch will start at sign-in and restart if it dies (-RemoveDaemon to undo)"
 }
 
 # --- put termhut-wsl.sh in the distro --------------------------------------
@@ -188,7 +216,7 @@ if (-not $PSScriptRoot -or -not (Test-Path $src)) {
 }
 # --cd takes the Windows path, so a user folder with spaces never has to pass
 # through a shell word.
-& wsl.exe @Base --cd (Split-Path $src) -e sh -c 'mkdir -p $HOME/.local/bin && tr -d \\r < termhut-wsl.sh > $HOME/.local/bin/termhut-wsl && chmod +x $HOME/.local/bin/termhut-wsl'
+& wsl.exe @Base --cd (Split-Path $src) -e sh -c 'mkdir -p $HOME/.local/bin && tr -d \\r < termhut-wsl.sh > $HOME/.local/bin/conch-wsl && chmod +x $HOME/.local/bin/conch-wsl'
 if ($LASTEXITCODE -ne 0) { Fail "couldn't copy termhut-wsl.sh into the distro" }
 
 # --- install / update --------------------------------------------------------
@@ -202,7 +230,7 @@ if ($LASTEXITCODE -ne 0) { Fail "install failed (see above)" }
 # --- start -----------------------------------------------------------------
 $url = Invoke-Wsl $Bin url
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "==> starting the term.hut web server"
+    Write-Host "==> starting the Conch web server"
     if ($task) {
         # Daemon mode: start it under the task, so the restart loop owns it.
         Start-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath
@@ -218,12 +246,12 @@ if ($LASTEXITCODE -ne 0) {
         $url = $null
     }
     if (-not $url) {
-        Invoke-Wsl tail -n 30 "$LinuxHome/.hutsonlabs/term.hut/wsl/serve.log"
-        Fail "the server didn't come up within 60s (the log is above: ~/.hutsonlabs/term.hut/wsl/serve.log)"
+        Invoke-Wsl tail -n 30 "$LinuxHome/.hutsonlabs/conch/wsl/serve.log"
+        Fail "the server didn't come up within 60s (the log is above: ~/.hutsonlabs/conch/wsl/serve.log)"
     }
 }
 $url = ($url | Select-Object -First 1).Trim()
-Write-Host "==> term.hut is running: $url"
+Write-Host "==> Conch is running: $url"
 
 # --- open --------------------------------------------------------------------
 if ($NoOpen) { return }
@@ -232,7 +260,7 @@ if (-not $Browser) {
     if ($LASTEXITCODE -eq 0) {
         Invoke-Wsl $Bin open
         if ($LASTEXITCODE -eq 0) {
-            Write-Host "==> opened term.hut via WSLg (use -Browser for the web UI instead)"
+            Write-Host "==> opened Conch via WSLg (use -Browser for the web UI instead)"
             return
         }
     }

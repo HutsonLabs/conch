@@ -327,12 +327,12 @@ fn ctl_refuses_a_peer_of_another_uid() {
 
 // --- `th` on the host: the link and PATH (#59b) ------------------------------------
 
-/// `~/.term-hut/bin/th` in `home`.
+/// `~/.conch/bin/th` in `home`.
 fn th_link(home: &Home) -> PathBuf {
-    home.path().join(ctl::TH_LINK)
+    hut_core::app_dir::under(home.path()).join(ctl::TH_LINK)
 }
 
-/// `~/.term-hut/bin/th <args>` in `home`, as pane `caller`.
+/// `~/.conch/bin/th <args>` in `home`, as pane `caller`.
 fn linked_th(home: &Home, caller: Option<&str>, args: &[&str]) -> Command {
     let mut cmd = home.command_of(&th_link(home));
     cmd.args(args).env_remove("HUT_PANE");
@@ -381,7 +381,7 @@ fn ctl_the_daemon_links_conch_beside_th_and_both_work() {
     h.spawn(&home, CALLER, "echo hello-conch; exec sleep 30");
     let _c = Client::connect_as(&home, "ws", "aa", 1);
     assert!(links_to(&home, std::path::Path::new(BIN)));
-    let conch = home.path().join(ctl::CONCH_LINK);
+    let conch = hut_core::app_dir::under(home.path()).join(ctl::CONCH_LINK);
     assert!(
         wait_until(WAIT, || std::fs::read_link(&conch).ok().as_deref() == Some(std::path::Path::new(BIN))),
         "no {}",
@@ -465,7 +465,7 @@ fn ctl_holder_shells_have_th_on_path() {
     let home = Home::new();
     let h = Holders::of(&home);
     h.spawn(&home, CALLER, "echo \"P=$PATH\"; exec sleep 30");
-    let want = format!("P={}:", home.path().join(".term-hut/bin").display());
+    let want = format!("P={}:", home.path().join(".conch/bin").display());
     assert!(shows(&home, CALLER, &want));
 }
 

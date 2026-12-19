@@ -12,7 +12,7 @@
 // - `apply` writes `<config>/themes/conch.json` from the source, atomically
 //   and only when the bytes change. Running sessions on the skin follow.
 // - `enable(true)` points settings.json's `theme` at `custom:conch`,
-//   remembering what it said in the app's own dir (`~/.term-hut/claude-skin.json`,
+//   remembering what it said in the app's own dir (`~/.conch/claude-skin.json`,
 //   never in Claude's files); `enable(false)` puts that back (or removes the
 //   key when there was none) and forgets it. conch.json stays: it is
 //   harmless, and still listed in Claude's /theme.
@@ -43,8 +43,9 @@ use crate::{atomic, notch, CoreError};
 pub const SLUG: &str = "conch";
 /// What `enable(true)` stores as Claude's `theme`.
 pub const THEME_VALUE: &str = "custom:conch";
-/// Where the app remembers the `theme` it replaced, under `$HOME`.
-pub const STATE_FILE: &str = ".term-hut/claude-skin.json";
+/// Where the app remembers the `theme` it replaced, under the app dir
+/// (`crate::app_dir`).
+pub const STATE_FILE: &str = "claude-skin.json";
 
 /// An app theme source (ui/src/themes.js): Gogh's 19 colors, the variant and
 /// optionally an accent. Hex colors, `#rrggbb`.
@@ -476,7 +477,7 @@ pub fn apply_on_host(home: &Path, installed: bool, src: &Source, accent: Option<
 /// `claude_skin_enable` on a host: switch Claude Code's `theme` to the skin
 /// (only when it is installed) or put it back (always). `{ installed, enabled }`.
 pub fn enable_on_host(home: &Path, installed: bool, on: bool) -> Result<Value, CoreError> {
-    let state = home.join(STATE_FILE);
+    let state = crate::app_dir::under(home).join(STATE_FILE);
     if on && !installed {
         return Ok(json!({ "installed": false, "enabled": enabled(&state) }));
     }

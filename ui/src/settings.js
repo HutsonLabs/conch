@@ -501,7 +501,7 @@ for (const adopt of [adoptGoghTheme, adoptTransparency, guardSidebarTabs]) {
   if (next) saveUiState({ settings: next });
 }
 
-// The config file's layer (~/.config/term.hut/config.toml, configFile.js):
+// The config file's layer (~/.config/conch/config.toml, configFile.js):
 // the keys it sets win over the stored ones. configSync.js feeds it on launch
 // and on every save of the file; until the backend answers, the copy the last
 // read left in uistate ("configFile") stands in, so a theme the file pins

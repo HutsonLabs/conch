@@ -355,10 +355,10 @@ pub fn spawn(dir: &HoldersDir, opts: &SpawnOpts, fallback: Option<PathBuf>) -> s
     }
 }
 
-/// Where term.hut on a Mac installs its Developer ID-signed holder
+/// Where Conch on a Mac installs its Developer ID-signed holder
 /// (the app's holders.rs `signed_hold_bin`): one path for every version.
 pub fn signed_hold_bin(home: &Path) -> PathBuf {
-    home.join(".term-hut/bin/hold")
+    hut_core::app_dir::under(home).join("bin/hold")
 }
 
 /// The binary to start holders from: on a Mac, the app's signed holder

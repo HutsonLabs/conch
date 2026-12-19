@@ -152,19 +152,23 @@ pub fn manual_steps(d: Delivery, version: &str) -> String {
 /// the unit is restarted instead, and a launch is queued a few seconds out to
 /// hand the window back to the new daemon through single-instance.
 pub fn relaunch(app: &AppHandle) {
-    if in_login_unit() && restart_login_unit() {
-        return; // systemd stops this process
+    if let Some(unit) = login_unit() {
+        if restart_login_unit(unit) {
+            return; // systemd stops this process
+        }
     }
     app.restart();
 }
 
-fn in_login_unit() -> bool {
-    std::fs::read_to_string("/proc/self/cgroup")
-        .map(|c| c.contains(&format!("/{}", crate::cli::SYSTEMD_UNIT)))
-        .unwrap_or(false)
+/// The login unit this process runs in: `conch-web.service`, or the
+/// `termhut-web.service` an install through 26.12.15 left (it is replaced
+/// at the next `conch web install-login`).
+fn login_unit() -> Option<&'static str> {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    [crate::cli::SYSTEMD_UNIT, crate::cli::LEGACY_SYSTEMD_UNIT].into_iter().find(|u| cgroup.contains(&format!("/{u}")))
 }
 
-fn restart_login_unit() -> bool {
+fn restart_login_unit(unit: &str) -> bool {
     use std::process::Command;
     // Not std::env::current_exe: dpkg (rpm) just replaced the file, and Linux
     // reports the running image as "<path> (deleted)". Tauri kept the path
@@ -186,7 +190,7 @@ fn restart_login_unit() -> bool {
         return false;
     }
     Command::new("systemctl")
-        .args(["--user", "--no-block", "restart", crate::cli::SYSTEMD_UNIT])
+        .args(["--user", "--no-block", "restart", unit])
         .status()
         .map(|s| s.success())
         .unwrap_or(false)

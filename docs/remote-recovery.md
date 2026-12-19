@@ -14,7 +14,7 @@ forever, and never happens without leaving a record.
 
 | Failure | Automatic recovery |
 | --- | --- |
-| Remote download fails (no route to GitHub, 403/429, TLS, proxy) | Retry with backoff (1 s, 4 s), then `wget`, then download locally and upload via SFTP, falling back to SCP, as Zed does. The local copy is cached at `~/.term-hut/server-cache/` and verified, so the next host needs no download. |
+| Remote download fails (no route to GitHub, 403/429, TLS, proxy) | Retry with backoff (1 s, 4 s), then `wget`, then download locally and upload via SFTP, falling back to SCP, as Zed does. The local copy is cached at `~/.conch/server-cache/` and verified, so the next host needs no download. |
 | Local download fails too | Use the cache if the version matches. Otherwise the error is `Fixable` and offers "Copy install command". |
 | Interrupted transfer / partial `.gz` | Temp names plus atomic `mv` mean nothing half-written is ever used. The retry starts clean. |
 | Existing binary corrupt (hash mismatch, or `version` fails or prints the wrong version) | Delete it and reinstall **once**. A second failure is `Bug`, with both hashes in `tried[]`. |
@@ -89,5 +89,5 @@ These recoveries came later than the table above:
 - **Wake and network changes** are never dropped while a connect is running,
   and Linux watches for network changes too.
 - **The app keeps a log**, `app.log`, next to the server logs
-  (`~/Library/Logs/term-hut/` on macOS, `~/.local/share/term-hut/logs/` on
+  (`~/Library/Logs/Conch/` on macOS, `~/.local/share/term-hut/logs/` on
   Linux). **Copy diagnostics** includes its recent lines for the host.

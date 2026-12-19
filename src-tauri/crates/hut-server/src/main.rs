@@ -1,7 +1,7 @@
 // conch-server (the hut-server crate): the resident remote server Conch runs on SSH hosts,
 // mirroring Zed's remote server (docs/plans/remote-server.md).
 //
-// The client installs it at ~/.hutsonlabs/term.hut/server/conch-server-{channel}-{version}
+// The client installs it at ~/.hutsonlabs/conch/server/conch-server-{channel}-{version}
 // (releases through 26.12.15 named it hut-server-{channel}-{version}) and
 // reaches it through `proxy`, which each connection spawns: a fresh connect
 // starts a `run` daemon for the identifier, `--reconnect` reattaches to the
@@ -104,7 +104,7 @@ enum Cmd {
         dir: Option<PathBuf>,
         /// The shell is a login shell (`<shell>` or `<shell> -l`): start it
         /// with term.hut's OSC 133 / OSC 7 shell integration (zsh, bash,
-        /// fish), its scripts written under `$HOME/.term-hut`. Any other
+        /// fish), its scripts written in the app dir (`~/.conch`). Any other
         /// argv starts as given.
         #[arg(long)]
         shell_integration: bool,

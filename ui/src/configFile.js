@@ -1,4 +1,4 @@
-// The config file's pure half: what ~/.config/term.hut/config.toml says,
+// The config file's pure half: what ~/.config/conch/config.toml says,
 // sorted for the app. The backend (src-tauri/src/config.rs) owns the syntax
 // and hands over `{path, exists, entries:[{key,value,line}], errors}`; this
 // decides which entries are settings (a key settings.js has a default for,

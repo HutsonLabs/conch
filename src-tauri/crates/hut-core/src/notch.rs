@@ -8,7 +8,7 @@
 // Three parts, all here so the app and hut-server run the same code:
 //
 // - `Broker`: what the hook talks to. The local app runs one; on an SSH host
-//   each hut-server daemon runs one. It binds `~/.term-hut/notch/<pid>.sock`
+//   each hut-server daemon runs one. It binds `~/.conch/notch/<pid>.sock`
 //   (or `/tmp/hut-notch-<uid>/` when $HOME is too long for a socket path),
 //   pushes `notch://ask` for each request, `notch://gone` when it is settled
 //   — here, in the terminal, or by the hook going away — and answers a
@@ -49,12 +49,21 @@ pub const ASK_EVENT: &str = "notch://ask";
 pub const GONE_EVENT: &str = "notch://gone";
 
 /// The link the hook command runs, under $HOME. Whoever listens last points
-/// it at its own binary: the app's on the Mac, the daemon's on a host.
+/// it at its own binary: the app's on the Mac, the daemon's on a host. It
+/// names the app dir by its old name, which is always it (the dir itself or
+/// the link to `~/.conch`, `crate::app_dir`): the entry in
+/// ~/.claude/settings.json is shared by every release on the machine, and
+/// each recognises it by this path.
 pub const HOOK_LINK: &str = ".term-hut/bin/hut-hook";
 /// The settings entry's command. `$HOME` rather than a path, so the entry is
-/// the same on every host; `|| true` so a missing link (term.hut gone) costs
+/// the same on every host; `|| true` so a missing link (Conch gone) costs
 /// a failed exec, never an error in the session.
 pub const HOOK_COMMAND: &str = "\"$HOME/.term-hut/bin/hut-hook\" hook 2>/dev/null || true";
+
+/// The hook link in `home`'s app dir: the file HOOK_LINK names.
+fn hook_link(home: &Path) -> PathBuf {
+    crate::app_dir::under(home).join("bin/hut-hook")
+}
 /// The hook's timeout in seconds. Generous: the terminal answers in parallel,
 /// and the hook leaves on its own once it has.
 const HOOK_TIMEOUT_S: u64 = 1800;
@@ -78,7 +87,7 @@ fn uid() -> u32 {
 /// Where brokers bind, in the order they try: under $HOME, then the
 /// short shared fallback.
 fn socket_dirs(home: &Path) -> [PathBuf; 2] {
-    [home.join(".term-hut/notch"), PathBuf::from(format!("/tmp/hut-notch-{}", uid()))]
+    [crate::app_dir::under(home).join("notch"), PathBuf::from(format!("/tmp/hut-notch-{}", uid()))]
 }
 
 /// `dir`, made 0700 if missing. Refused unless it is ours, a real directory
@@ -410,7 +419,7 @@ fn is_ours(entry: &Value) -> bool {
     entry
         .get("hooks")
         .and_then(Value::as_array)
-        .is_some_and(|hs| hs.iter().any(|h| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(HOOK_LINK))))
+        .is_some_and(|hs| hs.iter().any(|h| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(HOOK_LINK) || c.contains(".conch/bin/hut-hook"))))
 }
 
 fn our_entry() -> Value {
@@ -476,13 +485,13 @@ pub fn install_hook(home: &Path, exe: &Path) -> Result<(), CoreError> {
 /// Take the hook out of `home`'s settings and remove the link.
 pub fn remove_hook(home: &Path) -> Result<(), CoreError> {
     edit_settings(home, false)?;
-    let _ = std::fs::remove_file(home.join(HOOK_LINK));
+    let _ = std::fs::remove_file(hook_link(home));
     Ok(())
 }
 
 /// The link, swapped in atomically when it points elsewhere.
 fn link_hook(home: &Path, exe: &Path) -> Result<(), CoreError> {
-    swap_link(&home.join(HOOK_LINK), exe)
+    swap_link(&hook_link(home), exe)
 }
 
 /// `link` pointed at `exe`, swapped in atomically when it points elsewhere

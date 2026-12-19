@@ -52,7 +52,7 @@ export const isMobile = isPhone || isIpad;
 /// ports to, install language servers on, take Finder drops from.
 export const hasLocalMachine = !isMobile;
 
-/// ~/.config/term.hut/config.toml exists to open, watch and reload.
+/// ~/.config/conch/config.toml exists to open, watch and reload.
 export const hasConfigFile = !isMobile;
 
 /// System-wide hotkeys and overlays (the quick terminal, the notch) and the

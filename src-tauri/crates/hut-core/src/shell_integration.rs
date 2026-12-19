@@ -22,12 +22,19 @@
 // Any other shell is spawned as before (`-l`), and so is everything when the
 // setting is off (`dir` None).
 //
-// The guard is `TERM_HUT_SHELL_INTEGRATION` (the scripts' directory): each
+// The guard is `CONCH_SHELL_INTEGRATION` (the scripts' directory): each
 // script installs only when it is set and unsets it as it does, so a script
 // sourced twice installs once and a nested shell (which may still find
 // ZDOTDIR's successor or XDG_DATA_DIRS pointing our way) installs nothing.
 // And a prompt that already marks itself is left alone: a PS1 or
 // PROMPT_COMMAND carrying `133;`, or the zsh snippet's own `_th_precmd`.
+//
+// Releases through 26.12.15 named the guard `TERM_HUT_SHELL_INTEGRATION` and
+// zsh's saved ZDOTDIR `TERM_HUT_ZDOTDIR` (crate::env). The scripts live in
+// one dir per host that every version writes, and an SSH host's server can
+// be older or newer than the app, so the scripts on disk may be another
+// version's than the launcher's: a launch sets both names, and the scripts
+// take either (the new one first) and unset both.
 //
 // A local holder's shell gets the same: the holder is handed the integrated
 // shell's argv and environment. A remote one (an SSH host's, or one the
@@ -41,12 +48,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::CoreError;
 
-/// The variable the scripts take as their go-ahead (and consume).
-pub const GUARD: &str = "TERM_HUT_SHELL_INTEGRATION";
+/// The variable the scripts take as their go-ahead (and consume). Set
+/// under its old name too (`crate::env::names`).
+pub const GUARD: &str = crate::env::SHELL_INTEGRATION;
 
 /// zsh's shim directory restores the user's ZDOTDIR from this, when they had
-/// one; without it the shim unsets ZDOTDIR.
-pub const ZDOTDIR_SAVE: &str = "TERM_HUT_ZDOTDIR";
+/// one; without it the shim unsets ZDOTDIR. Set under its old name too.
+pub const ZDOTDIR_SAVE: &str = crate::env::ZDOTDIR;
 
 /// fish's search path when XDG_DATA_DIRS is unset (the XDG spec's default).
 const XDG_DATA_DIRS_DEFAULT: &str = "/usr/local/share:/usr/share";
@@ -74,9 +82,9 @@ pub fn detect(path: &str) -> Option<Shell> {
     }
 }
 
-/// `<home>/.term-hut/shell-integration`.
+/// `<home>/.conch/shell-integration` (the app dir, `crate::app_dir`).
 pub fn dir(home: &Path) -> PathBuf {
-    home.join(".term-hut/shell-integration")
+    crate::app_dir::under(home).join("shell-integration")
 }
 
 /// `dir`'s files, relative to it, with their contents.
@@ -123,11 +131,12 @@ pub fn launch(shell: &str, dir: Option<&Path>, getenv: impl Fn(&str) -> Option<S
     let plain = Launch { args: vec!["-l".into()], env: vec![] };
     let (Some(dir), Some(kind)) = (dir, detect(shell)) else { return plain };
     let s = |p: PathBuf| p.to_string_lossy().into_owned();
-    let mut env = vec![(GUARD.to_string(), s(dir.to_path_buf()))];
+    let both = |name: &str, value: &str| crate::env::names(name).into_iter().map(|n| (n.to_string(), value.to_string())).collect::<Vec<_>>();
+    let mut env = both(GUARD, &s(dir.to_path_buf()));
     let args = match kind {
         Shell::Zsh => {
             if let Some(z) = getenv("ZDOTDIR").filter(|v| !v.is_empty()) {
-                env.push((ZDOTDIR_SAVE.into(), z));
+                env.extend(both(ZDOTDIR_SAVE, &z));
             }
             env.push(("ZDOTDIR".into(), s(dir.join("zsh"))));
             vec!["-l".into()]
@@ -148,7 +157,7 @@ pub fn launch(shell: &str, dir: Option<&Path>, getenv: impl Fn(&str) -> Option<S
 mod tests {
     use super::*;
 
-    const DIR: &str = "/h/.term-hut/shell-integration";
+    const DIR: &str = "/h/.conch/shell-integration";
 
     fn none(_: &str) -> Option<String> {
         None
@@ -180,8 +189,9 @@ mod tests {
     fn zsh_gets_the_zdotdir_shim() {
         let l = launch("/bin/zsh", Some(Path::new(DIR)), none);
         assert_eq!(l.args, ["-l"]);
-        assert_eq!(env_of(&l, "ZDOTDIR").as_deref(), Some("/h/.term-hut/shell-integration/zsh"));
+        assert_eq!(env_of(&l, "ZDOTDIR").as_deref(), Some("/h/.conch/shell-integration/zsh"));
         assert_eq!(env_of(&l, GUARD).as_deref(), Some(DIR));
+        assert_eq!(env_of(&l, "TERM_HUT_SHELL_INTEGRATION").as_deref(), Some(DIR), "for an older script on disk");
         assert_eq!(env_of(&l, ZDOTDIR_SAVE), None, "no ZDOTDIR of the user's to put back");
     }
 
@@ -189,14 +199,16 @@ mod tests {
     fn zsh_keeps_the_users_zdotdir_for_the_shim_to_restore() {
         let l = launch("/bin/zsh", Some(Path::new(DIR)), |k| (k == "ZDOTDIR").then(|| "/h/.config/zsh".into()));
         assert_eq!(env_of(&l, ZDOTDIR_SAVE).as_deref(), Some("/h/.config/zsh"));
-        assert_eq!(env_of(&l, "ZDOTDIR").as_deref(), Some("/h/.term-hut/shell-integration/zsh"));
+        assert_eq!(env_of(&l, "TERM_HUT_ZDOTDIR").as_deref(), Some("/h/.config/zsh"), "for an older shim on disk");
+        assert_eq!(env_of(&l, "ZDOTDIR").as_deref(), Some("/h/.conch/shell-integration/zsh"));
     }
 
     #[test]
     fn bash_gets_the_rcfile() {
         let l = launch("/bin/bash", Some(Path::new(DIR)), none);
-        assert_eq!(l.args, ["--rcfile", "/h/.term-hut/shell-integration/bash/term-hut.bash", "-i"]);
-        assert_eq!(l.env, [(GUARD.to_string(), DIR.to_string())]);
+        assert_eq!(l.args, ["--rcfile", "/h/.conch/shell-integration/bash/term-hut.bash", "-i"]);
+        let guard = |n: &str| (n.to_string(), DIR.to_string());
+        assert_eq!(l.env, [guard("CONCH_SHELL_INTEGRATION"), guard("TERM_HUT_SHELL_INTEGRATION")]);
     }
 
     #[test]
@@ -205,10 +217,10 @@ mod tests {
         assert_eq!(l.args, ["-l"]);
         assert_eq!(
             env_of(&l, "XDG_DATA_DIRS").as_deref(),
-            Some("/h/.term-hut/shell-integration/xdg:/usr/local/share:/usr/share")
+            Some("/h/.conch/shell-integration/xdg:/usr/local/share:/usr/share")
         );
         let l = launch("fish", Some(Path::new(DIR)), |k| (k == "XDG_DATA_DIRS").then(|| "/nix/share".into()));
-        assert_eq!(env_of(&l, "XDG_DATA_DIRS").as_deref(), Some("/h/.term-hut/shell-integration/xdg:/nix/share"));
+        assert_eq!(env_of(&l, "XDG_DATA_DIRS").as_deref(), Some("/h/.conch/shell-integration/xdg:/nix/share"));
         assert_eq!(env_of(&l, GUARD).as_deref(), Some(DIR));
     }
 
@@ -231,7 +243,7 @@ mod tests {
     #[test]
     fn scripts_speak_the_uis_sequences() {
         for (name, body) in [("zsh", ZSHENV), ("bash", BASH_RC), ("fish", FISH_CONF)] {
-            for needle in ["133;A", "133;B", "133;C", "133;D;", "7;file://", GUARD] {
+            for needle in ["133;A", "133;B", "133;C", "133;D;", "7;file://", GUARD, "TERM_HUT_SHELL_INTEGRATION"] {
                 assert!(body.contains(needle), "{name} script lacks {needle}");
             }
         }

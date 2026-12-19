@@ -7,7 +7,7 @@
 //! `hut-server-<channel>-<version>`: no team, a new identity every update,
 //! and Local Network quietly refused to every shell under it, so `ssh` to a
 //! LAN host fails with "No route to host" or "Undefined error: 0". The app
-//! installs a Developer ID-signed holder at `~/.term-hut/bin/hold` that
+//! installs a Developer ID-signed holder at `~/.conch/bin/hold` that
 //! keeps its grants across updates (holders::hold_exe); this trampoline
 //! starts it self-responsible, so the grant is that holder's and not the
 //! daemon's.

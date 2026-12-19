@@ -1,4 +1,4 @@
-// ~/.config/term.hut/config.toml — the user-editable side of the settings
+// ~/.config/conch/config.toml — the user-editable side of the settings
 // (ui/src/settings.js), so a setup can be versioned and copied between
 // machines.
 //
@@ -302,18 +302,68 @@ pub fn apply_edits(text: &str, sets: &Map<String, Value>, keybinds: Option<&[Str
 
 // --- the file ---------------------------------------------------------------
 
-/// `$XDG_CONFIG_HOME/term.hut/config.toml`, else `~/.config/term.hut/config.toml`
+/// The config file's directory under the config base.
+const DIR: &str = "conch";
+
+/// What it was through 26.12.15: moved to [`DIR`] at launch
+/// ([`move_legacy_dir`]), which leaves it a link there.
+const LEGACY_DIR: &str = "term.hut";
+
+/// `$XDG_CONFIG_HOME/conch/config.toml`, else `~/.config/conch/config.toml`
 /// — on the Mac too, where dotfile repos expect it.
 pub fn config_path() -> Option<PathBuf> {
     path_from(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
 }
 
 fn path_from(xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    let base = xdg
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("term.hut").join("config.toml"))
+    Some(base_from(xdg, home)?.join(DIR).join("config.toml"))
+}
+
+/// `$XDG_CONFIG_HOME` when set, else `~/.config`.
+fn base_from(xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    xdg.filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| home.map(|h| PathBuf::from(h).join(".config")))
+}
+
+/// Move `~/.config/term.hut` (releases through 26.12.15) to `~/.config/conch`,
+/// once, at launch: only when the new dir doesn't exist yet, so a config
+/// already there is never replaced. The old path is left a link to the new
+/// one for a release (D12), for a dotfile repo or an editor still pointing
+/// at it and for an older build run side by side. Best effort.
+pub fn move_legacy_dir() {
+    if let Some(base) = base_from(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME")) {
+        move_legacy_dir_in(&base);
+    }
+}
+
+/// What [`move_legacy_dir`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum DirMove {
+    /// No old dir (or it is already a link).
+    Nothing,
+    /// The new dir was there first; both stay as they are.
+    NewExists,
+    /// Moved, and the old path links to the new one.
+    Moved,
+}
+
+fn move_legacy_dir_in(base: &Path) -> DirMove {
+    let (old, new) = (base.join(LEGACY_DIR), base.join(DIR));
+    let is_dir = std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir());
+    if !is_dir {
+        return DirMove::Nothing;
+    }
+    if std::fs::symlink_metadata(&new).is_ok() {
+        return DirMove::NewExists;
+    }
+    if let Err(e) = std::fs::rename(&old, &new) {
+        tracing::warn!(old = %old.display(), new = %new.display(), "config: could not move the config dir: {e}");
+        return DirMove::Nothing;
+    }
+    #[cfg(unix)]
+    if let Err(e) = std::os::unix::fs::symlink(DIR, &old) {
+        tracing::warn!(old = %old.display(), "config: could not link the old config dir: {e}");
+    }
+    DirMove::Moved
 }
 
 /// What the UI receives: where the file is, whether it exists, and its parse.
@@ -550,10 +600,47 @@ mod tests {
     fn the_path_follows_xdg_then_home() {
         let os = |s: &str| Some(std::ffi::OsString::from(s));
         let want = |s: &str| Some(PathBuf::from(s));
-        assert_eq!(path_from(os("/x/cfg"), os("/home/u")), want("/x/cfg/term.hut/config.toml"));
-        assert_eq!(path_from(os(""), os("/home/u")), want("/home/u/.config/term.hut/config.toml"));
-        assert_eq!(path_from(None, os("/home/u")), want("/home/u/.config/term.hut/config.toml"));
+        assert_eq!(path_from(os("/x/cfg"), os("/home/u")), want("/x/cfg/conch/config.toml"));
+        assert_eq!(path_from(os(""), os("/home/u")), want("/home/u/.config/conch/config.toml"));
+        assert_eq!(path_from(None, os("/home/u")), want("/home/u/.config/conch/config.toml"));
         assert_eq!(path_from(None, None), None);
+    }
+
+    #[test]
+    fn the_old_config_dir_moves_once_and_links_to_the_new() {
+        let base = tempfile::tempdir().unwrap();
+        let b = base.path();
+        std::fs::create_dir_all(b.join("term.hut")).unwrap();
+        std::fs::write(b.join("term.hut/config.toml"), "theme = \"x\"\n").unwrap();
+        assert_eq!(move_legacy_dir_in(b), DirMove::Moved);
+        assert_eq!(std::fs::read_to_string(b.join("conch/config.toml")).unwrap(), "theme = \"x\"\n");
+        assert!(std::fs::symlink_metadata(b.join("conch")).unwrap().is_dir(), "the new one is the real dir");
+        assert_eq!(std::fs::read_link(b.join("term.hut")).unwrap(), PathBuf::from("conch"));
+        // The old path still reads (and writes) the same file.
+        assert_eq!(std::fs::read_to_string(b.join("term.hut/config.toml")).unwrap(), "theme = \"x\"\n");
+        // Again: the link is left alone.
+        assert_eq!(move_legacy_dir_in(b), DirMove::Nothing);
+        assert_eq!(std::fs::read_to_string(b.join("conch/config.toml")).unwrap(), "theme = \"x\"\n");
+    }
+
+    #[test]
+    fn a_config_dir_already_at_the_new_path_is_never_replaced() {
+        let base = tempfile::tempdir().unwrap();
+        let b = base.path();
+        for (dir, theme) in [("term.hut", "old"), ("conch", "new")] {
+            std::fs::create_dir_all(b.join(dir)).unwrap();
+            std::fs::write(b.join(dir).join("config.toml"), theme).unwrap();
+        }
+        assert_eq!(move_legacy_dir_in(b), DirMove::NewExists);
+        assert_eq!(std::fs::read_to_string(b.join("conch/config.toml")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(b.join("term.hut/config.toml")).unwrap(), "old");
+    }
+
+    #[test]
+    fn no_old_config_dir_is_nothing_to_move() {
+        let base = tempfile::tempdir().unwrap();
+        assert_eq!(move_legacy_dir_in(base.path()), DirMove::Nothing);
+        assert!(!base.path().join("conch").exists() && !base.path().join("term.hut").exists());
     }
 
     #[test]

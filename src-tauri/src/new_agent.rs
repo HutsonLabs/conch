@@ -86,19 +86,12 @@ pub(crate) fn validate_command(command: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `~/.term-hut/prompts/<slug>.md`, slug in [a-z0-9-] — the only place this
-/// command will ever write. Anything else (absolute paths, `..`, other homes)
-/// is refused before a filesystem or a shell sees it.
+/// `~/.term-hut/prompts/<slug>.md` (or `~/.conch/prompts/…`), slug in
+/// [a-z0-9-] — the only places this command will ever write
+/// (hut_core::agents::validate_prompt_path). Anything else (absolute paths,
+/// `..`, other homes) is refused before a filesystem or a shell sees it.
 pub(crate) fn validate_prompt_path(p: &str) -> Result<(), String> {
-    let slug = p
-        .strip_prefix("~/.term-hut/prompts/")
-        .and_then(|rest| rest.strip_suffix(".md"))
-        .ok_or_else(|| format!("prompt path must be ~/.term-hut/prompts/<slug>.md, got {p}"))?;
-    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    {
-        return Err(format!("prompt file name must be a [a-z0-9-] slug, got {slug:?}"));
-    }
-    Ok(())
+    hut_core::agents::validate_prompt_path(p).map(|_| ())
 }
 
 // --- script assembly ---------------------------------------------------------
@@ -158,9 +151,7 @@ fn finish(out: String, err: String) -> Result<LaunchReport, String> {
 /// Write the prompt under `home` (the injectable seam the tests use; the
 /// command passes the real $HOME).
 pub(crate) fn write_prompt_local(home: &Path, prompt_path: &str, prompt: &str) -> Result<(), String> {
-    validate_prompt_path(prompt_path)?;
-    let rel = prompt_path.strip_prefix("~/").unwrap_or(prompt_path);
-    let path: PathBuf = home.join(rel);
+    let path: PathBuf = hut_core::agents::prompt_file(home, prompt_path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
@@ -284,6 +275,7 @@ mod tests {
     fn prompt_paths_are_pinned_to_the_prompts_dir() {
         validate_prompt_path("~/.term-hut/prompts/seed-audit.md").unwrap();
         validate_prompt_path("~/.term-hut/prompts/a2-b.md").unwrap();
+        validate_prompt_path("~/.conch/prompts/seed-audit.md").unwrap();
         for bad in [
             "/etc/passwd",
             "~/.term-hut/prompts/../agents/x/in.md",
@@ -292,6 +284,8 @@ mod tests {
             "~/.term-hut/prompts/Has Space.md",
             "~/.term-hut/prompts/UPPER.md",
             "~/elsewhere/x.md",
+            "~/.conch/agents/x.md",
+            "~/.conchx/prompts/x.md",
         ] {
             assert!(validate_prompt_path(bad).is_err(), "accepted: {bad}");
         }
@@ -350,6 +344,9 @@ mod tests {
         let written =
             std::fs::read_to_string(home.join(".term-hut/prompts/seed-audit.md")).unwrap();
         assert_eq!(written, "audit the seeds");
+        // A fresh home: the file is in ~/.conch, the old name its link.
+        assert_eq!(std::fs::read_to_string(home.join(".conch/prompts/seed-audit.md")).unwrap(), "audit the seeds");
+        assert!(std::fs::symlink_metadata(home.join(".term-hut")).unwrap().file_type().is_symlink());
         // The pin holds here too: nothing outside the prompts dir is writable.
         assert!(write_prompt_local(&home, "~/.term-hut/agents/x.md", "p").is_err());
         let _ = std::fs::remove_dir_all(&home);

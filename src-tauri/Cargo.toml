@@ -84,7 +84,7 @@ tokio-rustls = "0.26.4"
 # in the graph through hut-client.
 tracing = "0.1"
 # Its subscriber: the formatter writing app.log (size-rotated by applog.rs
-# itself; tracing-appender only rotates by time) and the `TERM_HUT_LOG`
+# itself; tracing-appender only rotates by time) and the `CONCH_LOG`
 # filter. No default features: `tracing-log` there would have `try_init`
 # install a `log` bridge at every level; applog.rs installs its own at info.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter"] }

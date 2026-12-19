@@ -3,11 +3,12 @@
 // transport/ssh.rs`, `ensure_server_binary`), with the GitHub release as the
 // download source:
 //
-// - the binary lives at `~/.hutsonlabs/term.hut/server/conch-server-{channel}-{version}`
+// - the binary lives at `~/.hutsonlabs/conch/server/conch-server-{channel}-{version}`
 //   (SERVER_DIR; Zed's is `~/.zed_server`), and only an exact version match
 //   is reused. Releases through 26.12.15 named it `hut-server-…`
-//   (LEGACY_SERVER_PREFIX): one of those at the exact version is reused too,
-//   and older ones under either name are pruned;
+//   (LEGACY_SERVER_PREFIX) and put it in `~/.hutsonlabs/term.hut/server`
+//   (LEGACY_ROOT_SERVER_DIR): one of those at the exact version is reused
+//   where it is, and older ones under either name, in either dir, are pruned;
 // - the host downloads it itself with `curl`, falling back to `wget`;
 // - if it can't (neither tool, or `remote.upload_binary_over_ssh` is set), the
 //   client downloads it locally and uploads it;
@@ -21,13 +22,23 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-/// The per-user term.hut dir under `$HOME`, on every machine it runs on:
+/// The per-user Conch dir under `$HOME`, on every machine it runs on:
 /// the remote server's binaries (SERVER_DIR) and the web daemon's state
 /// (`web/`) live under it.
-pub const ROOT_DIR: &str = ".hutsonlabs/term.hut";
+pub const ROOT_DIR: &str = ".hutsonlabs/conch";
 
 /// Where `conch-server` is installed, under `$HOME`: ROOT_DIR's `server/`.
-pub const SERVER_DIR: &str = ".hutsonlabs/term.hut/server";
+pub const SERVER_DIR: &str = ".hutsonlabs/conch/server";
+
+/// ROOT_DIR through 26.12.15. Read, never written: the app moves its own
+/// `web/` and `wsl/` out of it once (cli.rs `tidy_legacy_home`), and a remote
+/// host's binaries in its `server/` (LEGACY_ROOT_SERVER_DIR) are reused or
+/// pruned where they are.
+pub const LEGACY_ROOT_DIR: &str = ".hutsonlabs/term.hut";
+
+/// SERVER_DIR through 26.12.15: a host may hold this version there, with
+/// live shells, and an older app sharing the host still installs there.
+pub const LEGACY_ROOT_SERVER_DIR: &str = ".hutsonlabs/term.hut/server";
 
 /// Where releases through 26.11.10 installed it, under `$HOME`. Emptied and
 /// removed after an install into SERVER_DIR.

@@ -1,5 +1,5 @@
 // The app's own log: `<logs>/app.log` (crash.rs's `<logs>`:
-// `~/Library/Logs/term-hut` on macOS, `~/.local/share/term-hut/logs` on
+// `~/Library/Logs/Conch` on macOS, `~/.local/share/term-hut/logs` on
 // Linux), kept to about 5 MB × 3 files (#17).
 //
 // hut-server logs its side of every remote workspace (`server-<id>.log` on the
@@ -13,8 +13,9 @@
 // evict, drop), and the `log` records of the crates that use `log` instead
 // (russh, tauri).
 //
-// `TERM_HUT_LOG` (or `RUST_LOG`) overrides the filter, in `EnvFilter`'s
-// syntax: `TERM_HUT_LOG=debug,russh=info`.
+// `CONCH_LOG` (or `RUST_LOG`) overrides the filter, in `EnvFilter`'s
+// syntax: `CONCH_LOG=debug,russh=info`. `TERM_HUT_LOG`, its name through
+// 26.12.15, still works (hut_core::env).
 //
 // "Copy diagnostics" appends the lines about its host ([`tail_matching`]),
 // so a bug report carries the app's half of the story with the doctor's.
@@ -36,7 +37,7 @@ const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const KEEP: usize = 3;
 
 /// The filter override (then `RUST_LOG`), and the default without one.
-const FILTER_ENV: &str = "TERM_HUT_LOG";
+const FILTER_ENV: &str = hut_core::env::LOG;
 const DEFAULT_FILTER: &str = "info";
 
 /// Where the log is being written, once `init` set it up.
@@ -56,8 +57,11 @@ pub fn init() {
             return;
         }
     };
-    let custom = std::env::var_os(FILTER_ENV).is_some() || std::env::var_os("RUST_LOG").is_some();
-    let filter = EnvFilter::try_from_env(FILTER_ENV)
+    let ours = hut_core::env::var(FILTER_ENV);
+    let custom = ours.is_some() || std::env::var_os("RUST_LOG").is_some();
+    let filter = ours
+        .ok_or(())
+        .and_then(|f| EnvFilter::try_new(f).map_err(|_| ()))
         .or_else(|_| EnvFilter::try_from_default_env())
         .unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
     let subscriber = tracing_subscriber::fmt()

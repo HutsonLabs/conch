@@ -55,7 +55,8 @@ pub fn guard<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
     }
 }
 
-/// `<logs>`: `~/Library/Logs/term-hut` on macOS, `<data>/logs` elsewhere
+/// `<logs>`: `~/Library/Logs/Conch` on macOS (through 26.12.15
+/// `~/Library/Logs/term-hut`, left alone), `<data>/logs` elsewhere
 /// (hut-server's paths::logs_dir). None on a phone, which has no logs to read.
 pub(crate) fn logs_dir() -> Option<PathBuf> {
     if cfg!(mobile) {
@@ -63,7 +64,7 @@ pub(crate) fn logs_dir() -> Option<PathBuf> {
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
     if cfg!(target_os = "macos") {
-        return Some(home.join("Library/Logs/term-hut"));
+        return Some(home.join("Library/Logs/Conch"));
     }
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
     Some(data.join("term-hut/logs"))
@@ -123,6 +124,17 @@ pub(crate) fn utc(at: SystemTime) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The app's log dir is the server's (`server-<id>.log` beside
+    /// `app.log`), and on the Mac it carries the name: ~/Library/Logs/Conch.
+    #[test]
+    fn the_app_logs_where_the_server_does() {
+        let ours = logs_dir().unwrap();
+        assert_eq!(ours, hut_server::paths::logs_dir(&hut_server::paths::PathEnv::from_process()));
+        if cfg!(target_os = "macos") {
+            assert!(ours.ends_with("Library/Logs/Conch"), "{}", ours.display());
+        }
+    }
 
     #[test]
     fn a_phone_logs_panics_under_its_private_home() {

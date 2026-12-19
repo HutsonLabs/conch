@@ -25,8 +25,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // The phone's empty-state example: a server with a *project* named term.hut (the repo).
     ("ui/src/mobileNowModel.js", r#"name: "term.hut", sub: "a project""#),
     ("ui/src/mobileNowModel.js", "has the project term.hut on branch main"),
-    // The config file's directory, ~/.config/term.hut (storage moves in slice 5).
-    ("src-tauri/src/config.rs", r#"base.join("term.hut")"#),
+    // The config file's directory through 26.12.15, moved to ~/.config/conch at launch.
+    ("src-tauri/src/config.rs", r#"const LEGACY_DIR: &str = "term.hut";"#),
     // How a Flatpak `th` script written before 27.1 is recognised as ours.
     ("src-tauri/src/cli.rs", r##"LEGACY_SCRIPT_MARK: &str = "# term.hut: th runs the Flatpak""##),
     // Stale Claude Code IDE lock files from builds before 27.1.

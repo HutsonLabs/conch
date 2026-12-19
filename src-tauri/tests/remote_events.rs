@@ -456,7 +456,7 @@ fn ssh_a_terminal_opens_while_the_server_is_down() {
     }
     let fx = fixture();
     let (_serial, app) = start(fx, "events-pty");
-    fx.exec_as("hut", "rm -rf ~/.hutsonlabs/term.hut/server");
+    fx.exec_as("hut", "rm -rf ~/.hutsonlabs/conch/server");
     assert!(!fx.exists(&fx.default_binary()));
     let mut c = app.client();
 

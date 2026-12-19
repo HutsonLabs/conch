@@ -6,8 +6,17 @@
 # children read later finds it. vendor_conf.d runs before config.fish; the
 # handlers below fire from the first prompt on, and the B mark wraps
 # whatever fish_prompt config.fish ended up defining.
-if set -q TERM_HUT_SHELL_INTEGRATION; and status is-interactive
-    set -l ours $TERM_HUT_SHELL_INTEGRATION/xdg
+# The go-ahead under either name: CONCH_SHELL_INTEGRATION, or the
+# TERM_HUT_SHELL_INTEGRATION a launcher through 26.12.15 sets.
+set -l __th_si_dir
+if set -q CONCH_SHELL_INTEGRATION
+    set __th_si_dir $CONCH_SHELL_INTEGRATION
+else if set -q TERM_HUT_SHELL_INTEGRATION
+    set __th_si_dir $TERM_HUT_SHELL_INTEGRATION
+end
+if set -q __th_si_dir[1]; and status is-interactive
+    set -l ours $__th_si_dir/xdg
+    set -e CONCH_SHELL_INTEGRATION
     set -e TERM_HUT_SHELL_INTEGRATION
     set -l rest (string split : -- "$XDG_DATA_DIRS" | string match -v -- $ours | string match -v -- '')
     if test (count $rest) -gt 0

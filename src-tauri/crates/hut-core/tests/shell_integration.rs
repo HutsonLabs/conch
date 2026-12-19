@@ -49,9 +49,44 @@ struct Run {
     gen: u64,
 }
 
+/// Who starts the shell: this version's launcher (`shell_integration::launch`,
+/// both variable names), or one from a release through 26.12.15, which set
+/// only `TERM_HUT_SHELL_INTEGRATION` / `TERM_HUT_ZDOTDIR` — an SSH host's
+/// older server running the scripts a newer one wrote.
+#[derive(Clone, Copy, PartialEq)]
+enum Launcher {
+    Current,
+    Legacy,
+}
+
+/// An executable that starts `shell` the way a 26.12.15 launcher did, with
+/// the scripts in `scripts`. Its name is no shell's, so the pty spawns it
+/// unintegrated and it does the old launcher's part itself.
+fn legacy_launcher(dir: &Path, shell: &Path, scripts: &Path) -> PathBuf {
+    let (s, sh) = (scripts.display(), shell.display());
+    let body = match shell_integration::detect(&sh.to_string()).expect("a shell we integrate") {
+        shell_integration::Shell::Zsh => format!("export TERM_HUT_SHELL_INTEGRATION='{s}' ZDOTDIR='{s}/zsh'\nexec '{sh}' -l"),
+        shell_integration::Shell::Bash => {
+            format!("export TERM_HUT_SHELL_INTEGRATION='{s}'\nexec '{sh}' --rcfile '{s}/bash/term-hut.bash' -i")
+        }
+        shell_integration::Shell::Fish => {
+            format!("export TERM_HUT_SHELL_INTEGRATION='{s}' XDG_DATA_DIRS='{s}/xdg:/usr/local/share:/usr/share'\nexec '{sh}' -l")
+        }
+    };
+    let path = dir.join("old-launcher");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
 impl Run {
     /// Spawn `shell` with `home`'s dotfiles (written by `dotfiles` first).
     fn start(shell: &Path, dotfiles: &[(&str, &str)]) -> Run {
+        Run::start_by(Launcher::Current, shell, dotfiles)
+    }
+
+    fn start_by(launcher: Launcher, shell: &Path, dotfiles: &[(&str, &str)]) -> Run {
         let home = TempDir::new("si-home");
         for (rel, body) in dotfiles {
             let p = home.join(rel);
@@ -60,6 +95,10 @@ impl Run {
         }
         let scripts = TempDir::new("si-scripts");
         shell_integration::install(scripts.path()).unwrap();
+        let (shell, integration) = match launcher {
+            Launcher::Current => (shell.to_path_buf(), Some(scripts.path().to_path_buf())),
+            Launcher::Legacy => (legacy_launcher(home.path(), shell, scripts.path()), None),
+        };
         let rec = Recorder::new();
         let ptys = Ptys::new(rec.sink());
         let gen = ptys
@@ -76,7 +115,7 @@ impl Run {
                     ("ZDOTDIR".into(), String::new()),
                     ("BASH_SILENCE_DEPRECATION_WARNING".into(), "1".into()),
                 ],
-                integration: Some(scripts.path().to_path_buf()),
+                integration,
             })
             .unwrap();
         Run { home, _scripts: scripts, ptys, rec, gen }
@@ -121,7 +160,7 @@ fn assert_integrated(r: &Run) {
     assert!(r.saw("\x1b]133;D;1\x07"), "no D with false's status: {:?}", r.output());
     assert!(r.output().contains(C), "{:?}", r.output());
 
-    r.run("cd / && echo \"guard[$TERM_HUT_SHELL_INTEGRATION]-$((6*7))\"");
+    r.run("cd / && echo \"guard[$CONCH_SHELL_INTEGRATION$TERM_HUT_SHELL_INTEGRATION]-$((6*7))\"");
     assert!(r.saw("guard[]-42"), "the guard leaked to the shell's children: {:?}", r.output());
     assert!(r.saw("\x1b]133;D;0\x07"), "{:?}", r.output());
     assert!(r.saw("/\x07\x1b]133;A"), "OSC 7 didn't follow the cd: {:?}", r.output());
@@ -212,10 +251,46 @@ fn fish_emits_marks_and_cwd_and_runs_the_users_files() {
     assert!(r.output().contains("\x1b]7;file://"), "no OSC 7: {:?}", r.output());
     r.run("false");
     assert!(r.saw("\x1b]133;D;1"), "no D with false's status: {:?}", r.output());
-    r.run("echo \"guard[$TERM_HUT_SHELL_INTEGRATION]-\"(math 6 '*' 7)");
+    r.run("echo \"guard[$CONCH_SHELL_INTEGRATION$TERM_HUT_SHELL_INTEGRATION]-\"(math 6 '*' 7)");
     assert!(r.saw("guard[]-42"), "the guard leaked: {:?}", r.output());
     // The scripts' directory is off XDG_DATA_DIRS again.
     r.run("string join , -- $XDG_DATA_DIRS; echo xdg-done");
     assert!(r.saw("xdg-done"), "{:?}", r.output());
     assert!(!r.output().contains("si-scripts"), "{:?}", r.output());
+}
+
+// --- an older launcher ------------------------------------------------------------
+//
+// The scripts on a host are whichever version wrote them last, and an SSH
+// host's server can be older than the app: these scripts still install for a
+// launcher that sets only the TERM_HUT_* names, and consume them.
+
+#[test]
+fn zsh_integrates_for_a_launcher_that_sets_only_the_old_names() {
+    let Some(zsh) = find("zsh") else { return };
+    let r = Run::start_by(Launcher::Legacy, &zsh, &[(".zshrc", "PS1='zsh$ '\necho rc-ran-$((40+2))\n")]);
+    assert_integrated(&r);
+    r.run("echo \"zd[$ZDOTDIR]\"");
+    assert!(r.saw("zd[]"), "{:?}", r.output());
+}
+
+#[test]
+fn bash_integrates_for_a_launcher_that_sets_only_the_old_names() {
+    let Some(bash) = find("bash") else { return };
+    let r = Run::start_by(Launcher::Legacy, &bash, &[(".bash_profile", "PS1='bash$ '\necho rc-ran-$((40+2))\n")]);
+    assert_integrated(&r);
+}
+
+#[test]
+fn fish_integrates_for_a_launcher_that_sets_only_the_old_names() {
+    let Some(fish) = find("fish") else { return };
+    let r = Run::start_by(
+        Launcher::Legacy,
+        &fish,
+        &[(".config/fish/config.fish", "function fish_prompt; echo -n 'fish> '; end\necho rc-ran-(math 40 + 2)\n")],
+    );
+    assert!(r.saw("rc-ran-42"), "{:?}", r.output());
+    assert!(r.saw(B), "no prompt mark: {:?}", r.output());
+    r.run("echo \"guard[$CONCH_SHELL_INTEGRATION$TERM_HUT_SHELL_INTEGRATION]-\"(math 6 '*' 7)");
+    assert!(r.saw("guard[]-42"), "the guard leaked: {:?}", r.output());
 }

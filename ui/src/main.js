@@ -551,7 +551,7 @@ async function bootstrap() {
     invoke: inApp ? invoke : null,
     onFocus: (fn) => window.addEventListener("focus", fn),
   });
-  initConfig(); // ~/.config/term.hut/config.toml over the stored settings, live on save
+  initConfig(); // ~/.config/conch/config.toml over the stored settings, live on save
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
   // Remote ports forward to this machine's localhost — on a phone there is
   // nobody there to open them.

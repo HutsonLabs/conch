@@ -64,7 +64,7 @@ Three claims together, none of which a neighboring terminal (Ghostty, iTerm,
 Warp) or the bare Claude Code CLI can truthfully make as a set:
 
 1. **Detached agents that outlive the app.** Agent sessions are not child
-   processes. They run `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on
+   processes. They run `nohup`'d behind a FIFO in `~/.conch/agents/<id>/` on
    whichever host owns them, appending to `out.ndjson`. Closing Conch leaves
    them running; reopening — or another device over SSH — finds them again. An
    agent is a long-running process in a directory doing work on a repo, whatever

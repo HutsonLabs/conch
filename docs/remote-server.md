@@ -15,21 +15,29 @@ server needs from a host, and what to do when it can't start.
 
 ## What gets installed, and where
 
-- **The binary.** `~/.hutsonlabs/term.hut/server/conch-server-{channel}-{version}`, for example
-  `~/.hutsonlabs/term.hut/server/conch-server-stable-26.9.11`. Its version always matches the
+- **The binary.** `~/.hutsonlabs/conch/server/conch-server-{channel}-{version}`, for example
+  `~/.hutsonlabs/conch/server/conch-server-stable-26.9.11`. Its version always matches the
   app's exactly, so updating Conch installs a new server the next time you
   connect. Only the latest version is kept: each install deletes older ones
   (a pane still running on one keeps running), and empties and removes
   `~/.hut_server`, where releases through 26.11.10 installed. A newer version
   stays, so an older Conch on another machine never deletes it.
 - **The old name.** Releases through 26.12.15 called the server `hut-server`
-  and installed `hut-server-{channel}-{version}`. A host set up by one of
-  those keeps working: a `hut-server-*` binary of this exact version is used
-  as it is, older ones are pruned like any other, and a daemon or shell still
-  running from one keeps running until you close it. Releases through
+  and installed `hut-server-{channel}-{version}` in `~/.hutsonlabs/term.hut/server`.
+  A host set up by one of those keeps working: a binary of this exact version
+  there, under either name, is used as it is and where it is; older ones are
+  pruned like any other, the old dir goes once it is empty, and a daemon or
+  shell still running from one keeps running until you close it. Releases through
   26.12.15 stay downloadable under their `hut-server-…` asset names. The
   server's environment variables are `CONCH_SERVER_*`; the `HUT_SERVER_*`
   name of each is still read when the new one is unset.
+- **The app dir.** History, agents, opening prompts, pane projects and the
+  shell-integration scripts live in `~/.conch` on each host (`conch` and `th`
+  are linked in its `bin/`). Releases through 26.12.15 used `~/.term-hut`: a
+  host that has one keeps using it, and on a fresh host `~/.term-hut` is a
+  link to `~/.conch`, so a command line or hook naming the old path works
+  everywhere. On the Mac, Conch moves its own `~/.term-hut` to `~/.conch` at
+  launch once no shell is running from it, and leaves the old path a link.
 - **Supported hosts.** Linux on `x86_64-unknown-linux-musl` or
   `aarch64-unknown-linux-musl` (static binaries that run on any distro,
   Alpine included), and Apple Silicon macOS (`aarch64-apple-darwin`). Other
@@ -44,7 +52,7 @@ server needs from a host, and what to do when it can't start.
   ```
 
   If the host can't reach it, Conch downloads the asset on your machine
-  (caching it in `~/.term-hut/server-cache/`) and uploads it over SFTP, or SCP
+  (caching it in `~/.conch/server-cache/`) and uploads it over SFTP, or SCP
   if SFTP is unavailable. Either way the binary's SHA-256 must match the
   manifest compiled into the app before it is ever run.
 - **Runtime state.** Sockets and the pid file are in
@@ -53,7 +61,7 @@ server needs from a host, and what to do when it can't start.
   long for a socket path, or is on NFS, they move to
   `$XDG_RUNTIME_DIR/hut/` or `/tmp/hut-<uid>/`. The log is
   `server-<id>.log`, in `~/.local/share/term-hut/logs/` on Linux or
-  `~/Library/Logs/term-hut/` on macOS. An idle server exits after 10 minutes
+  `~/Library/Logs/Conch/` on macOS. An idle server exits after 10 minutes
   with no connection. `<id>` is a short hash of the server version and the
   SSH account (`user@host:port`), so every device on one version shares one
   server per account (see below), while another version, or a dev build, runs
@@ -85,7 +93,7 @@ up the others.
 To see who a server is serving, run on the host:
 
 ```sh
-~/.hutsonlabs/term.hut/server/conch-server-stable-<version> status --identifier <id> [--json]
+~/.hutsonlabs/conch/server/conch-server-stable-<version> status --identifier <id> [--json]
 ```
 
 It prints whether the server runs, its pid, and the devices (client ids) it
@@ -119,7 +127,7 @@ but no SSH keys (an iPad, say) reaches the same sessions, replay and shells.
 ## Settings
 
 - **`remote.server_dir`** (Settings ▸ General ▸ Remote ▸ server directory). Where the
-  server is installed when `~/.hutsonlabs/term.hut/server` can't run programs, such as a
+  server is installed when `~/.hutsonlabs/conch/server` can't run programs, such as a
   `noexec` home directory. Conch tries `$XDG_DATA_HOME/term-hut/server`
   first, then this directory. It must be absolute or start with `~/`, and it
   must be private to you, because nobody else may be able to swap the binary
@@ -138,7 +146,7 @@ down**. You can use it to fix whatever stopped the server. The channel runs
 `conch-server attach <pane>`, which joins the pane's shell holder (its own
 `conch-server hold` process, never the daemon). A holder pane lives on through a dropped connection, an app restart
 and a killed daemon. From any plain terminal, `ssh -t <host>
-~/.hutsonlabs/term.hut/server/conch-server-stable-<version> attach <pane>` (the installed
+~/.hutsonlabs/conch/server/conch-server-stable-<version> attach <pane>` (the installed
 binary; see `remote.server_dir` for where else it may be) joins the same
 shell (`~.` after Enter detaches, leaving it running), and `… holders`
 lists the host's panes. A host the server can't be
@@ -233,7 +241,7 @@ neither `curl` nor `wget`.
 
 Opens Settings ▸ General on its Remote row, where you set `remote.server_dir` to a directory on
 the host that can run programs and that only you can write to. Retry
-afterwards installs there. It is offered when `~/.hutsonlabs/term.hut/server` and
+afterwards installs there. It is offered when `~/.hutsonlabs/conch/server` and
 `$XDG_DATA_HOME/term-hut/server` are both mounted `noexec`, or both refuse to
 run the binary.
 
@@ -260,12 +268,12 @@ last 200 lines of Conch's own log about this host. Every failure message
 offers it. Paste the report into a bug report, since it names the failing
 stage, what was tried, the host's platform, and what the app was waiting on.
 
-Conch's own log is `~/Library/Logs/term-hut/app.log` on macOS and
+Conch's own log is `~/Library/Logs/Conch/app.log` on macOS and
 `~/.local/share/term-hut/logs/app.log` on Linux, kept to three files of
 about 5 MB. It records each workspace's connection states and their errors,
 every connect attempt, remedies, wake and network-change retries, request
-timeouts, and the SSH connections dialed and dropped. Set `TERM_HUT_LOG`
-(for example `TERM_HUT_LOG=debug`) before launching to record more.
+timeouts, and the SSH connections dialed and dropped. Set `CONCH_LOG`
+(for example `CONCH_LOG=debug`; `TERM_HUT_LOG` still works) before launching to record more.
 
 ### Copy install command
 

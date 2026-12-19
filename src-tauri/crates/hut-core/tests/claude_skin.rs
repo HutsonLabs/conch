@@ -20,7 +20,7 @@ impl Home {
         self.0.join(".claude")
     }
     fn state(&self) -> PathBuf {
-        self.0.join(claude_skin::STATE_FILE)
+        hut_core::app_dir::under(&self.0).join(claude_skin::STATE_FILE)
     }
 }
 
@@ -254,7 +254,7 @@ fn enable_switches_the_theme_and_disable_puts_it_back() {
     assert_eq!(s["hooks"], json!({ "Stop": [] }));
     assert!(claude_skin::enabled(&home.state()));
     // The remembered value is the app's, not in Claude's file.
-    assert!(home.state().starts_with(home.0.join(".term-hut")));
+    assert!(home.state().starts_with(home.0.join(".conch")));
     // Again: nothing changes, and the memory still says light-daltonized.
     claude_skin::enable(&home.claude(), &home.state(), true).unwrap();
     claude_skin::enable(&home.claude(), &home.state(), false).unwrap();

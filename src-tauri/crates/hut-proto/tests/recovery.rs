@@ -406,7 +406,7 @@ fn install_cases() -> Vec<Case> {
             env: env(),
             start: curl(0),
             steps: vec![
-                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
+                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/conch/server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
                 (StepOutcome::Ok, curl(0)),
                 (StepOutcome::Ok, act(Verify)),
                 (StepOutcome::Ok, act(Done)),
@@ -419,7 +419,7 @@ fn install_cases() -> Vec<Case> {
             start: act(LocalDownload),
             steps: vec![
                 (StepOutcome::Ok, act(Upload { via: UploadVia::Sftp })),
-                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 0 }, act(PruneOldVersions)),
+                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/conch/server".into(), free_bytes: 0 }, act(PruneOldVersions)),
                 (StepOutcome::Ok, act(Upload { via: UploadVia::Sftp })),
             ],
         },
@@ -429,15 +429,15 @@ fn install_cases() -> Vec<Case> {
             env: env(),
             start: curl(0),
             steps: vec![
-                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
+                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/conch/server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
                 (StepOutcome::Ok, curl(0)),
                 (
-                    StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 2048 },
+                    StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/conch/server".into(), free_bytes: 2048 },
                     Exp::GiveUp {
                         stage: Stage::Install,
                         kind: Kind::Fixable,
                         remedy: Remedy::Retry,
-                        detail: &["/home/u/.hutsonlabs/term.hut/server", "2048"],
+                        detail: &["/home/u/.hutsonlabs/conch/server", "2048"],
                         tried: &[],
                     },
                 ),

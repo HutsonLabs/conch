@@ -129,7 +129,7 @@ pub struct Tab {
 pub enum Leaf {
     /// A shell, by its holder's pane id.
     Pane(String),
-    /// An agent, by its id (`ag_…`, its dir in `~/.term-hut/agents`).
+    /// An agent, by its id (`ag_…`, its dir in `~/.conch/agents`).
     Agent(String),
 }
 

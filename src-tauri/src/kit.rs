@@ -26,7 +26,8 @@
 //!     from that copy as well.
 //!   - a dev build: `target/<profile>/kit` (`cargo build -p hut-kit`) in the
 //!     target dir the app runs from, the app's own profile first.
-//!   - `TERM_HUT_KIT`, when set, wins: a dev's own kit, or the e2e fake.
+//!   - `CONCH_KIT` (through 26.12.15 `TERM_HUT_KIT`, still read), when set,
+//!     wins: a dev's own kit, or the e2e fake.
 //!
 //! `kit install` copies the binary it runs as to `~/.local/libexec/kit/kit`
 //! and points every hook there, so nothing installed names the app bundle,
@@ -100,7 +101,7 @@ pub fn candidates(exe: &Path) -> Vec<PathBuf> {
 }
 
 /// The first of `candidates(exe)` that is a file, or `env_override` when one
-/// is given (TERM_HUT_KIT) and is a file.
+/// is given (CONCH_KIT, or the old TERM_HUT_KIT) and is a file.
 pub fn locate_from(exe: &Path, env_override: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = env_override.filter(|p| !p.as_os_str().is_empty()) {
         return p.is_file().then(|| p.to_path_buf());
@@ -112,7 +113,7 @@ pub fn locate_from(exe: &Path, env_override: Option<&Path>) -> Option<PathBuf> {
 pub fn locate() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
-    let env = std::env::var_os("TERM_HUT_KIT").map(PathBuf::from);
+    let env = hut_core::env::var_os(hut_core::env::KIT).map(PathBuf::from);
     locate_from(&exe, env.as_deref())
 }
 
@@ -124,7 +125,7 @@ fn executable(p: &Path) -> bool {
 /// Where a host-runnable copy of the bundled kit goes: one per version, as
 /// the holder's copy (holders.rs).
 pub fn copy_path(home: &Path, version: &str) -> PathBuf {
-    home.join(".term-hut/bin").join(format!("kit-{version}"))
+    hut_core::app_dir::under(home).join("bin").join(format!("kit-{version}"))
 }
 
 /// The path to run `bundled` from: itself, unless the host can't run it
@@ -600,14 +601,14 @@ esac
 
         // The Flatpak: a copy in home, executable, made once.
         let copy = runnable(&bundled, &home, "1.2", true).unwrap();
-        assert_eq!(copy, home.join(".term-hut/bin/kit-1.2"));
+        assert_eq!(copy, home.join(".conch/bin/kit-1.2"));
         assert!(executable(&copy));
         assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&bundled).unwrap());
         assert_eq!(runnable(&bundled, &home, "1.2", true).unwrap(), copy);
 
         // A package that dropped the exec bit.
         std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(runnable(&bundled, &home, "1.3", false).unwrap(), home.join(".term-hut/bin/kit-1.3"));
+        assert_eq!(runnable(&bundled, &home, "1.3", false).unwrap(), home.join(".conch/bin/kit-1.3"));
     }
 
     #[test]

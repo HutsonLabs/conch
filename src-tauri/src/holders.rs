@@ -188,13 +188,13 @@ pub fn hold_main(args: Vec<OsString>) -> i32 {
 /// Where this version's holders run from when they are the app's own
 /// binary (no bundled helper).
 fn hold_bin(home: &Path) -> PathBuf {
-    home.join(".term-hut/bin").join(format!("hold-{}", env!("CARGO_PKG_VERSION")))
+    hut_core::app_dir::under(home).join("bin").join(format!("hold-{}", env!("CARGO_PKG_VERSION")))
 }
 
 /// Where the bundled, Developer ID-signed holder is installed: one path for
 /// every version, so the grants TCC keeps for it stay put.
 fn signed_hold_bin(home: &Path) -> PathBuf {
-    home.join(".term-hut/bin/hold")
+    hut_server::holders::signed_hold_bin(home)
 }
 
 /// The signed holder a macOS release bundles beside the app's executable
@@ -275,7 +275,12 @@ fn place_copy(src: &Path, dest: &Path, prepare: impl FnOnce(&Path) -> io::Result
 /// The xattr naming the size of the `exe` a macOS copy was made from: the
 /// re-signed copy's own size is not the app's.
 #[cfg(target_os = "macos")]
-const COPIED_FROM: &std::ffi::CStr = c"com.hutsonlabs.termhut.copied-from-len";
+const COPIED_FROM: &std::ffi::CStr = c"com.hutsonlabs.conch.copied-from-len";
+
+/// Its name through 26.12.15: still read, so a current copy that release
+/// made isn't copied again.
+#[cfg(target_os = "macos")]
+const LEGACY_COPIED_FROM: &std::ffi::CStr = c"com.hutsonlabs.termhut.copied-from-len";
 
 /// The size of the binary `dest` was copied from, if it is there: on macOS
 /// its COPIED_FROM mark (a copy without one, made before the re-sign, is
@@ -284,10 +289,13 @@ fn copied_from(dest: &Path) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
         let c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dest.as_os_str())).ok()?;
-        let mut buf = [0u8; 32];
-        let n = unsafe { libc::getxattr(c.as_ptr(), COPIED_FROM.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
-        let n = usize::try_from(n).ok()?;
-        std::str::from_utf8(&buf[..n]).ok()?.parse().ok()
+        let read = |name: &std::ffi::CStr| -> Option<u64> {
+            let mut buf = [0u8; 32];
+            let n = unsafe { libc::getxattr(c.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+            let n = usize::try_from(n).ok()?;
+            std::str::from_utf8(&buf[..n]).ok()?.parse().ok()
+        };
+        read(COPIED_FROM).or_else(|| read(LEGACY_COPIED_FROM))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -492,9 +500,9 @@ fn spawn_opts(pane: &LocalPane<'_>, launch: hut_core::shell_integration::Launch)
 
 // --- Which project a pane is in ----------------------------------------------
 
-/// `~/.term-hut/panes`: one `<pane>.json` per holder pane, `{"project": …}`.
+/// `~/.conch/panes`: one `<pane>.json` per holder pane, `{"project": …}`.
 fn panes_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".term-hut/panes"))
+    std::env::var_os("HOME").map(|h| hut_core::app_dir::under(Path::new(&h)).join("panes"))
 }
 
 fn save_project(base: &Path, pane: &str, project: &str) -> io::Result<()> {
@@ -611,6 +619,21 @@ pub(crate) fn sweep_stale_after_update() {
             let _ = kill_in(&dir, panes_dir().as_deref(), &stale);
         }
     });
+}
+
+/// Move the app dir `~/.term-hut` to `~/.conch` (hut_core::app_dir::migrate)
+/// unless a holder runs on this machine: its shell runs from the dir's `bin/`
+/// and has it on its PATH. A holders dir that can't be read counts as one
+/// running. Until a launch finds none, everything keeps using `~/.term-hut`.
+pub(crate) fn move_app_dir() {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
+    let live = hut_server::holders::holders_dir().list().map_or(true, |recs| !recs.is_empty());
+    match hut_core::app_dir::migrate(&home, live) {
+        hut_core::app_dir::Migration::Moved => tracing::info!("moved ~/.term-hut to ~/.conch"),
+        hut_core::app_dir::Migration::HolderLive => tracing::info!("~/.term-hut stays the app dir while holders run"),
+        hut_core::app_dir::Migration::Failed => tracing::warn!("could not move ~/.term-hut to ~/.conch"),
+        _ => {}
+    }
 }
 
 /// The panes among `recs` held by a version older than `current`, with no
@@ -1284,7 +1307,7 @@ mod tests {
         let exe = tmp.path().join("term-hut");
         std::fs::write(&exe, b"binary v1").unwrap();
         let dest = hold_bin(tmp.path());
-        assert!(dest.ends_with(format!(".term-hut/bin/hold-{}", env!("CARGO_PKG_VERSION"))));
+        assert!(dest.ends_with(format!(".conch/bin/hold-{}", env!("CARGO_PKG_VERSION"))));
         let install = |exe: &Path, dest: &Path| install_hold_bin_with(exe, dest, |_| Ok(()));
         install(&exe, &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"binary v1");
@@ -1309,7 +1332,7 @@ mod tests {
         let helper = tmp.path().join("hold-src");
         std::fs::write(&helper, b"signed v1").unwrap();
         let dest = signed_hold_bin(tmp.path());
-        assert!(dest.ends_with(".term-hut/bin/hold"));
+        assert!(dest.ends_with(".conch/bin/hold"));
         install_signed_hold(&helper, &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"signed v1");
         // The same bytes: left alone.
@@ -1358,6 +1381,28 @@ mod tests {
         assert_eq!(copied_from(&dest), None);
         install_hold_bin_with(&exe, &dest, |_| Ok(())).unwrap();
         assert_eq!(copied_from(&dest), Some(9));
+    }
+
+    /// A copy marked under the 26.12.15 name still counts as current (it is
+    /// not copied again); a new mark is written under the new name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_marked_under_the_old_name_is_read_and_new_marks_use_the_new() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("hold-1");
+        std::fs::write(&dest, b"x").unwrap();
+        let c = std::ffi::CString::new(dest.to_str().unwrap()).unwrap();
+        let get = |name: &std::ffi::CStr| {
+            let mut buf = [0u8; 32];
+            let n = unsafe { libc::getxattr(c.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+            usize::try_from(n).ok().map(|n| String::from_utf8_lossy(&buf[..n]).into_owned())
+        };
+        let r = unsafe { libc::setxattr(c.as_ptr(), LEGACY_COPIED_FROM.as_ptr(), b"42".as_ptr().cast(), 2, 0, 0) };
+        assert_eq!(r, 0);
+        assert_eq!(copied_from(&dest), Some(42));
+        mark_copied_from(&dest, 7).unwrap();
+        assert_eq!(get(COPIED_FROM).as_deref(), Some("7"));
+        assert_eq!(copied_from(&dest), Some(7), "the new name wins");
     }
 
     /// The re-signed copy of a real binary (this test's own) still runs.

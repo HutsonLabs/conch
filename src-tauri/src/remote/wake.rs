@@ -678,7 +678,7 @@ mod platform {
                 tracing::warn!("no network path monitor: a new network won't retry the remote workspaces at once");
                 return;
             }
-            let queue = dispatch_queue_create(c"com.hutsonlabs.termhut.netpath".as_ptr(), std::ptr::null());
+            let queue = dispatch_queue_create(c"com.hutsonlabs.conch.netpath".as_ptr(), std::ptr::null());
             nw_path_monitor_set_update_handler(monitor, &handler);
             nw_path_monitor_set_queue(monitor, queue);
             nw_path_monitor_start(monitor);

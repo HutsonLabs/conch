@@ -23,7 +23,7 @@ pins = [
 ]
 
 [[value]]
-# The per-user term.hut dir under $HOME, on every machine (hut_proto's
+# The per-user Conch dir under $HOME, on every machine (hut_proto's
 # ROOT_DIR): the remote server's binaries and the web daemon's state.
 name = "home-root"
 source = { file = "src-tauri/crates/hut-proto/src/install.rs", pattern = 'pub const ROOT_DIR: &str = "([^"]+)";' }

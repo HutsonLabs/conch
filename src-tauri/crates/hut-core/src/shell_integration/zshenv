@@ -4,12 +4,16 @@
 # zsh read this .zshenv because term.hut pointed ZDOTDIR here. Put the
 # user's ZDOTDIR back first, so .zprofile, .zshrc, .zlogin and every nested
 # zsh are theirs, then read their .zshenv as zsh would have.
-if [[ -n ${TERM_HUT_ZDOTDIR+x} ]]; then
+# The saved ZDOTDIR and the go-ahead come under either name: CONCH_*, or the
+# TERM_HUT_* a launcher through 26.12.15 sets.
+if [[ -n ${CONCH_ZDOTDIR+x} ]]; then
+  ZDOTDIR=$CONCH_ZDOTDIR
+elif [[ -n ${TERM_HUT_ZDOTDIR+x} ]]; then
   ZDOTDIR=$TERM_HUT_ZDOTDIR
-  unset TERM_HUT_ZDOTDIR
 else
   unset ZDOTDIR
 fi
+unset CONCH_ZDOTDIR TERM_HUT_ZDOTDIR
 if [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]]; then
   source "${ZDOTDIR:-$HOME}/.zshenv"
 fi
@@ -18,8 +22,8 @@ fi
 # that already marks itself (term.hut's own snippet, or anything putting 133
 # in PS1) is left alone, and our precmd runs after every hook of theirs, so
 # the B mark lands on the prompt they finally built.
-if [[ -o interactive && -n $TERM_HUT_SHELL_INTEGRATION ]]; then
-  unset TERM_HUT_SHELL_INTEGRATION
+if [[ -o interactive && -n ${CONCH_SHELL_INTEGRATION:-$TERM_HUT_SHELL_INTEGRATION} ]]; then
+  unset CONCH_SHELL_INTEGRATION TERM_HUT_SHELL_INTEGRATION
   __th_si_init() {
     precmd_functions=(${precmd_functions:#__th_si_init})
     unfunction __th_si_init

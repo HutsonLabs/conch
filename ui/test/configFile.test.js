@@ -1,5 +1,5 @@
 // The config file's UI half (ui/src/configFile.js and settings.js's file
-// layer): ~/.config/term.hut/config.toml, parsed by the backend (config.rs),
+// layer): ~/.config/conch/config.toml, parsed by the backend (config.rs),
 // sorted here into settings and keybind lines, then layered over the stored
 // settings — file > stored > defaults — and re-applied live when the file is
 // saved.
@@ -10,7 +10,7 @@ import {
 } from "../src/settings.js";
 
 const report = (entries, errors = []) => ({
-  path: "/home/u/.config/term.hut/config.toml",
+  path: "/home/u/.config/conch/config.toml",
   exists: true,
   entries: entries.map(([key, value], i) => ({ key, value, line: i + 1 })),
   errors,

@@ -4,7 +4,7 @@
 // between two commits (an agent's edit-test-revert loop, a `sed -i` run by
 // hand) can still be compared and restored.
 //
-// It lives in `~/.term-hut/history/` on the machine that owns the file: the
+// It lives in `~/.conch/history/` on the machine that owns the file: the
 // local app records a local file's versions, hut-server an SSH host's, with
 // this one module behind both (remote is not a lesser mode).
 //
@@ -19,7 +19,7 @@
 // Recording never fails a save and never fails a watch: callers log what
 // went wrong and carry on. What is recorded is deliberately narrow: regular
 // UTF-8 text files of at most [`MAX_FILE`], not gitignored, not under the
-// names the walks skip, and never anything inside `~/.term-hut` (this store,
+// names the walks skip, and never anything inside `~/.conch` (this store,
 // the agents' streams and metas: an anchor on `$HOME` watches them, and a
 // running agent's out.ndjson changes every moment). An unchanged file is
 // never recorded twice in a row; a run of autosaves collapses into one entry
@@ -33,7 +33,7 @@
 // have crossed the cap.
 //
 // An external change is credited to an agent when one of the detached
-// agents in `~/.term-hut/agents/` is working in a directory that holds the
+// agents in `~/.conch/agents/` is working in a directory that holds the
 // file and wrote to its `out.ndjson` moments ago. Its turn number and the
 // agent's own words for the turn come from that stream's turn boundaries,
 // read incrementally and never written. A Claude Code session running in a
@@ -54,8 +54,8 @@ use serde_json::{json, Value};
 
 use crate::{fs, CoreError};
 
-/// Where the history lives, under `$HOME`.
-pub const HISTORY_DIR: &str = ".term-hut/history";
+/// Where the history lives, under the app dir (`crate::app_dir`).
+pub const HISTORY_DIR: &str = "history";
 
 /// Files larger than this are never recorded (2 MiB).
 pub const MAX_FILE: u64 = 2 * 1024 * 1024;
@@ -78,9 +78,6 @@ pub const EXTERNAL_RUN: Duration = Duration::from_secs(60);
 /// checkout of thousands of files is a git event, not an edit worth a
 /// version each, so a bigger window is skipped whole.
 pub const CAPTURE_MAX: usize = 256;
-
-/// Everything of the app's own under `$HOME`: never recorded.
-pub const APP_DIR: &str = ".term-hut";
 
 /// An agent whose `out.ndjson` changed this recently is "working" for
 /// attribution.
@@ -165,7 +162,7 @@ pub struct History {
     /// Claude Code's own dir (`~/.claude`): its live TUI sessions are
     /// credited too. None credits none.
     claude: Option<PathBuf>,
-    /// Trees never recorded (the store, the agents' dirs, `~/.term-hut`).
+    /// Trees never recorded (the store, the agents' dirs, `~/.conch`).
     skip: Vec<PathBuf>,
 }
 
@@ -289,11 +286,13 @@ impl History {
         History { root, agents, claude: None, skip }
     }
 
-    /// The store of the user whose home is `home`; nothing under
-    /// `~/.term-hut` is recorded.
+    /// The store of the user whose home is `home`; nothing under the app
+    /// dir (`~/.conch`, or `~/.conch`, under either name) is recorded.
     pub fn for_home(home: &Path) -> History {
-        History::at(home.join(HISTORY_DIR), Some(home.join(crate::agents::AGENTS_DIR)))
-            .skipping(home.join(APP_DIR))
+        let app = crate::app_dir::under(home);
+        History::at(app.join(HISTORY_DIR), Some(app.join(crate::agents::AGENTS_DIR)))
+            .skipping(home.join(crate::app_dir::NAME))
+            .skipping(home.join(crate::app_dir::LEGACY_NAME))
             .crediting_sessions(home.join(".claude"))
     }
 
@@ -334,7 +333,7 @@ impl History {
     }
 
     /// Whether `p` is inside a tree never recorded: the store, the agents'
-    /// dirs, `~/.term-hut` (each spelled or canonical).
+    /// dirs, `~/.conch` (each spelled or canonical).
     fn inside(&self, p: &Path) -> bool {
         self.skip
             .iter()
@@ -1224,14 +1223,15 @@ mod tests {
     fn nothing_under_the_apps_own_dir_is_recorded() {
         let base = temp("appdir");
         let h = History::for_home(&base);
-        let ag = base.join(".term-hut/agents/ag_x");
+        let ag = base.join(".conch/agents/ag_x");
         std::fs::create_dir_all(&ag).unwrap();
-        std::fs::create_dir_all(base.join(".term-hut/logs")).unwrap();
+        std::fs::create_dir_all(base.join(".conch/logs")).unwrap();
         std::fs::write(ag.join("out.ndjson"), "{}\n").unwrap();
         std::fs::write(ag.join("meta.jsonl"), "{}\n").unwrap();
-        std::fs::write(base.join(".term-hut/logs/app.log"), "x\n").unwrap();
+        std::fs::write(base.join(".conch/logs/app.log"), "x\n").unwrap();
         std::fs::write(base.join("notes.txt"), "mine\n").unwrap();
-        for f in [ag.join("out.ndjson"), ag.join("meta.jsonl"), base.join(".term-hut/logs/app.log")] {
+        // Under either name: the old one is a link to the new.
+        for f in [ag.join("out.ndjson"), ag.join("meta.jsonl"), base.join(".conch/logs/app.log"), base.join(".term-hut/logs/app.log")] {
             assert!(h.eligible_text(&f).is_none(), "{}", f.display());
             assert!(h.capture(&f, now_ms()).unwrap().is_none());
         }

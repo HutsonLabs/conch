@@ -57,7 +57,7 @@ mod zed_parity {
     fn logs() {
         let e = env("/Users/u");
         let logs = if cfg!(target_os = "macos") {
-            PathBuf::from("/Users/u/Library/Logs/term-hut")
+            PathBuf::from("/Users/u/Library/Logs/Conch")
         } else {
             PathBuf::from("/Users/u/.local/share/term-hut/logs")
         };

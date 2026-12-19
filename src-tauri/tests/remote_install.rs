@@ -64,9 +64,11 @@ fn assert_install_command(fx: &Fixture, detail: &str) {
 /// An install leaves only the latest version: older ones in the install dir
 /// go on every connect, not only on a full disk, under either name
 /// (`conch-server-…`, and `hut-server-…` from releases through 26.12.15), as
-/// does the dir releases through 26.11.10 installed into (`~/.hut_server`).
+/// do the dirs older releases installed into: `~/.hut_server` (through
+/// 26.11.10) and `~/.hutsonlabs/term.hut/server` (through 26.12.15), which
+/// goes with its parent once emptied.
 #[test]
-fn an_install_keeps_only_the_latest_and_removes_the_legacy_dir() {
+fn an_install_keeps_only_the_latest_and_removes_the_legacy_dirs() {
     if !enabled(SUITE) {
         return;
     }
@@ -74,21 +76,42 @@ fn an_install_keeps_only_the_latest_and_removes_the_legacy_dir() {
     let fx = Fixture::up("plain", &[]);
     let client = Client::new(&fx);
     fx.sh(
-        "mkdir -p ~/.hutsonlabs/term.hut/server ~/.hut_server && \
-         for f in ~/.hutsonlabs/term.hut/server/hut-server-stable-0.0.1 ~/.hutsonlabs/term.hut/server/conch-server-stable-0.0.3 \
-                  ~/.hut_server/hut-server-stable-0.0.2; do \
+        "mkdir -p ~/.hutsonlabs/conch/server ~/.hutsonlabs/term.hut/server ~/.hut_server && \
+         for f in ~/.hutsonlabs/conch/server/hut-server-stable-0.0.1 ~/.hutsonlabs/conch/server/conch-server-stable-0.0.3 \
+                  ~/.hutsonlabs/term.hut/server/hut-server-stable-0.0.4 ~/.hut_server/hut-server-stable-0.0.2; do \
            printf x > $f && chmod 755 $f; done",
     );
 
     let binary = client.install(&fx, &[], &[]).assert_ok();
-    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), [binary_name(fx.release)]);
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/conch/server", fx.home())), [binary_name(fx.release)]);
     assert!(!fx.exists(&format!("{}/.hut_server", fx.home())), "the legacy dir is still there");
+    assert!(!fx.exists(&format!("{}/.hutsonlabs/term.hut", fx.home())), "the 26.12.15 root is still there");
     assert_runs(&fx, &binary);
 }
 
+/// A host an older release installed this very version on, in
+/// `~/.hutsonlabs/term.hut/server`, runs it from there (its daemon may hold
+/// live shells): nothing is downloaded and nothing moves.
+#[test]
+fn this_version_in_the_old_root_is_reused_where_it_is() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    let first = client.install(&fx, &[], &[]).assert_ok();
+    let old = format!("{}/.hutsonlabs/term.hut/server/{}", fx.home(), binary_name(fx.release));
+    fx.sh(&format!("mkdir -p ~/.hutsonlabs/term.hut/server && mv {first} {old} && rm -rf ~/.hutsonlabs/conch"));
+
+    let run = client.install(&fx, &[], &[]);
+    assert_eq!(run.assert_ok(), old);
+    assert!(!fx.exists(&format!("{}/.hutsonlabs/conch/server/{}", fx.home(), binary_name(fx.release))));
+    assert_runs(&fx, &old);
+}
 
 /// The host downloads the asset itself with `curl`, into a temp name, and
-/// the extracted binary is the manifest's, at `~/.hutsonlabs/term.hut/server/`. Nothing else
+/// the extracted binary is the manifest's, at `~/.hutsonlabs/conch/server/`. Nothing else
 /// is left behind in the install dir.
 #[test]
 fn first_connect_downloads_with_curl_on_the_host() {
@@ -104,7 +127,7 @@ fn first_connect_downloads_with_curl_on_the_host() {
     assert_eq!(binary, fx.default_binary());
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
     assert_runs(&fx, &binary);
-    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), [binary_name(fx.release)], "temp files left behind");
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/conch/server", fx.home())), [binary_name(fx.release)], "temp files left behind");
     assert!(run.tried().is_empty(), "a clean install tried nothing: {:?}", run.tried());
 
     let (remote, local) = fx.split_log();
@@ -315,7 +338,7 @@ fn this_version_under_its_legacy_name_is_reused() {
     let fx = Fixture::up("plain", &[]);
     let client = Client::new(&fx);
     client.install(&fx, &[], &[]).assert_ok();
-    let dir = format!("{}/.hutsonlabs/term.hut/server", fx.home());
+    let dir = format!("{}/.hutsonlabs/conch/server", fx.home());
     let legacy = format!("{dir}/{}", legacy_binary_name(fx.release));
     fx.sh(&format!("mv {} {}", support::install::q(&fx.default_binary()), support::install::q(&legacy)));
     fx.clear_log();
@@ -337,7 +360,7 @@ fn a_corrupt_legacy_binary_is_replaced_under_the_new_name() {
     let _serial = serial();
     let fx = Fixture::up("plain", &[]);
     let client = Client::new(&fx);
-    let dir = format!("{}/.hutsonlabs/term.hut/server", fx.home());
+    let dir = format!("{}/.hutsonlabs/conch/server", fx.home());
     let legacy = format!("{dir}/{}", legacy_binary_name(fx.release));
     fx.sh(&format!("mkdir -p {d} && printf corrupt > {l} && chmod 755 {l}", d = support::install::q(&dir), l = support::install::q(&legacy)));
 
@@ -424,7 +447,7 @@ fn a_retry_after_an_interrupted_transfer_starts_clean() {
     assert!(tried[0].contains("curl"), "{tried:?}");
     let faults: Vec<String> = fx.log().into_iter().map(|d| d.fault).collect();
     assert_eq!(faults, ["truncate", "ok"]);
-    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), [binary_name(fx.release)], "temp files left behind");
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/conch/server", fx.home())), [binary_name(fx.release)], "temp files left behind");
 }
 
 // --- T3.4: self-healing -------------------------------------------------------------
@@ -609,7 +632,7 @@ fn a_noexec_home_falls_back_to_the_server_dir_setting() {
     let tried = run.tried();
     assert!(!mentioning(&tried, "term.hut/server").is_empty(), "{tried:?}");
     assert!(!mentioning(&tried, "term-hut/server").is_empty(), "the XDG dir wasn't tried: {tried:?}");
-    assert!(!fx.exists(&fx.default_binary()), "a binary that can't run was left in ~/.hutsonlabs/term.hut/server");
+    assert!(!fx.exists(&fx.default_binary()), "a binary that can't run was left in ~/.hutsonlabs/conch/server");
     assert!(!fx.exists(&fx.xdg_binary()), "a binary that can't run was left in the XDG dir");
 }
 
@@ -711,7 +734,7 @@ fn a_full_disk_prunes_old_versions_then_retries() {
     // from a 2 MB .gz). The nightly
     // that stays is small, so the four still fit the 16 MiB home.
     fx.sh(
-        "rm -f ~/.fill && mkdir -p ~/.hutsonlabs/term.hut/server && cd ~/.hutsonlabs/term.hut/server && \
+        "rm -f ~/.fill && mkdir -p ~/.hutsonlabs/conch/server && cd ~/.hutsonlabs/conch/server && \
          for v in stable-0.0.1:6144 stable-0.0.2:6144 stable-0.0.3:1024 nightly-0.0.1:1024; do \
            f=hut-server-${v%:*}; dd if=/dev/zero of=$f bs=1024 count=${v#*:} 2>/dev/null && chmod 755 $f; \
          done && (dd if=/dev/zero of=~/.fill bs=64k 2>/dev/null || true) && \
@@ -721,7 +744,7 @@ fn a_full_disk_prunes_old_versions_then_retries() {
     let run = client.install(&fx, &[], &[]);
     let binary = run.assert_ok();
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
-    let left = fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home()));
+    let left = fx.ls(&format!("{}/.hutsonlabs/conch/server", fx.home()));
     assert_eq!(
         left,
         [
@@ -749,7 +772,7 @@ fn a_full_disk_reclaims_stale_transfer_temps() {
     let stale = [format!("{}-download-4242.gz", binary_name(fx.release)), "hut-server-stable-0.0.1-download-17.gz".into()];
     let fresh = "hut-server-stable-0.0.1-download-99.gz".to_string();
     fx.sh(&format!(
-        "rm -f ~/.fill && mkdir -p ~/.hutsonlabs/term.hut/server && cd ~/.hutsonlabs/term.hut/server && \
+        "rm -f ~/.fill && mkdir -p ~/.hutsonlabs/conch/server && cd ~/.hutsonlabs/conch/server && \
          for f in {a} {b}; do dd if=/dev/zero of=$f bs=1024 count=6144 2>/dev/null && touch -d 2000-01-01 $f; done && \
          dd if=/dev/zero of={fresh} bs=1024 count=1 2>/dev/null && \
          (dd if=/dev/zero of=~/.fill bs=64k 2>/dev/null || true) && \
@@ -764,7 +787,7 @@ fn a_full_disk_reclaims_stale_transfer_temps() {
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
     let mut want = vec![fresh, binary_name(fx.release)];
     want.sort();
-    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), want, "stale temps must go, a fresh one stays");
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/conch/server", fx.home())), want, "stale temps must go, a fresh one stays");
     assert!(!mentioning(&run.tried(), "disk full").is_empty(), "{:?}", run.tried());
     fx.sh("rm -f ~/.fill");
 }
@@ -811,7 +834,7 @@ fn an_unsupported_host_fails_at_probe_with_zero_bytes_transferred() {
     assert!(err.tried.is_empty(), "nothing is tried on an unsupported host: {:?}", err.tried);
     assert!(err.detail.contains("FreeBSD"), "the message doesn't name the platform: {}", err.detail);
     assert!(fx.log().is_empty(), "bytes moved: {:?}", fx.log());
-    assert!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())).is_empty(), "something was uploaded");
+    assert!(fx.ls(&format!("{}/.hutsonlabs/conch/server", fx.home())).is_empty(), "something was uploaded");
     assert!(client.cached().is_empty(), "the client downloaded: {:?}", client.cached());
     assert_eq!(run.stages(), [ConnectStatus::Connecting, ConnectStatus::Authenticating, ConnectStatus::Probing]);
     assert_eq!(err.status, Some(ConnectStatus::Probing));

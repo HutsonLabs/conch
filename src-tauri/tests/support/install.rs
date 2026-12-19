@@ -266,7 +266,7 @@ impl Fixture {
 
     /// Where a default install puts the binary.
     pub fn default_binary(&self) -> String {
-        format!("{}/.hutsonlabs/term.hut/server/{}", self.home(), binary_name(self.release))
+        format!("{}/.hutsonlabs/conch/server/{}", self.home(), binary_name(self.release))
     }
 
     /// Where the `$XDG_DATA_HOME` fallback puts it (XDG_DATA_HOME is unset on

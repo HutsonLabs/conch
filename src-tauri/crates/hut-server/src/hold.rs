@@ -536,7 +536,7 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
 /// `argv` with term.hut's shell integration (hut_core::shell_integration,
 /// what a local shell gets): when it is a login shell (`<shell>` or
 /// `<shell> -l`) that is zsh, bash or fish, and the scripts can be written
-/// under its `$HOME/.term-hut`, its args and the variables to add for it.
+/// in its app dir (`~/.conch`, hut_core::app_dir), its args and the variables to add for it.
 /// Anything else (a command, another shell, no writable HOME) comes back as
 /// it was. The holder does this rather than its spawner because a remote
 /// host's shell, HOME and environment are only known here. The scripts
@@ -574,14 +574,14 @@ pub fn integrate(argv: Vec<OsString>, env: &[(OsString, OsString)]) -> (Vec<OsSt
     (argv, env)
 }
 
-/// The shell's PATH: `$HOME/.term-hut/bin` (where the daemon links `conch` and `th`,
+/// The shell's PATH: the app dir's `bin` (`~/.conch/bin`, where the daemon links `conch` and `th`,
 /// ctl.rs) in front of the one it would have had, `env`'s over ours, unless
 /// it is on it already. A login shell's profile may still rebuild PATH.
 fn shell_path(env: &[(OsString, OsString)]) -> OsString {
     let get = |k: &str| env.iter().rev().find(|(ek, _)| ek == k).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(k));
     let path = get("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     let Some(home) = get("HOME").filter(|h| !h.is_empty()) else { return path };
-    let bin = std::path::Path::new(&home).join(".term-hut/bin");
+    let bin = hut_core::app_dir::under(std::path::Path::new(&home)).join("bin");
     if std::env::split_paths(&path).any(|p| p == bin) {
         return path;
     }

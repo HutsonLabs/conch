@@ -167,7 +167,7 @@ RUN printf '%s\n' \
 
 # The browser terminal is a real shell in this container; a dedicated user
 # keeps it out of root and gives ~ a stable mount point for state
-# (~/.hutsonlabs/term.hut/web holds the token and state.json). The X11 socket dir must
+# (~/.hutsonlabs/conch/web holds the token and state.json). The X11 socket dir must
 # pre-exist: non-root Xvfb can't create it (it survives on the abstract
 # socket, but logs an ERROR line on every boot).
 RUN useradd -m -s /bin/zsh hut && install -d -m 1777 /tmp/.X11-unix

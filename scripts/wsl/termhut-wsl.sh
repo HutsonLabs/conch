@@ -3,13 +3,13 @@
 # inside a WSL distro, so a Windows machine gets term.hut in its browser -- or,
 # with WSLg, as a real window.
 #
-#   termhut-wsl install     install or update the Flatpak (+ flatpak, dbus, Xvfb)
-#   termhut-wsl serve       run the web server in the foreground
-#   termhut-wsl start       run the web server in the background
-#   termhut-wsl stop        stop it
-#   termhut-wsl url         print the browser URL (exit 1 if not running)
-#   termhut-wsl open        open a term.hut window via WSLg
-#   termhut-wsl has-gui     exit 0 if WSLg is available
+#   conch-wsl install     install or update the Flatpak (+ flatpak, dbus, Xvfb)
+#   conch-wsl serve       run the web server in the foreground
+#   conch-wsl start       run the web server in the background
+#   conch-wsl stop        stop it
+#   conch-wsl url         print the browser URL (exit 1 if not running)
+#   conch-wsl open        open a term.hut window via WSLg
+#   conch-wsl has-gui     exit 0 if WSLg is available
 #
 # Normally driven from Windows by termhut-wsl.ps1, which keeps `serve` alive in
 # a hidden wsl.exe (a WSL distro shuts down once no Windows process holds it,
@@ -21,7 +21,7 @@
 # process it was started for. A daemon that forks away from its launcher is
 # killed with it, and `th web status/stop` from a second `flatpak run` can't
 # see the server's pid. So this script supervises the sandbox, reads
-# ~/.hutsonlabs/term.hut/web/state.json itself, and stops the server through its loopback
+# ~/.hutsonlabs/conch/web/state.json itself, and stops the server through its loopback
 # control endpoint -- the same one `th web stop` uses.
 #
 # Environment:
@@ -33,15 +33,26 @@ set -euo pipefail
 
 APP_ID=com.hutsonlabs.termhut
 SITE=https://hutsonlabs.com/conch
-WEB_DIR="$HOME/.hutsonlabs/term.hut/web"
+WEB_DIR="$HOME/.hutsonlabs/conch/web"
+WSL_DIR="$HOME/.hutsonlabs/conch/wsl"
+# Releases through 26.12.15 used ~/.hutsonlabs/term.hut. This script's own
+# dir moves once (the old path left a link to it); the server's web dir is the
+# app's to move, so until a newer app has (a TERMHUT_VERSION from before the
+# rename), its state is read where that app keeps it.
+OLD_ROOT="$HOME/.hutsonlabs/term.hut"
+if [[ -d "$OLD_ROOT/wsl" && ! -L "$OLD_ROOT/wsl" && ! -e "$WSL_DIR" ]]; then
+  mkdir -p "${WSL_DIR%/*}" && mv "$OLD_ROOT/wsl" "$WSL_DIR" && ln -s ../conch/wsl "$OLD_ROOT/wsl" || true
+fi
+if [[ ! -e "$WEB_DIR" && -d "$OLD_ROOT/web" ]]; then
+  WEB_DIR="$OLD_ROOT/web"
+fi
 STATE_FILE="$WEB_DIR/state.json"
 TOKEN_FILE="$WEB_DIR/token"
-WSL_DIR="$HOME/.hutsonlabs/term.hut/wsl"
 LOG="$WSL_DIR/serve.log"
 export LC_ALL=C
 
 say() { printf '==> %s\n' "$*"; }
-die() { printf 'termhut-wsl: %s\n' "$*" >&2; exit 1; }
+die() { printf 'conch-wsl: %s\n' "$*" >&2; exit 1; }
 
 sudo_() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 
@@ -100,7 +111,7 @@ setup_display() {
   local n=99
   export DISPLAY=:$n
   [[ -S /tmp/.X11-unix/X$n ]] && return
-  command -v Xvfb >/dev/null || die "no display: install Xvfb (termhut-wsl install) or enable WSLg"
+  command -v Xvfb >/dev/null || die "no display: install Xvfb (conch-wsl install) or enable WSLg"
   rm -f /tmp/.X$n-lock
   Xvfb ":$n" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
   XVFB_PID=$!
@@ -261,7 +272,7 @@ cmd_install() {
 
 check_installed() {
   flatpak info --user "$APP_ID" >/dev/null 2>&1 ||
-    die "term.hut isn't installed; run: termhut-wsl install"
+    die "term.hut isn't installed; run: conch-wsl install"
 }
 
 cmd_serve() {
@@ -302,7 +313,7 @@ wait_up() {
     if print_url 2>/dev/null; then return; fi
     sleep 0.5
   done
-  echo "termhut-wsl: server didn't come up within 60s; last lines of $LOG:" >&2
+  echo "conch-wsl: server didn't come up within 60s; last lines of $LOG:" >&2
   tail -n 20 "$LOG" >&2 || true
   exit 1
 }
