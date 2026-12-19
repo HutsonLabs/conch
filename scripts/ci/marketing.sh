@@ -16,13 +16,14 @@
 # Otherwise App Store Connect's next (scripts/asc_beta.py --next-marketing
 # --platform ios, exactly what testflight.sh asks), with the App Store Connect
 # creds from the release .env: the repo root's (scripts/ci/release-env.sh
-# writes it), else $RELEASE_ENV's contents, else the mini's
-# ~/runners/term.hut/.env. Without --check, no answer is a warning and an
+# writes it), else $RELEASE_ENV's contents, else the mini's runner clone's
+# (~/runners/conch/.env, or ~/runners/term.hut/.env). Without --check, no answer is a warning and an
 # empty marketing=: the desktop and Linux release goes on, latest.json leaves
 # the field out, and testflight.sh asks App Store Connect itself.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT/scripts/ci/runner-paths.sh"
 CHECK=0
 [[ "${1:-}" == --check ]] && CHECK=1
 SHAPE='^[0-9]+(\.[0-9]+){0,2}$'
@@ -51,8 +52,8 @@ elif [[ -n "${RELEASE_ENV:-}" ]]; then
   ENV_FILE="$(mktemp)"
   trap 'rm -f "$ENV_FILE"' EXIT
   printf '%s\n' "$RELEASE_ENV" > "$ENV_FILE"
-elif [[ -f "$HOME/runners/term.hut/.env" ]]; then ENV_FILE="$HOME/runners/term.hut/.env"
-else none "no release .env (repo root, \$RELEASE_ENV or ~/runners/term.hut/.env) to ask App Store Connect with"
+elif [[ -f "$(runner_env)" ]]; then ENV_FILE="$(runner_env)"
+else none "no release .env (repo root, \$RELEASE_ENV or $(runner_env)) to ask App Store Connect with"
 fi
 
 # In a subshell, so the .env's variables stay out of this one.

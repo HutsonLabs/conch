@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Spaces release of record (repos.hutson.cloud/HutsonLabs/term.hut):
+# The Spaces release of record (repos.hutson.cloud/HutsonLabs/conch):
 # upload files to a tag's release, or download all of its assets.
 #
 #   scripts/spaces-release.sh upload [--body-file F] [--name N] <tag> <file>...
@@ -21,7 +21,7 @@ set -euo pipefail
 
 # Repos' own name: spaces.hutson.cloud, its old one, no longer answers HTTPS.
 SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
-SPACES_REPO="${SPACES_REPO:-HutsonLabs/term.hut}"
+SPACES_REPO="${SPACES_REPO:-HutsonLabs/conch}"
 API="$SPACES/api/v1/repos/$SPACES_REPO"
 USAGE="usage: scripts/spaces-release.sh upload [--body-file F] [--name N] <tag> <file>... | download <tag> <dir>"
 

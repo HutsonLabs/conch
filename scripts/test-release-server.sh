@@ -196,7 +196,7 @@ brew_skips_an_old_kit() {
 brew_runs_the_sync() {
   local bin; bin="$(brew_stub ok)"
   PATH="$bin:/usr/bin:/bin" HOME="$SCRATCH" "$BREW_CASK" v26.12.11 >/dev/null 2>&1 &&
-    [[ "$(cat "$bin/args")" == "brew sync hl-termhut --expect 26.12.11 --wait 900 --push --if-tapped" ]]
+    [[ "$(cat "$bin/args")" == "brew sync hl-conch --expect 26.12.11 --wait 900 --push --if-tapped" ]]
 }
 brew_fails_with_the_sync() {
   local bin; bin="$(brew_stub fail)"
@@ -210,7 +210,7 @@ brew_rejects_a_bad_version() {
   ! PATH="$bin:/usr/bin:/bin" HOME="$SCRATCH" "$BREW_CASK" latest >/dev/null 2>&1 && [[ ! -e "$bin/args" ]]
 }
 check "brew-cask.sh warns and exits 0 when kit has no brew subcommand" brew_skips_an_old_kit
-check "brew-cask.sh runs kit brew sync hl-termhut for the version, without its v" brew_runs_the_sync
+check "brew-cask.sh runs kit brew sync hl-conch for the version, without its v" brew_runs_the_sync
 check "brew-cask.sh fails when kit brew sync fails" brew_fails_with_the_sync
 check "brew-cask.sh fails when kit is missing" brew_fails_without_kit
 check "brew-cask.sh rejects a malformed version before running kit" brew_rejects_a_bad_version
@@ -234,13 +234,17 @@ publish_fixture() {
   mkdir -p "$root/scripts/lib"
   echo "# stub: the scratch copy may run anywhere" > "$root/scripts/lib/runner-only.sh"
   cp "$ROOT/scripts/latest-json-linux.sh" "$root/scripts/latest-json-linux.sh"
-  touch "$root/releases/term.hut_${PV}.dmg" "$root/releases/term.hut_${PV}.app.tar.gz" \
-        "$root/releases/term.hut_${PV}.app.tar.gz.sig"
+  # The install scripts, published under their names and their old ones.
+  mkdir -p "$root/scripts/wsl"
+  cp "$ROOT/scripts/conch-install.sh" "$root/scripts/"
+  cp "$ROOT"/scripts/wsl/conch-wsl.* "$root/scripts/wsl/"
+  touch "$root/releases/Conch_${PV}.dmg" "$root/releases/Conch_${PV}.app.tar.gz" \
+        "$root/releases/Conch_${PV}.app.tar.gz.sig"
   # A release ships the Linux packages too, and publish-release.sh refuses
   # one without them (and their updater signatures).
   local pair f
   for pair in amd64:x86_64 arm64:aarch64; do
-    for f in "term.hut_${PV}_${pair%%:*}.deb" "term.hut-${PV}-1.${pair##*:}.rpm"; do
+    for f in "conch_${PV}_${pair%%:*}.deb" "conch-${PV}-1.${pair##*:}.rpm"; do
       echo staged > "$root/releases/$f"
       echo staged > "$root/releases/$f.sig"
     done
@@ -352,7 +356,7 @@ handcut_publish() {
 }
 handcut_runs_brew() {
   handcut_publish ok || return 1
-  [[ $HANDCUT_STATUS -eq 0 && "$HANDCUT_ARGS" == "brew sync hl-termhut --expect $PV --wait 900 --push --if-tapped" ]] \
+  [[ $HANDCUT_STATUS -eq 0 && "$HANDCUT_ARGS" == "brew sync hl-conch --expect $PV --wait 900 --push --if-tapped" ]] \
     || { cat "$HANDCUT_OUT" >&2; return 1; }
 }
 handcut_skips_brew_in_ci() {
@@ -374,7 +378,7 @@ handcut_fails_with_brew() {
     cat "$HANDCUT_OUT" >&2; return 1
   fi
 }
-check "a hand-cut publish-release.sh ends with kit brew sync hl-termhut" handcut_runs_brew
+check "a hand-cut publish-release.sh ends with kit brew sync hl-conch" handcut_runs_brew
 check "publish-release.sh leaves the cask to the brew job in CI (\$CI, \$GITHUB_ACTIONS)" handcut_skips_brew_in_ci
 check "publish-release.sh --dry-run doesn't touch the cask" handcut_dry_run_skips_brew
 check "a hand-cut publish fails, saying so, when the cask update fails" handcut_fails_with_brew

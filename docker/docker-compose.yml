@@ -1,18 +1,23 @@
 # Conch (formerly term.hut) web, served from the published image.
 #
 #   docker compose up -d
-#   docker compose logs termhut   # startup log prints the token URL
+#   docker compose logs conch     # startup log prints the token URL
 #
 # The image is public, so the pull needs no ghcr login. It's built per release
 # (linux/amd64 and linux/arm64) from the same debs attached to
-# HutsonLabs/term.hut's GitHub releases, and tagged both :latest and :<release
+# HutsonLabs/conch's GitHub releases, and tagged both :latest and :<release
 # ID>. ghcr.io/hutsonlabs/term.hut is the same image under its old name. The
 # volume keeps its name, termhut-home: renaming it would lose the home in it.
+#
+# The service was `termhut` before the rename. Coming from a compose file
+# that said so, the old container still holds the port: bring the new one up
+# with `docker compose up -d --remove-orphans` (the volume, and so your home,
+# carries over).
 #
 # The browser terminal is a shell *inside this container* — mount whatever
 # you want to work on, or bake a fatter image FROM this one with your tools.
 services:
-  termhut:
+  conch:
     image: ghcr.io/hutsonlabs/conch:latest
     restart: unless-stopped
     init: true

@@ -108,7 +108,7 @@ NS="$(printf '%s\n%s' "$STATE" "$SCOPE" | short_hash 10)"
 NET="hut-fixture-$NS"
 ASSETS_NAME="hut-fixture-assets-$NS"
 # Owner/repo the asset tree is laid out under, matching the real release repo.
-ASSET_REPO="HutsonLabs/term.hut"
+ASSET_REPO="HutsonLabs/conch"
 LONG_HOME="/home/hut/$(printf 'long-home-%.0s' $(seq 1 18))end"
 
 die() { echo "sshd-fixture: $*" >&2; exit 1; }

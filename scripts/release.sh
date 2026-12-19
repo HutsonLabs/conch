@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cut a term.hut release: bump version, build the signed/notarized dmg,
+# Cut a Conch release: bump version, build the signed/notarized dmg,
 # and stage it in releases/. Does NOT commit, tag, or push — do that after
 # verifying the build; then scripts/publish-release.sh (see the end of this
 # script).
@@ -175,7 +175,7 @@ load_signing() {
 # --- the hold helper ---------------------------------------------------------
 # Every local shell runs under a holder (src-tauri/src/holders.rs), which is
 # the shell's TCC responsible process: Full Disk Access and Local Network are
-# granted to it, not to term.hut. So it ships as its own signed helper with
+# granted to it, not to Conch. So it ships as its own signed helper with
 # a fixed identity: the darwin conch-server built above (its `hold` is the
 # app's), Developer ID-signed with identifier HOLD_ID, at
 # Contents/Helpers/hold. The app copies it as it is to ~/.conch/bin/hold,
@@ -259,9 +259,13 @@ step_app() {
   (cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\",\"files\":{\"Helpers/hold\":\"$HOLD\",\"MacOS/kit\":\"$KIT\"}}}}")
 }
 
-# tauri names the bundles after productName (Conch since 27.1); step_stage
-# stages them under the release asset names, which stay term.hut_* for the
-# installed updaters and install scripts that fetch them.
+# tauri names the bundles after productName (Conch); step_stage stages them
+# under the release asset names, Conch_<v>.dmg and Conch_<v>.app.tar.gz
+# (+ .sig). Releases before the rename named them term.hut_<v>.*; installed
+# updaters take the tarball's URL from latest.json, so nothing fetches a new
+# release's assets by the old names. The bundle's executable stays
+# Contents/MacOS/term-hut (tauri.macos.conf.json mainBinaryName): an app
+# updated in place keeps its CLI links, login item and helpers' paths.
 PRODUCT="$(sed -n 's/^  "productName": "\(.*\)",$/\1/p' "$CONF")"
 [[ -n "$PRODUCT" ]] || { echo "release.sh: no productName in $CONF" >&2; exit 1; }
 DMG="$TARGET/release/bundle/dmg/${PRODUCT}_${VERSION}_aarch64.dmg"
@@ -306,15 +310,15 @@ step_stage() {
   # build, so the arch says nothing (the linux packages keep theirs).
   [[ -f "$DMG" ]] || { echo "expected dmg not found: $DMG" >&2; exit 1; }
   mkdir -p "$ROOT/releases"
-  cp "$DMG" "$ROOT/releases/term.hut_${VERSION}.dmg"
-  echo "==> staged releases/term.hut_${VERSION}.dmg"
+  cp "$DMG" "$ROOT/releases/Conch_${VERSION}.dmg"
+  echo "==> staged releases/Conch_${VERSION}.dmg"
 
   # Stage the in-place-update artifact (the .app tarball + minisign signature
   # that tauri-plugin-updater downloads) under a versioned name.
   [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
-  cp "$UPDATER" "$ROOT/releases/term.hut_${VERSION}.app.tar.gz"
-  cp "$UPDATER.sig" "$ROOT/releases/term.hut_${VERSION}.app.tar.gz.sig"
-  echo "==> staged releases/term.hut_${VERSION}.app.tar.gz (+ .sig)"
+  cp "$UPDATER" "$ROOT/releases/Conch_${VERSION}.app.tar.gz"
+  cp "$UPDATER.sig" "$ROOT/releases/Conch_${VERSION}.app.tar.gz.sig"
+  echo "==> staged releases/Conch_${VERSION}.app.tar.gz (+ .sig)"
 }
 
 # --- linux --------------------------------------------------------------------

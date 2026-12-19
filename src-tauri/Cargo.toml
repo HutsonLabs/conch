@@ -9,7 +9,7 @@ members = [".", "crates/hut-proto", "crates/hut-core", "crates/hut-server", "cra
 resolver = "2"
 
 [package]
-name = "term-hut"
+name = "conch"
 version = "26.12.15"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -18,7 +18,7 @@ license = "PolyForm-Noncommercial-1.0.0"
 # library; main.rs is the desktop binary's two-line entry point. `staticlib` is
 # what Xcode links; no `cdylib` until Android needs one.
 [lib]
-name = "term_hut_lib"
+name = "conch_lib"
 crate-type = ["staticlib", "rlib"]
 
 [build-dependencies]

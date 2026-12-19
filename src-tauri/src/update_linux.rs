@@ -4,7 +4,7 @@
 //! A deb, an rpm or an Arch install replaces itself. For a deb or rpm the
 //! updater downloads the signed package named by latest.json's
 //! `linux-<arch>-deb` (or `-rpm`) entry and runs `dpkg -i` (`rpm -U`) behind
-//! pkexec. The Arch package (term-hut-bin) is the deb's contents, bundle
+//! pkexec. The Arch package (conch-bin) is the deb's contents, bundle
 //! marker included, but pacman owns the files, so a `dpkg -i` there would be
 //! wrong: it reads `linux-<arch>-pacman` instead, and [`install`] downloads
 //! that package (its signature checked like every update's) and runs
@@ -13,15 +13,26 @@
 //!
 //! - the Flatpak is a single-file bundle with no remote, so `flatpak update`
 //!   has nothing to pull — the next bundle comes from the release page;
-//! - WSL runs that same Flatpak, installed by termhut-wsl, which is also what
+//! - WSL runs that same Flatpak, installed by conch-wsl, which is also what
 //!   updates it;
 //! - a binary that didn't come out of a package (a source build) has nothing
 //!   to install over.
+//!
+//! The packages were term-hut (deb, rpm) and term-hut-bin (Arch) before they
+//! became conch and conch-bin; latest.json names only the conch ones. A deb
+//! replaces term-hut (Conflicts + Replaces) and an rpm obsoletes it, so an
+//! older install's own `dpkg -i` / `rpm -U` moves it over. pacman asks before
+//! removing a conflicting package and an older build's `--noconfirm` answers
+//! no, so an Arch install from before the rename fails the update once with
+//! the `sudo pacman -U` to run by hand; this build answers yes (`--ask 4`).
 
 use tauri::AppHandle;
 
 const RELEASES: &str = "https://hutsonlabs.com/conch/releases";
-const AUR_PACKAGE: &str = "term-hut-bin";
+const AUR_PACKAGE: &str = "conch-bin";
+/// The Arch package's name before the rename, which an install from then
+/// still has until its first update.
+const LEGACY_AUR_PACKAGE: &str = "term-hut-bin";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Delivery {
@@ -53,15 +64,23 @@ impl Delivery {
     }
 }
 
-/// The Arch package is installed: pacman keeps a `<name>-<ver>-<rel>` directory
-/// per installed package.
+/// The Arch package is installed, under its name or its old one: pacman
+/// keeps a `<name>-<ver>-<rel>` directory per installed package.
 fn pacman_owns() -> bool {
     std::fs::read_dir("/var/lib/pacman/local")
-        .map(|dir| {
-            dir.flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with(&format!("{AUR_PACKAGE}-")))
-        })
+        .map(|dir| dir.flatten().any(|e| is_arch_package_dir(&e.file_name().to_string_lossy())))
         .unwrap_or(false)
+}
+
+/// `dir` is pacman's record of the Arch package (`conch-bin-<ver>-<rel>`, or
+/// `term-hut-bin-…` from before the rename). The version starts with a digit,
+/// so no other package whose name starts the same way matches.
+fn is_arch_package_dir(dir: &str) -> bool {
+    [AUR_PACKAGE, LEGACY_AUR_PACKAGE].iter().any(|name| {
+        dir.strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 /// The latest.json entry to read. A deb or rpm leaves it to the updater, which
@@ -86,12 +105,15 @@ pub async fn install(update: &tauri_plugin_updater::Update) -> Result<(), String
     }
     // download() checks the signature against tauri.conf.json's pubkey.
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
-    let dir = std::env::temp_dir().join(format!("term-hut-update-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("conch-update-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let pkg = dir.join(pacman_file(&update.version));
     std::fs::write(&pkg, bytes).map_err(|e| e.to_string())?;
+    // `--ask 4` answers yes to removing a conflicting package, which
+    // --noconfirm alone answers no: term-hut-bin, on an install from before
+    // the rename, which conch-bin replaces.
     let status = tokio::process::Command::new("pkexec")
-        .args(["pacman", "-U", "--noconfirm"])
+        .args(["pacman", "-U", "--noconfirm", "--ask", "4"])
         .arg(&pkg)
         .status()
         .await
@@ -130,7 +152,7 @@ pub fn manual_steps(d: Delivery, version: &str) -> String {
     let arch = std::env::consts::ARCH;
     match d {
         Delivery::Flatpak { wsl: true } => {
-            "Update from Windows by running termhut-wsl.cmd again, or run `termhut-wsl install` inside WSL."
+            "Update from Windows by running conch-wsl.cmd again, or run `conch-wsl install` inside WSL."
                 .into()
         }
         Delivery::Flatpak { wsl: false } => format!(
@@ -174,7 +196,7 @@ fn restart_login_unit(unit: &str) -> bool {
     // reports the running image as "<path> (deleted)". Tauri kept the path
     // from startup.
     let exe = tauri::utils::platform::current_exe()
-        .unwrap_or_else(|_| "/usr/bin/term-hut".into());
+        .unwrap_or_else(|_| "/usr/bin/conch".into());
     // The transient unit gets the user manager's environment, not ours, so
     // carry over what a GUI needs to find the session.
     let mut run = Command::new("systemd-run");
@@ -216,14 +238,25 @@ mod tests {
         let arch = std::env::consts::ARCH;
         assert_eq!(lookup_target(Delivery::Aur), Some(format!("linux-{arch}-pacman")));
         // The name scripts/latest-json-linux.sh points the entry at.
-        assert_eq!(pacman_file("26.11.10"), format!("term-hut-bin-26.11.10-1-{arch}.pkg.tar.zst"));
+        assert_eq!(pacman_file("26.11.10"), format!("conch-bin-26.11.10-1-{arch}.pkg.tar.zst"));
+    }
+
+    /// An install from before the rename still has term-hut-bin: it updates
+    /// in place (to conch-bin) like a current one.
+    #[test]
+    fn the_arch_package_is_known_by_its_name_and_its_old_one() {
+        assert!(is_arch_package_dir("conch-bin-261219.1200.3-1"));
+        assert!(is_arch_package_dir("term-hut-bin-26.12.15-1"));
+        assert!(!is_arch_package_dir("conch-bin-extras-1.0-1"));
+        assert!(!is_arch_package_dir("conch-1.0-1"));
+        assert!(!is_arch_package_dir("term-hut-1.0-1"));
     }
 
     #[test]
     fn the_flatpak_steps_name_this_arch_and_version() {
         let s = manual_steps(Delivery::Flatpak { wsl: false }, "26.10.1");
         assert!(s.contains(&format!("term.hut_26.10.1_{}.flatpak", std::env::consts::ARCH)), "{s}");
-        assert!(manual_steps(Delivery::Flatpak { wsl: true }, "26.10.1").contains("termhut-wsl"));
+        assert!(manual_steps(Delivery::Flatpak { wsl: true }, "26.10.1").contains("conch-wsl"));
         assert_eq!(release_url("26.10.1"), format!("{RELEASES}/tag/v26.10.1"));
     }
 }

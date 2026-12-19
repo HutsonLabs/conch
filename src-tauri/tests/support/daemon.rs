@@ -154,7 +154,7 @@ impl Daemon {
                  esac
                done
                rm -rf "$3""#,
-            env!("CARGO_BIN_EXE_term-hut"),
+            env!("CARGO_BIN_EXE_conch"),
         ])
         .arg(&sock)
         .arg(&log)

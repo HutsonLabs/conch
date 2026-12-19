@@ -2465,7 +2465,7 @@ fn create_main_window(app: &tauri::AppHandle) {
 }
 
 // In-place updates: poll the endpoint in tauri.conf.json (the hutsonlabs.com
-// Worker serving the GitHub release repo HutsonLabs/term.hut) at launch and
+// Worker serving the GitHub release repo HutsonLabs/conch) at launch and
 // then twice a day, so sessions that stay open for weeks still hear about
 // new builds. Background finds are passive — recorded in UpdateAvailable and emitted as
 // update://available for the titlebar pill (ui/src/update.js) — and their

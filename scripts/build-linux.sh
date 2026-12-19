@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Build the linux debs and rpms, signed for the in-place updater, in docker,
-# and stage them with their .sigs in releases/. release.sh runs this after the
+# and stage them with their .sigs in releases/, as conch_<v>_<arch>.deb and
+# conch-<v>-1.<arch>.rpm. The package is conch (its binary /usr/bin/conch,
+# /usr/bin/term-hut a script that runs it); it replaces term-hut, its name
+# before the rename (src-tauri/tauri.linux.conf.json), so an older install's
+# updater moves over to it. release.sh runs this after the
 # dmg for both arches; .workflows/release.yml runs it once per arch on the
 # linux-amd64 (10.0.0.2) and linux-arm64 (the M4 mini) runners, natively.
 # publish-release.sh uploads what it staged and names the packages in
@@ -110,11 +114,11 @@ COMMON='
   cd /build/src-tauri
   export CARGO_TARGET_DIR=/target
   # kit (src-tauri/crates/hut-kit) ships in both packages at
-  # /usr/lib/term-hut/kit, where the app looks for it (src/kit.rs); the
+  # /usr/lib/conch/kit, where the app looks for it (src/kit.rs); the
   # Arch package and the Flatpak repackage the deb, so they carry it too.
   # Built with the size-tuned `kit` profile (Cargo.toml).
   kit_conf() { # <built kit>
-    F="{\"/usr/lib/term-hut/kit\":\"$1\"}"
+    F="{\"/usr/lib/conch/kit\":\"$1\"}"
     echo "{\"bundle\":{\"linux\":{\"deb\":{\"files\":$F},\"rpm\":{\"files\":$F}}}}"
   }
   if [ -n "$TARGET" ]; then
@@ -131,13 +135,21 @@ COMMON='
     bun x @tauri-apps/cli build --bundles deb,rpm --config "$(kit_conf /target/kit/kit)"
     B=/target/release/bundle
   fi
-  # The packages must carry it. Its mode is not checked: src/kit.rs runs a
-  # copy of one that lost its exec bit, but a package without it has no kit.
-  # tauri writes deb entries without a leading ./ (usr/lib/...); accept both.
-  dpkg-deb -c $B/deb/*.deb | grep -qE " (\./)?usr/lib/term-hut/kit$" \
-    || { echo "the deb has no /usr/lib/term-hut/kit"; exit 1; }
-  rpm -qlp $B/rpm/*.rpm 2>/dev/null | grep -qx /usr/lib/term-hut/kit \
-    || { echo "the rpm has no /usr/lib/term-hut/kit"; exit 1; }
+  # The packages must carry kit, the binary under its name and its old one,
+  # and replace the package by its old name. The mode of kit is not checked:
+  # src/kit.rs runs a copy of one that lost its exec bit, but a package
+  # without it has no kit. tauri writes deb entries without a leading ./
+  # (usr/lib/...); accept both.
+  for f in usr/lib/conch/kit usr/bin/conch usr/bin/term-hut; do
+    dpkg-deb -c $B/deb/*.deb | grep -qE " (\./)?$f( |$)" || { echo "the deb has no /$f"; exit 1; }
+    rpm -qlp $B/rpm/*.rpm 2>/dev/null | grep -qx "/$f" || { echo "the rpm has no /$f"; exit 1; }
+  done
+  [ "$(dpkg-deb -f $B/deb/*.deb Package)" = conch ] || { echo "the deb is not the package conch"; exit 1; }
+  for k in Replaces Conflicts; do
+    dpkg-deb -f $B/deb/*.deb $k | grep -qw term-hut || { echo "the deb does not list term-hut in $k"; exit 1; }
+  done
+  [ "$(rpm -qp --qf "%{NAME}" $B/rpm/*.rpm 2>/dev/null)" = conch ] || { echo "the rpm is not the package conch"; exit 1; }
+  rpm -qp --obsoletes $B/rpm/*.rpm 2>/dev/null | grep -qw term-hut || { echo "the rpm does not obsolete term-hut"; exit 1; }
   cp $B/deb/*.deb $B/deb/*.deb.sig $B/rpm/*.rpm $B/rpm/*.rpm.sig /out/
 '
 
@@ -151,9 +163,14 @@ build() { # <deb arch> <rpm arch> <rust target, "" = native>
     -v "$ROOT":/work:ro -v "$OUT":/out \
     -v "th-cargo-$HOST":/usr/local/cargo/registry -v "th-target-$arch":/target \
     rust:1.99.1-bookworm bash -c 'rm -rf /target/release/bundle /target/*/release/bundle; '"$COMMON" _ "$arch" "$target"
-  local deb="term.hut_${VERSION}_${arch}.deb" rpm="term.hut-${VERSION}-1.${rpm_arch}.rpm"
+  # tauri names the files after productName (Conch_<v>_<arch>.deb,
+  # Conch-<v>-1.<arch>.rpm); they are staged lowercase, as the package is.
+  local deb="Conch_${VERSION}_${arch}.deb" rpm="Conch-${VERSION}-1.${rpm_arch}.rpm"
   for f in "$deb" "$deb.sig" "$rpm" "$rpm.sig"; do
-    [[ -s "$OUT/$f" ]] || { echo "linux $arch: $f was not produced" >&2; exit 1; }
+    [[ -s "$OUT/$f" ]] || { echo "linux $arch: $f was not produced (got: $(ls "$OUT" | tr '\n' ' '))" >&2; exit 1; }
+  done
+  for f in "$deb" "$deb.sig" "$rpm" "$rpm.sig"; do
+    mv "$OUT/$f" "$OUT/$(sed 's/^Conch/conch/' <<<"$f")"
   done
   echo "==> linux $arch: done ($(date +%T))"
 }
@@ -169,7 +186,7 @@ done
 mkdir -p "$ROOT/releases"
 for a in $ARCHES; do
   rpm_arch="$([[ "$a" == amd64 ]] && echo x86_64 || echo aarch64)"
-  for f in "term.hut_${VERSION}_${a}.deb" "term.hut-${VERSION}-1.${rpm_arch}.rpm"; do
+  for f in "conch_${VERSION}_${a}.deb" "conch-${VERSION}-1.${rpm_arch}.rpm"; do
     cp "$OUT/$f" "$OUT/$f.sig" "$ROOT/releases/"
     echo "==> staged releases/$f (+ .sig)"
   done

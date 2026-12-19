@@ -1,4 +1,4 @@
-name: term-hut
+name: conch
 options:
   bundleIdPrefix: com.hutsonlabs.termhut
   deploymentTarget:
@@ -25,7 +25,7 @@ targetTemplates:
     settings:
       groups: [app]
 targets:
-  term-hut_iOS:
+  conch_iOS:
     type: application
     platform: iOS
     sources:
@@ -39,15 +39,15 @@ targets:
         includes: ["*.icon"]
         group: AppIcons
       - path: Externals
-      # also bundles term-hut_iOS/PrivacyInfo.xcprivacy (xcodegen files it
+      # also bundles conch_iOS/PrivacyInfo.xcprivacy (xcodegen files it
       # under Resources by extension)
-      - path: term-hut_iOS
+      - path: conch_iOS
       - path: assets
         buildPhase: resources
         type: folder
       - path: LaunchScreen.storyboard
     info:
-      path: term-hut_iOS/Info.plist
+      path: conch_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen
@@ -65,7 +65,7 @@ targets:
         CFBundleShortVersionString: 26.10.7
         CFBundleVersion: "26.10.7"
     entitlements:
-      path: term-hut_iOS/term-hut_iOS.entitlements
+      path: conch_iOS/conch_iOS.entitlements
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full

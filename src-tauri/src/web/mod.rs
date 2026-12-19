@@ -857,13 +857,21 @@ fn mime_for(path: &str) -> &'static str {
 // and web fonts on a server don't need discovering — the manifest beside them
 // says what they are.
 
-/// Where the image puts its web fonts. Overridable so a non-Docker deployment
-/// can point at its own directory.
+/// Where the image puts its web fonts: `/usr/local/share/conch/webfonts`, or
+/// `/usr/local/share/term.hut/webfonts` in an image from before the rename
+/// (whose Dockerfile also sets HUT_WEBFONTS_DIR). Overridable so a non-Docker
+/// deployment can point at its own directory.
 #[cfg(desktop)]
 fn webfonts_dir() -> std::path::PathBuf {
-    std::env::var_os("HUT_WEBFONTS_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/usr/local/share/term.hut/webfonts"))
+    if let Some(dir) = std::env::var_os("HUT_WEBFONTS_DIR") {
+        return dir.into();
+    }
+    let dir = std::path::PathBuf::from("/usr/local/share/conch/webfonts");
+    let legacy = std::path::PathBuf::from("/usr/local/share/term.hut/webfonts");
+    if !dir.exists() && legacy.exists() {
+        return legacy;
+    }
+    dir
 }
 
 /// `fonts.json` from that directory, verbatim, or `[]` when there is none —

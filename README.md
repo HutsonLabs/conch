@@ -354,24 +354,34 @@ The dev window loads `src-tauri/frontend/`, which links into `ui/`, so an
 edit under `ui/` is live: reload the page to pick it up.
 
 Settings › Repo standards (kit) runs the `kit` the app ships (Contents/MacOS/kit
-in the .app, /usr/lib/term-hut/kit in the Linux packages; `conch install-cli` links
+in the .app, /usr/lib/conch/kit in the Linux packages; `conch install-cli` links
 it beside `conch`). A dev build uses `target/<profile>/kit`: `cargo build -p
 hut-kit` once, or point `CONCH_KIT` at another.
 
 ### Linux
 
 ```sh
-curl -fsSL https://hutsonlabs.com/conch/releases/latest/download/termhut-install.sh | sh
+curl -fsSL https://hutsonlabs.com/conch/releases/latest/download/conch-install.sh | sh
 ```
 
-[`termhut-install.sh`](scripts/termhut-install.sh) installs the release's
-package with apt, dnf, zypper or pacman. Every release ships a deb (Debian 12+,
-Ubuntu 22.04+), an rpm (Fedora, openSUSE Tumbleweed) and a Flatpak bundle, for
-x86_64 and aarch64, and for Arch and Omarchy a pacman package for both,
-`term-hut-bin`, which CI builds from the debs
-([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)). All three update
-themselves in place (the app asks for your password); an Arch install older
-than 26.11.10 needs the installer run once more to get there.
+[`conch-install.sh`](scripts/conch-install.sh) installs the release's
+package with apt, dnf, zypper or pacman. Every release ships a deb
+(`conch_<version>_<arch>.deb`; Debian 12+, Ubuntu 22.04+), an rpm
+(`conch-<version>-1.<arch>.rpm`; Fedora, openSUSE Tumbleweed) and a Flatpak
+bundle, for x86_64 and aarch64, and for Arch and Omarchy a pacman package for
+both, `conch-bin`, which CI builds from the debs
+([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)). The package is `conch`,
+its binary `/usr/bin/conch` (`/usr/bin/term-hut` runs it too). All three
+update themselves in place (the app asks for your password); an Arch install
+older than 26.11.10 needs the installer run once more to get there.
+
+Before the rename the packages were `term-hut` and `term-hut-bin`, the files
+`term.hut_*` and the installer `termhut-install.sh`. The conch packages replace
+them: an older deb or rpm install moves over at its next in-app update, and
+`termhut-install.sh` is still published with every release (it is
+`conch-install.sh` under that name). An Arch install from before the rename
+fails its first in-app update with a `sudo pacman -U` to run once by hand
+(pacman asks before replacing `term-hut-bin`), or run the installer.
 
 ### Container (web mode)
 
@@ -379,12 +389,15 @@ The `conch web` image is public on ghcr — no login needed. The startup log
 prints the token URL to open in a browser:
 
 ```sh
-docker run -d --init -p 6767:6767 ghcr.io/hutsonlabs/term.hut:latest
+docker run -d --init -p 6767:6767 ghcr.io/hutsonlabs/conch:latest
 docker logs -f <container>
 ```
 
-Or `docker compose up -d` from `docker/`, which also persists `/home/hut`.
-Tags: `:latest` and `:<version>`, one per release.
+Or `docker compose up -d` from `docker/`, which also persists `/home/hut` in
+the `termhut-home` volume. Tags: `:latest` and `:<version>`, one per release.
+`ghcr.io/hutsonlabs/term.hut` is the same image under its old name; the
+compose service was `termhut` before the rename, so coming from that file run
+`docker compose up -d --remove-orphans` once.
 
 ### Always on (`conch web install-login`)
 
@@ -398,7 +411,7 @@ removed first. `conch web uninstall-login` removes either.
 
 ### Windows (WSL 2)
 
-[`scripts/wsl/termhut-wsl.ps1`](scripts/wsl/termhut-wsl.ps1) installs the Linux
+[`scripts/wsl/conch-wsl.ps1`](scripts/wsl/conch-wsl.ps1) installs the Linux
 Flatpak into a WSL 2 distro, starts `conch web` there in a hidden `wsl.exe`, and
 opens it: as a window through WSLg if it's available, otherwise in the Windows
 browser via WSL's localhost forwarding. Run it again to update or restart;
@@ -409,17 +422,19 @@ removes that release's "term.hut web (WSL)" task and `~/.local/bin/termhut-wsl`,
 and puts its own task in place of the old one. Without a checkout:
 
 ```powershell
-& ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/termhut-wsl.ps1)))
+& ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/conch-wsl.ps1)))
 ```
 
-The script is not Authenticode-signed, so a *downloaded* `termhut-wsl.ps1` is
+The script is not Authenticode-signed, so a *downloaded* `conch-wsl.ps1` is
 refused by the default execution policy. Run
-[`termhut-wsl.cmd`](scripts/wsl/termhut-wsl.cmd) instead (double-click, or
-`termhut-wsl.cmd -Distro AlmaLinux-9 -Daemon`): it takes the same flags and
+[`conch-wsl.cmd`](scripts/wsl/conch-wsl.cmd) instead (double-click, or
+`conch-wsl.cmd -Distro AlmaLinux-9 -Daemon`): it takes the same flags and
 runs the `.ps1` with the policy lifted for that one process.
 
-Inside WSL, [`termhut-wsl.sh`](scripts/wsl/termhut-wsl.sh) does the same work
-on its own (`install`, `start`, `stop`, `url`, `open`).
+Inside WSL, [`conch-wsl.sh`](scripts/wsl/conch-wsl.sh) does the same work
+on its own (`install`, `start`, `stop`, `url`, `open`). The three were
+`termhut-wsl.*` before the rename; every release still publishes them under
+those names too, so the old one-liners keep working.
 
 ## Build a .app / .dmg
 
@@ -446,11 +461,15 @@ unlocks the shared apple-signing keychain with devkit's `kit sign unlock`,
 refuses to build if the identity isn't there, then notarizes.
 
 The bundle is `Conch.app` (`productName`); an install updated in place from
-before 27.1 keeps its `term.hut.app` folder, which is harmless. The release
-assets keep their `term.hut_<version>` names, which installed updaters and the
-install scripts fetch: `release.sh`'s stage step copies tauri's `Conch_*`
-bundles to them, and the Linux build keeps `productName` "term.hut"
-(`src-tauri/tauri.linux.conf.json`), so the debs and rpms are unchanged.
+before 27.1 keeps its `term.hut.app` folder, which is harmless. Its executable
+stays `Contents/MacOS/term-hut` (`mainBinaryName` in
+`src-tauri/tauri.macos.conf.json`), so an app updated in place keeps the CLI
+links, login item and helper paths that point at it. The release assets are
+`Conch_<version>.dmg` and `Conch_<version>.app.tar.gz` (+ `.sig`), the Linux
+packages `conch_*`/`conch-*`; releases before the rename named them
+`term.hut_*`, and those stay on their releases. Installed updaters take every
+download URL from `latest.json`, so none of them fetches a new release's
+assets by the old names.
 
 A release's version is the release ID of the commit it builds,
 `YYMMDD.HHMM.N` (`scripts/version.sh`: the commit's UTC date and time, then

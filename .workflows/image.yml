@@ -1,10 +1,11 @@
-# The container image of a release (docker/Dockerfile: Conch's web mode, `th
-# web`, installed from the release's own deb), for linux/amd64 and
+# The container image of a release (docker/Dockerfile: Conch's web mode,
+# `conch web`, installed from the release's own deb), for linux/amd64 and
 # linux/arm64, each built natively on its runner (no QEMU), joined into one
 # multi-arch image and pushed as <ID> and latest to this instance's registry
-# (<host>/hutsonlabs/term.hut, the package `kit spaces release-check` waits
-# on: registry :latest == <ID>) and to ghcr.io/hutsonlabs/term.hut and
-# ghcr.io/hutsonlabs/conch. All of it is scripts/ci/image.sh.
+# (<host>/hutsonlabs/conch, the package `kit spaces release-check` waits
+# on: registry :latest == <ID>, and <host>/hutsonlabs/term.hut, its name
+# before the rename) and to ghcr.io/hutsonlabs/conch and
+# ghcr.io/hutsonlabs/term.hut. All of it is scripts/ci/image.sh.
 #
 # release.yml's `image` job dispatches this on the release's tag once the
 # publish is live (the Dockerfile downloads the debs from
@@ -43,7 +44,7 @@ env:
   VERSION: ${{ inputs.version }}
   REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
   GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
-  GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/term.hut ghcr.io/hutsonlabs/conch' }}
+  GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut' }}
 
 jobs:
   amd64:
@@ -90,7 +91,7 @@ jobs:
         run: scripts/ci/image.sh build arm64
 
   # Both arches as one image, tagged <ID> and latest everywhere; checks each
-  # :latest is this release, and links the Repos package to this repo.
+  # :latest is this release, and links the Repos packages to this repo.
   publish:
     needs: [amd64, arm64]
     runs-on: linux-amd64
@@ -112,7 +113,7 @@ jobs:
           AMD64: ${{ needs.amd64.outputs.digest }}
           ARM64: ${{ needs.arm64.outputs.digest }}
         run: scripts/ci/image.sh merge "$AMD64" "$ARM64"
-      - name: link the package to this repo
+      - name: link the packages to this repo
         env:
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: scripts/ci/image.sh link

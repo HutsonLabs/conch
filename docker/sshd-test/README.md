@@ -128,7 +128,7 @@ GitHub releases:
 ```
 
 To publish a fake release, put files at
-`$HUT_SSH_IT_ASSET_DIR/HutsonLabs/term.hut/releases/download/<tag>/`.
+`$HUT_SSH_IT_ASSET_DIR/HutsonLabs/conch/releases/download/<tag>/`.
 
 Faults are set at runtime and apply to the next N downloads (GETs), or to
 every download if no N is given. `HEAD` requests are never faulted and never

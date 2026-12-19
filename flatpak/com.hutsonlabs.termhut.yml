@@ -1,4 +1,4 @@
-# Flatpak manifest for term.hut.
+# Flatpak manifest for Conch (its id and file names keep term.hut's, conch-rename D3).
 #
 # Built from the released amd64/arm64 .deb rather than from source: the deb is
 # already the shipped Linux artifact (.workflows/release.yml's linux job), and
@@ -28,7 +28,7 @@ runtime: org.gnome.Platform
 # on 2026-03-24, and flatpak warns on every install of an EOL runtime.
 runtime-version: '50'
 sdk: org.gnome.Sdk
-command: term-hut
+command: conch
 
 finish-args:
   # Display, GPU, and the IPC the webview needs.
@@ -82,22 +82,26 @@ modules:
       - type: file
         path: com.hutsonlabs.termhut.metainfo.xml
     build-commands:
-      # The deb lays down /usr/bin/term-hut, the 512px icon, and its own
+      # The deb lays down /usr/bin/conch, the 512px icon, and its own
       # desktop file. Flatpak wants everything under /app, and Flathub requires
       # the desktop file, icon and metainfo to be named for the app id — so the
-      # deb's term-hut.png / term.hut.desktop are renamed here rather than
+      # deb's conch.png / Conch.desktop are renamed here rather than
       # copied. The deb's desktop file is dropped entirely: it ships an empty
-      # `Categories=`, which fails appstream validation.
+      # `Categories=`, which fails appstream validation. A deb from before the
+      # package was renamed has term-hut in their place: the binary is
+      # /app/bin/conch either way, with /app/bin/term-hut a link to it.
       - ar x term.hut.deb
       - tar -xf data.tar.gz || tar -xf data.tar.xz
-      - install -Dm755 usr/bin/term-hut /app/bin/term-hut
-      # kit (Settings › Repo standards): /app/lib/term-hut/kit, where the
+      - if [ -f usr/bin/conch ]; then n=conch; else n=term-hut; fi;
+          install -Dm755 usr/bin/$n /app/bin/conch &&
+          install -Dm644 usr/share/icons/hicolor/512x512/apps/$n.png
+            /app/share/icons/hicolor/512x512/apps/com.hutsonlabs.termhut.png
+      - ln -sf conch /app/bin/term-hut
+      # kit (Settings › Repo standards): /app/lib/conch/kit, where the
       # app looks beside /app/bin. The host can't see /app, so the app runs
       # a copy of it from ~/.conch/bin (src-tauri/src/kit.rs). A deb from
       # before kit shipped has none.
-      - if [ -f usr/lib/term-hut/kit ]; then install -Dm755 usr/lib/term-hut/kit /app/lib/term-hut/kit; fi
-      - install -Dm644 usr/share/icons/hicolor/512x512/apps/term-hut.png
-          /app/share/icons/hicolor/512x512/apps/com.hutsonlabs.termhut.png
+      - for d in conch term-hut; do if [ -f usr/lib/$d/kit ]; then install -Dm755 usr/lib/$d/kit /app/lib/conch/kit; break; fi; done
       - install -Dm644 com.hutsonlabs.termhut.desktop
           /app/share/applications/com.hutsonlabs.termhut.desktop
       - install -Dm644 com.hutsonlabs.termhut.metainfo.xml

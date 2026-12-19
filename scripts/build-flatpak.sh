@@ -43,15 +43,26 @@ for tool in flatpak flatpak-builder ar; do
 done
 
 # --- stage the deb ---------------------------------------------------------
-DEB="$ROOT/releases/term.hut_${VERSION}_${DEB_ARCH}.deb"
+# conch_<v>_<arch>.deb; a version from before the package was renamed has
+# term.hut_<v>_<arch>.deb instead. Either is staged as flatpak/deb/term.hut.deb
+# (the manifest's source; the Flatpak's file names stay, conch-rename D3).
 mkdir -p "$ROOT/flatpak/deb"
-if [[ -f "$DEB" ]]; then
-  echo "==> using staged $(basename "$DEB")"
-  cp "$DEB" "$ROOT/flatpak/deb/term.hut.deb"
-else
-  URL="$SITE/releases/download/v${VERSION}/term.hut_${VERSION}_${DEB_ARCH}.deb"
-  echo "==> fetching $URL"
-  curl -fsSL -o "$ROOT/flatpak/deb/term.hut.deb" "$URL"
+STAGED=""
+for name in "conch_${VERSION}_${DEB_ARCH}.deb" "term.hut_${VERSION}_${DEB_ARCH}.deb"; do
+  if [[ -f "$ROOT/releases/$name" ]]; then
+    echo "==> using staged $name"
+    cp "$ROOT/releases/$name" "$ROOT/flatpak/deb/term.hut.deb"
+    STAGED=1
+    break
+  fi
+done
+if [[ -z "$STAGED" ]]; then
+  for name in "conch_${VERSION}_${DEB_ARCH}.deb" "term.hut_${VERSION}_${DEB_ARCH}.deb"; do
+    URL="$SITE/releases/download/v${VERSION}/$name"
+    echo "==> fetching $URL"
+    if curl -fsSL -o "$ROOT/flatpak/deb/term.hut.deb" "$URL"; then STAGED=1; break; fi
+  done
+  [[ -n "$STAGED" ]] || { echo "no deb for $VERSION ($DEB_ARCH) on the release" >&2; exit 1; }
 fi
 
 # --- render the metainfo ---------------------------------------------------

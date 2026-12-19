@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Publish a release's debs to the AUR as term-hut-bin (packaging/aur/PKGBUILD).
+# Publish a release's debs to the AUR as conch-bin (packaging/aur/PKGBUILD).
+# Before the rename it was term-hut-bin, which conch-bin replaces.
 #
 #   scripts/aur-publish.sh 26.10.1          # build + smoke-test only
 #   scripts/aur-publish.sh 26.10.1 --push   # ...then push to the AUR
@@ -14,15 +15,16 @@
 # x86_64 and aarch64. Each is the release deb repackaged, nothing compiled, so
 # a foreign arch builds here too (CARCH overridden, its dependencies not
 # installed). The package for this machine's arch is installed, and
-# `term-hut --version` has to answer: that is the check that the
-# bookworm-built binary still loads against Arch's current libraries.
+# `conch --version` has to answer (and `term-hut --version`, the old name
+# the package keeps): that is the check that the bookworm-built binary still
+# loads against Arch's current libraries.
 #
 # The checksums cover both arches' debs. They come from AUR_DEBS, a directory
-# holding term.hut_<version>_{amd64,arm64}.deb, when that's set, else from the
+# holding conch_<version>_{amd64,arm64}.deb, when that's set, else from the
 # release, so both have to be there first.
 #
 # The built packages are left in $PKGDEST when that's set (makepkg's own
-# variable), for the release: termhut-install.sh installs them on Arch while
+# variable), for the release: conch-install.sh installs them on Arch while
 # the AUR itself is out of reach.
 #
 # --push needs an SSH key registered to the AUR account that owns the package
@@ -33,7 +35,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/aur-publish.sh <version> [--push]}"
 PUSH="${2:-}"
-PKG=term-hut-bin
+PKG=conch-bin
 AUR="ssh://aur@aur.archlinux.org/$PKG.git"
 
 command -v makepkg >/dev/null || { echo "makepkg not found — this runs on Arch" >&2; exit 1; }
@@ -54,7 +56,7 @@ cp "$ROOT/packaging/aur/PKGBUILD" "$ROOT/LICENSE" .
 sed -i -e "s/^pkgver=.*/pkgver=$VERSION/" -e "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
 # makepkg uses a source already in the build dir instead of downloading it.
 if [[ -n "${AUR_DEBS:-}" ]]; then
-  for a in amd64 arm64; do cp "$AUR_DEBS/term.hut_${VERSION}_$a.deb" .; done
+  for a in amd64 arm64; do cp "$AUR_DEBS/conch_${VERSION}_$a.deb" .; done
 fi
 updpkgsums
 makepkg --printsrcinfo > .SRCINFO
@@ -77,7 +79,7 @@ for a in $ARCHES; do
   # than none.
   # -S: file's own seccomp sandbox kills it (SIGSYS) reading a pipe in some
   # container runtimes (file 5.48 under Apple container).
-  bin="$(bsdtar -xOf "$built" usr/bin/term-hut | file -S -b -)"
+  bin="$(bsdtar -xOf "$built" usr/bin/conch | file -S -b -)"
   case "$a:$bin" in
     x86_64:*x86-64*|aarch64:*aarch64*) echo "==> $(basename "$built"): $bin" ;;
     *) echo "$(basename "$built") carries the wrong binary: $bin" >&2; exit 1 ;;
@@ -86,10 +88,14 @@ done
 
 [[ " $ARCHES " == *" $NATIVE "* ]] \
   || { echo "==> built $PKG $VERSION for $ARCHES (none native: not installed, not pushed)"; exit 0; }
-sudo pacman -U --noconfirm "${PKGDEST:-.}/$PKG-$VERSION-1-$NATIVE.pkg.tar.zst"
-got="$(term-hut --version)"
-echo "==> $got"
-[[ "$got" == *"$VERSION"* ]] || { echo "installed binary reports '$got', not $VERSION" >&2; exit 1; }
+# --ask 4: yes to removing a conflicting term-hut-bin, which --noconfirm
+# alone answers no (a builder that had the old package).
+sudo pacman -U --noconfirm --ask 4 "${PKGDEST:-.}/$PKG-$VERSION-1-$NATIVE.pkg.tar.zst"
+for exe in conch term-hut; do
+  got="$($exe --version)"
+  echo "==> $exe: $got"
+  [[ "$got" == *"$VERSION"* ]] || { echo "installed $exe reports '$got', not $VERSION" >&2; exit 1; }
+done
 
 [[ "$PUSH" == --push ]] || { echo "==> built and installed $PKG $VERSION (not pushed)"; exit 0; }
 

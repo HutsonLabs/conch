@@ -23,8 +23,9 @@ this is the App Store Connect side of "public beta":
      platform — and poll it until App Store Connect has
      finished processing it: processingState VALID and its beta detail no
      longer PROCESSING. INVALID / FAILED / PROCESSING_EXCEPTION fail at once.
-     The poll is bounded (--wait, default 1500s or $TERMHUT_TF_WAIT) at a
-     fixed interval (--interval, default 30s or $TERMHUT_TF_POLL); a build
+     The poll is bounded (--wait, default 1500s or $CONCH_TF_WAIT) at a
+     fixed interval (--interval, default 30s or $CONCH_TF_POLL; each also read
+     as TERMHUT_TF_*, its name before the rename); a build
      still processing at the ceiling is not a failure — the upload is done —
      so it exits 4 (PENDING), not having added or submitted anything, for the
      caller to re-run later;
@@ -449,10 +450,14 @@ def check(client, *, bundle_id, platform, version, build_number, log=print):
 
 
 def _env_int(name, default):
-    try:
-        return int(os.environ.get(name) or default)
-    except ValueError:
-        sys.exit(f"asc_beta: ${name} must be a number of seconds")
+    """$CONCH_TF_<name>, else $TERMHUT_TF_<name> (its name before the rename)."""
+    for var in (f"CONCH_TF_{name}", f"TERMHUT_TF_{name}"):
+        if os.environ.get(var):
+            try:
+                return int(os.environ[var])
+            except ValueError:
+                sys.exit(f"asc_beta: ${var} must be a number of seconds")
+    return default
 
 
 def main(argv=None):
@@ -472,10 +477,10 @@ def main(argv=None):
     p.add_argument("--check", action="store_true",
                    help=f"read-only: report whether the build exists (exit 0) or not (exit {EXIT_ABSENT})")
     p.add_argument("--bundle-id", default="com.hutsonlabs.termhut")
-    p.add_argument("--wait", type=int, default=_env_int("TERMHUT_TF_WAIT", 1500),
-                   help="ceiling in seconds for App Store Connect processing (default $TERMHUT_TF_WAIT or 1500)")
-    p.add_argument("--interval", type=int, default=_env_int("TERMHUT_TF_POLL", 30),
-                   help="seconds between polls (default $TERMHUT_TF_POLL or 30)")
+    p.add_argument("--wait", type=int, default=_env_int("WAIT", 1500),
+                   help="ceiling in seconds for App Store Connect processing (default $CONCH_TF_WAIT or 1500)")
+    p.add_argument("--interval", type=int, default=_env_int("POLL", 30),
+                   help="seconds between polls (default $CONCH_TF_POLL or 30)")
     p.add_argument("--dry-run", action="store_true", help="resolve and print the plan; mutate nothing")
     p.add_argument("--issuer", default=os.environ.get("APP_STORE_CONNECT_ISSUER_ID"))
     p.add_argument("--key-id", default=os.environ.get("APPLE_KEY_ID"))

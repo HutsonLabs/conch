@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build this machine's Arch package, term-hut-bin for x86_64 or aarch64, from
+# Build this machine's Arch package, conch-bin for x86_64 or aarch64, from
 # the debs scripts/build-linux.sh staged in releases/, and stage it there
-# beside them. publish-release.sh uploads both arches'; termhut-install.sh
+# beside them. publish-release.sh uploads both arches'; conch-install.sh
 # installs the one for the machine's arch with pacman.
 #
 #   scripts/build-arch.sh 26.11.7
 #
-# Runs scripts/aur-publish.sh (build, install, `term-hut --version`; no AUR
+# Runs scripts/aur-publish.sh (build, install, `conch --version`; no AUR
 # push) natively, in an Arch Linux container of this machine's arch
 # (scripts/arch-image.sh: archlinux:base, or Arch Linux ARM on aarch64): the
 # release workflow runs it on the linux-amd64 runner (10.0.0.2) for x86_64 and the
@@ -31,7 +31,7 @@ case "$(uname -m)" in
   *) echo "no Arch package for $(uname -m)" >&2; exit 1 ;;
 esac
 for a in amd64 arm64; do
-  deb="$ROOT/releases/term.hut_${VERSION}_$a.deb"
+  deb="$ROOT/releases/conch_${VERSION}_$a.deb"
   [[ -s "$deb" ]] || { echo "$deb not found — run scripts/build-linux.sh $VERSION first (both arches)" >&2; exit 1; }
 done
 
@@ -53,7 +53,7 @@ fi
 export TAURI_SIGNING_PRIVATE_KEY
 
 IMAGE="$("$ROOT/scripts/arch-image.sh")"
-echo "==> building term-hut-bin $VERSION ($ARCH) in $IMAGE"
+echo "==> building conch-bin $VERSION ($ARCH) in $IMAGE"
 
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/th-arch.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT
@@ -77,19 +77,19 @@ trap 'rm -rf "$OUT"' EXIT
     cp /work/scripts/aur-publish.sh $S/scripts/
     cp -r /work/packaging/aur $S/packaging/
     cp /work/LICENSE $S/
-    cp /work/releases/term.hut_${V}_amd64.deb /work/releases/term.hut_${V}_arm64.deb $S/debs/
+    cp /work/releases/conch_${V}_amd64.deb /work/releases/conch_${V}_arm64.deb $S/debs/
     chown -R builder $S /pkgdest
     su builder -c "AUR_DEBS=$S/debs AUR_ARCHES=$ARCH PKGDEST=/pkgdest $S/scripts/aur-publish.sh $V"
-    cp /pkgdest/term-hut-bin-$V-1-$ARCH.pkg.tar.zst /out/
+    cp /pkgdest/conch-bin-$V-1-$ARCH.pkg.tar.zst /out/
     # bun, pinned, from the npm registry (as build-linux.sh gets it), for the
     # tauri CLI signer: the same minisign signature the bundler gives a deb.
     curl -fsSL --retry 3 "https://registry.npmjs.org/@oven/$BUN_PKG/-/$BUN_PKG-$BUN_VERSION.tgz" | tar -xzf - -C /tmp
     install -m 755 /tmp/package/bin/bun /usr/local/bin/bun
     cd /tmp
-    bun x @tauri-apps/cli signer sign -p "" /out/term-hut-bin-$V-1-$ARCH.pkg.tar.zst >/dev/null
+    bun x @tauri-apps/cli signer sign -p "" /out/conch-bin-$V-1-$ARCH.pkg.tar.zst >/dev/null
   ' _ "$VERSION"
 
-f="term-hut-bin-$VERSION-1-$ARCH.pkg.tar.zst"
+f="conch-bin-$VERSION-1-$ARCH.pkg.tar.zst"
 for g in "$f" "$f.sig"; do
   [[ -s "$OUT/$g" ]] || { echo "$g was not produced" >&2; exit 1; }
   cp "$OUT/$g" "$ROOT/releases/"

@@ -570,7 +570,7 @@ impl Client {
 
     /// The app, as `th <args>`, with the fixture's release wiring and `env`.
     fn th(&self, fx: &Fixture, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_term-hut"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_conch"));
         cmd.args(args)
             .env("HOME", &self.home)
             .env_remove("SSH_AUTH_SOCK")

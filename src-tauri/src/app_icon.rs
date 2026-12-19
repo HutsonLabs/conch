@@ -419,7 +419,7 @@ mod tests {
     fn the_ios_app_carries_every_icon() {
         let apple = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gen/apple");
         let alternates = ICONS[1..].join(" ");
-        let pbx = std::fs::read_to_string(apple.join("term-hut.xcodeproj/project.pbxproj")).unwrap();
+        let pbx = std::fs::read_to_string(apple.join("conch.xcodeproj/project.pbxproj")).unwrap();
         let yml = std::fs::read_to_string(apple.join("project.yml")).unwrap();
         for text in [&pbx, &yml] {
             assert!(text.contains(&format!("ASSETCATALOG_COMPILER_APPICON_NAME: {DEFAULT_ID}"))

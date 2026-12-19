@@ -13,7 +13,7 @@ import { copyText } from "./clipboard.js";
 import { settings } from "./settings.js";
 import { appIconArt, appIconShown } from "./appIcons.js";
 
-const REPO = "https://github.com/HutsonLabs/term.hut";
+const REPO = "https://github.com/HutsonLabs/conch";
 const GOGH = "https://github.com/Gogh-Co/Gogh";
 const VIBE_NOTCH = "https://github.com/farouqaldori/vibe-notch";
 
@@ -38,7 +38,7 @@ export async function openAbout() {
   icon.src = appIconArt(appIconShown(settings().appIcon ?? ""));
   icon.alt = "";
   const ver = el("div", "about-version", "Version …");
-  const link = el("a", "about-link", "github.com/HutsonLabs/term.hut");
+  const link = el("a", "about-link", "github.com/HutsonLabs/conch");
   link.href = REPO;
   link.target = "_blank";
   link.rel = "noopener noreferrer";

@@ -9,7 +9,13 @@
 # Each deb that has a `.deb.sig` on the release becomes `linux-<arch>-deb`,
 # each rpm with an `.rpm.sig` `linux-<arch>-rpm`, and each Arch package with a
 # `.pkg.tar.zst.sig` `linux-<arch>-pacman`: the keys a deb, rpm or Arch install
-# looks up (update_linux.rs). A missing .sig (that
+# looks up (update_linux.rs). The packages are conch_*, conch-* and
+# conch-bin-*: every install, including one from before the rename (the
+# term-hut deb and rpm, the term-hut-bin Arch package), reads the same keys,
+# and the conch packages replace the term-hut ones when installed over them.
+# A release from before the rename (re-run here) has only the old names, so
+# each entry takes the new name when its .sig is there, else the old one.
+# A missing .sig (that
 # arch's build failed, or hasn't run) just leaves its entry out. With a
 # <sig-dir>, a .sig found there is used instead of the release's copy.
 #
@@ -40,13 +46,23 @@ fi
 # rpm's
 for pair in amd64:x86_64 arm64:aarch64; do
   deb_arch="${pair%%:*}" arch="${pair##*:}"
-  for pkg in "deb:term.hut_${VERSION}_${deb_arch}.deb" "rpm:term.hut-${VERSION}-1.${arch}.rpm" \
-             "pacman:term-hut-bin-${VERSION}-1-${arch}.pkg.tar.zst"; do
-    kind="${pkg%%:*}" FILE="${pkg#*:}"
-    if [[ -n "$SIG_DIR" && -s "$SIG_DIR/$FILE.sig" ]]; then
-      sig="$(cat "$SIG_DIR/$FILE.sig")"
-    elif ! sig="$(curl -fsL "$DOWNLOADS/$FILE.sig")"; then
-      echo "==> no $FILE.sig on the release yet — linux-$arch-$kind left out"
+  for pkg in "deb:conch_${VERSION}_${deb_arch}.deb:term.hut_${VERSION}_${deb_arch}.deb" \
+             "rpm:conch-${VERSION}-1.${arch}.rpm:term.hut-${VERSION}-1.${arch}.rpm" \
+             "pacman:conch-bin-${VERSION}-1-${arch}.pkg.tar.zst:term-hut-bin-${VERSION}-1-${arch}.pkg.tar.zst"; do
+    IFS=: read -r kind NEW OLD <<<"$pkg"
+    sig="" FILE=""
+    for f in "$NEW" "$OLD"; do
+      if [[ -n "$SIG_DIR" && -s "$SIG_DIR/$f.sig" ]]; then
+        sig="$(cat "$SIG_DIR/$f.sig")" FILE="$f"; break
+      fi
+    done
+    if [[ -z "$FILE" ]]; then
+      for f in "$NEW" "$OLD"; do
+        if sig="$(curl -fsL "$DOWNLOADS/$f.sig")"; then FILE="$f"; break; fi
+      done
+    fi
+    if [[ -z "$FILE" ]]; then
+      echo "==> no $NEW.sig on the release yet — linux-$arch-$kind left out"
       continue
     fi
     jq --arg key "linux-$arch-$kind" --arg sig "$sig" --arg url "$DOWNLOADS/$FILE" \

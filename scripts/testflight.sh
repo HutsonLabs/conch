@@ -25,7 +25,7 @@
 #               TestFlight testers (scripts/asc_beta.py): poll App Store
 #               Connect until the build is processed (VALID), then add it
 #               to group G (default "public beta", or
-#               $TERMHUT_TF_EXTERNAL_GROUP) and submit it for Beta App
+#               $CONCH_TF_EXTERNAL_GROUP) and submit it for Beta App
 #               Review. The upload alone reaches only internal testers.
 #               Still processing at the ceiling: a ::warning:: naming the
 #               re-run, exit 0 (the upload succeeded). Idempotent.
@@ -34,10 +34,10 @@
 #   --no-submit Add to the external group but don't submit for Beta App
 #               Review (with --external).
 #   --wait S    Ceiling for that poll in seconds (default 1500, or
-#               $TERMHUT_TF_WAIT).
-#   --interval S  Seconds between polls (default 30, or $TERMHUT_TF_POLL).
+#               $CONCH_TF_WAIT).
+#   --interval S  Seconds between polls (default 30, or $CONCH_TF_POLL).
 #   --step S    Run one phase only, so CI can report each as its own step:
-#               archive (build/tf/ios/term.hut.xcarchive), export (sign and
+#               archive (build/tf/ios/conch.xcarchive), export (sign and
 #               upload it, or export the .ipa with --dry-run) or external
 #               (the --external hand-off; needs no archive, so
 #               .workflows/testflight-distribute.yml runs it on its own).
@@ -99,9 +99,14 @@
 #     since 27.1; term.hut.app before). productName "term.hut" had a dot,
 #     which tauri-cli's own export step mangled ("term.app"), the first
 #     reason the export is done here, not by `cargo tauri ios build`.
+#   * tauri-cli names the Xcode project, its target and scheme after the
+#     Cargo package: conch.xcodeproj, conch_iOS (term-hut.xcodeproj and
+#     term-hut_iOS while the package was term-hut). Renaming
+#     the package means renaming gen/apple with it, or `cargo tauri ios
+#     build` finds no project. The bundle ID and PRODUCT_NAME don't follow.
 #   * tauri merges the macOS Info.plist into the iOS one on every build;
 #     src-tauri/Info.ios.plist overrides what must not carry over. The
-#     version strings tauri writes into gen/apple/term-hut_iOS/Info.plist
+#     version strings tauri writes into gen/apple/conch_iOS/Info.plist
 #     (both the release's ID) are put back after the archive, so a run
 #     leaves no diff; the archived app is checked for the marketing version
 #     and the ID after they are set, again before the export.
@@ -117,11 +122,12 @@ DRY_RUN=0
 BUILD=""
 MARKETING="${MARKETING:-}"
 EXTERNAL=0
-EXTERNAL_GROUP="${TERMHUT_TF_EXTERNAL_GROUP:-public beta}"
+# Each CONCH_TF_* is also read as TERMHUT_TF_*, its name before the rename.
+EXTERNAL_GROUP="${CONCH_TF_EXTERNAL_GROUP:-${TERMHUT_TF_EXTERNAL_GROUP:-public beta}}"
 NOTES=""
 NO_SUBMIT=0
-WAIT="${TERMHUT_TF_WAIT:-1500}"
-INTERVAL="${TERMHUT_TF_POLL:-30}"
+WAIT="${CONCH_TF_WAIT:-${TERMHUT_TF_WAIT:-1500}}"
+INTERVAL="${CONCH_TF_POLL:-${TERMHUT_TF_POLL:-30}}"
 STEP=all
 usage() { sed -n '/^# USAGE/,/^#               all three in order/p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
@@ -179,12 +185,17 @@ RELEASE_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))
 
 BUILDDIR="$ROOT/build/tf/ios"
 LOGDIR="$BUILDDIR/logs"
-ARCHIVE="$BUILDDIR/term.hut.xcarchive"
+ARCHIVE="$BUILDDIR/conch.xcarchive"
 APP_NAME="Conch.app"   # PRODUCT_NAME in gen/apple/project.yml
 APP="$ARCHIVE/Products/Applications/$APP_NAME"
 EXPORTDIR="$BUILDDIR/export"
 PLIST="$BUILDDIR/ExportOptions.plist"
 APPLE_DIR="$ROOT/src-tauri/gen/apple"
+# The Xcode target, named for the Cargo package (GOTCHAS): conch_iOS, or
+# term-hut_iOS in a tag from before the rename (finish-release.yml runs this
+# script over an older tag's tree).
+TARGET_IOS=conch_iOS
+[ -d "$APPLE_DIR/$TARGET_IOS" ] || TARGET_IOS=term-hut_iOS
 mkdir -p "$LOGDIR"
 
 # The build number is the release ID, the marketing version App Store
@@ -238,10 +249,10 @@ echo "> archive (cargo tauri ios build --archive-only)"
 # tauri writes the version into the tracked Info.plist (CFBundleShortVersionString
 # and CFBundleVersion); put the committed file back afterwards so a run leaves
 # no diff.
-INFO="$APPLE_DIR/term-hut_iOS/Info.plist"
+INFO="$APPLE_DIR/$TARGET_IOS/Info.plist"
 cp "$INFO" "$BUILDDIR/Info.plist.orig"
 trap 'cp "$BUILDDIR/Info.plist.orig" "$INFO"' EXIT
-rm -rf "$APPLE_DIR/build/term-hut_iOS.xcarchive" "$ARCHIVE"
+rm -rf "$APPLE_DIR/build/$TARGET_IOS.xcarchive" "$ARCHIVE"
 # Release-profile overrides for the iOS static library:
 # - DEBUG=line-tables-only: swift-rs builds tauri's Swift packages with
 #   `swift build -c release` unless cargo's DEBUG is true, and with Xcode 27's
@@ -262,8 +273,8 @@ if ! (cd src-tauri && CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE
   tail_log "$LOGDIR/archive.log"
   fail "archive failed — see $LOGDIR/archive.log"
 fi
-[ -d "$APPLE_DIR/build/term-hut_iOS.xcarchive" ] || fail "no archive at $APPLE_DIR/build/term-hut_iOS.xcarchive"
-mv "$APPLE_DIR/build/term-hut_iOS.xcarchive" "$ARCHIVE"
+[ -d "$APPLE_DIR/build/$TARGET_IOS.xcarchive" ] || fail "no archive at $APPLE_DIR/build/$TARGET_IOS.xcarchive"
+mv "$APPLE_DIR/build/$TARGET_IOS.xcarchive" "$ARCHIVE"
 [ -d "$APP" ] || fail "no app in the archive ($APP)"
 # tauri archived the app with its version, the ID, in both strings; the
 # marketing version (VERSIONS) goes into the app's Info.plist now, before the
@@ -284,7 +295,7 @@ GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/
 # is set); an ad-hoc signature carries the entitlements into the export, and
 # seals the Info.plist edited above. The export (method app-store-connect)
 # re-signs the app with Apple Distribution either way.
-codesign --force --sign - --entitlements "$APPLE_DIR/term-hut_iOS/term-hut_iOS.entitlements" \
+codesign --force --sign - --entitlements "$APPLE_DIR/$TARGET_IOS/$TARGET_IOS.entitlements" \
   "$APP" >"$LOGDIR/adhoc-sign.log" 2>&1 || { tail_log "$LOGDIR/adhoc-sign.log"; fail "ad-hoc sign failed — see $LOGDIR/adhoc-sign.log"; }
 echo "> archived $ARCHIVE"
 fi

@@ -308,7 +308,7 @@ it.
 - **Link scheme**: `conch://` and `termhut://` are both registered (`tauri.conf.json`
   deep-link desktop + mobile — which also feeds the deb/rpm/AppImage desktop entry and the
   plugin's argv check on Linux —, the committed iOS `Info.plist`, and the Flatpak's own desktop
-  entry, now `Exec=term-hut %U` with `x-scheme-handler/{conch,termhut}`; `launch_paths_from` turns
+  entry, now `Exec=conch %U` (slice 6; `term-hut` before) with `x-scheme-handler/{conch,termhut}`; `launch_paths_from` turns
   the `file://` URIs `%U` brings back into paths). Both are parsed forever
   (`spaces_link.rs` `SCHEMES`, `lineLinks.js` `parseLineLink`); only `conch://` is made
   (`buildLineLink`). Tests: `cargo test --test link_schemes` (registration), `spaces_link`
@@ -365,6 +365,44 @@ it.
   `conch-wsl.*`; `TERMHUT_VERSION`, `TERMHUT_WEB_ARGS` still accepted.
 - **`release_readiness.rs`:** new names, plus checks that the legacy forwarders, the legacy updater
   path and the `th` link are produced.
+
+### 7.1 As built (slice 6, and the repo URLs of slice 8)
+
+- **Package names.** The deb and rpm were `term-hut` (tauri kebab-cases productName "term.hut"),
+  not `term.hut`; the conch packages name that: deb `Provides`/`Conflicts`/`Replaces: term-hut`,
+  rpm `Provides`/`Obsoletes: term-hut` (no rpm `Conflicts`, which `Obsoletes` covers), from
+  `tauri.linux.conf.json` (productName "Conch"). `build-linux.sh` stages tauri's `Conch_*` files
+  lowercase and checks each package's name, its replaces/obsoletes and its three files.
+- **`/usr/bin/term-hut`** is a two-line script (`exec /usr/bin/conch "$@"`,
+  `src-tauri/linux/term-hut`), shipped by both packages through `bundle.linux.*.files`: tauri copies
+  a `files` source, so a symlink would ship a second 50 MB binary. A relaunch after an older
+  build's in-place update runs the path it started from, `/usr/bin/term-hut`; so do
+  `conch-web.service` units and install-cli links written by older builds.
+- **The Mac executable stays `Contents/MacOS/term-hut`** (`mainBinaryName`, in
+  `tauri.macos.conf.json` only): renaming the Cargo package would otherwise rename it, and an app
+  updated in place would lose `/usr/local/bin/{conch,th}`, the login item's `Program` and the
+  helpers' paths.
+- **iOS.** tauri-cli names the Xcode project, target and scheme after the Cargo package, so
+  `gen/apple` moved with it: `conch.xcodeproj`, `conch_iOS`, `Sources/conch`. Bundle ID and
+  PRODUCT_NAME unchanged. `testflight.sh` takes `term-hut_iOS` when a tag from before has it.
+- **The old install-script names** are the current scripts byte for byte, uploaded under both
+  names by `publish-release.sh` (not thin forwarders: an old `termhut-wsl.ps1` installs
+  `termhut-wsl.sh` as the distro's `conch-wsl`, which must then be the whole script). The scripts
+  fetch only `conch-*` names, fall back to the old asset names for a version from before the
+  rename, and read `CONCH_VERSION`/`CONCH_WEB_ARGS` then `TERMHUT_*`.
+- **Arch.** `conch-bin` provides `conch term-hut`, conflicts with and replaces `term-hut-bin`.
+  pacman asks before removing a conflicting package and `--noconfirm` answers no, so this build
+  and `conch-install.sh` pass `--ask 4`; an Arch install from before the rename fails its first
+  in-app update with the `sudo pacman -U` to run once by hand (or rerun the installer).
+- **CI.** Secrets: `CONCH_RELEASE_ENV || TERMHUT_RELEASE_ENV`; `CONCH_TF_*` then `TERMHUT_TF_*`.
+  Runner paths (`scripts/ci/runner-paths.sh`): `~/runners/conch/.env` else `~/runners/term.hut/.env`,
+  `~/runners/cache/conch-target` else `term.hut-target` — nothing to rename on the runner.
+  The image goes to `<Repos>/hutsonlabs/{conch,term.hut}` and ghcr's two; both Repos packages are
+  linked to the repo, and `kit spaces release-check` finds `conch` (it searches packages by the
+  repo's name). The Homebrew job syncs `hl-conch` (`CASK=` overrides).
+- **Repo.** Every `HutsonLabs/term.hut` (GitHub release repo, Spaces, LICENSE, About, image
+  labels) is `HutsonLabs/conch`: the API calls in `publish-release.sh`/`spaces-*.sh` don't follow
+  redirects.
 
 ## 8. Slice 7 — hutsonlabs.com (`~/code/com.hutsonlabs`)
 

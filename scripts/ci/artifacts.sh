@@ -20,20 +20,20 @@ KIND="${1:?$USAGE}"; VERSION="${2:?$USAGE}"; ARCH="${3:-}"
 files=()
 case "$KIND" in
   mac)
-    files=("releases/term.hut_${VERSION}.dmg"
-           "releases/term.hut_${VERSION}.app.tar.gz" "releases/term.hut_${VERSION}.app.tar.gz.sig")
+    files=("releases/Conch_${VERSION}.dmg"
+           "releases/Conch_${VERSION}.app.tar.gz" "releases/Conch_${VERSION}.app.tar.gz.sig")
     for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
       files+=("releases/conch-server-${CONCH_SERVER_CHANNEL:-${HUT_SERVER_CHANNEL:-stable}}-${VERSION}-$t.gz")
     done
     files+=(src-tauri/conch-server-manifest.json) ;;
   linux)
     case "$ARCH" in amd64) RPM_ARCH=x86_64 ;; arm64) RPM_ARCH=aarch64 ;; *) echo "$USAGE" >&2; exit 2 ;; esac
-    DEB="releases/term.hut_${VERSION}_${ARCH}.deb"
-    RPM="releases/term.hut-${VERSION}-1.${RPM_ARCH}.rpm"
+    DEB="releases/conch_${VERSION}_${ARCH}.deb"
+    RPM="releases/conch-${VERSION}-1.${RPM_ARCH}.rpm"
     files=("$DEB" "$DEB.sig" "$RPM" "$RPM.sig") ;;
   arch)
     case "$ARCH" in x86_64|aarch64) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
-    PKG="releases/term-hut-bin-${VERSION}-1-${ARCH}.pkg.tar.zst"
+    PKG="releases/conch-bin-${VERSION}-1-${ARCH}.pkg.tar.zst"
     files=("$PKG" "$PKG.sig") ;;
   *) echo "$USAGE" >&2; exit 2 ;;
 esac

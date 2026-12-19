@@ -1364,7 +1364,7 @@ fn token_cmd(regenerate: bool) -> Result<(), String> {
 //
 // "Start `conch web` at login and bring it back if it dies": a LaunchAgent with
 // KeepAlive on macOS, a systemd user unit with Restart=on-failure on Linux
-// (deb and Flatpak alike). Windows gets the same from termhut-wsl.ps1 -Daemon,
+// (deb and Flatpak alike). Windows gets the same from conch-wsl.ps1 -Daemon,
 // which runs the Linux build in WSL.
 
 /// argv after `install-login` is the flag set the user chose, passed straight
@@ -1707,7 +1707,7 @@ fn install_login_systemd(tail: &[String]) -> Result<(), String> {
     systemctl_user(&["show-environment"]).map_err(|e| {
         format!(
             "no systemd user manager to start `conch web` at login ({e}). On WSL, run \
-             termhut-wsl.ps1 -Daemon from Windows instead."
+             conch-wsl.ps1 -Daemon from Windows instead."
         )
     })?;
 
@@ -1861,7 +1861,7 @@ fn redirect_logs(path: &str) {
 ///
 /// - macOS: the binary inside the .app, symlinked at /usr/local/bin/conch.
 /// - a Linux deb, rpm or Arch package (anything carrying a bundle marker):
-///   /usr/bin/term-hut, symlinked at the same place.
+///   /usr/bin/conch, symlinked at the same place.
 /// - the Flatpak (and so WSL): its binary is only reachable inside the
 ///   sandbox, so `conch` is a two-line `flatpak run` script instead, in
 ///   ~/.local/bin — the host's /usr isn't visible from in here, and home is.
@@ -2108,7 +2108,7 @@ fn escalate(sh: &str) -> Result<(), String> {
     let out = std::process::Command::new("pkexec")
         .args(["/bin/sh", "-c", sh])
         .output()
-        .map_err(|e| format!("pkexec: {e} — or run: sudo term-hut install-cli"))?;
+        .map_err(|e| format!("pkexec: {e} — or run: sudo conch install-cli"))?;
     match out.status.code() {
         Some(0) => Ok(()),
         // 126: the prompt was dismissed; 127: no polkit agent to show one.
@@ -2187,7 +2187,7 @@ fn kit_link_plan(dest: &Path, kit: &Path) -> KitLink {
         Ok(t) if t == kit => KitLink::Done,
         Ok(t) => {
             let t = t.to_string_lossy();
-            if t.contains(".app/Contents/MacOS/") || t.contains("/lib/term-hut/") {
+            if t.contains(".app/Contents/MacOS/") || t.contains("/lib/conch/") || t.contains("/lib/term-hut/") {
                 KitLink::Write
             } else {
                 KitLink::Foreign

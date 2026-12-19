@@ -8,8 +8,9 @@
 # can't half-run where it can't finish (2026-10-21: a release started on the
 # M5 Max bumped versions, then died on the missing toolchain).
 #
-# From another machine: ssh 10.0.0.3 and run the script in ~/runners/term.hut
-# (the runner clone, with the release .env beside it).
+# From another machine: ssh 10.0.0.3 and run the script in ~/runners/conch
+# (or ~/runners/term.hut, its name before the rename: the runner clone, with
+# the release .env beside it).
 #
 # macOS renames a host to `<name>-2`, `-3`, … when another device on the
 # network claims the same Bonjour name (2026-12-07: the mini came back as
@@ -19,6 +20,6 @@ RELEASE_MAC_HOST="m4mini64"
 
 if [[ "$(uname -s)" == "Darwin" && ! "$(hostname -s)" =~ ^${RELEASE_MAC_HOST}(-[0-9]+)?$ ]]; then
   echo "$(basename "$0"): refusing to run on $(hostname -s) — releases run on the runners only." >&2
-  echo "  ssh 10.0.0.3 and run it in ~/runners/term.hut (macOS), or 10.0.0.2 (linux, ssh hutsonphd@)." >&2
+  echo "  ssh 10.0.0.3 and run it in ~/runners/conch or ~/runners/term.hut (macOS), or 10.0.0.2 (linux, ssh hutsonphd@)." >&2
   exit 1
 fi

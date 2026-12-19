@@ -11,7 +11,7 @@
 # processing, distribute later with testflight-distribute.yml, which runs
 # only the external step.
 #
-# After the publish, the brew job updates the Homebrew cask hl-termhut in the
+# After the publish, the brew job updates the Homebrew cask hl-conch in the
 # HutsonLabs tap (hutsonlabs/tap) as release.yml's does: devkit's
 # `kit brew sync` (scripts/ci/brew-cask.sh, from main) waits for
 # https://hutsonlabs.com/conch/download to serve the version, checks the dmg is
@@ -130,7 +130,7 @@ jobs:
         id: marketing
         env:
           MARKETING: ${{ inputs.marketing }}
-          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+          RELEASE_ENV: ${{ secrets.CONCH_RELEASE_ENV || secrets.TERMHUT_RELEASE_ENV }}
         run: scripts/ci/marketing.sh
       - name: publish
         env:
@@ -196,7 +196,7 @@ jobs:
           git log -1 --format='at %h %s'
       - name: release .env
         env:
-          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+          RELEASE_ENV: ${{ secrets.CONCH_RELEASE_ENV || secrets.TERMHUT_RELEASE_ENV }}
         run: scripts/ci/release-env.sh
       - name: cargo cache
         run: scripts/ci/cargo-cache.sh

@@ -26,7 +26,7 @@ for _ in $(seq 1 100); do
 done
 [[ -S /tmp/.X11-unix/X99 ]] || { echo "entrypoint: Xvfb did not come up within 10s" >&2; exit 1; }
 
-BIN="$(command -v term.hut || command -v term-hut || command -v th || command -v hut)"
+BIN="$(command -v conch || command -v term-hut || command -v term.hut || command -v th || command -v hut)"
 
 ARGS=(web --host "${HUT_HOST:-0.0.0.0}" --port "${HUT_PORT:-6767}")
 

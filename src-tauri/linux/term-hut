@@ -1,0 +1,7 @@
+#!/bin/sh
+# /usr/bin/term-hut, the Linux binary's name before the package became conch:
+# kept, forever, for whatever still runs it by that name (an older
+# install-cli link, a conch-web.service unit, a script, the relaunch after an
+# in-place update from an older build). The binary is /usr/bin/conch
+# (src-tauri/tauri.linux.conf.json ships this file in the deb and the rpm).
+exec /usr/bin/conch "$@"

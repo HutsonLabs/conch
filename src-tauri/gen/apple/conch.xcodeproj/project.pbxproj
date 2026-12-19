@@ -43,7 +43,7 @@
 		22E5BE9856624400842B9D12 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
 		278701747EDFCD297CE67131 /* wake.rs */ = {isa = PBXFileReference; path = wake.rs; sourceTree = "<group>"; };
 		2FC598ECA414C4421632B021 /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
-		324A814E48D256027D588912 /* term-hut_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "term-hut_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		324A814E48D256027D588912 /* conch_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "conch_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		3923C7A18EC5208DCEE70D64 /* worktrees.rs */ = {isa = PBXFileReference; path = worktrees.rs; sourceTree = "<group>"; };
 		3B3396BBC0D8F5038027C0EC /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		3DBCF28D6FCE0EB212E05994 /* cli.rs */ = {isa = PBXFileReference; path = cli.rs; sourceTree = "<group>"; };
@@ -85,7 +85,7 @@
 		EE1E9C0958417257016E1E3C /* shells.rs */ = {isa = PBXFileReference; path = shells.rs; sourceTree = "<group>"; };
 		EEDB13722243B3FCBA24B6B3 /* workspace.rs */ = {isa = PBXFileReference; path = workspace.rs; sourceTree = "<group>"; };
 		F4CF629E7BF61F0819B2ACE7 /* ssh.rs */ = {isa = PBXFileReference; path = ssh.rs; sourceTree = "<group>"; };
-		F88B87F515EBB2B21A97E324 /* term-hut_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "term-hut_iOS.entitlements"; sourceTree = "<group>"; };
+		F88B87F515EBB2B21A97E324 /* conch_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "conch_iOS.entitlements"; sourceTree = "<group>"; };
 		FE45CEEA271F46AE1C7310BF /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		C04C1C0DE000000000000100 /* midnight.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = midnight.icon; sourceTree = "<group>"; };
 		C04C1C0DE000000000000101 /* ink.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = ink.icon; sourceTree = "<group>"; };
@@ -120,13 +120,13 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		074DE7A4D149F542577E1C60 /* term-hut */ = {
+		074DE7A4D149F542577E1C60 /* conch */ = {
 			isa = PBXGroup;
 			children = (
 				6C19B838A8E4CCAE4199BC56 /* main.mm */,
 				4FB726CB725BE3682C511C4B /* bindings */,
 			);
-			path = "term-hut";
+			path = "conch";
 			sourceTree = "<group>";
 		};
 		1DB88947636168A79881B78A /* Externals */ = {
@@ -221,7 +221,7 @@
 		EE307436D9FDE9A31006216B /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				324A814E48D256027D588912 /* term-hut_iOS.app */,
+				324A814E48D256027D588912 /* conch_iOS.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -236,7 +236,7 @@
 				1DB88947636168A79881B78A /* Externals */,
 				F653C06D9B75CDF5B628EC5B /* Sources */,
 				2AAB639323561BB7A744FD28 /* src */,
-				FAA684679380350133827156 /* term-hut_iOS */,
+				FAA684679380350133827156 /* conch_iOS */,
 				80C0E6A2F0A63EB4A4C12641 /* Frameworks */,
 				EE307436D9FDE9A31006216B /* Products */,
 			);
@@ -245,19 +245,19 @@
 		F653C06D9B75CDF5B628EC5B /* Sources */ = {
 			isa = PBXGroup;
 			children = (
-				074DE7A4D149F542577E1C60 /* term-hut */,
+				074DE7A4D149F542577E1C60 /* conch */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
 		};
-		FAA684679380350133827156 /* term-hut_iOS */ = {
+		FAA684679380350133827156 /* conch_iOS */ = {
 			isa = PBXGroup;
 			children = (
 				58CAF810A6FEA3B9F9E8138C /* Info.plist */,
 				D1A0C0DE5EC0FFEE00000001 /* PrivacyInfo.xcprivacy */,
-				F88B87F515EBB2B21A97E324 /* term-hut_iOS.entitlements */,
+				F88B87F515EBB2B21A97E324 /* conch_iOS.entitlements */,
 			);
-			path = "term-hut_iOS";
+			path = "conch_iOS";
 			sourceTree = "<group>";
 		};
 		C04C1C0DE000000000000300 /* AppIcons */ = {
@@ -283,9 +283,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		3F234FEBB10450B2FBF7F592 /* term-hut_iOS */ = {
+		3F234FEBB10450B2FBF7F592 /* conch_iOS */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 5FE2AABD0010EBFB1A50ED9C /* Build configuration list for PBXNativeTarget "term-hut_iOS" */;
+			buildConfigurationList = 5FE2AABD0010EBFB1A50ED9C /* Build configuration list for PBXNativeTarget "conch_iOS" */;
 			buildPhases = (
 				758D90368DD5B276A9383B7F /* Build Rust Code */,
 				5020CB3C1934439273420BA9 /* Sources */,
@@ -296,11 +296,11 @@
 			);
 			dependencies = (
 			);
-			name = "term-hut_iOS";
+			name = "conch_iOS";
 			packageProductDependencies = (
 			);
-			productName = "term-hut_iOS";
-			productReference = 324A814E48D256027D588912 /* term-hut_iOS.app */;
+			productName = "conch_iOS";
+			productReference = 324A814E48D256027D588912 /* conch_iOS.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -317,7 +317,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 80F31B7F5AD25019A42C46FB /* Build configuration list for PBXProject "term-hut" */;
+			buildConfigurationList = 80F31B7F5AD25019A42C46FB /* Build configuration list for PBXProject "conch" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -331,7 +331,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				3F234FEBB10450B2FBF7F592 /* term-hut_iOS */,
+				3F234FEBB10450B2FBF7F592 /* conch_iOS */,
 			);
 		};
 /* End PBXProject section */
@@ -527,7 +527,7 @@
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "ink lagoon sunset shallows abyss pearl coral kelp terminal driftwood mist";
 				ASSETCATALOG_COMPILER_APPICON_NAME = midnight;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
-				CODE_SIGN_ENTITLEMENTS = "term-hut_iOS/term-hut_iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "conch_iOS/conch_iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				DEVELOPMENT_TEAM = "M9Z3N2R97A";
 				ENABLE_BITCODE = NO;
@@ -536,7 +536,7 @@
 					"$(inherited)",
 					"\".\"",
 				);
-				INFOPLIST_FILE = "term-hut_iOS/Info.plist";
+				INFOPLIST_FILE = "conch_iOS/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -561,7 +561,7 @@
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "ink lagoon sunset shallows abyss pearl coral kelp terminal driftwood mist";
 				ASSETCATALOG_COMPILER_APPICON_NAME = midnight;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
-				CODE_SIGN_ENTITLEMENTS = "term-hut_iOS/term-hut_iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "conch_iOS/conch_iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				DEVELOPMENT_TEAM = "M9Z3N2R97A";
 				ENABLE_BITCODE = NO;
@@ -570,7 +570,7 @@
 					"$(inherited)",
 					"\".\"",
 				);
-				INFOPLIST_FILE = "term-hut_iOS/Info.plist";
+				INFOPLIST_FILE = "conch_iOS/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -588,7 +588,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		5FE2AABD0010EBFB1A50ED9C /* Build configuration list for PBXNativeTarget "term-hut_iOS" */ = {
+		5FE2AABD0010EBFB1A50ED9C /* Build configuration list for PBXNativeTarget "conch_iOS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				91B44733BCE58504668DFC50 /* debug */,
@@ -597,7 +597,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = debug;
 		};
-		80F31B7F5AD25019A42C46FB /* Build configuration list for PBXProject "term-hut" */ = {
+		80F31B7F5AD25019A42C46FB /* Build configuration list for PBXProject "conch" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				52362830E62B5D88EC8ED19B /* debug */,

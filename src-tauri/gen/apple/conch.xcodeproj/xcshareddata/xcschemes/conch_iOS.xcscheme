@@ -16,9 +16,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "3F234FEBB10450B2FBF7F592"
-               BuildableName = "term-hut_iOS.app"
-               BlueprintName = "term-hut_iOS"
-               ReferencedContainer = "container:term-hut.xcodeproj">
+               BuildableName = "conch_iOS.app"
+               BlueprintName = "conch_iOS"
+               ReferencedContainer = "container:conch.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -33,9 +33,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "3F234FEBB10450B2FBF7F592"
-            BuildableName = "term-hut_iOS.app"
-            BlueprintName = "term-hut_iOS"
-            ReferencedContainer = "container:term-hut.xcodeproj">
+            BuildableName = "conch_iOS.app"
+            BlueprintName = "conch_iOS"
+            ReferencedContainer = "container:conch.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -70,9 +70,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "3F234FEBB10450B2FBF7F592"
-            BuildableName = "term-hut_iOS.app"
-            BlueprintName = "term-hut_iOS"
-            ReferencedContainer = "container:term-hut.xcodeproj">
+            BuildableName = "conch_iOS.app"
+            BlueprintName = "conch_iOS"
+            ReferencedContainer = "container:conch.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
@@ -101,9 +101,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "3F234FEBB10450B2FBF7F592"
-            BuildableName = "term-hut_iOS.app"
-            BlueprintName = "term-hut_iOS"
-            ReferencedContainer = "container:term-hut.xcodeproj">
+            BuildableName = "conch_iOS.app"
+            BlueprintName = "conch_iOS"
+            ReferencedContainer = "container:conch.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>

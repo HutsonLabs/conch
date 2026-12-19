@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# term.hut on WSL: install the Linux Flatpak and run the web server (`th web`)
-# inside a WSL distro, so a Windows machine gets term.hut in its browser -- or,
+# Conch on WSL: install the Linux Flatpak and run the web server (`conch web`)
+# inside a WSL distro, so a Windows machine gets Conch in its browser -- or,
 # with WSLg, as a real window.
 #
 #   conch-wsl install     install or update the Flatpak (+ flatpak, dbus, Xvfb)
@@ -8,27 +8,31 @@
 #   conch-wsl start       run the web server in the background
 #   conch-wsl stop        stop it
 #   conch-wsl url         print the browser URL (exit 1 if not running)
-#   conch-wsl open        open a term.hut window via WSLg
+#   conch-wsl open        open a Conch window via WSLg
 #   conch-wsl has-gui     exit 0 if WSLg is available
 #
-# Normally driven from Windows by termhut-wsl.ps1, which keeps `serve` alive in
+# Normally driven from Windows by conch-wsl.ps1, which keeps `serve` alive in
 # a hidden wsl.exe (a WSL distro shuts down once no Windows process holds it,
 # taking any background daemon with it). From a WSL shell, `start` is enough
 # for as long as that shell stays open.
 #
-# Why the web server is run from out here rather than as `th web --daemon`:
+# Why the web server is run from out here rather than as `conch web --daemon`:
 # every `flatpak run` gets its own PID namespace, and the sandbox dies with the
 # process it was started for. A daemon that forks away from its launcher is
-# killed with it, and `th web status/stop` from a second `flatpak run` can't
+# killed with it, and `conch web status/stop` from a second `flatpak run` can't
 # see the server's pid. So this script supervises the sandbox, reads
 # ~/.hutsonlabs/conch/web/state.json itself, and stops the server through its loopback
-# control endpoint -- the same one `th web stop` uses.
+# control endpoint -- the same one `conch web stop` uses.
 #
-# Environment:
-#   TERMHUT_VERSION   install this version instead of the latest (e.g. 26.9.14)
-#   TERMHUT_WEB_ARGS  extra `th web` flags for serve/start (e.g. "--port 7000")
+# Environment (each also read by its name before the rename, TERMHUT_*):
+#   CONCH_VERSION   install this version instead of the latest (e.g. 26.9.14)
+#   CONCH_WEB_ARGS  extra `conch web` flags for serve/start (e.g. "--port 7000")
 #
-# Keep this file ASCII: termhut-wsl.ps1 may hand it through Windows tooling.
+# Before the rename this was termhut-wsl.sh; every release still publishes it
+# under that name as well, for the termhut-wsl.ps1 copies that fetch it.
+# The Flatpak's file names stay term.hut_<v>_<arch>.flatpak (conch-rename D3).
+#
+# Keep this file ASCII: conch-wsl.ps1 may hand it through Windows tooling.
 set -euo pipefail
 
 APP_ID=com.hutsonlabs.termhut
@@ -37,7 +41,7 @@ WEB_DIR="$HOME/.hutsonlabs/conch/web"
 WSL_DIR="$HOME/.hutsonlabs/conch/wsl"
 # Releases through 26.12.15 used ~/.hutsonlabs/term.hut. This script's own
 # dir moves once (the old path left a link to it); the server's web dir is the
-# app's to move, so until a newer app has (a TERMHUT_VERSION from before the
+# app's to move, so until a newer app has (a CONCH_VERSION from before the
 # rename), its state is read where that app keeps it.
 OLD_ROOT="$HOME/.hutsonlabs/term.hut"
 if [[ -d "$OLD_ROOT/wsl" && ! -L "$OLD_ROOT/wsl" && ! -e "$WSL_DIR" ]]; then
@@ -236,10 +240,10 @@ cmd_install() {
   esac
 
   local want have
-  want=${TERMHUT_VERSION:-$(latest_version)}
+  want=${CONCH_VERSION:-${TERMHUT_VERSION:-$(latest_version)}}
   have=$(installed_version || true)
   if [[ $have == "$want" ]]; then
-    say "term.hut $want is already installed"
+    say "Conch $want is already installed"
     return
   fi
 
@@ -250,7 +254,7 @@ cmd_install() {
 
   local tmp; tmp=$(mktemp -d)
   local bundle="$tmp/term.hut_${want}_${arch}.flatpak"
-  say "downloading term.hut $want ($arch)"
+  say "downloading Conch $want ($arch)"
   curl -fL --progress-bar -o "$bundle" \
     "$SITE/releases/download/v$want/term.hut_${want}_${arch}.flatpak" ||
     { rm -rf "$tmp"; die "no $arch Flatpak for $want on the release mirror"; }
@@ -265,14 +269,14 @@ cmd_install() {
   say "installing (the first install also pulls the GNOME runtime, ~1 GB)"
   flatpak install --user --noninteractive -y --reinstall "$bundle"
   rm -rf "$tmp"
-  say "installed term.hut $want${have:+ (was $have)}"
+  say "installed Conch $want${have:+ (was $have)}"
 }
 
 # --- run --------------------------------------------------------------------
 
 check_installed() {
   flatpak info --user "$APP_ID" >/dev/null 2>&1 ||
-    die "term.hut isn't installed; run: conch-wsl install"
+    die "Conch isn't installed; run: conch-wsl install"
 }
 
 cmd_serve() {
@@ -286,9 +290,9 @@ cmd_serve() {
   [[ -t 1 ]] || exec >>"$LOG" 2>&1
   setup_bus
   setup_display
-  # TERMHUT_WEB_ARGS is deliberately word-split into flags.
+  # CONCH_WEB_ARGS is deliberately word-split into flags.
   # shellcheck disable=SC2086
-  flatpak run "${FLATPAK_ENV[@]}" "$APP_ID" web ${TERMHUT_WEB_ARGS:-} &
+  flatpak run "${FLATPAK_ENV[@]}" "$APP_ID" web ${CONCH_WEB_ARGS:-${TERMHUT_WEB_ARGS:-}} &
   local app=$!
   trap 'kill "$app" 2>/dev/null; wait "$app" 2>/dev/null' INT TERM HUP
   local rc=0
@@ -301,7 +305,7 @@ cmd_start() {
   check_installed
   if server_up; then print_url; return; fi
   mkdir -p "$WSL_DIR"
-  # Through bash and by absolute path: run as `bash termhut-wsl.sh start`, $0
+  # Through bash and by absolute path: run as `bash conch-wsl.sh start`, $0
   # is a bare relative name that setsid would look up on PATH, and the file
   # need not be executable.
   setsid -f bash "$(readlink -f "$0")" serve >>"$LOG" 2>&1 </dev/null

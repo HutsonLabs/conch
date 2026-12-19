@@ -13,7 +13,7 @@
 # marketing version and build number: marketing defaults to App Store
 # Connect's next (what the upload got, unless an App Store version was
 # approved since; then pass the one testflight.sh printed). What to Test is
-# "term.hut <marketing> (build <ID>)".
+# "Conch <marketing> (build <ID>)".
 name: testflight-distribute
 on:
   workflow_dispatch:
@@ -52,7 +52,7 @@ jobs:
           git log -1 --format='at %h %s'
       - name: release .env
         env:
-          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+          RELEASE_ENV: ${{ secrets.CONCH_RELEASE_ENV || secrets.TERMHUT_RELEASE_ENV }}
         run: scripts/ci/release-env.sh
       - name: external TestFlight testers
         env:

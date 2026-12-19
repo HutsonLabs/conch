@@ -6,7 +6,7 @@
 #   scripts/ci/preflight.sh delta         CHANGED, LAST: what a release would cover
 #   scripts/ci/preflight.sh env           RELEASE_ENV: the release .env (scripts/ci/release-env.sh)
 #   scripts/ci/preflight.sh identity      the shared apple-signing keychain and its Developer ID identity
-#   scripts/ci/preflight.sh updater-key   term.hut-updater-key in the keychain
+#   scripts/ci/preflight.sh updater-key   term.hut-updater-key in the keychain (its name stays)
 #   scripts/ci/preflight.sh secrets       UPDATER_KEY: the linux jobs' signing secret
 #   scripts/ci/preflight.sh push          the job token can push (git auth from scripts/ci/git-auth.sh)
 #   scripts/ci/preflight.sh mirror        RELEASES_TOKEN reaches the GitHub release repo
@@ -16,7 +16,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 IDENTITY="DABE738AA854E6CE4FA33E69C1F0AFC5830C8646"   # release.sh's default
-MIRROR="HutsonLabs/term.hut"   # the releases-only GitHub repo
+MIRROR="HutsonLabs/conch"   # the releases-only GitHub repo (HutsonLabs/term.hut before the rename)
 err() { echo "::error::$*"; exit 1; }
 # devkit's `kit sign` owns the shared apple-signing keychain
 # (scripts/lib/signing.sh); the runner's PATH may lack ~/.local/bin.
@@ -70,15 +70,19 @@ case "${1:-}" in
     # A push-scoped registry token for the image, from this instance's token
     # endpoint (what docker's login does); then the GitHub token's scopes.
     SERVER="${GITHUB_SERVER_URL:-https://repos.hutson.cloud}"
-    IMAGE="$(tr '[:upper:]' '[:lower:]' <<<"${GITHUB_REPOSITORY:-HutsonLabs/term.hut}")"
-    IMAGE="${IMAGE%%/*}/term.hut"
-    [[ -n "${REGISTRY_TOKEN:-}" ]] || err "REGISTRY_TOKEN secret not set; image.yml can't push $IMAGE"
-    curl -sf -o /dev/null -u "${REGISTRY_USER:-}:$REGISTRY_TOKEN" \
-      "$SERVER/v2/token?service=container_registry&scope=repository:$IMAGE:push,pull" \
-      || err "REGISTRY_TOKEN (as ${REGISTRY_USER:-?}) gets no push token for $IMAGE from $SERVER"
-    echo "ok: REGISTRY_TOKEN can log in to push ${SERVER#*://}/$IMAGE"
+    # Both of image.sh's packages here: conch, and term.hut, its name
+    # before the rename.
+    OWNER="$(tr '[:upper:]' '[:lower:]' <<<"${GITHUB_REPOSITORY:-HutsonLabs/conch}")"
+    OWNER="${OWNER%%/*}"
+    [[ -n "${REGISTRY_TOKEN:-}" ]] || err "REGISTRY_TOKEN secret not set; image.yml can't push $OWNER/conch"
+    for IMAGE in "$OWNER/conch" "$OWNER/term.hut"; do
+      curl -sf -o /dev/null -u "${REGISTRY_USER:-}:$REGISTRY_TOKEN" \
+        "$SERVER/v2/token?service=container_registry&scope=repository:$IMAGE:push,pull" \
+        || err "REGISTRY_TOKEN (as ${REGISTRY_USER:-?}) gets no push token for $IMAGE from $SERVER"
+      echo "ok: REGISTRY_TOKEN can log in to push ${SERVER#*://}/$IMAGE"
+    done
     if [[ -z "${GHCR_TOKEN:-}" ]]; then
-      echo "::warning::GHCR_TOKEN not set; image.yml would skip ghcr.io/hutsonlabs/term.hut and ghcr.io/hutsonlabs/conch"
+      echo "::warning::GHCR_TOKEN not set; image.yml would skip ghcr.io/hutsonlabs/conch and ghcr.io/hutsonlabs/term.hut"
       exit 0
     fi
     SCOPES="$(curl -sf -D - -o /dev/null -H "Authorization: Bearer $GHCR_TOKEN" https://api.github.com/user \

@@ -1,4 +1,19 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "term.hut"
+  "productName": "Conch",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": { "/usr/bin/term-hut": "linux/term-hut" },
+        "provides": ["term-hut"],
+        "conflicts": ["term-hut"],
+        "replaces": ["term-hut"]
+      },
+      "rpm": {
+        "files": { "/usr/bin/term-hut": "linux/term-hut" },
+        "provides": ["term-hut"],
+        "obsoletes": ["term-hut"]
+      }
+    }
+  }
 }

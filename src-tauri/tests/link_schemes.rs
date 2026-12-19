@@ -37,7 +37,7 @@ fn tauri_registers_both_schemes_on_desktop_and_mobile() {
 /// as-is, so the plugin config above never reaches it on its own).
 #[test]
 fn the_ios_app_claims_both_schemes() {
-    let plist = read("src-tauri/gen/apple/term-hut_iOS/Info.plist");
+    let plist = read("src-tauri/gen/apple/conch_iOS/Info.plist");
     let urls = &plist[plist.find("CFBundleURLSchemes").expect("CFBundleURLSchemes")..];
     let urls = &urls[..urls.find("</array>").unwrap()];
     for s in BOTH {
@@ -58,7 +58,7 @@ fn the_flatpak_entry_handles_both_schemes() {
     for s in BOTH {
         assert!(mime.split(';').any(|m| m == format!("x-scheme-handler/{s}")), "x-scheme-handler/{s}");
     }
-    assert_eq!(line("Exec"), "Exec=term-hut %U");
+    assert_eq!(line("Exec"), "Exec=conch %U");
 }
 
 /// `*.conch.workspace` and `*.term.hut.workspace` share the extension

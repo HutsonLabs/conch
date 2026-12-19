@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_term-hut")
+    env!("CARGO_BIN_EXE_conch")
 }
 
 /// pid's TCC responsible pid, via the same private libSystem surface the

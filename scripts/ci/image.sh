@@ -5,11 +5,15 @@
 # pushed by digest, then joined into one multi-arch image tagged <ID> and
 # latest in every registry:
 #
-#   <Repos host>/hutsonlabs/term.hut   this instance's registry, the package
+#   <Repos host>/hutsonlabs/conch      this instance's registry, the package
 #                                      `kit spaces release-check` waits on
-#                                      (registry :latest == <ID>)
-#   ghcr.io/hutsonlabs/term.hut        the public images (GHCR_IMAGES
-#   ghcr.io/hutsonlabs/conch           overrides the list), when GHCR_TOKEN
+#                                      (registry :latest == <ID>; it finds
+#                                      the packages linked to this repo whose
+#                                      name has the repo's, conch, in it)
+#   <Repos host>/hutsonlabs/term.hut   the same image under its name before
+#                                      the rename, for pulls that still say it
+#   ghcr.io/hutsonlabs/conch           the public images (GHCR_IMAGES
+#   ghcr.io/hutsonlabs/term.hut        overrides the list), when GHCR_TOKEN
 #                                      is set; without it they are skipped
 #                                      with a warning
 #
@@ -20,11 +24,11 @@
 #   scripts/ci/image.sh merge DIGEST...  the multi-arch image from the per-arch
 #                                      digests, tagged <ID> and latest in every
 #                                      image, then checks each :latest is <ID>
-#   scripts/ci/image.sh link           links the Repos package to this repo,
-#                                      which is how release-check finds it
+#   scripts/ci/image.sh link           links the Repos packages to this repo,
+#                                      which is how release-check finds them
 #
 # Env: VERSION (the release ID; its tag v<ID> must be released: the Dockerfile
-# downloads term.hut_<ID>_<arch>.deb from hutsonlabs.com/conch);
+# downloads conch_<ID>_<arch>.deb from hutsonlabs.com/conch);
 # REGISTRY_TOKEN, a Repos token that can write packages (REGISTRY_USER, its
 # login, default the run's actor); GHCR_TOKEN, a GitHub classic token with
 # write:packages (GHCR_USER, default hutsonphd, as Tesser's).
@@ -42,16 +46,18 @@ err() { echo "::error::$*" >&2; exit 1; }
 [[ "$VERSION" =~ ^[0-9]{6}\.[0-9]+\.[0-9]+$ ]] || err "VERSION '$VERSION' is not a release ID (YYMMDD.HHMM.N)"
 SERVER="${GITHUB_SERVER_URL:-https://repos.hutson.cloud}"
 HOST="${SERVER#*://}"; HOST="${HOST%/}"
-REPO="${GITHUB_REPOSITORY:-HutsonLabs/term.hut}"
+REPO="${GITHUB_REPOSITORY:-HutsonLabs/conch}"
 OWNER="${REPO%%/*}"
-PACKAGE="term.hut"
-LOCAL_IMAGE="$HOST/$(tr '[:upper:]' '[:lower:]' <<<"$OWNER")/$PACKAGE"
-read -r -a GHCR <<<"${GHCR_IMAGES:-ghcr.io/hutsonlabs/term.hut ghcr.io/hutsonlabs/conch}"
+# The package release-check waits on first, then its name before the rename.
+PACKAGES=(conch term.hut)
+LOCAL_IMAGES=()
+for p in "${PACKAGES[@]}"; do LOCAL_IMAGES+=("$HOST/$(tr '[:upper:]' '[:lower:]' <<<"$OWNER")/$p"); done
+read -r -a GHCR <<<"${GHCR_IMAGES:-ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut}"
 export DOCKER_CONFIG="${DOCKER_CONFIG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/docker}"
 
-# The images this job pushes: the local one always, ghcr's once logged in.
+# The images this job pushes: the local ones always, ghcr's once logged in.
 images() {
-  echo "$LOCAL_IMAGE"
+  printf '%s\n' "${LOCAL_IMAGES[@]}"
   if [[ -f "$DOCKER_CONFIG/config.json" ]] && jq -e '.auths["ghcr.io"]' "$DOCKER_CONFIG/config.json" >/dev/null; then
     printf '%s\n' "${GHCR[@]}"
   fi
@@ -62,7 +68,7 @@ DESCRIPTION="Conch (formerly term.hut) in web mode: a local, agent-aware termina
 
 case "${1:-}" in
   login)
-    [[ -n "${REGISTRY_TOKEN:-}" ]] || err "the REGISTRY_TOKEN secret is not set: $LOCAL_IMAGE can't be pushed"
+    [[ -n "${REGISTRY_TOKEN:-}" ]] || err "the REGISTRY_TOKEN secret is not set: ${LOCAL_IMAGES[*]} can't be pushed"
     mkdir -p "$DOCKER_CONFIG"
     auth="$(printf '%s:%s' "${REGISTRY_USER:-${GITHUB_ACTOR:-}}" "$REGISTRY_TOKEN" | base64 | tr -d '\n')"
     jq -n --arg h "$HOST" --arg a "$auth" '{auths: {($h): {auth: $a}}}' > "$DOCKER_CONFIG/config.json"
@@ -116,7 +122,7 @@ case "${1:-}" in
         --annotation "index:org.opencontainers.image.title=$TITLE" \
         --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \
         --annotation "index:org.opencontainers.image.version=$VERSION" \
-        --annotation "index:org.opencontainers.image.source=https://github.com/HutsonLabs/term.hut" \
+        --annotation "index:org.opencontainers.image.source=https://github.com/HutsonLabs/conch" \
         --annotation "index:org.opencontainers.image.url=https://hutsonlabs.com/conch" \
         --annotation "index:org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0" \
         -t "$img:$VERSION" -t "$img:latest" "${srcs[@]}"
@@ -131,16 +137,20 @@ case "${1:-}" in
     [[ -n "${REGISTRY_TOKEN:-}" ]] || err "the REGISTRY_TOKEN secret is not set"
     API="$SERVER/api/v1"
     AUTH=(-H "Authorization: token $REGISTRY_TOKEN")
-    linked="$(curl -sSf "${AUTH[@]}" "$API/packages/$OWNER/container/$PACKAGE/$VERSION" | jq -r '.repository.full_name // empty')" \
-      || err "the registry has no $LOCAL_IMAGE:$VERSION"
     lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
-    if [[ "$(lower "$linked")" == "$(lower "$REPO")" ]]; then
-      echo "package $PACKAGE is linked to $REPO"
-    else
-      curl -sSf -X POST "${AUTH[@]}" "$API/packages/$OWNER/container/$PACKAGE/-/link/${REPO#*/}" >/dev/null \
-        || err "couldn't link package $PACKAGE to $REPO (was ${linked:-none}); kit spaces release-check only sees linked packages"
-      echo "package $PACKAGE linked to $REPO (was ${linked:-none})"
-    fi
+    for PACKAGE in "${PACKAGES[@]}"; do
+      linked="$(curl -sSf "${AUTH[@]}" "$API/packages/$OWNER/container/$PACKAGE/$VERSION" | jq -r '.repository.full_name // empty')" \
+        || err "the registry has no $HOST/$(lower "$OWNER")/$PACKAGE:$VERSION"
+      if [[ "$(lower "$linked")" == "$(lower "$REPO")" ]]; then
+        echo "package $PACKAGE is linked to $REPO"
+      elif curl -sSf -X POST "${AUTH[@]}" "$API/packages/$OWNER/container/$PACKAGE/-/link/${REPO#*/}" >/dev/null; then
+        echo "package $PACKAGE linked to $REPO (was ${linked:-none})"
+      elif [[ "$PACKAGE" == "${PACKAGES[0]}" ]]; then
+        err "couldn't link package $PACKAGE to $REPO (was ${linked:-none}); kit spaces release-check only sees linked packages"
+      else
+        echo "::warning::couldn't link package $PACKAGE to $REPO (was ${linked:-none}); it is pushed all the same"
+      fi
+    done
     ;;
 
   *)

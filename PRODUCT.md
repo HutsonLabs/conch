@@ -11,7 +11,7 @@ One HTML/CSS/JS UI (`ui/`) and one Rust crate (`src-tauri/`), shipped as:
 - **macOS desktop app** (the primary target): Tauri v2 in a WKWebView, a
   signed and notarized Apple Silicon dmg, minimum macOS 11.
 - **Linux desktop app**: the same app in WebKitGTK, as a deb, an rpm, a
-  Flatpak bundle and the AUR's `term-hut-bin`.
+  Flatpak bundle and the AUR's `conch-bin`.
 - **iPhone and iPad app** (iOS/iPadOS 17+, TestFlight): the same crate's
   mobile build and the same `ui/` in a WKWebView, reaching servers over SSH
   only (iOS can't spawn a local shell). iPhone gets its own navigation
@@ -174,18 +174,18 @@ PolyForm Noncommercial; commercial use needs a separate license).
 
 ## Evidence on Hand
 
-- Source: private repo `HutsonLabs/term.hut` on Spaces (repos.hutson.cloud).
-  Release assets: the releases of the private `github.com/HutsonLabs/term.hut`
+- Source: private repo `HutsonLabs/conch` on Spaces (repos.hutson.cloud).
+  Release assets: the releases of the private `github.com/HutsonLabs/conch`
   (releases only, no source), served to the public through
   `hutsonlabs.com/conch`.
 - Shipped artifacts per release: a signed and notarized aarch64 dmg
-  (`releases/term.hut_<version>.dmg`, minimum macOS 11.0) and its updater
-  bundle; Linux deb, rpm and Flatpak bundle, plus the AUR package
-  `term-hut-bin` built from the debs (`packaging/aur/`); conch-server binaries
+  (`releases/Conch_<version>.dmg`, minimum macOS 11.0) and its updater
+  bundle; Linux deb and rpm (package `conch`) and Flatpak bundle, plus the
+  AUR package `conch-bin` built from the debs (`packaging/aur/`); conch-server binaries
   for each supported host; the container image; the iOS/iPadOS build on
   TestFlight (`scripts/testflight.sh`).
 - Distribution that exists: the download page at `hutsonlabs.com/conch`,
-  the releases-only GitHub repo, and a Homebrew cask, `hl-termhut` in the
+  the releases-only GitHub repo, and a Homebrew cask, `hl-conch` in the
   `hutsonlabs/tap` tap (`scripts/ci/brew-cask.sh`, run after each release).
 - Design specs written before the code, now implemented, are in history
   (`docs/README.md` lists where): `docs/anchored-workspaces.md`,

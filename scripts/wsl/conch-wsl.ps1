@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-term.hut on Windows, by way of WSL: installs the Linux Flatpak into a WSL
+Conch on Windows, by way of WSL: installs the Linux Flatpak into a WSL
 distro, starts the web server there, and opens it.
 
 .DESCRIPTION
-Runs termhut-wsl.sh inside WSL to install or update the Flatpak, then keeps
-the web server (`th web`) running in a hidden wsl.exe. The window has to
+Runs conch-wsl.sh inside WSL to install or update the Flatpak, then keeps
+the web server (`conch web`) running in a hidden wsl.exe. The window has to
 stay: a WSL distro shuts down once no Windows process is attached to it, and
 takes the server with it.
 
@@ -15,7 +15,7 @@ sign-in and restarts it whenever it dies (a crash, `wsl --shutdown`). A clean
 stop (-Stop) stays stopped until the next sign-in. The choice sticks: later
 runs start the server through the task until -RemoveDaemon.
 
-With WSLg (Windows 11, or Windows 10 with a current WSL), term.hut opens as a
+With WSLg (Windows 11, or Windows 10 with a current WSL), Conch opens as a
 real window. Without it, or with -Browser, it opens in the default browser at
 http://localhost:<port>/?tkn=<token>, which WSL forwards from the distro.
 
@@ -26,7 +26,7 @@ and may ask for your Linux password (sudo) to install flatpak, dbus and Xvfb.
 WSL distro to use. Defaults to the default distro.
 
 .PARAMETER Version
-term.hut version to install, e.g. 26.9.14. Defaults to the latest release.
+Conch version to install, e.g. 26.9.14. Defaults to the latest release.
 
 .PARAMETER Browser
 Open in the Windows browser even when WSLg is available.
@@ -44,22 +44,27 @@ Run the server as a daemon: start it at sign-in and restart it if it dies.
 Undo -Daemon: remove the sign-in task and stop the server.
 
 .EXAMPLE
-.\termhut-wsl.ps1
+.\conch-wsl.ps1
 
 .EXAMPLE
-.\termhut-wsl.ps1 -Distro Ubuntu-24.04 -Browser
+.\conch-wsl.ps1 -Distro Ubuntu-24.04 -Browser
 
 .EXAMPLE
-.\termhut-wsl.ps1 -Daemon
+.\conch-wsl.ps1 -Daemon
 
 .EXAMPLE
 # This file is unsigned, so a downloaded copy is refused by the default
-# execution policy; termhut-wsl.cmd runs it with the policy lifted:
-termhut-wsl.cmd -Distro AlmaLinux-9
+# execution policy; conch-wsl.cmd runs it with the policy lifted:
+conch-wsl.cmd -Distro AlmaLinux-9
 
 .EXAMPLE
-# Without a local copy (termhut-wsl.sh is fetched from the same release):
-& ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/termhut-wsl.ps1)))
+# Without a local copy (conch-wsl.sh is fetched from the same release):
+& ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/conch-wsl.ps1)))
+
+.NOTES
+Before the rename this was termhut-wsl.ps1 (and .cmd, .sh). Every release
+still publishes this file under that name as well, so the old one-liners run
+it; it fetches only the conch-wsl names.
 #>
 [CmdletBinding()]
 param(
@@ -83,7 +88,7 @@ $env:WSL_UTF8 = '1'
 # throw/return, never exit: run as the irm scriptblock, exit would close the
 # user's PowerShell window.
 function Fail([string]$msg) {
-    throw "termhut-wsl: $msg"
+    throw "conch-wsl: $msg"
 }
 
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
@@ -173,7 +178,7 @@ if ($Daemon) {
     $wslArgs = ($Base + @('-e', $Bin, 'serve') | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
     New-Item -ItemType Directory -Force -Path (Split-Path $Launcher) | Out-Null
     Set-Content -Encoding ASCII -Path $Launcher -Value @"
-# Written by termhut-wsl.ps1 -Daemon; removed by -RemoveDaemon.
+# Written by conch-wsl.ps1 -Daemon; removed by -RemoveDaemon.
 `$delay = 5
 while (`$true) {
     `$started = Get-Date
@@ -201,28 +206,37 @@ while (`$true) {
     Write-Host "==> Conch will start at sign-in and restart if it dies (-RemoveDaemon to undo)"
 }
 
-# --- put termhut-wsl.sh in the distro --------------------------------------
+# --- put conch-wsl.sh in the distro ----------------------------------------
 # From beside this script when there is one, else from the release mirror
 # (the irm | iex route). Copied, not run from /mnt/c: the hidden server
 # outlives this script, and a CRLF checkout would break it -- tr strips that.
-$src = Join-Path $PSScriptRoot 'termhut-wsl.sh'
+$src = Join-Path $PSScriptRoot 'conch-wsl.sh'
 if (-not $PSScriptRoot -or -not (Test-Path $src)) {
-    $dir = Join-Path $env:TEMP 'termhut-wsl'
+    $dir = Join-Path $env:TEMP 'conch-wsl'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $src = Join-Path $dir 'termhut-wsl.sh'
+    $src = Join-Path $dir 'conch-wsl.sh'
     $tag = if ($Version) { "download/v$Version" } else { 'latest/download' }
-    Write-Host "==> fetching termhut-wsl.sh"
-    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -OutFile $src "$Site/releases/$tag/termhut-wsl.sh"
+    Write-Host "==> fetching conch-wsl.sh"
+    try {
+        Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -OutFile $src "$Site/releases/$tag/conch-wsl.sh"
+    } catch {
+        # A -Version from before the rename has only termhut-wsl.sh.
+        if (-not $Version) { throw }
+        Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -OutFile $src "$Site/releases/$tag/termhut-wsl.sh"
+    }
 }
 # --cd takes the Windows path, so a user folder with spaces never has to pass
 # through a shell word.
-& wsl.exe @Base --cd (Split-Path $src) -e sh -c 'mkdir -p $HOME/.local/bin && tr -d \\r < termhut-wsl.sh > $HOME/.local/bin/conch-wsl && chmod +x $HOME/.local/bin/conch-wsl'
-if ($LASTEXITCODE -ne 0) { Fail "couldn't copy termhut-wsl.sh into the distro" }
+& wsl.exe @Base --cd (Split-Path $src) -e sh -c 'mkdir -p $HOME/.local/bin && tr -d \\r < $1 > $HOME/.local/bin/conch-wsl && chmod +x $HOME/.local/bin/conch-wsl' sh (Split-Path -Leaf $src)
+if ($LASTEXITCODE -ne 0) { Fail "couldn't copy conch-wsl.sh into the distro" }
 
 # --- install / update --------------------------------------------------------
+# CONCH_VERSION, and TERMHUT_VERSION for a -Version from before the rename,
+# whose script reads only that.
 if ($Version) {
+    $env:CONCH_VERSION = $Version
     $env:TERMHUT_VERSION = $Version
-    $env:WSLENV = (@($env:WSLENV, 'TERMHUT_VERSION/u') | Where-Object { $_ }) -join ':'
+    $env:WSLENV = (@($env:WSLENV, 'CONCH_VERSION/u', 'TERMHUT_VERSION/u') | Where-Object { $_ }) -join ':'
 }
 Invoke-Wsl $Bin install
 if ($LASTEXITCODE -ne 0) { Fail "install failed (see above)" }

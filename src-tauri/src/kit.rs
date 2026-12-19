@@ -18,9 +18,10 @@
 //!   - macOS: `Conch.app/Contents/MacOS/kit` (`term.hut.app` for an install
 //!     updated in place from before the rename), beside the app's own
 //!     executable; Developer ID-signed by scripts/release.sh.
-//!   - a deb, rpm or Arch package: `/usr/lib/term-hut/kit` (the app is
-//!     `/usr/bin/term-hut`; scripts/build-linux.sh). The Flatpak:
-//!     `/app/lib/term-hut/kit`, which the host can't see, so it runs from a
+//!   - a deb, rpm or Arch package: `/usr/lib/conch/kit` (the app is
+//!     `/usr/bin/conch`; scripts/build-linux.sh; `/usr/lib/term-hut/kit`
+//!     beside `/usr/bin/term-hut` before the package was renamed). The Flatpak:
+//!     `/app/lib/conch/kit`, which the host can't see, so it runs from a
 //!     copy in `~/.term-hut/bin/kit-<version>` through `flatpak-spawn --host`
 //!     ([`runnable`]); a package that lost the file's exec bit (an rpm) runs
 //!     from that copy as well.
@@ -48,7 +49,7 @@ use serde::{Deserialize, Serialize};
 pub const KIT: &str = "kit";
 /// The Linux packages' place for it, relative to the prefix the app's
 /// `bin/` sits in (`/usr`, the Flatpak's `/app`).
-const LINUX_LIB: &str = "lib/term-hut/kit";
+const LINUX_LIB: &str = "lib/conch/kit";
 /// The only profile the app installs or removes.
 pub const PROFILE: &str = "generic";
 /// The owner's own profile; while installed.json lists it, hands off.
@@ -66,13 +67,14 @@ const INSTALL_LIMIT: Duration = Duration::from_secs(120);
 pub fn candidates(exe: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Some(dir) = exe.parent() else { return out };
-    // The macOS bundle: Contents/MacOS/kit beside Contents/MacOS/term-hut.
-    // Only inside an .app: a sibling `kit` beside /usr/bin/term-hut would be
+    // The macOS bundle: Contents/MacOS/kit beside Contents/MacOS/term-hut
+    // (the Mac executable keeps that name, tauri.macos.conf.json).
+    // Only inside an .app: a sibling `kit` beside /usr/bin/conch would be
     // whatever else is installed under that name.
     if dir.ends_with("Contents/MacOS") {
         out.push(dir.join(KIT));
     }
-    // The Linux packages: <prefix>/bin/term-hut → <prefix>/lib/term-hut/kit.
+    // The Linux packages: <prefix>/bin/conch → <prefix>/lib/conch/kit.
     if dir.file_name().is_some_and(|n| n == "bin") {
         if let Some(prefix) = dir.parent() {
             out.push(prefix.join(LINUX_LIB));
@@ -550,25 +552,25 @@ esac
             assert_eq!(mac[0], Path::new("/Applications").join(app).join("Contents/MacOS/kit"), "{app}");
         }
 
-        let deb = candidates(Path::new("/usr/bin/term-hut"));
-        assert_eq!(deb, vec![PathBuf::from("/usr/lib/term-hut/kit")], "never a bare /usr/bin/kit");
+        let deb = candidates(Path::new("/usr/bin/conch"));
+        assert_eq!(deb, vec![PathBuf::from("/usr/lib/conch/kit")], "never a bare /usr/bin/kit");
 
-        let flatpak = candidates(Path::new("/app/bin/term-hut"));
-        assert_eq!(flatpak, vec![PathBuf::from("/app/lib/term-hut/kit")]);
+        let flatpak = candidates(Path::new("/app/bin/conch"));
+        assert_eq!(flatpak, vec![PathBuf::from("/app/lib/conch/kit")]);
 
-        let dev = candidates(Path::new("/src/th/src-tauri/target/release/term-hut"));
+        let dev = candidates(Path::new("/src/th/src-tauri/target/release/conch"));
         assert_eq!(
             dev,
             ["release", "debug", "kit"].map(|p| PathBuf::from(format!("/src/th/src-tauri/target/{p}/kit"))).to_vec()
         );
-        let test_bin = candidates(Path::new("/x/target/debug/deps/term_hut_lib-123"));
+        let test_bin = candidates(Path::new("/x/target/debug/deps/conch_lib-123"));
         assert_eq!(test_bin[0], PathBuf::from("/x/target/debug/kit"));
     }
 
     #[test]
     fn locate_takes_the_first_file_and_the_override_wins() {
         let t = tempfile::tempdir().unwrap();
-        let exe = t.path().join("target/debug/term-hut");
+        let exe = t.path().join("target/debug/conch");
         write_exec(&exe, "");
         assert_eq!(locate_from(&exe, None), None);
         let release = t.path().join("target/release/kit");
@@ -595,7 +597,7 @@ esac
     fn runnable_copies_only_when_the_host_cant_run_the_bundled_file() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
-        let bundled = t.path().join("app/lib/term-hut/kit");
+        let bundled = t.path().join("app/lib/conch/kit");
         write_exec(&bundled, "#!/bin/sh\necho hi\n");
         assert_eq!(runnable(&bundled, &home, "1.2", false).unwrap(), bundled);
 

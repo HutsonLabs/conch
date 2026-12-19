@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   The iOS app's own keys. `cargo tauri ios build|dev` merges, in order, the
-  generated gen/apple/term-hut_iOS/Info.plist, the macOS Info.plist next to
+  generated gen/apple/conch_iOS/Info.plist, the macOS Info.plist next to
   this file, and then this file, so keys here win. The merged result is what
   is committed in gen/apple (scripts/testflight.sh archives that file as-is).
 

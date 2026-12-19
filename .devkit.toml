@@ -29,8 +29,8 @@ name = "home-root"
 source = { file = "src-tauri/crates/hut-proto/src/install.rs", pattern = 'pub const ROOT_DIR: &str = "([^"]+)";' }
 pins = [
   { file = "src-tauri/crates/hut-proto/src/install.rs", pattern = 'pub const SERVER_DIR: &str = "([^"]+)/server";' },
-  { file = "scripts/wsl/termhut-wsl.sh", pattern = 'WEB_DIR="\$HOME/([^"]+)/web"' },
-  { file = "scripts/wsl/termhut-wsl.sh", pattern = 'WSL_DIR="\$HOME/([^"]+)/wsl"' },
+  { file = "scripts/wsl/conch-wsl.sh", pattern = 'WEB_DIR="\$HOME/([^"]+)/web"' },
+  { file = "scripts/wsl/conch-wsl.sh", pattern = 'WSL_DIR="\$HOME/([^"]+)/wsl"' },
 ]
 
 [release]
@@ -43,7 +43,7 @@ pins = [
 # from origin (scripts/ci/released-version.sh), so it is what CI tagged, not a
 # recomputation. Then `kit spaces release-check <ID>` waits for the run on
 # v<ID> (image.yml's) to be green, the Spaces release, and registry
-# hutsonlabs/term.hut:latest == <ID>, and `kit spaces latest <ID>` marks it.
+# hutsonlabs/conch:latest == <ID>, and `kit spaces latest <ID>` marks it.
 # The marketing version (27.1) is App Store Connect's next unless MARKETING is
 # set: `MARKETING=27.1 kit release` passes it as release.yml's marketing input.
 # No devices: TestFlight runs in the release workflow.

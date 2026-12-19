@@ -3,10 +3,13 @@
 # of the job. spacer wipes the workspace, so a target/ there is a cold build
 # every run; the cache outlives it and is shared by the release and
 # testflight jobs (the `release` concurrency group runs them one at a time).
-# Past 30 GB it starts over rather than filling the disk.
+# Past 30 GB it starts over rather than filling the disk. The cache is
+# ~/runners/cache/conch-target, or term.hut-target, its name before the
+# rename, while that is the one on the runner (scripts/ci/runner-paths.sh).
 set -euo pipefail
 
-CACHE="$HOME/runners/cache/term.hut-target"
+source "$(dirname "$0")/runner-paths.sh"
+CACHE="$(runner_cache)"
 LIMIT_KB=$((30 * 1024 * 1024))
 : "${GITHUB_ENV:?not in a workflow step}"
 

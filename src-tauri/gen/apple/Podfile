@@ -1,13 +1,13 @@
 # Uncomment the next line to define a global platform for your project
 
-target 'term-hut_iOS' do
+target 'conch_iOS' do
 platform :ios, '17.0'
-  # Pods for term-hut_iOS
+  # Pods for conch_iOS
 end
 
-target 'term-hut_macOS' do
+target 'conch_macOS' do
 platform :osx, '11.0'
-  # Pods for term-hut_macOS
+  # Pods for conch_macOS
 end
 
 # Delete the deployment target for iOS and macOS, causing it to be inherited from the Podfile

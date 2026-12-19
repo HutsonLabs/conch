@@ -1,9 +1,10 @@
-# Conch (formerly term.hut) in web mode (`th web`) in a container. The image
-# installs the released Linux deb from the release site
+# Conch (formerly term.hut) in web mode (`conch web`) in a container. The
+# image installs the released Linux deb from the release site
 # (hutsonlabs.com/conch) rather than building from source — the deb is the
 # shipped artifact, and a source build here would duplicate the release's
 # linux job (.workflows/release.yml, scripts/build-linux.sh) for 25 minutes of
-# cargo. The deb keeps its term.hut_<ID>_<arch>.deb name.
+# cargo. The deb is conch_<ID>_<arch>.deb; a VERSION from before the rename
+# has term.hut_<ID>_<arch>.deb, which the install falls back to.
 #
 #   docker build --build-arg VERSION=261218.1530.42 -t ghcr.io/hutsonlabs/conch .
 #
@@ -11,7 +12,7 @@
 # deb, TARGETARCH) as ghcr.io/hutsonlabs/conch and ghcr.io/hutsonlabs/term.hut,
 # tagged <ID> and latest (.workflows/image.yml, scripts/ci/image.sh).
 #
-# `th web` runs the full Tauri app headless; on Linux GTK still insists on a
+# `conch web` runs the full Tauri app headless; on Linux GTK still insists on a
 # display, so the entrypoint boots an Xvfb and points DISPLAY at it. No window
 # is ever created — the framebuffer exists purely to satisfy gtk_init.
 FROM debian:bookworm-slim
@@ -22,7 +23,7 @@ FROM debian:bookworm-slim
 # is stamped by the workflow (--label org.opencontainers.image.version).
 LABEL org.opencontainers.image.title="Conch" \
       org.opencontainers.image.description="Conch (formerly term.hut) in web mode: a local, agent-aware terminal served to the browser" \
-      org.opencontainers.image.source="https://github.com/HutsonLabs/term.hut" \
+      org.opencontainers.image.source="https://github.com/HutsonLabs/conch" \
       org.opencontainers.image.url="https://hutsonlabs.com/conch" \
       org.opencontainers.image.vendor="Hutson Labs" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
@@ -41,10 +42,16 @@ ARG DELTA_VERSION=0.19.2
 # glibc, so this costs nothing and needs no `locales` package.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-ADD https://hutsonlabs.com/conch/releases/download/v${VERSION}/term.hut_${VERSION}_${TARGETARCH}.deb /tmp/term.hut.deb
+# Fetched with curl rather than ADD, so a VERSION from before the rename can
+# fall back to the deb's old name. curl itself comes from the base image's
+# apt first.
 RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends ca-certificates curl \
+    && base="https://hutsonlabs.com/conch/releases/download/v${VERSION}" \
+    && { curl -fsSL -o /tmp/conch.deb "$base/conch_${VERSION}_${TARGETARCH}.deb" \
+         || curl -fsSL -o /tmp/conch.deb "$base/term.hut_${VERSION}_${TARGETARCH}.deb"; } \
     && apt-get install -y -qq --no-install-recommends \
-        /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \
+        /tmp/conch.deb xvfb ca-certificates zsh curl unzip git \
         # The shell in the browser is a real working shell, so it gets the
         # tools you'd reach for in one. Everything here is in bookworm — no
         # Homebrew: on Linux that means Linuxbrew (~1.5GB and a build
@@ -54,12 +61,12 @@ RUN apt-get update -qq \
         procps openssh-client \
         # zsh completion/highlighting, sourced by /etc/zsh/zshrc below.
         zsh-autosuggestions zsh-syntax-highlighting \
-    && rm -rf /var/lib/apt/lists/* /tmp/term.hut.deb \
+    && rm -rf /var/lib/apt/lists/* /tmp/conch.deb \
     # Debian renames both of these around existing binaries; the names people
     # (and their muscle memory) actually type are the upstream ones.
     && ln -s /usr/bin/fdfind /usr/local/bin/fd \
     && ln -s /usr/bin/batcat /usr/local/bin/bat \
-    && term-hut install-cli
+    && if command -v conch >/dev/null; then conch install-cli; else term-hut install-cli; fi
 
 # delta (the git pager) ships in trixie as `git-delta`, not bookworm — and
 # bookworm's `delta` is an unrelated binary-diff tool, so the name is a trap.
@@ -121,7 +128,7 @@ RUN set -eux; \
 #   Twemoji is the one that changes the most: a bare Debian has no color emoji
 #   font at all, so without it every emoji in the terminal and the chat is a
 #   box.
-ENV HUT_WEBFONTS_DIR=/usr/local/share/term.hut/webfonts
+ENV HUT_WEBFONTS_DIR=/usr/local/share/conch/webfonts
 COPY fonts/ ${HUT_WEBFONTS_DIR}/
 RUN set -eux; \
     tmp="$(mktemp -d)"; \

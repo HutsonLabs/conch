@@ -13,7 +13,7 @@ set -euo pipefail
 
 # Repos' own name: spaces.hutson.cloud, its old one, no longer answers HTTPS.
 SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
-SPACES_REPO="${SPACES_REPO:-HutsonLabs/term.hut}"
+SPACES_REPO="${SPACES_REPO:-HutsonLabs/conch}"
 API="$SPACES/api/v1/repos/$SPACES_REPO"
 if [[ -z "${SPACES_TOKEN:-}" && -r "$HOME/code/.spaces-tok" ]]; then
   SPACES_TOKEN="$(tr -d '[:space:]' < "$HOME/code/.spaces-tok")"

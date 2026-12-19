@@ -82,7 +82,7 @@ is set.
 
 On another machine, clone from origin and install:
 
-    git clone ssh://git@repos.hutson.cloud:2222/HutsonLabs/term.hut.git ~/code/term.hut && ~/code/term.hut/kit/install.sh
+    git clone ssh://git@repos.hutson.cloud:2222/HutsonLabs/conch.git ~/code/conch && ~/code/conch/kit/install.sh
 
 Every hook is a `kit hook <name>` subcommand of the binary (`src-tauri/crates/hut-kit/src/hooks/`).
 
@@ -339,7 +339,7 @@ any repo (`.devkit.toml`), and on Spaces (Conch's `.workflows/kit.yml`): macOS, 
     kit brew status [CASK...] [--if-tapped]
     kit brew sync [CASK...] [--expect VERSION] [--wait SECONDS] [--if-tapped] [--dry-run] [--push]
 
-Keeps the casks of the `hutsonlabs/tap` tap (hl-bear, hl-termhut, hl-editor) at each app's live
+Keeps the casks of the `hutsonlabs/tap` tap (hl-bear, hl-conch, hl-editor) at each app's live
 release. Its source of record is the Spaces repo HutsonLabs/homebrew-tap
 (`ssh://git@repos.hutson.cloud:2222/HutsonLabs/homebrew-tap.git`, or `$KIT_BREW_REMOTE`); Spaces
 push-mirrors every commit to github.com/HutsonLabs/homebrew-tap, which is private until it is

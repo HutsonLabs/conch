@@ -22,6 +22,13 @@
 //!   dev build); release.sh supplies it at build time with `--config`, and
 //!   unlocks the shared apple-signing keychain (`kit sign unlock`) and stops
 //!   before building when the identity isn't there or the unlock fails.
+//! - **Names.** The assets, packages and install scripts are Conch's
+//!   (`Conch_<v>.dmg`, `conch_<v>_<arch>.deb`, `conch-install.sh`, ...); the
+//!   install scripts are published under their old `termhut-*` names too,
+//!   latest.json sends every install (one from before the rename included)
+//!   to the conch assets under the keys it already reads, the deb and rpm
+//!   replace `term-hut`, and `/usr/bin/term-hut`, the Mac's
+//!   `Contents/MacOS/term-hut` and the `th` link stay.
 //! - **Docs.** The README's "Remote development" section, and
 //!   docs/remote-server.md, which explains every remedy button the incident
 //!   message can show.
@@ -375,11 +382,22 @@ fn linux_packages() -> Vec<String> {
     [("amd64", "x86_64"), ("arm64", "aarch64")]
         .iter()
         .flat_map(|(deb, rpm)| {
-            let (d, r) = (format!("term.hut_{PV}_{deb}.deb"), format!("term.hut-{PV}-1.{rpm}.rpm"));
+            let (d, r) = (format!("conch_{PV}_{deb}.deb"), format!("conch-{PV}-1.{rpm}.rpm"));
             [format!("{d}.sig"), d, format!("{r}.sig"), r]
         })
         .collect()
 }
+
+/// The install scripts every release publishes, each under its name and its
+/// name before the rename (`releases/latest/download/termhut-install.sh` and
+/// `termhut-wsl.*` are in one-liners already out there, so they must keep
+/// answering): (path from the repo root, the old asset name).
+const INSTALL_SCRIPTS: [(&str, &str); 4] = [
+    ("scripts/conch-install.sh", "termhut-install.sh"),
+    ("scripts/wsl/conch-wsl.cmd", "termhut-wsl.cmd"),
+    ("scripts/wsl/conch-wsl.ps1", "termhut-wsl.ps1"),
+    ("scripts/wsl/conch-wsl.sh", "termhut-wsl.sh"),
+];
 
 /// A scratch repo shaped like this one for publish-release.sh: the script
 /// (it resolves its root from its own path), a staged dmg, updater tarball and
@@ -398,15 +416,19 @@ impl PublishFixture {
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(root.join("releases")).unwrap();
         fs::create_dir_all(root.join("src-tauri")).unwrap();
-        // publish-release.sh runs these by path from its own scripts/ dir.
-        for name in ["publish-release.sh", "latest-json-linux.sh"] {
+        // publish-release.sh runs these by path from its own scripts/ dir,
+        // and publishes the install scripts.
+        for name in ["publish-release.sh", "latest-json-linux.sh"]
+            .into_iter()
+            .chain(INSTALL_SCRIPTS.iter().map(|(new, _)| new.strip_prefix("scripts/").unwrap()))
+        {
             write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
         }
         stub_runner_guard(&root);
         for f in [
-            format!("term.hut_{PV}.dmg"),
-            format!("term.hut_{PV}.app.tar.gz"),
-            format!("term.hut_{PV}.app.tar.gz.sig"),
+            format!("Conch_{PV}.dmg"),
+            format!("Conch_{PV}.app.tar.gz"),
+            format!("Conch_{PV}.app.tar.gz.sig"),
         ]
         .into_iter()
         .chain(linux_packages())
@@ -500,6 +522,91 @@ fn publish_fixture_passes_verification() {
     assert!(f.curl_calls().contains("api.github.com"), "reached GitHub:\n{}", describe(&out));
 }
 
+/// The latest.json a publish writes (before its first GitHub call) sends
+/// every install to the new assets under the keys it already looks up: the
+/// Mac updater (`darwin-aarch64`) to Conch_<v>.app.tar.gz, and a deb, rpm or
+/// Arch install, including a term-hut / term-hut-bin one from before the
+/// rename, to the conch packages, which replace those. The site serves this
+/// same file at /conch/latest.json and, for apps installed before the move,
+/// at the unlisted /termhut/latest.json.
+#[test]
+fn latest_json_points_every_install_at_the_conch_assets() {
+    let f = PublishFixture::new("publish-latest");
+    let out = f.publish_with(&[PV], Some("unused"));
+    let latest = fs::read_to_string(f.root().join("releases/latest.json"))
+        .unwrap_or_else(|e| panic!("publish wrote latest.json ({e}):\n{}", describe(&out)));
+    let latest: serde_json::Value = serde_json::from_str(&latest).unwrap();
+    let downloads = format!("https://hutsonlabs.com/conch/releases/download/v{PV}");
+    let want = [
+        ("darwin-aarch64", format!("Conch_{PV}.app.tar.gz")),
+        ("linux-x86_64-deb", format!("conch_{PV}_amd64.deb")),
+        ("linux-aarch64-deb", format!("conch_{PV}_arm64.deb")),
+        ("linux-x86_64-rpm", format!("conch-{PV}-1.x86_64.rpm")),
+        ("linux-aarch64-rpm", format!("conch-{PV}-1.aarch64.rpm")),
+    ];
+    for (key, file) in want {
+        assert_eq!(
+            latest["platforms"][key]["url"].as_str(),
+            Some(format!("{downloads}/{file}").as_str()),
+            "{key} in {latest}"
+        );
+    }
+}
+
+/// A release from before the rename, published again (or a latest.json
+/// rewritten for it), still names its own files: latest-json-linux.sh takes
+/// each package's new name when its .sig is there, else the old one.
+#[test]
+fn latest_json_takes_the_old_names_for_a_release_from_before_the_rename() {
+    let s = Scratch::new("latest-json-old");
+    let sigs = s.path("sigs");
+    fs::create_dir_all(&sigs).unwrap();
+    for f in [format!("term.hut_{PV}_amd64.deb"), format!("term-hut-bin-{PV}-1-x86_64.pkg.tar.zst")] {
+        fs::write(sigs.join(format!("{f}.sig")), "sig").unwrap();
+    }
+    fs::write(sigs.join(format!("conch-{PV}-1.x86_64.rpm.sig")), "sig").unwrap();
+    let latest = s.path("latest.json");
+    fs::write(&latest, format!("{{\"version\": \"{PV}\", \"platforms\": {{}}}}")).unwrap();
+    // No network: a .sig not in the dir is looked for on the release, and
+    // the stub curl has none.
+    write_exec(&s.path("stub-bin/curl"), "#!/bin/sh\nexit 22\n");
+    let out = Command::new("bash")
+        .arg(script("latest-json-linux.sh"))
+        .args([PV, latest.to_str().unwrap(), sigs.to_str().unwrap()])
+        .env("PATH", format!("{}:/usr/bin:/bin:/opt/homebrew/bin", s.path("stub-bin").display()))
+        .env_remove("MARKETING")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", describe(&out));
+    let got: serde_json::Value = serde_json::from_str(&fs::read_to_string(&latest).unwrap()).unwrap();
+    let url = |k: &str| got["platforms"][k]["url"].as_str().map(|u| u.rsplit('/').next().unwrap().to_string());
+    assert_eq!(url("linux-x86_64-deb"), Some(format!("term.hut_{PV}_amd64.deb")));
+    assert_eq!(url("linux-x86_64-pacman"), Some(format!("term-hut-bin-{PV}-1-x86_64.pkg.tar.zst")));
+    assert_eq!(url("linux-x86_64-rpm"), Some(format!("conch-{PV}-1.x86_64.rpm")));
+    assert_eq!(url("linux-aarch64-deb"), None, "no .sig, no entry: {got}");
+}
+
+/// Each old install-script name is the current script, byte for byte (it
+/// works under either name and fetches only the conch names), so the copy
+/// publish-release.sh uploads under the old name can't drift.
+#[test]
+fn the_install_scripts_answer_under_their_old_names_too() {
+    let publish = fs::read_to_string(script("publish-release.sh")).unwrap();
+    for (new, old) in INSTALL_SCRIPTS {
+        let from = new.strip_prefix("scripts/").unwrap();
+        assert!(publish.contains(&format!("{from}:{old}")), "publish-release.sh uploads {new} as {old} too");
+        let body = read_doc(new);
+        // The current names only: what the script downloads must exist on
+        // every release from now on.
+        for fetched in ["termhut-install.sh", "termhut-wsl.ps1"] {
+            assert!(
+                !body.lines().any(|l| l.contains(fetched) && (l.contains("irm ") || l.contains("curl"))),
+                "{new} fetches {fetched}"
+            );
+        }
+    }
+}
+
 #[test]
 fn publish_dry_run_lists_every_asset_and_each_installer_url() {
     let f = PublishFixture::new("publish-dry");
@@ -509,13 +616,20 @@ fn publish_dry_run_lists_every_asset_and_each_installer_url() {
     let stdout = text(&out.stdout);
 
     let mut uploads = vec![
-        format!("term.hut_{PV}.dmg"),
-        format!("term.hut_{PV}.app.tar.gz"),
-        format!("term.hut_{PV}.app.tar.gz.sig"),
+        format!("Conch_{PV}.dmg"),
+        format!("Conch_{PV}.app.tar.gz"),
+        format!("Conch_{PV}.app.tar.gz.sig"),
         "latest.json".to_string(),
         "conch-server-manifest.json".to_string(),
     ];
     uploads.extend(linux_packages());
+    // The install scripts, under their names and their names before the
+    // rename (the one-liners already out there fetch those from
+    // releases/latest/download).
+    for (new, old) in INSTALL_SCRIPTS {
+        uploads.push(Path::new(new).file_name().unwrap().to_string_lossy().into_owned());
+        uploads.push(old.to_string());
+    }
     uploads.extend(Target::ALL.iter().map(|t| asset_name(Channel::Stable, PV, *t)));
     for name in &uploads {
         assert!(stdout.contains(name.as_str()), "the dry run lists {name}:\n{stdout}");
@@ -765,14 +879,13 @@ fn product_name(rel: &str) -> String {
     conf["productName"].as_str().unwrap_or_else(|| panic!("{rel} has no productName")).to_string()
 }
 
-/// The release asset names never follow the product name: installed apps'
-/// updaters, scripts/termhut-install.sh, the cask and the AUR package fetch
-/// `term.hut_<v>.dmg`, `term.hut_<v>.app.tar.gz` (+ .sig) and the
-/// `term.hut_<v>_<arch>.deb` / `term.hut-<v>-1.<arch>.rpm` packages. Since
-/// 27.1 the Mac bundles tauri builds are named for "Conch", so the stage step
-/// takes them from there and stages them under the old names (renaming the
-/// assets is 27.2's).
-const ASSET_PREFIX: &str = "term.hut";
+/// The Mac assets are named for the product: tauri builds
+/// `Conch_<v>_aarch64.dmg` and `Conch.app.tar.gz` (+ .sig) from productName,
+/// and the stage step stages them as `Conch_<v>.dmg` and
+/// `Conch_<v>.app.tar.gz` (+ .sig). Releases before the rename named them
+/// `term.hut_<v>.*`; installed updaters take the tarball's URL from
+/// latest.json, so nothing fetches a new release's assets by the old names.
+const ASSET_PREFIX: &str = "Conch";
 
 /// The product's only web address is https://hutsonlabs.com/conch: the
 /// updater polls exactly its latest.json. The old termhut subdomain is retired,
@@ -790,7 +903,7 @@ fn the_updater_polls_only_the_conch_site() {
 }
 
 #[test]
-fn stage_keeps_the_release_asset_names_whatever_the_bundles_are_called() {
+fn stage_names_the_mac_assets_for_conch() {
     let f = ReleaseFixture::new("release-stage", true);
     let v = current_version();
     let product = product_name("src-tauri/tauri.conf.json");
@@ -827,24 +940,66 @@ fn stage_keeps_the_release_asset_names_whatever_the_bundles_are_called() {
     assert_eq!(staged, want, "{}", describe(&out));
     assert_eq!(fs::read_to_string(releases.join(&want[2])).unwrap(), "dmg");
     assert_eq!(fs::read_to_string(releases.join(&want[0])).unwrap(), "tarball");
-}
-
-/// tauri names the deb and rpm (files, Debian `Package:`, rpm `Name:`,
-/// /usr/lib/<product>) after productName, so the Linux build keeps
-/// "term.hut" (src-tauri/tauri.linux.conf.json): the packages, and the
-/// in-place updater that installs a deb over the one it came from, stay as
-/// they were until 27.2 renames them on purpose.
-#[test]
-fn linux_packages_keep_their_names() {
-    assert_eq!(product_name("src-tauri/tauri.linux.conf.json"), ASSET_PREFIX);
-    let build = fs::read_to_string(script("build-linux.sh")).unwrap();
-    assert!(
-        build.contains(&format!("local deb=\"{ASSET_PREFIX}_${{VERSION}}_${{arch}}.deb\"")),
-        "build-linux.sh expects tauri's deb under the old name"
-    );
     let publish = fs::read_to_string(script("publish-release.sh")).unwrap();
     for asset in [format!("{ASSET_PREFIX}_${{VERSION}}.dmg"), format!("{ASSET_PREFIX}_${{VERSION}}.app.tar.gz")] {
         assert!(publish.contains(&asset), "publish-release.sh publishes {asset}");
+    }
+}
+
+/// The Mac bundle's executable keeps its name, Contents/MacOS/term-hut
+/// (mainBinaryName, macOS only), though the Cargo package is conch: an app
+/// updated in place keeps the CLI links, login item and helper paths that
+/// point at it. And the CLI is linked as `th` beside `conch`, forever
+/// (conch-rename D12).
+#[test]
+fn the_mac_executable_and_the_th_link_keep_their_names() {
+    let mac: serde_json::Value = serde_json::from_str(&read_doc("src-tauri/tauri.macos.conf.json")).unwrap();
+    assert_eq!(mac["mainBinaryName"], "term-hut", "tauri.macos.conf.json");
+    let base: serde_json::Value = serde_json::from_str(&read_doc("src-tauri/tauri.conf.json")).unwrap();
+    assert!(base.get("mainBinaryName").is_none(), "only the Mac keeps the old executable name");
+    let cli = read_doc("src-tauri/src/cli.rs");
+    assert!(cli.contains(r#"pub const CLI_NAMES: [&str; 2] = ["conch", "th"];"#), "install-cli links conch and th");
+}
+
+/// The Linux packages are conch: tauri names the files, the Debian
+/// `Package:` and the rpm `Name:` after productName ("Conch": conch; it was
+/// "term.hut": term-hut), build-linux.sh stages them as
+/// `conch_<v>_<arch>.deb` / `conch-<v>-1.<arch>.rpm`, and they replace the
+/// term-hut packages (deb Conflicts + Replaces, rpm Obsoletes), so an older
+/// install's own in-place update (`dpkg -i`, `rpm -U` of what latest.json
+/// names) moves it over. /usr/bin/term-hut stays, a script running
+/// /usr/bin/conch: what the old name is still run by (an install-cli link,
+/// a login unit, the relaunch after that update) keeps working.
+#[test]
+fn linux_packages_are_conch_and_replace_term_hut() {
+    let cargo = read_doc("src-tauri/Cargo.toml");
+    assert!(cargo.contains("\nname = \"conch\"\n") && cargo.contains("\nname = \"conch_lib\"\n"), "the Cargo package and lib");
+    assert_eq!(product_name("src-tauri/tauri.linux.conf.json"), ASSET_PREFIX);
+    let linux: serde_json::Value = serde_json::from_str(&read_doc("src-tauri/tauri.linux.conf.json")).unwrap();
+    let deb = &linux["bundle"]["linux"]["deb"];
+    let rpm = &linux["bundle"]["linux"]["rpm"];
+    for (what, list) in [("deb conflicts", &deb["conflicts"]), ("deb replaces", &deb["replaces"]), ("rpm obsoletes", &rpm["obsoletes"])] {
+        assert!(list.as_array().is_some_and(|l| l.iter().any(|p| p == "term-hut")), "{what} term-hut: {linux}");
+    }
+    for pkg in [deb, rpm] {
+        let src = pkg["files"]["/usr/bin/term-hut"].as_str().unwrap_or_else(|| panic!("/usr/bin/term-hut in {linux}"));
+        let path = repo_root().join("src-tauri").join(src);
+        let body = fs::read_to_string(&path).unwrap();
+        assert!(body.starts_with("#!/bin/sh\n") && body.contains("exec /usr/bin/conch \"$@\""), "{src}: {body}");
+        use std::os::unix::fs::PermissionsExt;
+        assert!(fs::metadata(&path).unwrap().permissions().mode() & 0o111 != 0, "{src} is executable");
+    }
+    let build = fs::read_to_string(script("build-linux.sh")).unwrap();
+    for want in [
+        "local deb=\"Conch_${VERSION}_${arch}.deb\" rpm=\"Conch-${VERSION}-1.${rpm_arch}.rpm\"",
+        "for f in \"conch_${VERSION}_${a}.deb\" \"conch-${VERSION}-1.${rpm_arch}.rpm\"; do",
+        "usr/lib/conch/kit usr/bin/conch usr/bin/term-hut",
+    ] {
+        assert!(build.contains(want), "build-linux.sh: {want}");
+    }
+    let pkgbuild = read_doc("packaging/aur/PKGBUILD");
+    for want in ["pkgname=conch-bin", "replaces=('term-hut-bin')", "conflicts=('term-hut' 'term-hut-bin')"] {
+        assert!(pkgbuild.contains(want), "PKGBUILD: {want}");
     }
 }
 

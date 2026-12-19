@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Publish the staged artifacts (macOS dmg, conch-server assets, linux deb) as
-# release assets on the GitHub release repo, HutsonLabs/term.hut, and on Spaces
-# (repos.hutson.cloud/HutsonLabs/term.hut), the release of record.
+# release assets on the GitHub release repo, HutsonLabs/conch, and on Spaces
+# (repos.hutson.cloud/HutsonLabs/conch), the release of record. Both were
+# HutsonLabs/term.hut before the rename; the hosts redirect the old name, but
+# the API calls here don't follow redirects, so they name the new one.
 # Run after the release commit is tagged and pushed (see scripts/release.sh):
 # the release attaches to tag v<version>, which must already exist on origin.
 # On GitHub the script makes the tag itself (at the release repo's
@@ -24,10 +26,10 @@
 # github.com/<repo>/releases/... . That is the product's only web address.
 #
 # Auth:
-#   GITHUB_TOKEN  Contents: read & write on HutsonLabs/term.hut; falls back to
+#   GITHUB_TOKEN  Contents: read & write on HutsonLabs/conch; falls back to
 #                 the github.com entry in the macOS git credential store
 #                 (populated by `gh auth setup-git`)
-#   SPACES_TOKEN  write access to HutsonLabs/term.hut releases on Spaces
+#   SPACES_TOKEN  write access to HutsonLabs/conch releases on Spaces
 #                 (the release workflow passes its job token); falls back to
 #                 ~/code/.spaces-tok (on both the M5 Max and the M4 mini);
 #                 without either the Spaces half is skipped, with a warning.
@@ -81,11 +83,18 @@ if [[ -n "$MARKETING" ]]; then TITLE="Conch $MARKETING (build $VERSION)"; else T
 # HUT_SKIP_LINUX=1 (the release workflow's mac job, before the linux jobs run)
 # publishes without them. The mac files carry no arch: Apple silicon is the
 # only macOS build.
-ASSETS=("$ROOT/releases/term.hut_${VERSION}.dmg")
+#
+# Every asset is named for Conch: Conch_<v>.dmg, Conch_<v>.app.tar.gz (+ .sig),
+# conch_<v>_<arch>.deb, conch-<v>-1.<arch>.rpm, conch-bin-<v>-1-<arch>.pkg.tar.zst,
+# conch-install.sh, conch-wsl.{cmd,ps1,sh}. Releases before the rename used
+# term.hut_*, term.hut-*, term-hut-bin-*, termhut-install.sh and
+# termhut-wsl.*; those stay on their releases, and the install scripts are
+# published again on every release under their old names too (below).
+ASSETS=("$ROOT/releases/Conch_${VERSION}.dmg")
 [[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
 # In-place-update artifacts (tauri-plugin-updater downloads these; release.sh
 # stages them next to the dmg).
-UPDATER="$ROOT/releases/term.hut_${VERSION}.app.tar.gz"
+UPDATER="$ROOT/releases/Conch_${VERSION}.app.tar.gz"
 [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
 ASSETS+=("$UPDATER" "$UPDATER.sig")
 # conch-server: the three .gz assets release.sh cross-built and staged, and
@@ -122,12 +131,28 @@ ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
 # Windows via WSL: the .cmd fetches the .ps1 and the .ps1 its .sh from
 # releases/latest/download, so all three ride along on every release
 # (scripts/wsl/).
-ASSETS+=("$ROOT/scripts/wsl/termhut-wsl.cmd" "$ROOT/scripts/wsl/termhut-wsl.ps1" "$ROOT/scripts/wsl/termhut-wsl.sh")
+ASSETS+=("$ROOT/scripts/wsl/conch-wsl.cmd" "$ROOT/scripts/wsl/conch-wsl.ps1" "$ROOT/scripts/wsl/conch-wsl.sh")
 # Linux: the one-liner installer, fetched from releases/latest/download too.
-ASSETS+=("$ROOT/scripts/termhut-install.sh")
+ASSETS+=("$ROOT/scripts/conch-install.sh")
+# The same four scripts under their names before the rename, on every
+# release, forever: the one-liners already out there fetch
+# releases/latest/download/termhut-install.sh and termhut-wsl.{cmd,ps1}
+# (and an older termhut-wsl.ps1 its termhut-wsl.sh). Each is the current
+# script byte for byte, which works under either name: it fetches only the
+# conch-* names, and reads TERMHUT_VERSION / TERMHUT_WEB_ARGS as well as
+# their CONCH_* names. Copied into a scratch dir so they upload under the
+# old names.
+LEGACY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/conch-legacy.XXXXXX")"
+trap 'rm -rf "$LEGACY_DIR"' EXIT
+for pair in conch-install.sh:termhut-install.sh wsl/conch-wsl.cmd:termhut-wsl.cmd \
+            wsl/conch-wsl.ps1:termhut-wsl.ps1 wsl/conch-wsl.sh:termhut-wsl.sh; do
+  [[ -s "$ROOT/scripts/${pair%%:*}" ]] || { echo "scripts/${pair%%:*} not found" >&2; exit 1; }
+  cp "$ROOT/scripts/${pair%%:*}" "$LEGACY_DIR/${pair##*:}"
+  ASSETS+=("$LEGACY_DIR/${pair##*:}")
+done
 if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
   for pair in amd64:x86_64 arm64:aarch64; do
-    for f in "term.hut_${VERSION}_${pair%%:*}.deb" "term.hut-${VERSION}-1.${pair##*:}.rpm"; do
+    for f in "conch_${VERSION}_${pair%%:*}.deb" "conch-${VERSION}-1.${pair##*:}.rpm"; do
       for g in "$ROOT/releases/$f" "$ROOT/releases/$f.sig"; do
         [[ -s "$g" ]] || { echo "linux artifact not found: $g — run scripts/build-linux.sh $VERSION" >&2; exit 1; }
         ASSETS+=("$g")
@@ -138,7 +163,7 @@ if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
   # always has them; a hand-cut release from the mini has none unless they
   # were built on 10.0.0.2 and copied into releases/.
   for a in x86_64 aarch64; do
-    g="$ROOT/releases/term-hut-bin-$VERSION-1-$a.pkg.tar.zst"
+    g="$ROOT/releases/conch-bin-$VERSION-1-$a.pkg.tar.zst"
     if [[ -s "$g" ]]; then
       # An Arch install updates itself from it, so it ships signed.
       [[ -s "$g.sig" ]] || { echo "$(basename "$g").sig not staged — scripts/build-arch.sh signs it" >&2; exit 1; }
@@ -152,11 +177,11 @@ git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
 
 # The app's updater endpoint (https://hutsonlabs.com/conch/latest.json,
 # served by the site's Worker from this repo's latest release) points here.
-GH_REPO="HutsonLabs/term.hut"
+GH_REPO="HutsonLabs/conch"
 SITE="https://hutsonlabs.com/conch"
 DOWNLOADS="$SITE/releases/download/$TAG"
 SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
-SPACES_REPO="HutsonLabs/term.hut"
+SPACES_REPO="HutsonLabs/conch"
 
 # --- dry run: what a publish would upload -----------------------------------
 # The installer URLs are built as hut_proto::install::download_url builds
@@ -246,20 +271,22 @@ GH_BODY="${MARKETING:+**Conch $MARKETING** (build $VERSION).
 
 }### Downloads
 
-- **macOS** (Apple silicon) — \`term.hut_${VERSION}.dmg\`
-- **Linux, any of the below** — \`curl -fsSL $SITE/releases/latest/download/termhut-install.sh | sh\`
-- **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
-- **Linux rpm** (Fedora, openSUSE Tumbleweed) — \`term.hut-${VERSION}-1.x86_64.rpm\`, \`term.hut-${VERSION}-1.aarch64.rpm\`
-  (\`sudo dnf install ./term.hut-${VERSION}-1.x86_64.rpm\`)
-- **Arch, Omarchy** — \`term-hut-bin-${VERSION}-1-x86_64.pkg.tar.zst\`, \`term-hut-bin-${VERSION}-1-aarch64.pkg.tar.zst\`
-  (\`sudo pacman -U ./term-hut-bin-${VERSION}-1-x86_64.pkg.tar.zst\`)
-- **Windows** (via WSL 2) — download and run \`termhut-wsl.cmd\`, or in PowerShell:
-  \`& ([scriptblock]::Create((irm $SITE/releases/latest/download/termhut-wsl.ps1)))\`
+- **macOS** (Apple silicon) — \`Conch_${VERSION}.dmg\`
+- **Linux, any of the below** — \`curl -fsSL $SITE/releases/latest/download/conch-install.sh | sh\`
+- **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`conch_${VERSION}_amd64.deb\`, \`conch_${VERSION}_arm64.deb\`
+- **Linux rpm** (Fedora, openSUSE Tumbleweed) — \`conch-${VERSION}-1.x86_64.rpm\`, \`conch-${VERSION}-1.aarch64.rpm\`
+  (\`sudo dnf install ./conch-${VERSION}-1.x86_64.rpm\`)
+- **Arch, Omarchy** — \`conch-bin-${VERSION}-1-x86_64.pkg.tar.zst\`, \`conch-bin-${VERSION}-1-aarch64.pkg.tar.zst\`
+  (\`sudo pacman -U ./conch-bin-${VERSION}-1-x86_64.pkg.tar.zst\`)
+- **Windows** (via WSL 2) — download and run \`conch-wsl.cmd\`, or in PowerShell:
+  \`& ([scriptblock]::Create((irm $SITE/releases/latest/download/conch-wsl.ps1)))\`
 
-The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the debs' and rpms'
-\`.sig\` files from this release; none of those is meant to be downloaded by hand.
+The packages replace term.hut's (term-hut, term-hut-bin) when installed over them.
+The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the packages'
+\`.sig\` files from this release; none of those is meant to be downloaded by hand, nor are
+\`termhut-install.sh\` and \`termhut-wsl.*\`, the install scripts under their old names.
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](https://repos.hutson.cloud/HutsonLabs/term.hut/src/branch/main/LICENSE) —
+Licensed under the [PolyForm Noncommercial License 1.0.0](https://repos.hutson.cloud/HutsonLabs/conch/src/branch/main/LICENSE) —
 free for personal, research, educational, and nonprofit use; commercial use needs a license from Hutson Labs."
 curl -sf "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
   -d "$(jq -n --arg body "$GH_BODY" --arg n "$TITLE" '{name: $n, body: $body}')" \
@@ -312,17 +339,17 @@ else
 fi
 echo "==> $SITE/download (the Worker caches the latest release for up to 5 minutes)"
 
-# --- the Homebrew cask hl-termhut --------------------------------------------
+# --- the Homebrew cask hl-conch ----------------------------------------------
 # In CI the workflows' brew job runs scripts/ci/brew-cask.sh after this one;
 # a hand-cut publish runs it here. It waits for the download above to serve
 # $VERSION, so it can take several minutes. The release is live either way:
 # a failure here leaves only the cask behind, and rerunning the script
 # catches it up.
 if [[ -z "${GITHUB_ACTIONS:-}${CI:-}" ]]; then
-  echo "==> updating the Homebrew cask hl-termhut (scripts/ci/brew-cask.sh $VERSION)"
+  echo "==> updating the Homebrew cask hl-conch (scripts/ci/brew-cask.sh $VERSION)"
   "$ROOT/scripts/ci/brew-cask.sh" "$VERSION" || {
     status=$?
-    echo "$TAG is published, but the Homebrew cask hl-termhut was not updated — rerun scripts/ci/brew-cask.sh $VERSION" >&2
+    echo "$TAG is published, but the Homebrew cask hl-conch was not updated — rerun scripts/ci/brew-cask.sh $VERSION" >&2
     exit "$status"
   }
 fi

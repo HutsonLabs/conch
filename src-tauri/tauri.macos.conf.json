@@ -1,5 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "term-hut",
   "bundle": {
     "resources": ["icons/app-icons/*.png"]
   }
