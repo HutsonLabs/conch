@@ -67,7 +67,7 @@ async function maskResult($: Engine, block: ApiContentBlock, kinds: string[]): P
 }
 
 // The way the band suggests instead: the value used, never printed.
-const HINT = 'TOKEN="$(kit secret get NAME)" cmd --token "$TOKEN" · kit secret run NAME=VAR -- cmd'
+const HINT = 'cmd --token "$(kit secret get NAME)" · kit secret run NAME=VAR -- cmd'
 
 // The pinned status line: how much the shield caught this session.
 export function statusText(list: readonly ShieldEntry[]): string | undefined {
@@ -181,7 +181,7 @@ export const register: Register = on => {
         </Box>
         <Box backgroundColor={BAND.red} width={width}>
           <Text>
-            <Text color={INK.redDim}>{'   ↳ capture it: '}</Text>
+            <Text color={INK.redDim}>{'   ↳ pass it inline: '}</Text>
             <Text color={INK.redText}>{clip(HINT, room - 18)}</Text>
           </Text>
         </Box>

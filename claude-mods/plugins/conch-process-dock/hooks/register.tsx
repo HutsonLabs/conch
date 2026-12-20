@@ -77,7 +77,9 @@ async function paneTitle($: Engine): Promise<string> {
 }
 
 // What only this load holds: the open child of each name and its lines.
-type Running = { token: Child; lines: string[]; carry: string; isStopping: boolean }
+// `startedAt` names the run: what an earlier run (or an earlier load) of the
+// same name reports never lands on a later one.
+type Running = { token: Child; startedAt: number; lines: string[]; carry: string; isStopping: boolean }
 const running = new Map<string, Running>()
 let flushTimer: Timer | undefined
 
@@ -111,16 +113,27 @@ async function pump($: Engine, name: string, r: Running, ready: RegExp | undefin
     try {
       piece = await $.process.read({ token: r.token })
     } catch {
-      piece = { exit: { code: null, signal: null } }
+      // The token ended under the read (the load holding it is going).
+      piece = { exit: { code: null, signal: 'lost' } }
     }
 
     if ('exit' in piece) {
       if (r.carry !== '') {
         r.lines.push(r.carry)
       }
-      running.delete(name)
+
+      if (running.get(name) === r) {
+        running.delete(name)
+      }
       const code = piece.exit.code
-      await setProc($, name, p => ({ ...p, status: r.isStopping ? 'stopped' : 'exited', exitCode: code, lineCount: r.lines.length }))
+      const signal = piece.exit.signal ?? null
+      const endedAt = await $.clock.now()
+      const isThisRun = (await read($, procs)).find(p => p.name === name)?.startedAt === r.startedAt
+
+      if (!isThisRun) {
+        return
+      }
+      await setProc($, name, p => ({ ...p, status: r.isStopping ? 'stopped' : 'exited', exitCode: code, exitSignal: signal, endedAt, lineCount: r.lines.length }))
       await update($, logs, was => ({ ...was, [name]: r.lines.slice(-KEEP_LINES) }))
 
       if (!r.isStopping) {
@@ -144,7 +157,7 @@ async function pump($: Engine, name: string, r: Running, ready: RegExp | undefin
     const url = fed.lines.map(urlOf).find(u => u !== undefined)
     const isReady = ready !== undefined && fed.lines.some(line => ready.test(line))
     const t = await $.clock.now()
-    await setProc($, name, p => ({
+    await setProc($, name, p => (p.startedAt !== r.startedAt ? p : {
       ...p,
       lineCount: p.lineCount + fed.lines.length,
       ...(p.url === undefined && url !== undefined ? { url, port: urlPort(url) ?? p.port } : {}),
@@ -173,7 +186,7 @@ async function start($: Engine, spec: StartSpec): Promise<DockProc> {
   // Unbuffered where a runtime allows it, so ready lines arrive as printed.
   const env = { PYTHONUNBUFFERED: '1', NO_COLOR: '1' }
   const opened = await $.process.open({ argv: ['/bin/sh', '-c', spec.command], cwd, env })
-  const r: Running = { token: opened.token, lines: [], carry: '', isStopping: false }
+  const r: Running = { token: opened.token, startedAt: proc.startedAt, lines: [], carry: '', isStopping: false }
   running.set(spec.name, r)
   const started: DockProc = { ...proc, ...(opened.pid === undefined ? {} : { pid: opened.pid }) }
   await update($, procs, list => [...list.filter(p => p.name !== spec.name), started])
@@ -220,6 +233,38 @@ async function restart($: Engine, name: string): Promise<DockProc | undefined> {
   const p = (await read($, procs)).find(x => x.name === name)
 
   return p === undefined ? undefined : start($, { name: p.name, command: p.command, cwd: p.cwd, ready: p.ready })
+}
+
+// How soon after an ending by a signal a fresh load counts it as its own.
+const REVIVE_MS = 15_000
+
+// The processes a load that went away was running. A reload of the mod (an
+// edit of its folder) or a lost hooks worker ends every child the old load
+// held (`$.process.open`'s rule) and runs session.start again in the new one:
+// what the old load still listed as up, or saw end by a signal it did not
+// send just now, was ended under the person, not by them.
+export function lostOnReload(list: readonly DockProc[], isHeld: (name: string) => boolean, now: number): DockProc[] {
+  return list.filter(
+    p =>
+      !isHeld(p.name) &&
+      (p.status === 'starting' ||
+        p.status === 'ready' ||
+        (p.status === 'exited' && p.exitCode === null && p.exitSignal != null && p.endedAt !== undefined && now - p.endedAt < REVIVE_MS)),
+  )
+}
+
+// Starts again what the last load lost, so editing a mod never leaves the
+// person's dev server down behind a stale "ready" or an "exited" it didn't do.
+async function revive($: Engine): Promise<void> {
+  const lost = lostOnReload(await read($, procs), name => running.has(name), await $.clock.now())
+
+  for (const p of lost) {
+    await restart($, p.name)
+  }
+
+  if (lost.length > 0) {
+    $.ui.toast(`dock: restarted ${lost.map(p => p.name).join(', ')} (the mod reloaded, which ends the processes it held)`)
+  }
 }
 
 function tail(lines: readonly string[], n: number): string {
@@ -308,6 +353,10 @@ export const register: Register = on => {
       description: 'Stop a docked process (SIGTERM to its group, then SIGKILL).',
       inputSchema: { type: 'object', properties: named, required: ['name'] },
       isDeferred: false,
+    })
+    // A moment first, for the old load's children to be gone (and their ports free).
+    $.clock.after(500, () => {
+      void revive($).catch(() => undefined)
     })
 
     return started

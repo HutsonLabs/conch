@@ -17,6 +17,10 @@ export type DockProc = {
   // The port it serves on: what it printed (its URL), else what the command asked for.
   port?: number
   exitCode?: number | null
+  // How it ended, where more than its exit code says: the signal that ended
+  // it, or `lost` when its output stream failed under the dock.
+  exitSignal?: string | null
+  endedAt?: number
   // Lines of output so far.
   lineCount: number
 }

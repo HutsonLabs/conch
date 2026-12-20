@@ -403,11 +403,15 @@ export function leakOf(command: string): string | undefined {
   return undefined
 }
 
+// The deny the model reads. Worded so the engine's credential finder (which
+// masks a value after `secret…:` or a `NAME="…"` it takes for a credential)
+// leaves it whole: a masked deny would read "[REDACTED] command…" and count
+// as a mask on the shield's own words.
 export function denyText(reason: string): string {
   return (
-    `conch-secret-shield: this command would print a secret into the transcript: ${reason}. ` +
-    'Capture it instead and use it inline without echoing it, e.g. ' +
-    '`TOKEN="$(kit secret get NAME)" some-cmd --token "$TOKEN"`, or `kit secret run NAME=ENVVAR -- cmd`; ' +
+    `conch-secret-shield blocked this command, which would print a secret into the transcript: ${reason}. ` +
+    'Pass the value inline without echoing it instead, e.g. ' +
+    '`some-cmd --token "$(kit secret get NAME)"`, or `kit secret run NAME=ENVVAR -- cmd`; ' +
     'to list variables use names only (`env | cut -d= -f1`).'
   )
 }

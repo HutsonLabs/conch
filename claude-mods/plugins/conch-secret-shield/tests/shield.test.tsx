@@ -109,6 +109,8 @@ test('a leaking command is denied, and the band turns red until the next prompt'
   machine(on)
   const denied = await $.tool.call({ tool: 'Bash', command: 'cat .env' })
   expect(denied.deny).toContain('would print a secret')
+  // Nothing in it the engine's credential finder would mask (`shield: value`, `NAME="…"`).
+  expect(denied.deny).not.toMatch(/secret[\w-]*:|[A-Z]+="/i)
 
   const ran = await $.tool.call({ tool: 'Bash', command: 'ls' })
   expect(ran.deny).toBeUndefined()
@@ -120,7 +122,7 @@ test('a leaking command is denied, and the band turns red until the next prompt'
     expect(rows.map(b => b.props.backgroundColor)).toEqual(['#5f0000', '#5f0000'])
     expect((await ui.findAll({ type: 'Box' })).some(b => b.props.borderStyle !== undefined)).toBe(false)
     expect((await ui.find({ type: 'Text' }))?.text).toBe(' ✗ secret-shield blocked `cat .env` prints a file of credentials')
-    expect((await ui.find({ type: 'Text', text: /capture it/ }))?.text).toContain('kit secret run NAME=VAR -- cmd')
+    expect((await ui.find({ type: 'Text', text: /pass it inline/ }))?.text).toContain('kit secret run NAME=VAR -- cmd')
     await ui.unmount()
   }
   expect(status.at(-1)).toBe('◈ shield · 1 blocked · 0 masked')

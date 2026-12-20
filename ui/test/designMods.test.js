@@ -148,15 +148,16 @@ test("an off mod is dimmed in the list, and claude mod <n> says how to turn it o
 });
 
 /// The pane docked beside the transcript, in the engine's chrome: a single
-/// rule down its left side whose top row ends in ✕ (the tabs before it when
-/// more than one is open). Its column, its top row and its body, or null.
+/// rule down its left side, from the top to the prompt, whose top row ends in
+/// ✕ (the tabs before it when more than one is open). Its column, its top
+/// row and its body, or null.
 function dockOf(screen) {
   const lines = screen.split("\n").map((l) => [...l]);
   const top = lines.findIndex((l) => l.at(-1) === "✕" && l.lastIndexOf("│") > 40);
   if (top < 0) return null;
   const col = lines[top].lastIndexOf("│");
   const rows = [];
-  for (let i = top; i < lines.length && lines[i][col] === "│"; i++) rows.push(lines[i].slice(col + 2).join(""));
+  for (let i = top; i < lines.length && lines[i][col] === "│"; i++) rows.push(lines[i].slice(col + 1).join(""));
   return { col, top: rows[0].replace(/\s*✕$/, "").trim(), body: rows.slice(1) };
 }
 /// A pane seated inline: the engine's box above the prompt, ✕ in its top
@@ -171,22 +172,29 @@ function inlineOf(screen) {
 /// Claude Code's prompt as it draws it: a full-width rule, the `> ` input
 /// line, a rule (no sides, no rounded corners).
 const PROMPT = /^─+\n>( .*)?\n─+$/m;
-/// The rows above the prompt: above the last rule / `> ` / rule triple.
+/// The mods' rows above the prompt: above the last rule / `> ` / rule triple
+/// (and the blank row before it), up to the transcript's last blank row; in
+/// the transcript's column when a pane is docked beside it, the engine's
+/// [-] off the first.
 function abovePrompt(screen) {
-  const lines = screen.split("\n");
+  const d = dockOf(screen);
+  const lines = screen.split("\n").map((l) => (d ? [...l].slice(0, d.col).join("").trimEnd() : l));
   const rule = (l) => /^─+$/.test(l ?? "");
   let i = lines.length - 1;
   while (i >= 0 && !(rule(lines[i]) && /^>( |$)/.test(lines[i + 1] ?? "") && rule(lines[i + 2]))) i--;
   expect(i).toBeGreaterThanOrEqual(0);
   const rows = [];
-  for (let j = i - 1; j >= 0 && lines[j].trim(); j--) rows.unshift(lines[j]);
+  for (let j = i - 1 - (lines[i - 1]?.trim() ? 0 : 1); j >= 0 && lines[j].trim(); j--) rows.unshift(lines[j]);
+  if (rows.length) rows[0] = rows[0].replace(/\s+\[-\]$/, "");
   return rows;
 }
+/// The status line entries under the prompt, as `plugin: text`.
+const entriesOf = (screen) => screen.split("\n").flatMap((l) => (/^ {2}⚠ (\S+: .*)$/.exec(l) ?? []).slice(1));
 
-/// Which mods' panes the person opened by the end of their scene (a
-/// command, a press), so they're placed at any width; the rest were opened
+/// Which mods' panes the person opened by the end of their scene (a prompt,
+/// a command, a press), so they're placed at any width; the rest were opened
 /// by the mod unasked.
-const ASKED = new Set([5, 6, 7, 8]);
+const ASKED = new Set([2, 5, 6, 7, 8]);
 
 /// Plays mod n at `cols` × `rows`, waits for it to hold on its last frame,
 /// checks the Sessions card, the frame's size and where the pane is seated
@@ -267,17 +275,26 @@ test("1 status bridge: OSC 7501 working → blocked (permission) → done, with 
   expect(r.status.at(-1)[0].state).toBe("done");
   expect(r.card.title).toBe("✳ Fix the flaky minimap test");
   expect(readScreen(r.screen).working).toBe(false);
-  // The Turn pane, opened unasked when the turn started: docked at 180, not
-  // placed at 100, where the band says it.
-  expect(body(r.dock.body)).toContain("blocked · permission");
-  expect(body(r.dock.body)).toContain("⇢ 7501 done · 9;4;0 · OSC 9");
+  // The Turn timeline, opened unasked when the turn started: docked at 180,
+  // not placed at 100, where the band says it.
+  expect(body(r.dock.body)).toContain("◆ blocked · permission · Bash: bun test ui/test/minimap.test.js nee…");
+  expect(body(r.dock.body)).toContain("⇢ 7501 blocked · permission");
+  expect(body(r.dock.body)).toContain("✓ done · Fixed: the test now awaits the first frame. 12/12 pass.\n     ⇢ 7501 done");
+  expect(body(r.dock.body)).toMatch(/mirrored to Conch as it happens\n0:00 ● working\n {5}⇢ 7501 working\n/);
+  expect(r.dock.body.at(-1).trim()).toBe("✓ done  ·  /timeline · conch-status-bridge");
   expect(dockOf(r.narrow)).toBeNull();
-  expect(r.above.trim()).toBe("✓ done · Fixed: the test now awaits the first frame. 12/12 pass.");
-  expect(r.aboveNarrow.trim()).toBe("✓ done · Fixed: the test now awaits the first frame. 12/12 pass.");
-  expect(r.all).toMatch(/● working · Read: ui\/test\/minimap\.test\.js · 0:0\d/);
-  expect(r.all).toMatch(/◆ blocked · permission · Bash: bun test ui\/test\/minimap\.test\.js · 0:\d\d/);
-  // Its status line entry, under the prompt.
-  expect(r.screen.split("\n").find((l) => l.includes("? for shortcuts"))).toMatch(/✓ done$/);
+  // The tinted band: the word, the detail clipped to fit, what Conch shows on the right.
+  const band = /^▌✓ done · Fixed: the test now awaits .*… +Conch: tab ✳ · notified · notch · Sessions$/;
+  expect(r.above).toMatch(band);
+  expect(r.aboveNarrow).toMatch(band);
+  expect(r.all).toMatch(/▌● working · Read: minimap\.test\.js · 0:0\d/);
+  expect(r.all).toMatch(/▌● working · Grep: requestAnimationFrame · 0:0\d/);
+  expect(r.all).toMatch(/▌◆ blocked · permission · Bash: bun test .* · 0:\d\d +Conch: tab marked · notch · Sessions/);
+  // Its status line entry, a row of its own under the prompt.
+  expect(r.all).toContain("  ⚠ conch-status-bridge: conch ○ idle");
+  expect(r.all).toContain("  ⚠ conch-status-bridge: conch ◆ blocked · permission");
+  expect(entriesOf(r.screen)).toEqual(["conch-status-bridge: conch ✓ done"]);
+  expect(r.screen).not.toContain("? for shortcuts");
 });
 
 test("1's permission prompt reads as an ask in the Sessions view while it's up", async () => {
@@ -291,115 +308,154 @@ test("1's permission prompt reads as an ask in the Sessions view while it's up",
 
 test("2 @pane mentions: Claude Code's suggestion list with unique names, a chip before send, the preview pane opened on send", async () => {
   const r = await play(2);
-  // The suggestions are Claude Code's list under the prompt, not a band:
-  // the rows sit below the prompt's lower rule while it's typed.
-  for (const n of ["@pane:bun·conch", "@pane:claude·conch", "@pane:zsh·2"]) expect(r.all).toContain(n);
-  expect(r.all).toMatch(/─\n {2}❯ @pane:bun·conch +bun test --watch · ~\/code\/conch\n {4}@pane:claude·conch/);
-  expect(r.all).toMatch(/\n {2}❯ @pane:zsh·2 +ssh nas · ~\/stacks/);
-  expect(r.all).not.toContain("panes in this Conch workspace");
-  // Picked, a chip above the prompt until it's sent.
-  expect(r.all).toMatch(/⧉ pane:bun·conch +10 lines · attached on send\n─/);
-  // The preview went from failing to green, live, beside the transcript at 180.
+  // The suggestions are Claude Code's list just above the prompt's top rule,
+  // the names unique (title, then -<folder>), each `<command> · <cwd>`.
+  expect(r.all).toMatch(
+    /\n {4}@pane:bun {23}bun · ~\/code\/conch\n {4}@pane:draft-the-release-notes {3}claude · ~\/code\/conch\n {4}@pane:zsh-conch {17}zsh · ~\/code\/conch\n {4}@pane:zsh-stacks {16}zsh · ~\/stacks\n─+\n> fix this @pane:/,
+  );
+  expect(r.all).not.toMatch(/bun·conch|claude·conch|zsh·2|❯ @pane/);
+  // Picked, a chip above the prompt until it's sent; sent, a green one.
+  expect(r.all).toMatch(/ ⧉ pane:bun  attached on send · ⌫ removes( +\[-\])?\n\n─+\n> fix this @pane:bun/);
+  expect(r.above).toBe(" ⧉ pane:bun  10 lines attached · @pane:bun attaches it again");
+  // Claude reads the pane again with conch read.
+  expect(r.all).toContain("Bash(conch read --pane hut_sh_tests | tail -3)");
+  // The preview went from failing to green, live: the person sent the
+  // prompt, so it's asked: docked at 180, a box above the prompt at 100.
   expect(r.all).toContain("Received:");
+  expect(r.dock.body[0].trim()).toBe("bun · ~/code/conch [ Refresh ]");
   expect(body(r.dock.body)).toContain("12 pass");
-  // At 100 it isn't placed (opened unasked); the chip row says it.
-  expect(r.aboveNarrow).toContain("⧉ pane:bun·conch  previewing · 12 pass");
+  expect(body(r.dock.body)).toContain("conch read · live · 7 lines");
+  expect(body(r.inline)).toContain("12 pass");
 });
 
 test("3 process dock: a backgrounded job becomes a managed process, its log in the pane, the chip row with Restart / Stop", async () => {
   const r = await play(3);
   expect(MODS[2].name).toBe("Process dock");
-  expect(r.all).toContain("python3 -m http.server 8765 &");
-  expect(r.all).toContain("process-dock: took the background job as http.server (dock start)");
-  expect(r.all).toContain("dock_wait");
-  expect(r.all).toContain("◌ http.server starting");
-  expect(r.all).not.toContain("conch split");
+  expect(r.all).toContain("Bash(python3 -m http.server 8765 --directory design &)");
+  expect(r.all).toContain('conch-process-dock: started as the managed process "http.server" (http.server is ready at http://[::]:8765/)');
+  expect(r.all).toContain("--- first output ---");
+  expect(r.all).not.toMatch(/took the background job|dock start\)|conch split/);
+  // Starting, then ready: the chip row and the status line entry.
+  expect(r.all).toMatch(/ ◌ http\.server :8765 starting…  \[ Restart \] \[ Stop \] pid 4242 · up 0:0\d/);
+  expect(r.all).toContain("  ⚠ conch-process-dock: ◌ http.server starting");
+  expect(entriesOf(r.screen)).toEqual(["conch-process-dock: ● http.server :8765"]);
+  expect(r.above).toMatch(/^ ● http\.server :8765 ready  \[ Restart \] \[ Stop \] pid 4242 · up 0:\d\d$/);
+  expect(r.aboveNarrow).toMatch(/^ ● http\.server :8765 ready  \[ Restart \] \[ Stop \] pid 4242/);
+  // The pane: the command, the log, the foot with the ready match and its buttons.
+  expect(r.dock.body[0].trim()).toBe("$ python3 -m http.server 8765 --directory design");
   expect(body(r.dock.body)).toContain("Serving HTTP on :: port 8765");
-  expect(r.above).toMatch(/^ ● http\.server :8765 ready \[ Restart \] \[ Stop \] pid 4242 · up 0:\d\d$/);
-  expect(r.aboveNarrow).toMatch(/● http\.server :8765 ready \[ Restart \] \[ Stop \] pid 4242/);
+  expect(body(r.dock.body)).toContain("✓ ready · :8765 · matched /(ready|listening|starte…/ [ Restart ] [ Stop ]");
 });
 
-test("4 collision guard: from 144 columns its pane with Allow the edit / Deny and a warning row; then a Denied row", async () => {
-  const r = await play(4);
-  expect(r.all).toContain(`⚠ terminals.js changed 6m ago by "Fix ssh reconnect backoff" [ Allow ] [ Deny ] [ Show diff ]`);
+/// Their change, as collision guard's pane and band show it.
+const THEIRS = ["Fix ssh reconnect backoff", "session 4b1e9c02 · Edit · 6m ago", "~/code/conch/ui/src/terminals.js · +2 −1", "+ const FIRST_RETRY_MS = 250;"];
+
+test("4 collision guard: from 144 columns its pane (Their diff, Allow the edit / Deny) and the amber rows; the answer closes it; a Denied row", async () => {
+  // The pane opens unasked and closes with the answer: none at the end.
+  const r = await play(4, { pane: false });
+  expect(r.all).toMatch(/ ⚠ terminals\.js edited by 'Fix ssh reconnect backoff' 6m ago +\+2 −1/);
+  expect(r.all).toContain("  [ Allow ] [ Deny ] [ Show diff ] edit anyway · leave it to them · their change →");
   expect(r.all).toContain("[ Allow the edit ] [ Deny ]");
+  for (const s of THEIRS) expect(r.all).toContain(s);
   expect(r.all).not.toContain("Edit it anyway?");
-  expect(r.all).toContain("conch-collision-guard: the person declined this edit");
+  expect(r.all).toContain("⎿  Error: conch-collision-guard: the person declined this edit.");
   expect(r.text.t1).toMatch(/\x1b\]7501;state=blocked:[^\x07]*:kind=question/);
-  expect(body(r.dock.body)).toContain("+ const FIRST_RETRY_MS = 250;");
-  expect(r.above).toContain("✗ Denied — left ui/src/terminals.js to 'Fix ssh reconnect backoff'");
+  expect(r.above).toBe(" ✗ Denied — left ~/code/conch/ui/src/terminals.js to 'Fix ssh reconnect backoff'");
 });
 
-test("4 collision guard under 144 columns: Claude Code's own question (Allow / Deny / Show diff), no pane", async () => {
-  // Played at 100 columns, where its pane can't be placed: none opens.
+test("4 collision guard under 144 columns: Claude Code's ask dialog, whose Show diff opens the pane as the person's ask", async () => {
   const r = await play(4, { cols: 100, rows: 40, pane: false });
-  expect(r.all).toContain("terminals.js was changed by another session 6m ago. Edit it anyway?");
-  expect(r.all).toMatch(/❯ 3\. Show diff/);
-  expect(r.all).toMatch(/❯ 2\. Deny/);
-  expect(r.all).toContain("Fix ssh reconnect backoff changed ui/src/terminals.js 6m ago: FIRST_RETRY_MS 2000 → 250");
-  expect(r.all).not.toContain("[ Allow the edit ]");
-  expect(r.aboveNarrow).toContain("Denied — left ui/src/terminals.js");
+  expect(r.all).toMatch(/─+\n {2}Ask · Collision\n {2}│ terminals\.js was changed by 'Fix ssh reconnect backoff' 6m ago\. Edit it anyway\?\n/);
+  expect(r.all).toMatch(/❯ 3\. Show diff\n {4}4\. Type something else\n {2}↑\/↓ to navigate · enter to select · esc to cancel/);
+  // Show diff: the pane, asked, as a box above the prompt; the person denies there.
+  expect(r.all).toMatch(/╭─+ ✕ ─╮\n│ Fix ssh reconnect backoff/);
+  expect(r.all).toContain("[ Allow the edit ] [ Deny ]");
+  expect(r.aboveNarrow).toBe(" ✗ Denied — left ~/code/conch/ui/src/terminals.js to 'Fix ssh reconnect backoff'");
 });
 
 test("5 cache keeper: the account's own windows and a 1h cache counting down, a toast before it goes cold, /cache-keeper's pane", async () => {
   const r = await play(5);
-  expect(r.all).toMatch(/ctx ▰▰▰▰▱▱ 71% · wk 50% · cache 60m \(1h\)/);
-  expect(r.all).toMatch(/cache 59m \(1h\)/);
-  expect(r.all).toMatch(/cache 9:\d\d \(1h\)/);
-  expect(r.all).not.toMatch(/\b5h\b|re-warm|♨/);
+  expect(r.all).toMatch(/ ctx ▰{9}▱{3} 142k\/200k │ wk ▰▰▰▱▱▱ 50% │ ♨ cache warm 1:00h/);
+  expect(r.all).toMatch(/♨ cache warm 59m/);
+  expect(r.all).toMatch(/♨ cache warm 9:\d\d/);
+  expect(r.all).toMatch(/♨ cache cooling 4:\d\d/);
+  expect(r.all).not.toMatch(/re-warm|\(1h\)/);
   expect(r.all).toMatch(/Prompt cache goes cold in 4:\d\d · ~152k tokens to re-cache after/);
-  expect(r.above).toMatch(/^ ctx ▰▰▰▰▰▱ 76% · wk 50% · cache 4:\d\d \(1h\)$/);
+  expect(r.above).toMatch(/^ ctx ▰+▱+ 152k\/200k │ wk ▰▰▰▱▱▱ 50% │ ♨ cache cooling 4:\d\d$/);
   expect(r.all).toContain("Usage pane opened.");
   // Opened by the person: docked at 180, a box above the prompt at 100.
   expect(body(r.dock.body)).toContain("warm · cold in 4:");
-  expect(body(r.inline)).toContain("wk    ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 50%");
+  expect(body(r.dock.body)).toContain("5h    not reported");
+  expect(body(r.inline)).toContain("wk    ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 50% · resets 2026-12-24 09:00");
 });
 
 test("6 touch map: R · E · C (a Bash redirect counts as created) and /touched; the pane at the first file", async () => {
   const r = await play(6);
   expect(r.all).toContain("cat > ui/test/minimapRows.test.js");
-  expect(r.above.trim()).toBe("R 3 · E 2 · C 1 · /touched");
+  expect(r.above.trim()).toBe("R 3 · E 2 · C 1 · 1 by Bash · /touched Review 3");
+  expect(r.all).toContain("Touch map opened: 3 read, 2 edited, 1 created.");
   expect(r.dock.body[0].trim()).toBe("4 files · R 3 · E 2 · C 1");
-  expect(body(r.dock.body)).toContain("C·· ui/test/minimapRows.test.js");
-  expect(body(r.inline)).toContain("·ER ui/src/minimap.js");
+  expect(body(r.dock.body)).toContain("✚ ui/test/minimapRows.test.js\n  bash >");
+  expect(body(r.dock.body)).toContain("✎ ui/src/minimap.js\n  +6 −6 · 2×");
+  expect(body(r.dock.body)).toContain("◎ ui/src/minimapCanvas.js\n  read · 96 lines");
+  expect(body(r.dock.body)).toContain("◎ read  ✎ edited  ✚ new\n3 to review · Conch: Review");
+  expect(body(r.inline)).toContain("✎ ui/test/minimap.test.js");
 });
 
-test("7 secret shield: the echo is denied with a red-tinted row, a credential in output is masked with a toast, /secret-shield's log", async () => {
+test("7 secret shield: the echo is denied with two red rows, a credential in output is masked with a toast, the count on the status line, /secret-shield's log", async () => {
   const r = await play(7);
   expect(r.text.t1).toContain("TOKEN=$(kit secret get ghcr) && echo $TOKEN");
-  expect(r.text.t1).toContain("Denied by secret-shield");
+  expect(r.all).toContain("⎿  Not run · permission denied");
+  expect(r.all).toContain("│ Reason: conch-secret-shield blocked this command, which would print a secret into the transcript: `echo $TOKEN` prints a credential.");
   expect(r.text.t1).toContain("\x1b[48;5;52m");
-  expect(r.all).toContain("✗ shield denied: echo $TOKEN would print the ghcr secret into the transcript");
-  expect(r.all).toContain("••••masked");
+  expect(r.all).toContain(" ✗ secret-shield blocked `echo $TOKEN` prints a credential");
+  expect(r.all).toContain('   ↳ pass it inline: cmd --token "$(kit secret get NAME)" · kit secret run NAME=VAR -- cmd');
+  expect(r.all).toContain("[redacted:github-token]");
   expect(r.all).toContain("secret shield: masked 1 secret in Bash output");
+  expect(r.all).toContain("  ⚠ conch-secret-shield: ◈ shield · 1 blocked · 0 masked");
+  expect(entriesOf(r.screen)).toEqual(["conch-secret-shield: ◈ shield · 1 blocked · 1 masked"]);
   expect(r.all).toContain("Shield log opened: 1 denied, 1 masked.");
-  expect(body(r.dock.body)).toContain("✗ 0m Bash echo $TOKEN would print ghcr");
-  expect(body(r.inline)).toContain("▒ 0m Bash 1 masked (docker auth)");
+  // A prompt clears the red rows.
+  expect(r.above).toBe("");
+  expect(body(r.dock.body)).toContain("⛔ 0m Bash `echo $TOKEN` prints a credential");
+  expect(body(r.inline)).toContain("▒ 0m Bash 1 masked (github-token)");
 });
 
-test("8 /detach: a toast and [ Open ] [ Follow ]; the follow pane after /detach, placed at any width once followed", async () => {
+test("8 /detach: its answer, a toast, the status line entry and [ Open ] [ Following ]; the follow pane on /detach, at any width", async () => {
   const r = await play(8);
-  expect(r.text.t1).toContain("conch://pane/ag-7f3?line=1");
-  expect(r.text.t1).toContain("\x1b]0;✳ detached → ag-7f3\x07");
-  expect(r.text.t1).toContain("\x1b]9;Moved to Conch agent ag-7f3");
+  expect(r.all).toContain("Hand this conversation to a detached Conch agent that keeps working after you quit");
+  expect(r.all).toContain('Detached to Conch agent ag-7f3 ("bisect the minimap flake over the last 40 nightly runs").');
+  expect(r.all).toContain("Open shows it in a Conch pane, Follow here; Conch lists it under Sessions.");
+  expect(r.text.t1).not.toMatch(/conch:\/\/pane|detached → /);
   expect(r.all).toContain("Moved to Conch agent ag-7f3: it keeps working after you quit");
-  expect(r.all).toContain("[ Open ] [ Follow ]");
-  expect(r.above).toContain("⇱ ag-7f3 working · [ Open ] [ Following ]");
-  expect(body(r.dock.body)).toContain("range 1168–1170");
-  expect(body(r.inline)).toContain("range 1168–1170");
+  expect(r.above).toBe(" ⇱ ag-7f3 [ Open ] [ Following ] following ag-7f3 in the pane [ ✕ ]");
+  expect(entriesOf(r.screen)).toEqual(["conch-detach: ⇱ detached · ag-7f3"]);
+  expect(r.dock.body[0].trim()).toBe("● working · 4 tool calls");
+  expect(body(r.dock.body)).toContain("→ Bash: bun scripts/nightly.js --run 1170 --repeat 20\n1170: 2/20 flaky. Down to 1168–1170.\n~/.conch/agents/ag-7f3/out.ndjson");
+  expect(body(r.inline)).toContain("1170: 2/20 flaky");
   const agents = await r.demo.invoke("agents_list", {});
   expect(agents.map((a) => a.id)).toContain("ag-7f3");
 });
 
-test("9 kit guard: a SessionStart banner that folds, git commit denied with [ Use jj command ] [ Dismiss ], its pane on the deny", async () => {
+test("9 kit guard: a session banner that folds, git commit denied with [ ⇥ Use ] [ Copy jj command ] [ Dismiss ], its pane on the deny", async () => {
   const r = await play(9);
-  expect(r.all).toContain("SessionStart · kit");
-  expect(r.all).toContain("ghcr · spaces");
-  expect(r.all).toContain("Denied by kit guard");
-  expect(r.all).toContain('✗ git commit denied — use jj commit -m "fix(minimap): await the first frame"  [ Use jj command ] [ Dismiss ]');
-  expect(body(r.dock.body)).toContain("git commit -am");
-  expect(r.above.trim()).toBe("⛭ kit · m5max · 5 machines (pi down) · 5 secrets · jj @ kxryzmor · guard on");
-  expect(r.aboveNarrow).toContain("kit · m5max · 5 machines (pi down)");
+  expect(r.all).toMatch(/ ⛭ kit · guard on +folds to a line in a moment/);
+  expect(r.all).toContain("   machines  m5max · nas · studio · box · pi");
+  expect(r.all).toContain("   secrets   ghcr · spaces · anthropic-ci · asc-key · tailscale (names only)");
+  expect(r.all).toContain("   repo      jj · @ kxryzmor · agent-aa50@ · trunk main");
+  expect(r.all).toContain("│ Reason: conch-kit-guard: `git commit` writes history behind jj's back in this jj repo (it can lose work).");
+  // The command clipped to leave the buttons whole beside the docked pane.
+  expect(r.all).toMatch(/ {2}↳ in a jj repo: jj commit -m "fix\(minimap\): [^\n]*… \[ ⇥ Use \] \[ Copy jj command \] \[ Dismiss \]/);
+  // Use: into the prompt as a shell line, sent by the person.
+  expect(r.all).toContain('> !jj commit -m "fix(minimap): await the first frame"');
+  expect(r.all).toContain('! jj commit -m "fix(minimap): await the first frame"');
+  expect(r.dock.body[0].trim()).toBe("Rules");
+  expect(body(r.dock.body)).toContain(" ✗ git commit → jj commit -m MSG");
+  expect(body(r.dock.body)).toContain(' ✓ read-only git (status, diff, log, show)\nRecent decisions\n ✗ 0m  git commit -am "fix(minimap): await the first frame"');
+  expect(body(r.dock.body)).toContain("in-process · no kit call per hook");
+  expect(r.above).toBe(" ⛭ kit · 5 machines · 5 secrets · jj @ kxryzmor · guard on");
+  expect(r.aboveNarrow).toBe(" ⛭ kit · 5 machines · 5 secrets · jj @ kxryzmor · guard on");
+  expect(entriesOf(r.screen)).toEqual(["conch-kit-guard: ⛭ kit guard on"]);
 });
 
 test("seat(): docked from 110 columns when the person opened it, from 144 when the mod did; under that inline or not placed", () => {
@@ -445,7 +501,7 @@ test("claude mod all passes over the off ones and says which", async () => {
 test("^C stops a scene mid-play", async () => {
   const w = world();
   w.send("claude mod 5\r");
-  await w.until(() => w.text.t1.includes("71% · wk 50%"), "the band");
+  await w.until(() => plainOf(w.text.t1).includes("142k/200k │ wk"), "the band");
   w.send("\x03");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
   expect(w.text.t1).not.toContain("mod 5/9");
@@ -489,38 +545,42 @@ test("claude mods live: every mod that's on in one session — placed panes shar
   // fit), ✕ at its end.
   const d = dockOf(w.screen);
   expect(d).toBeTruthy();
-  expect(d.top).toMatch(/^\+\d ‹ .*Process dock {3}kit guard {3}ag-7f3 · following$/);
-  expect(body(d.body)).toContain("✓ pushed");
+  expect(d.top).toMatch(/^\+\d ‹ .*dev · bun run dev {3}kit guard {3}ag-7f3 · following$/);
+  expect(body(d.body)).toContain("Pushed conch:dev.");
   expect(w.screen).not.toMatch(/◫|╭─ /);
   // The prompt is Claude Code's: rules above and below the `> ` line.
   expect(w.screen).toMatch(PROMPT);
   expect(w.screen).not.toMatch(/^╭─+╮$/m);
-  // A mod whose pane is placed doesn't repeat it above the prompt or on the
-  // status line's right: no dock chip, R·E·C, kit line, bridge band. Cache
-  // keeper's pane opens only on its command, so its row stays.
+  // Every mod draws its band, its pane placed or not, stacked in
+  // plugin-name order.
   const above = abovePrompt(w.screen).join("\n");
-  for (const s of ["dev :5173", "R 1 · E 1", "⛭ kit", "detached"]) expect(above).not.toContain(s);
-  expect(above).toMatch(/ctx .* · wk 50% · cache 4:\d\d \(1h\)/);
-  expect(above).toContain("⇱ ag-7f3 working · [ Open ] [ Following ]");
-  const status = w.screen.split("\n").find((l) => l.includes("~/code/conch main"));
-  for (const s of ["● dev", "⛭ guard"]) expect(status).not.toContain(s);
-  // At 120 the panes the mods opened unasked aren't placed: only the follow
-  // pane, which the person opened, docks (alone, so no title), and the rows
-  // are back.
+  const order = [/♨ cache cooling 4:\d\d/, /✓ ag-7f3 \[ Open \] \[ Following \] done \[ ✕ \]/, /⛭ kit · 5 machines · 15 secrets · jj @ kxryzmor · guard on/,
+    /● dev :5173 ready {2}\[ Restart \] \[ Stop \]/, /▌✓ done · Committed as kxryzmor/, /R 1 · E 1 · C 0 · \/touched Review 1/];
+  const at = order.map((re) => above.search(re));
+  expect(at.every((i) => i >= 0)).toBe(true);
+  expect([...at].sort((a, b) => a - b)).toEqual(at);
+  // The status line entries, a row each under this Mac's status line.
+  expect(w.screen).toMatch(/\n {2}.*~\/code\/conch main.*\n {2}⚠ conch-status-bridge/);
+  expect(entriesOf(w.screen)).toEqual([
+    "conch-status-bridge: conch ✓ done", "conch-process-dock: ● dev :5173", "conch-secret-shield: ◈ shield · 1 blocked · 0 masked",
+    "conch-detach: ⇱ detached · ag-7f3", "conch-kit-guard: ⛭ kit guard on",
+  ]);
+  // At 120 the panes the mods opened unasked aren't placed: only the ones
+  // the person opened (the @pane preview, the follow pane) dock, as tabs.
   await w.demo.invoke("pty_resize", { termId: "t1", cols: 120, rows: 40 });
   const mid = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
-  expect(dockOf(mid)?.top).toBe("");
-  expect(body(dockOf(mid)?.body)).toContain("✓ pushed");
+  expect(dockOf(mid)?.top).toBe("pane:bun · attached   ag-7f3 · following");
+  expect(body(dockOf(mid)?.body)).toContain("Pushed conch:dev.");
   const back = abovePrompt(mid).join("\n");
-  for (const s of ["dev :5173", "ctx", "R 1 · E 1", "⛭ kit", "detached"]) expect(back).toContain(s);
-  expect(mid).toContain("⛭ guard");
-  // At 80 the follow pane is a box above the prompt.
+  for (const s of ["dev :5173", "ctx", "R 1 · E 1", "⛭ kit", "ag-7f3"]) expect(back).toContain(s);
+  // At 80 they're a box above the prompt, its tab row listing them.
   await w.demo.invoke("pty_resize", { termId: "t1", cols: 80, rows: 40 });
   const narrow = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
   for (const line of narrow.split("\n")) expect([...line].length).toBeLessThanOrEqual(80);
   expect(narrow).toMatch(PROMPT);
   expect(dockOf(narrow)).toBeNull();
-  expect(body(inlineOf(narrow))).toContain("✓ pushed");
+  expect(inlineOf(narrow)[0].trim()).toBe("pane:bun · attached   ag-7f3 · following");
+  expect(body(inlineOf(narrow))).toContain("Pushed conch:dev.");
   await w.demo.invoke("pty_resize", { termId: "t1", cols: 180, rows: 50 });
   // This Mac's look: its status line, its mode, the legend.
   expect(w.screen).toContain("~/code/conch main");
@@ -528,9 +588,12 @@ test("claude mods live: every mod that's on in one session — placed panes shar
   expect(w.screen).toMatch(/1●bridge .* 9●kit/);
   // Each mod acted.
   const all = w.all();
-  for (const s of ["@pane:bun·conch", "[ Allow the edit ] [ Deny ]", "process-dock: took the background job", "Denied by kit guard (in-process)",
-    "[ Use jj command ] [ Dismiss ]", "••••masked", "secret shield: masked 1 secret", "moved to Conch agent ag-7f3", "Prompt cache goes cold in"])
+  for (const s of ["@pane:bun", "⧉ pane:bun  5 lines attached", "[ Allow the edit ] [ Deny ]", "Allowed — edited ~/code/conch/ui/src/minimap.js",
+    "▌◆ blocked · question · collision · minimap.js", 'conch-process-dock: started as the managed process "dev"',
+    "Reason: conch-kit-guard:", "[ ⇥ Use ] [ Copy jj command ] [ Dismiss ]", " ✗ secret-shield blocked `cat ~/.docker/config.json` prints a file of credentials",
+    "Detached to Conch agent ag-7f3", "Conch agent ag-7f3 finished", "Prompt cache goes cold in"])
     expect(all).toContain(s);
+  expect(all).not.toMatch(/bun·conch|aHV0c29u/);
   expect(all).not.toMatch(/※ [^※]* off —/);
   expect(all).not.toMatch(/[⌘⌥]|re-warm/);
   // The theme's colours, as 24-bit (Conch — Subliminal's claude blue).
@@ -542,7 +605,7 @@ test("claude mods live: every mod that's on in one session — placed panes shar
 test("claude mods live with every mod off is plain Claude Code, a ※ line where each would have acted", async () => {
   const w = await live(NAMES);
   const all = w.all();
-  for (const s of ["Collision", "process-dock: took", "••••masked", "moved to Conch agent"]) expect(all).not.toContain(s);
+  for (const s of ["Collision", "conch-process-dock: started", "secret-shield blocked", "Detached to Conch agent", "⚠ conch-"]) expect(all).not.toContain(s);
   expect(all).toContain("Unknown slash command: detach");
   // settings.json's own kit hook still guards git, without the mod.
   expect(all).toContain("PreToolUse:Bash hook error: [kit hook guard]");
