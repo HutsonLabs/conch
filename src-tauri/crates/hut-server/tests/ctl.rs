@@ -642,3 +642,100 @@ fn ctl_panes_lists_every_holder() {
     let table = stdout(&run(th(&home, None, &["panes"])));
     assert!(table.starts_with("ID ") && table.contains(CALLER) && table.contains("hut_sh_other1"), "{table}");
 }
+
+/// `conch` run by a pane's own shell: `th --holders-dir <dir> <args>`, its
+/// stdout to `out` and its exit status to `out.status`, then the shell sleeps.
+fn from_the_pane(home: &Home, out: &std::path::Path, args: &str) -> String {
+    let dir = home.data_dir().join("holders").to_string_lossy().into_owned();
+    format!(
+        "'{BIN}' th --holders-dir '{dir}' {args} > '{o}.tmp' 2>&1; echo $? > '{o}.status'; mv '{o}.tmp' '{o}'; exec sleep 30",
+        o = out.display()
+    )
+}
+
+/// The Claude mods ask which pane they really run in: `pid` and `tty` on
+/// every row, and `here` on the one whose shell is an ancestor of `conch`.
+/// A process that only inherited a pane id (the test runner here, a daemon
+/// or a background job in life) is in none.
+#[test]
+fn ctl_panes_says_which_pane_the_caller_runs_in() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    let out = home.scratch("here").join("panes.json");
+    h.spawn(&home, "hut_sh_other1", "exec sleep 30");
+    h.spawn(&home, CALLER, &from_the_pane(&home, &out, "panes --json"));
+    assert!(wait_until(WAIT, || out.exists()), "the pane's conch never wrote {}", out.display());
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let rows = v.as_array().unwrap();
+    let me = rows.iter().find(|r| r["id"] == CALLER).unwrap();
+    let other = rows.iter().find(|r| r["id"] == "hut_sh_other1").unwrap();
+    assert_eq!(me["here"], true, "{v}");
+    assert!(other.get("here").is_none(), "{v}");
+    for r in rows {
+        assert!(r["pid"].as_u64().is_some_and(|p| p > 1), "pid in {r}");
+        assert!(r["tty"].is_null() || r["tty"].as_str().is_some_and(|t| t.starts_with("/dev/")), "tty in {r}");
+    }
+    let o = run(th(&home, Some(CALLER), &["panes", "--json"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("\"here\""), "the test runner runs in no pane: {}", stdout(&o));
+}
+
+/// `status --here` sets the status only for the pane the caller runs in: a
+/// pane id inherited through the environment is refused (exit 2) and the
+/// pane's status is left as it was.
+#[test]
+fn ctl_status_here_refuses_an_inherited_pane_id() {
+    use hut_proto::program_status::State;
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, "hut_sh_other1", "exec sleep 30");
+    let o = run(th(&home, Some("hut_sh_other1"), &["status", "working", "--here", "--title", "Not mine"]));
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(stderr(&o).contains("does not run in pane"), "{}", stderr(&o));
+    assert!(status_of(&h, "hut_sh_other1").is_empty());
+
+    let out = home.scratch("here").join("status.out");
+    h.spawn(&home, CALLER, &from_the_pane(&home, &out, &format!("status done --here --pane {CALLER} --title Mine")));
+    assert!(wait_until(WAIT, || out.exists()), "the pane's conch never ran");
+    let code = std::fs::read_to_string(out.with_extension("out.status")).unwrap_or_default();
+    assert_eq!(code.trim(), "0", "{}", std::fs::read_to_string(&out).unwrap_or_default());
+    assert_eq!(status_of(&h, CALLER).last().map(|r| (r.state, r.title.clone())), Some((State::Done, Some("Mine".into()))));
+}
+
+/// `conch agent run` (hidden from the help, which lists the pane verbs) spawns
+/// a detached agent through hut_core::agents with `claude` from PATH, hands
+/// it the opening prompt and prints the app CLI's report; `--resume` reaches
+/// claude's argv. The stub claude records its argv and echoes its input.
+#[test]
+fn ctl_agent_run_spawns_a_detached_agent() {
+    let home = Home::new();
+    let bin = home.scratch("bin");
+    let claude = bin.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$AGDIR/argv\"\nexec /bin/cat\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let work = home.scratch("work");
+    let mut cmd = th(&home, None, &["agent", "run", "--cwd", work.to_str().unwrap(), "--label", "detached", "--resume", "sess-1", "--prompt", "carry on"]);
+    cmd.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    let o = run(cmd);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let report = stdout(&o);
+    let first = report.lines().next().unwrap_or_default();
+    let id = first.split(" · ").next().unwrap_or_default().to_string();
+    assert!(id.starts_with("ag_") && first.contains(" · spawned · pid "), "{report}");
+    assert!(first.ends_with(&format!("/agents/{id}/")), "{report}");
+    let pid: i32 = first.split(" · pid ").nth(1).and_then(|r| r.split(' ').next()).and_then(|p| p.parse().ok()).unwrap();
+    let dir = hut_core::app_dir::under(home.path()).join("agents").join(&id);
+    let got = wait_until(WAIT, || std::fs::read_to_string(dir.join("out.ndjson")).is_ok_and(|s| s.contains("carry on")));
+    let argv = std::fs::read_to_string(dir.join("argv")).unwrap_or_default();
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert!(got, "the prompt never reached the agent");
+    assert!(argv.contains("--resume\nsess-1\n"), "{argv}");
+    let meta = std::fs::read_to_string(dir.join("meta.jsonl")).unwrap();
+    assert!(meta.contains("\"label\":\"detached\""), "{meta}");
+
+    // A missing cwd fails before anything starts, as the app's CLI does.
+    let o = run(th(&home, None, &["agent", "run", "--cwd", "/no/such/dir", "--prompt", "x"]));
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("--cwd /no/such/dir"), "{}", stderr(&o));
+}

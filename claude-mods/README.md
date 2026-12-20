@@ -7,15 +7,36 @@ the Conch parts stay quiet and the rest still works.
 
 | Mod | What it does |
 | --- | --- |
-| `conch-status-bridge` | Tells Conch what this pane's Claude is doing (`conch status working\|blocked\|done\|error`, with `--kind permission\|question`), and a one-line status band: state · current tool · elapsed. |
-| `conch-pane-mentions` | `@pane:<name>` attaches another Conch pane's screen (`conch read`) to the prompt, with autocomplete from `conch panes --json`, chips above the prompt and a live preview pane (`/pane-preview`). |
-| `conch-process-dock` | A backgrounded dev server (`npm run dev &`, `run_in_background`) runs as a managed process instead: live log pane, ready detection, Restart / Stop chips, and `dock_start` / `dock_wait` / `dock_log` / `dock_stop` tools (`/dock`). |
-| `conch-collision-guard` | Journals every edit to `~/.conch/mods/edits.jsonl`; an edit to a file another session changed in the last 30 minutes waits for Allow / Deny, with the other session's change in a pane. |
-| `conch-cache-keeper` | A meter band: context used, the 5-hour and weekly limits, the prompt cache's warm countdown, and a toast before it goes cold; `/cache-keeper` (`/meters`) opens a Usage pane. |
-| `conch-touch-map` | Every file the session read, edited or created, live in a pane (`/touched`), and `R n · E n · C n` above the prompt. |
-| `conch-secret-shield` | Denies shell commands that would print a secret into the transcript (`kit secret get X` uncaptured, `cat .env`, `printenv`), masks credentials in tool output; red band on a deny, toast on a mask, `/shield` log. |
-| `conch-detach` | `/detach` hands the conversation to a detached Conch agent that resumes it (`conch agent run --resume <session>`; a handoff brief via `--prompt-file` where conch is older), with Open / Follow and a pane that follows its output. |
-| `conch-kit-guard` | kit's guard in-process: no git writes in a jj repo (with the jj command to use), and a session banner of kit machines and secret names that folds to a line; `/kit-guard` pane. A no-op where kit is not installed. |
+| `conch-status-bridge` | Tells Conch what this pane's Claude is doing (`conch status working\|blocked\|done\|error`, with `--kind permission\|question`; blocked too while another mod's pane waits on the person, collision-guard's Allow / Deny), a tinted status band (state · current tool · elapsed), a `conch ● working` status line, and a Turn timeline pane (`/timeline`) that opens as a turn starts. |
+| `conch-pane-mentions` | `@pane:<name>` attaches another Conch pane's screen (`conch read`) to the prompt: each pane has a unique name (its title, then its folder, then its id's tail), autocomplete from `conch panes --json`, a chip as the mention is typed and after it is sent, and a live preview pane that opens on send (`/pane-preview` lists the panes, `/pane-preview <name>` shows one). |
+| `conch-process-dock` | A backgrounded dev server (`npm run dev &`, `run_in_background`) runs as a managed process instead, named for what it runs (`dev`, `http.server :8765`): its log pane opens as it is taken over, ready detection, a chip row with Restart / Stop, pid and uptime, a status line entry, and `dock_start` / `dock_wait` / `dock_log` / `dock_stop` tools (`/dock`). |
+| `conch-collision-guard` | Journals every edit to `~/.conch/mods/edits.jsonl` under the session's title; an edit to a file another session changed in the last 30 minutes waits for Allow / Deny on an amber band, with the other session's change in a pane (or, where none fits, the engine's question and the diff a line to a row); the band then says what was decided. A background session no one watches pauses the edit once and says so. |
+| `conch-cache-keeper` | A meter band: context used, the 5-hour and weekly limits (a window the engine doesn't report is left out), the prompt cache's countdown (seconds under ten minutes; a 1-hour cache too), and a toast before it goes cold; `/cache-keeper` (`/meters`) opens a Usage pane. |
+| `conch-touch-map` | Every file the session read, edited or created (Bash's plain reads and writes too: `cat f`, `> f`, `>> f`, `tee f`, `sed -i … f`), each with its last action, in a pane that opens at the first file (`/touched`), and `R n · E n · C n` above the prompt. |
+| `conch-secret-shield` | Denies shell commands that would print a secret into the transcript (`kit secret get X` uncaptured, `cat .env`, `printenv`), masks credentials in tool output; a red band on a deny, a toast on a mask, a status line count, `/shield` log. |
+| `conch-detach` | `/detach` hands the conversation to a detached Conch agent that resumes it (`conch agent run --resume <session>`; a handoff brief via `--prompt-file` where conch is older) and opens a pane that follows its output; Open shows it in a new Conch pane, Follow here. |
+| `conch-kit-guard` | kit's guard in-process: no git writes in a jj repo, the deny row offering the jj command to Use (into the prompt), Copy or Dismiss, and the guard's pane opening on a deny; a session banner of kit machines, secret names and the repo's jj change that folds to a line after a moment or at the first prompt; `/kit-guard` pane. A no-op where kit is not installed. |
+
+Panes a mod opens by itself (the timeline on a turn, the dock on a takeover,
+the touch map on its first file, the guard on a deny) are opened unasked:
+Claude Code places them from 144 columns (110 once the person has opened that
+pane), and narrower they wait undrawn while the band carries the news. One
+the person closed stays closed for the session; its command opens it again,
+asked, at any width, and brings it to the front (`focus`). Panes the person
+asks for (the preview on a prompt with `@pane:`, the follow pane after
+`/detach`) open at any width.
+
+The pane a session runs in is the one `conch panes --json` marks `here` (the
+pane whose shell is an ancestor of the `conch` process), not the pane id in the
+environment: a daemon or background job a pane started inherits that id, and
+must not retitle that pane's tab or claim its name (`shared/conch.ts`; status
+updates pass `conch status --here`, which refuses another pane's). An older
+conch that lists no shells is taken at the environment's word.
+
+`conch agent run` is conch-server's too (a hidden verb beside the pane
+verbs): the same spawn as the app's CLI (`hut_core::agents`, `claude` from
+PATH, `~/.conch/agents/<id>/`), so `/detach` works in any Conch pane, on the
+Mac and on a remote host, without the app's CLI on PATH.
 
 `catalog.json` lists them for Conch's mod manager (name, title, description,
 `defaultEnabled`).

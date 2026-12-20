@@ -4,12 +4,16 @@ export type KitDecision = {
   sub: string
   command: string
   instead?: string
+  // The one command to run in its place, where the git command says enough.
+  jj?: string
 }
 
 export type KitBanner = {
   machines: string[]
   secrets: string[]
   isJj: boolean
+  // The repo's jj change line: `@ kxryzmor · agent-aa50@ · trunk main`.
+  change?: string
 }
 
 declare module 'claude-code' {
@@ -19,6 +23,8 @@ declare module 'claude-code' {
       isFolded: boolean
       lastDeny: KitDecision | null
       decisions: Shaped<KitDecision[]>
+      // The person closed the guard's pane: a deny no longer opens it.
+      isPaneClosed: boolean
     }
   }
 }

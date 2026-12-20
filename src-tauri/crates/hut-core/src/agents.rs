@@ -420,6 +420,82 @@ pub fn spawn(host: &Host, p: &SpawnParams) -> Result<u32, CoreError> {
     }
 }
 
+/// Write the opening user turn into agent `agent_id`'s FIFO under `home`'s app
+/// dir, one NDJSON line, with no `origin`: only a human-typed prompt may claim
+/// `{"kind":"human"}`. `conch agent run` (the app's CLI and conch-server's)
+/// calls it right after [`spawn`].
+///
+/// Not the GUI's read-write open: a FIFO's buffered bytes die with its last
+/// open descriptor, and the caller exits right after the write, so a prompt
+/// written before the agent's own `exec 0<>` would vanish. A write-only open
+/// only succeeds once a reader holds the other end (the agent, which then
+/// keeps the pipe alive), and is made nonblocking and polled against a
+/// deadline (ENXIO: no reader yet), so an agent that died at birth can't
+/// wedge the caller.
+pub fn deliver_prompt(home: &std::path::Path, agent_id: &str, prompt: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let fifo = crate::app_dir::under(home).join(AGENTS_DIR).join(agent_id).join("in");
+    let msg = json!({
+        "type": "user",
+        "message": { "role": "user", "content": prompt },
+        "parent_tool_use_id": null,
+    });
+    let line = format!("{msg}\n");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut f = loop {
+        match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo) {
+            Ok(f) => break f,
+            Err(e) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("agent started but never opened its input — prompt not delivered: {e}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    // The fd stays O_NONBLOCK, so a prompt larger than the pipe buffer polls
+    // in bounded steps instead of parking on an agent that stopped draining.
+    let bytes = line.as_bytes();
+    let mut off = 0;
+    while off < bytes.len() {
+        match f.write(&bytes[off..]) {
+            Ok(0) => return Err("agent input closed before the prompt was delivered".into()),
+            Ok(n) => off += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("agent stopped reading its input — prompt not delivered".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("prompt could not be delivered: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// The two lines `conch agent run` prints (docs/mockups/agentic-os/
+/// 04-unattended.html): where the agent lives, then that the shell is free to
+/// go. `app` is the app dir's name under `~` (`.conch`, or `.term-hut`).
+pub fn spawn_report(agent_id: &str, pid: u32, app: &str) -> [String; 2] {
+    [
+        format!("{agent_id} · spawned · pid {pid} · ~/{app}/agents/{agent_id}/"),
+        "✓ detached — it keeps running after this shell exits".into(),
+    ]
+}
+
+/// Who started a spawn, for its meta's provenance: `cron` when `CRON` is set
+/// or the process has neither a tty on 0/1/2 nor `$TERM` (cron's bare
+/// environment), else `user`. Ties go to `user`.
+pub fn detect_started_by(any_tty: bool, term_set: bool, cron_env: bool) -> &'static str {
+    if cron_env || (!any_tty && !term_set) {
+        "cron"
+    } else {
+        "user"
+    }
+}
+
 /// A script's own error line when it printed one, `fallback` otherwise.
 fn script_failure(stderr: &str, fallback: &str) -> CoreError {
     let err = stderr.trim();

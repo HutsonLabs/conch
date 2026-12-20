@@ -12,6 +12,10 @@ export type DockProc = {
   url?: string
   startedAt: number
   readyAt?: number
+  // The child's pid, where the engine says.
+  pid?: number
+  // The port it serves on: what it printed (its URL), else what the command asked for.
+  port?: number
   exitCode?: number | null
   // Lines of output so far.
   lineCount: number
@@ -24,6 +28,10 @@ declare module 'claude-code' {
       // Each process's last lines, by name.
       logs: Record<string, string[]>
       selected: string | null
+      // The clock the chips' uptime reads, ticking while a process runs.
+      now: number
+      // The person closed the dock's pane: a takeover no longer opens it.
+      isPaneClosed: boolean
     }
   }
 }

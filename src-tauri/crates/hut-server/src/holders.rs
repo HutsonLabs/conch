@@ -98,6 +98,39 @@ pub fn foreground(shell_pid: u32) -> Option<String> {
     Some(comm.trim_end().to_string()).filter(|n| !n.is_empty())
 }
 
+/// `pid`'s parent, where the OS says (macOS: proc_pidinfo; elsewhere /proc).
+pub fn parent_of(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+        (got == size).then_some(info.pbi_ppid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
+    }
+}
+
+/// `pid` and every process above it, up to (not including) pid 1: whose
+/// descendant a process is. A process started by a pane's shell has that
+/// shell here; one that only inherited the pane's id in its environment (a
+/// daemon a pane started, a background job) does not.
+pub fn ancestry(pid: u32) -> Vec<u32> {
+    let mut out = vec![pid];
+    let mut at = pid;
+    while let Some(up) = parent_of(at).filter(|p| *p > 1 && !out.contains(p)) {
+        out.push(up);
+        at = up;
+        if out.len() > 256 {
+            break;
+        }
+    }
+    out
+}
+
 /// The terminal `shell_pid` is in (its controlling terminal, the pane's
 /// PTY): where a write shows as the pane's own output, as a program in it
 /// printing (`conch status`'s OSC 7501). Only while `shell_pid` is still

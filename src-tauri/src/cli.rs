@@ -332,6 +332,9 @@ pub fn parse() -> Launch {
     // Every verb th has (split, send, read, wait, status, panes, api), read
     // off its parser: `status` and `panes`, which the Claude mods call, once
     // fell through to opening the app.
+    // `agent` stays the app's own (`agent_run` below: it finds `claude` where
+    // the app knows to look); conch-server's hidden `agent run` is the same
+    // spawn for hosts and panes without the app's CLI, and is_verb leaves it out.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if hut_server::ctl::is_verb(&first) {
         std::process::exit(hut_server::ctl::th_status(std::env::args_os()));
@@ -642,12 +645,9 @@ fn agent_run(opts: &AgentRunOpts) -> Result<(), String> {
 /// Ties break toward "user": mislabeling a person as cron hides their run
 /// among the scheduled ones, while a mislabeled cron run merely looks
 /// hand-started — so cron requires BOTH no-TTY and no-TERM.
+/// (hut_core::agents keeps the rule, which conch-server's `agent run` shares.)
 pub(crate) fn detect_started_by(any_tty: bool, term_set: bool, cron_env: bool) -> &'static str {
-    if cron_env || (!any_tty && !term_set) {
-        "cron"
-    } else {
-        "user"
-    }
+    hut_core::agents::detect_started_by(any_tty, term_set, cron_env)
 }
 
 /// [`detect_started_by`] over this process's real fds and environment.
@@ -721,64 +721,12 @@ fn agent_run_at(
 /// the turn that isn't. Unclassified only forgoes the human-gated prompt
 /// expansions (ultracode, peer @mentions), which have no business firing
 /// overnight anyway.
+///
+/// The write itself (a nonblocking write-only open polled against a
+/// deadline) is hut_core::agents::deliver_prompt, which conch-server's
+/// `conch agent run` shares.
 fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), String> {
-    use std::io::Write;
-    let fifo = hut_core::app_dir::under(home).join("agents").join(agent_id).join("in");
-    let msg = serde_json::json!({
-        "type": "user",
-        "message": { "role": "user", "content": prompt },
-        "parent_tool_use_id": null,
-    });
-    let line = format!("{msg}\n");
-
-    // NOT the GUI's rw open: a FIFO's buffered bytes die with its last open
-    // descriptor, and this process exits right after the write — a prompt
-    // written before the agent's own `exec 0<>` open would silently vanish,
-    // which for cron means an agent that sits idle all night. A write-only
-    // open can't race that way (it only succeeds once a reader holds the
-    // other end, and that reader — the agent — then keeps the pipe alive),
-    // but a plain O_WRONLY open *blocks* until the reader appears, and an
-    // agent that died at birth would wedge the CLI forever. So: nonblocking
-    // write-only, polled against a deadline — ENXIO means "no reader yet".
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut f = loop {
-        use std::os::unix::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&fifo)
-        {
-            Ok(f) => break f,
-            Err(e) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!(
-                        "agent started but never opened its input — prompt not delivered: {e}"
-                    ));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
-    };
-    // The fd stays O_NONBLOCK, so a prompt larger than the pipe buffer polls
-    // in bounded steps instead of parking forever on an agent that stopped
-    // draining (same shape as agents.rs's Writer::write_line).
-    let bytes = line.as_bytes();
-    let mut off = 0;
-    while off < bytes.len() {
-        match f.write(&bytes[off..]) {
-            Ok(0) => return Err("agent input closed before the prompt was delivered".into()),
-            Ok(n) => off += n,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if std::time::Instant::now() >= deadline {
-                    return Err("agent stopped reading its input — prompt not delivered".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(format!("prompt could not be delivered: {e}")),
-        }
-    }
-    Ok(())
+    hut_core::agents::deliver_prompt(home, agent_id, prompt)
 }
 
 /// The two lines `conch agent run` prints — exactly the mockup's shape
@@ -786,10 +734,7 @@ fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), Strin
 /// the one fact that matters, that this shell is now free to go away. `app`
 /// is the app dir's name under `~` (`.conch`, or `.term-hut` until moved).
 fn spawn_report(agent_id: &str, pid: u32, app: &str) -> [String; 2] {
-    [
-        format!("{agent_id} · spawned · pid {pid} · ~/{app}/agents/{agent_id}/"),
-        "✓ detached — it keeps running after this shell exits".into(),
-    ]
+    hut_core::agents::spawn_report(agent_id, pid, app)
 }
 
 fn exit_report(r: Result<(), String>) -> ! {

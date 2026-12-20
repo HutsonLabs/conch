@@ -45,8 +45,22 @@
 //   status`).
 // - `pane.list{}`: the panes the caller can address with these verbs (every
 //   live holder in this holders dir, the same set `send` and `read` reach):
-//   `{id, title, cwd, command}` each, `title` the newest program status
-//   title, else the foreground program.
+//   `{id, title, cwd, command, pid, tty}` each, `title` the newest program
+//   status title, else the foreground program, `pid` the pane's shell and
+//   `tty` its terminal (null where the OS won't say). `conch panes --json`
+//   adds `here: true` to the pane whose shell is an ancestor of the `conch`
+//   process: the pane the caller really runs in. A pane id in the
+//   environment is only inherited (a daemon or background job a pane
+//   started keeps it), so a caller that must not act for another pane
+//   (the Claude mods) asks which pane is `here`, and `conch status --here`
+//   refuses (exit 2) unless the pane it sets is the caller's.
+// - `conch agent run …` (a CLI verb, no ctl.sock request, hidden from the
+//   help): spawns a detached agent exactly as the app's `conch agent run`
+//   does (hut_core::agents::spawn and deliver_prompt; `claude` from PATH;
+//   `~/.conch/agents/<id>/`; the same report lines), so the Claude mods'
+//   `/detach` and a host's new-agent launch work where only conch-server's
+//   `conch` is on PATH (every Conch pane: hold puts ~/.conch/bin first). The
+//   app's own `conch` keeps its own `agent` (cli.rs) and forwards the rest.
 // - `api.list`: this daemon's methods for `th api list/describe` (api.rs):
 //   these verbs and the cap table's, each with its class, whether this
 //   daemon serves it and a JSON example. It only describes; it runs
@@ -382,7 +396,8 @@ impl Ctl {
                     .rev()
                     .find_map(|s| s.title.clone())
                     .unwrap_or_else(|| command.clone());
-                json!({ "id": r.pane, "title": title, "cwd": cwd, "command": command })
+                let tty = holders::tty_of(r.shell_pid, r.pid).map(|t| t.to_string_lossy().into_owned());
+                json!({ "id": r.pane, "title": title, "cwd": cwd, "command": command, "pid": r.shell_pid, "tty": tty })
             })
             .collect();
         Ok(Value::Array(out))
@@ -914,12 +929,25 @@ enum Verb {
         /// The pane; this one (`$HUT_PANE`, else `$CONCH_PANE_ID`) if none.
         #[arg(long)]
         pane: Option<String>,
+        /// Only if this process runs in that pane (its shell is an
+        /// ancestor): an id inherited by a daemon or a background job is
+        /// refused, exit 2.
+        #[arg(long)]
+        here: bool,
     },
     /// List the panes these verbs can address: id, title, cwd, command.
     Panes {
-        /// As JSON: `[{id, title, cwd, command}]`.
+        /// As JSON: `[{id, title, cwd, command, pid, tty, here?}]`, `here`
+        /// on the pane this process runs in.
         #[arg(long)]
         json: bool,
+    },
+    /// Detached agents (`conch agent run`), as the app's CLI spawns them,
+    /// for hosts and panes without it. Hidden: the help lists pane verbs.
+    #[command(hide = true)]
+    Agent {
+        #[command(subcommand)]
+        verb: AgentVerb,
     },
     /// List or describe the methods of the running daemon (this th's own
     /// when none runs): each request's class, events, and JSON examples.
@@ -927,6 +955,77 @@ enum Verb {
         #[command(subcommand)]
         verb: ApiVerb,
     },
+}
+
+#[derive(Subcommand)]
+enum AgentVerb {
+    /// Spawn a detached agent with an opening prompt; it outlives this
+    /// process. Prints `<id> · spawned · pid <pid> · ~/.conch/agents/<id>/`.
+    Run(AgentRunArgs),
+}
+
+/// The app's `conch agent run` options (src-tauri/src/cli.rs AgentRunOpts).
+#[derive(clap::Args, Debug, Default)]
+#[command(group = clap::ArgGroup::new("prompt_src").required(true).multiple(false))]
+pub struct AgentRunArgs {
+    /// Working directory for the agent (defaults to the current directory).
+    #[arg(long)]
+    pub cwd: Option<String>,
+    /// The opening prompt, inline.
+    #[arg(long, group = "prompt_src")]
+    pub prompt: Option<String>,
+    /// Read the opening prompt from a file.
+    #[arg(long, group = "prompt_src")]
+    pub prompt_file: Option<String>,
+    /// Label recorded in the agent's meta.
+    #[arg(long)]
+    pub label: Option<String>,
+    /// acceptEdits | default | plan | bypassPermissions
+    #[arg(long)]
+    pub permission_mode: Option<String>,
+    #[arg(long)]
+    pub model: Option<String>,
+    #[arg(long)]
+    pub effort: Option<String>,
+    /// Resume this Claude Code session: the agent picks up its
+    /// conversation, the prompt its next turn.
+    #[arg(long, value_name = "SESSION_ID")]
+    pub resume: Option<String>,
+}
+
+/// `conch agent run` on `host`: hut_core::agents' spawn (the app dir's
+/// `agents/<id>/`, `claude` from the host's PATH), then the opening prompt
+/// into its FIFO. Answers the agent's id and pid.
+pub fn agent_run(host: &hut_core::agents::Host, a: &AgentRunArgs, started_by: &str) -> Result<(String, u32), String> {
+    let prompt = match (&a.prompt, &a.prompt_file) {
+        (Some(p), None) => p.clone(),
+        (None, Some(f)) => std::fs::read_to_string(f).map_err(|e| format!("cannot read --prompt-file {f}: {e}"))?,
+        _ => return Err("exactly one of --prompt/--prompt-file is required".into()),
+    };
+    if prompt.trim().is_empty() {
+        return Err("the prompt is empty — the agent would sit idle forever".into());
+    }
+    // A missing cwd fails now, where the caller sees it, not as an agent
+    // quietly working in $HOME.
+    let cwd = match &a.cwd {
+        Some(c) => std::fs::canonicalize(c).map_err(|e| format!("--cwd {c}: {e}"))?,
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let id = hut_core::agents::mint_agent_id();
+    let params = hut_core::agents::SpawnParams {
+        agent_id: id.clone(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        permission_mode: a.permission_mode.clone(),
+        model: a.model.clone(),
+        effort: a.effort.clone(),
+        resume: a.resume.clone(),
+        label: a.label.clone(),
+        started_by: started_by.into(),
+        ..Default::default()
+    };
+    let pid = hut_core::agents::spawn(host, &params).map_err(|e| e.to_string())?;
+    hut_core::agents::deliver_prompt(&host.home, &id, &prompt)?;
+    Ok((id, pid))
 }
 
 #[derive(Subcommand)]
@@ -998,6 +1097,26 @@ fn env_pane() -> Option<String> {
         .or_else(|| std::env::var("TERM_HUT_PANE_ID").ok().filter(|p| !p.is_empty()))
 }
 
+/// Whether `pane.list` row `row` is pane `pane`: its holder id, or the app's
+/// pane key (`sh_…`) the holder id ends in (as `Ctl::holder_pane` maps it).
+fn pane_is(row: &Value, pane: &str) -> bool {
+    row["id"].as_str().is_some_and(|id| id == pane || (pane.starts_with("sh_") && id.ends_with(&format!("_{pane}"))))
+}
+
+/// Whether the pane shell `pid` is an ancestor of this process.
+fn is_mine(pid: u32) -> bool {
+    holders::ancestry(std::process::id()).contains(&pid)
+}
+
+/// `here: true` on the row whose shell is in `ancestry` (this process's).
+fn mark_here(list: &mut Value, ancestry: &[u32]) {
+    for row in list.as_array_mut().into_iter().flatten() {
+        if row["pid"].as_u64().is_some_and(|pid| ancestry.contains(&(pid as u32))) {
+            row["here"] = json!(true);
+        }
+    }
+}
+
 /// `conch panes`' table: a header, then a row per pane, columns padded.
 fn panes_table(v: &Value) -> String {
     let rows: Vec<[String; 4]> = std::iter::once(["ID", "TITLE", "CWD", "COMMAND"].map(String::from))
@@ -1024,7 +1143,8 @@ pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 /// its own CLI, read off the parser so a new verb can't be left out.
 pub fn is_verb(name: &str) -> bool {
     use clap::CommandFactory;
-    !name.starts_with('-') && ThCli::command().get_subcommands().any(|c| c.get_name() == name)
+    // A hidden verb (`agent`) is conch-server's own: the app's CLI has its own.
+    !name.starts_with('-') && ThCli::command().get_subcommands().any(|c| c.get_name() == name && !c.is_hide_set())
 }
 
 /// [`main_from`]'s exit status (0..=255), for a caller that exits itself
@@ -1093,7 +1213,20 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
                 let v = call(WAIT, args)?;
                 Ok(v["line"].as_str().map(str::to_string))
             }
-            Verb::Status { state, kind, title, msg, pane } => {
+            Verb::Status { state, kind, title, msg, pane, here } => {
+                let pane = caller(pane)?;
+                if here {
+                    let list = call(PANES, json!({}))?;
+                    let row = list.as_array().into_iter().flatten().find(|r| pane_is(r, &pane));
+                    let mine = row.and_then(|r| r["pid"].as_u64()).is_some_and(|pid| is_mine(pid as u32));
+                    if !mine {
+                        return Err(CtlError::new(
+                            EXIT_USAGE,
+                            format!("this process does not run in pane {pane} (an inherited pane id?): status not set"),
+                        ));
+                    }
+                }
+                let pane = Some(pane);
                 let state = match state {
                     StatusState::Idle => "idle",
                     StatusState::Working => "working",
@@ -1120,8 +1253,20 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
                 Ok(None)
             }
             Verb::Panes { json } => {
-                let v = call(PANES, json!({}))?;
+                let mut v = call(PANES, json!({}))?;
+                mark_here(&mut v, &holders::ancestry(std::process::id()));
                 Ok(Some(if json { v.to_string() } else { panes_table(&v) }))
+            }
+            Verb::Agent { verb: AgentVerb::Run(a) } => {
+                let host = hut_core::agents::Host::current().map_err(|e| failed(e.to_string()))?;
+                let any_tty = unsafe { libc::isatty(0) == 1 || libc::isatty(1) == 1 || libc::isatty(2) == 1 };
+                let term_set = std::env::var("TERM").is_ok_and(|t| !t.is_empty());
+                let by = hut_core::agents::detect_started_by(any_tty, term_set, std::env::var_os("CRON").is_some());
+                // The app CLI's own error line, `hut: …`, exit 1.
+                let (id, pid) = agent_run(&host, &a, by).map_err(|e| CtlError::new(1, e))?;
+                let app = hut_core::app_dir::under(&host.home);
+                let app = app.file_name().map_or_else(|| hut_core::app_dir::NAME.to_string(), |n| n.to_string_lossy().into_owned());
+                Ok(Some(hut_core::agents::spawn_report(&id, pid, &app).join("\n")))
             }
             Verb::Api { verb } => api(&holders, verb),
         }
@@ -1151,6 +1296,19 @@ mod tests {
         assert!(mint_pane("hut_sh_x12345").starts_with("hut_sh_"));
         assert!(mint_pane("p1").starts_with("hut_sh_"));
         assert_ne!(mint_pane("p1"), mint_pane("p1"));
+    }
+
+    #[test]
+    fn here_marks_the_pane_whose_shell_is_an_ancestor() {
+        let mut list = json!([{ "id": "hut_a_sh_one", "pid": 10 }, { "id": "hut_a_sh_two", "pid": 20 }, { "id": "x" }]);
+        mark_here(&mut list, &[99, 20, 7]);
+        assert_eq!(list[1]["here"], true);
+        assert!(list[0].get("here").is_none() && list[2].get("here").is_none());
+        assert!(pane_is(&list[0], "hut_a_sh_one") && pane_is(&list[0], "sh_one") && !pane_is(&list[0], "sh_two"));
+        assert!(!pane_is(&list[0], "one"), "a bare tail is no pane key");
+        let me = holders::ancestry(std::process::id());
+        assert_eq!(me[0], std::process::id());
+        assert!(me.len() >= 2, "a test runs under cargo: {me:?}");
     }
 
     #[test]

@@ -1,11 +1,15 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { KitBanner, KitDecision } from '../types'
-import { RULES, denyText, gitWrites, joinPath, upTheTree } from './guard'
+import { RULES, denyText, gitWrites, jjCommand, joinPath, upTheTree } from './guard'
+import { BAND, INK, clip } from './look'
 
 const PLUGIN = 'conch-kit-guard'
 const PANE = 'kit-guard'
+// The banner folds to a line this long after the session starts (or at the
+// first prompt, whichever comes first).
+const FOLD_MS = 2500
 
 const banner = atom({ plugin: 'conch-kit-guard', key: 'banner' } as const, null)
 const isFolded = atom({ plugin: 'conch-kit-guard', key: 'isFolded' } as const, false)
@@ -13,6 +17,7 @@ const lastDeny = atom({ plugin: 'conch-kit-guard', key: 'lastDeny' } as const, n
 const decisions = atom({ plugin: 'conch-kit-guard', key: 'decisions' } as const, [], {
   shape: 'decisions-1',
 })
+const isPaneClosed = atom({ plugin: 'conch-kit-guard', key: 'isPaneClosed' } as const, false)
 
 type Engine = EngineInterface
 
@@ -40,6 +45,44 @@ function names(list: unknown[] | undefined): string[] {
   })
 }
 
+// `@ kxryzmor · agent-aa50@ · trunk main`: where this workspace stands, read
+// without snapshotting the working copy (no lock taken, nothing changed).
+export function changeLine(at: string, trunk: string): string | undefined {
+  const [change, copies] = at.trim().split('\t')
+
+  if (change === undefined || change === '') {
+    return undefined
+  }
+  const parts = [`@ ${change}`]
+
+  if (copies !== undefined && copies.trim() !== '') {
+    parts.push(copies.trim())
+  }
+
+  if (trunk.trim() !== '') {
+    parts.push(`trunk ${trunk.trim().replace(/\*$/, '')}`)
+  }
+
+  return parts.join(' · ')
+}
+
+async function jjChange($: Engine, cwd: string): Promise<string | undefined> {
+  try {
+    const at = await $.process.run(
+      ['jj', 'log', '-r', '@', '--no-graph', '--ignore-working-copy', '-T', 'change_id.shortest(8) ++ "\\t" ++ working_copies ++ "\\n"'],
+      { timeoutMs: 5000, cwd },
+    )
+    const trunk = await $.process.run(['jj', 'log', '-r', 'trunk()', '--no-graph', '--ignore-working-copy', '-T', 'bookmarks ++ "\\n"'], {
+      timeoutMs: 5000,
+      cwd,
+    })
+
+    return at.exitCode === 0 ? changeLine(at.stdout, trunk.exitCode === 0 ? trunk.stdout : '') : undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function hasJj($: Engine, dir: string, cache: Map<string, boolean>): Promise<boolean> {
   const known = cache.get(dir)
 
@@ -63,17 +106,13 @@ async function hasJj($: Engine, dir: string, cache: Map<string, boolean>): Promi
   return found
 }
 
-function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text
-}
-
 // "a, b, c +4" within `room` columns.
 function listLine(items: readonly string[], room: number): string {
   let line = ''
 
   for (const [i, item] of items.entries()) {
     const more = items.length - i
-    const next = line === '' ? item : `${line}, ${item}`
+    const next = line === '' ? item : `${line} · ${item}`
     const tail = more > 1 ? ` +${more - 1}` : ''
 
     if (next.length + tail.length > room && line !== '') {
@@ -83,6 +122,17 @@ function listLine(items: readonly string[], room: number): string {
   }
 
   return line
+}
+
+let foldTimer: Timer | undefined
+
+async function fold($: Engine): Promise<void> {
+  foldTimer?.cancel()
+  foldTimer = undefined
+
+  if (!(await read($, isFolded))) {
+    await update($, isFolded, () => true)
+  }
 }
 
 export const register: Register = on => {
@@ -96,10 +146,7 @@ export const register: Register = on => {
       name: 'kit-guard',
       description: 'Show the kit guard: its git→jj rules and recent decisions',
     })
-    const [hosts, secrets] = await Promise.all([
-      kitJson($, ['hosts']),
-      kitJson($, ['secret', 'list']),
-    ])
+    const [hosts, secrets] = await Promise.all([kitJson($, ['hosts']), kitJson($, ['secret', 'list'])])
     isKit = hosts !== undefined || secrets !== undefined
 
     if (!isKit) {
@@ -107,26 +154,36 @@ export const register: Register = on => {
 
       return started
     }
+    const isJj = await hasJj($, e.cwd, jjDirs)
+    const change = isJj ? await jjChange($, e.cwd) : undefined
     const info: KitBanner = {
       machines: names(hosts),
       secrets: names(secrets),
-      isJj: await hasJj($, e.cwd, jjDirs),
+      isJj,
+      ...(change === undefined ? {} : { change }),
     }
     await update($, banner, () => info)
     await update($, isFolded, () => false)
+    $.ui.status(isJj ? '⛭ kit guard on' : '⛭ kit guard idle (no .jj)')
+    // A moment to read, then a line.
+    foldTimer?.cancel()
+    foldTimer = $.clock.after(FOLD_MS, () => {
+      void fold($)
+    })
 
     return started
   })
 
   on('prompt.submit', async ($, e, next) => {
     await update($, lastDeny, () => null)
+    await fold($)
 
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
-      await update($, isFolded, () => true)
+      await fold($)
     }
 
     return next(e)
@@ -145,15 +202,23 @@ export const register: Register = on => {
 
     for (const write of writes) {
       if (await hasJj($, joinPath(base, write.dir), jjDirs)) {
+        const jj = jjCommand(write)
         const decision: KitDecision = {
           at: await $.clock.now(),
           verdict: 'deny',
           sub: write.sub,
           command: clip(write.segment, 200),
           instead: write.instead,
+          ...(jj === undefined ? {} : { jj }),
         }
         await update($, decisions, list => [...list, decision].slice(-50))
         await update($, lastDeny, () => decision)
+
+        // The guard's pane opens by itself on a deny (where the terminal has
+        // room; narrower, the band's deny row carries it), unless closed.
+        if (!(await read($, isPaneClosed))) {
+          await $.ui.open({ id: PANE, title: 'kit guard' }).catch(() => undefined)
+        }
 
         return { deny: denyText(write) }
       }
@@ -176,9 +241,19 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'kit-guard' }, async $ => {
-    const opened = await $.ui.open({ id: PANE, title: 'kit guard' })
+    await update($, isPaneClosed, () => false)
+    // Asked: placed at any width; `focus` brings its tab to the front.
+    const opened = await $.ui.open({ id: PANE, title: 'kit guard', focus: true })
 
     return { text: opened.isPlaced ? 'kit guard pane opened.' : `kit guard: ${RULES.length} git→jj rules.` }
+  })
+
+  on('ui.close', async ($, e, next) => {
+    if (e.id === PANE && e.origin.kind === 'person') {
+      await update($, isPaneClosed, () => true)
+    }
+
+    return next(e)
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -187,36 +262,87 @@ export const register: Register = on => {
     if (info === null || e.props.hasSurvey) {
       return next(e)
     }
-    const { Box, Text } = $.ui.resolve(e)
-    const room = Math.max(20, e.props.bodyColumns - 2)
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const width = e.props.bodyColumns
+    const room = Math.max(20, width - 2)
     const deny = await read($, lastDeny)
-    const guard = info.isJj ? 'guard on (jj repo)' : 'guard idle (no .jj here)'
+    const guard = info.isJj ? 'guard on' : 'guard idle (no .jj here)'
+    const at = info.change?.split(' · ')[0]
     const denyRow =
       deny === null ? null : (
-        <Text color="warning">
-          {clip(`✗ git ${deny.sub} denied → ${deny.instead ?? ''}`, room)}
-        </Text>
+        <Box gap={1} width={width}>
+          <Text>
+            <Text color={INK.yellow}>{'  ↳ in a jj repo:'}</Text>
+            <Text bold>{` ${clip(deny.jj ?? `git ${deny.sub} → ${deny.instead ?? ''}`, Math.max(16, room - 48))}`}</Text>
+          </Text>
+          {deny.jj !== undefined && (
+            <Button
+              key="use"
+              label="⇥ Use"
+              variant="primary"
+              hotkey="u"
+              onPress={async () => {
+                // Into the prompt as a shell line (`!`), for the person to send.
+                await $.prompt.fill({ text: `!${deny.jj ?? ''}`, mode: 'replace' })
+                await update($, lastDeny, () => null)
+              }}
+            />
+          )}
+          {deny.jj !== undefined && (
+            <Button key="copy" label="Copy jj command" hotkey="c" onPress={() => $.ui.copy({ text: deny.jj ?? '' })} />
+          )}
+          <Button key="dismiss" label="Dismiss" role="dismiss" onPress={() => update($, lastDeny, () => null)} />
+        </Box>
       )
 
     if (await read($, isFolded)) {
+      const parts = [`${info.machines.length} machines`, `${info.secrets.length} secrets`, ...(info.isJj && at !== undefined ? [`jj ${at}`] : []), guard]
+
       return (
-        <Box flexDirection="column">
-          <Text dimColor>
-            {clip(`kit · ${info.machines.length} machines · ${info.secrets.length} secrets · ${guard}`, room)}
-          </Text>
+        <Box flexDirection="column" width={width}>
+          <Box backgroundColor={BAND.quiet} width={width}>
+            <Text>
+              <Text color={INK.green}>{' ⛭ '}</Text>
+              kit
+              <Text dimColor>{clip(` · ${parts.join(' · ')}`, room - 6)}</Text>
+            </Text>
+          </Box>
           {denyRow}
         </Box>
       )
     }
 
     return (
-      <Box flexDirection="column">
-        <Text>
-          <Text color="claude">kit</Text>
-          <Text dimColor> · {guard}</Text>
-        </Text>
-        <Text dimColor>{`machines  ${listLine(info.machines, room - 10)}`}</Text>
-        <Text dimColor>{`secrets   ${listLine(info.secrets, room - 24)}  (names only)`}</Text>
+      <Box flexDirection="column" width={width}>
+        <Box backgroundColor={BAND.quiet} justifyContent="space-between" width={width}>
+          <Text>
+            <Text color={INK.green}>{' ⛭ '}</Text>
+            <Text bold>kit</Text>
+            <Text dimColor>{` · ${guard}`}</Text>
+          </Text>
+          {room > 70 && <Text dimColor>folds to a line in a moment </Text>}
+        </Box>
+        <Box backgroundColor={BAND.quiet} width={width}>
+          <Text>
+            <Text dimColor>{'   machines  '}</Text>
+            {listLine(info.machines, room - 14)}
+          </Text>
+        </Box>
+        <Box backgroundColor={BAND.quiet} width={width}>
+          <Text>
+            <Text dimColor>{'   secrets   '}</Text>
+            {listLine(info.secrets, room - 30)}
+            <Text dimColor> (names only)</Text>
+          </Text>
+        </Box>
+        {info.isJj && info.change !== undefined && (
+          <Box backgroundColor={BAND.quiet} width={width}>
+            <Text>
+              <Text dimColor>{'   repo      '}</Text>
+              {clip(`jj · ${info.change}`, room - 14)}
+            </Text>
+          </Box>
+        )}
         {denyRow}
       </Box>
     )
@@ -234,19 +360,31 @@ export const register: Register = on => {
         <Text bold>Rules</Text>
         {info === null && <Text dimColor>kit is not installed here: the guard is off.</Text>}
         {info !== null && !info.isJj && <Text dimColor>No .jj above this folder: git writes pass.</Text>}
+        {info?.change !== undefined && <Text dimColor>{clip(`jj · ${info.change}`, room)}</Text>}
         {RULES.map(rule => (
-          <Text dimColor>{clip(`git ${rule.sub} → ${rule.instead}`, room)}</Text>
+          <Text>
+            <Text color={INK.red}>{' ✗ '}</Text>
+            <Text dimColor>{clip(`git ${rule.sub} → ${rule.instead}`, room - 3)}</Text>
+          </Text>
         ))}
+        <Text>
+          <Text color={INK.green}>{' ✓ '}</Text>
+          <Text dimColor>read-only git (status, diff, log, show)</Text>
+        </Text>
         <Text bold>Recent decisions</Text>
-        {list.length === 0 && <Text dimColor>None yet.</Text>}
+        {list.length === 0 && <Text dimColor> none yet</Text>}
         {list
           .slice(-12)
           .reverse()
           .map(d => (
-            <Text color={d.verdict === 'deny' ? 'error' : 'success'}>
-              {clip(`${d.verdict === 'deny' ? '✗' : '✓'} ${Math.round((now - d.at) / 60000)}m  ${d.command}`, room)}
-            </Text>
+            <Box flexDirection="column">
+              <Text color={d.verdict === 'deny' ? INK.red : INK.green}>
+                {clip(` ${d.verdict === 'deny' ? '✗' : '✓'} ${Math.round((now - d.at) / 60000)}m  ${d.command}`, room)}
+              </Text>
+              {d.jj !== undefined && <Text dimColor>{clip(`   → ${d.jj}`, room)}</Text>}
+            </Box>
           ))}
+        <Text dimColor>in-process · no kit call per hook</Text>
       </Box>
     )
   })

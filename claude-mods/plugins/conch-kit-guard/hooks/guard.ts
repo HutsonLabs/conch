@@ -169,10 +169,51 @@ export function gitWrites(command: string): GitWrite[] {
   return found
 }
 
+const quote = (text: string) => `"${text.replace(/(["\\$`])/g, '\\$1')}"`
+
+// The one jj (or kit) command to run in this write's place, where the git
+// command says enough to write it (`git commit -am "x"` → `jj commit -m "x"`);
+// undefined where the counterpart needs a choice the command doesn't make.
+export function jjCommand(write: Pick<GitWrite, 'sub' | 'segment'>): string | undefined {
+  const argv = words(write.segment)
+  const at = argv.findIndex(w => w === write.sub)
+  const rest = at < 0 ? [] : argv.slice(at + 1)
+  const positional = rest.filter(w => !w.startsWith('-'))
+
+  switch (write.sub) {
+    case 'commit': {
+      const m = rest.findIndex(w => w === '-m' || w === '--message' || /^-[a-z]*m$/.test(w))
+      const message = m >= 0 ? rest[m + 1] : rest.find(w => w.startsWith('--message='))?.slice('--message='.length)
+
+      return message === undefined || message === '' ? undefined : `jj commit -m ${quote(message)}`
+    }
+    case 'push':
+      return 'kit push'
+    case 'pull':
+      return 'jj git fetch && jj rebase -b @ -o "trunk()"'
+    case 'stash':
+      return 'jj new'
+    case 'checkout':
+    case 'switch':
+      return positional.length === 1 && !rest.includes('--') ? `jj new ${positional[0]}` : undefined
+    case 'restore':
+      return positional.length > 0 ? `jj restore ${positional.join(' ')}` : undefined
+    case 'branch':
+      return positional.length === 1 ? `jj bookmark create ${positional[0]} -r @` : undefined
+    case 'cherry-pick':
+      return positional.length === 1 ? `jj duplicate ${positional[0]} -B @` : undefined
+    case 'revert':
+      return positional.length === 1 ? `jj revert -r ${positional[0]} -B @` : undefined
+    default:
+      return undefined
+  }
+}
+
 export function denyText(write: GitWrite): string {
   return (
     `conch-kit-guard: \`git ${write.sub}\` writes history behind jj's back in this jj repo ` +
-    `(it can lose work). Use instead: ${write.instead}. Read-only git (status, diff, log, show) is fine.`
+    `(it can lose work). Use instead: ${jjCommand(write) === undefined ? write.instead : `\`${jjCommand(write)}\` (${write.instead})`}. ` +
+    'Read-only git (status, diff, log, show) is fine.'
   )
 }
 

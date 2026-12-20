@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { feed, nameOf, takeover } from '../hooks/dock'
+import { feed, nameOf, portOf, takeover } from '../hooks/dock'
+import { label, statusText } from '../hooks/register'
 
 const BAND = {
   plugin: 'conch-process-dock',
@@ -20,7 +21,7 @@ const BAND = {
 test('which Bash calls are taken over', () => {
   expect(takeover('npm run dev &', false)).toEqual({ command: 'npm run dev', name: 'dev' })
   expect(takeover('nohup bun run dev > /tmp/dev.log 2>&1 &', false)).toEqual({ command: 'bun run dev', name: 'dev' })
-  expect(takeover('python3 -m http.server 8000', true)).toEqual({ command: 'python3 -m http.server 8000', name: 'python3' })
+  expect(takeover('python3 -m http.server 8000', true)).toEqual({ command: 'python3 -m http.server 8000', name: 'http.server' })
   expect(takeover('cd ui && npx vite --port 5173 &', false)?.name).toBe('vite')
   // Not backgrounded, not a server, or a chain that only ends in &&:
   expect(takeover('npm run dev', false)).toBeUndefined()
@@ -28,6 +29,22 @@ test('which Bash calls are taken over', () => {
   expect(takeover('npm test', true)).toBeUndefined()
   expect(takeover('make && make install', false)).toBeUndefined()
   expect(nameOf('pnpm start')).toBe('start')
+})
+
+test('a process is named for what it runs, and its port read from the command', () => {
+  expect(nameOf('python3 -m http.server 8765')).toBe('http.server')
+  expect(portOf('python3 -m http.server 8765')).toBe(8765)
+  expect(nameOf('node server.js')).toBe('server')
+  expect(nameOf('PORT=3000 bun run dev')).toBe('dev')
+  expect(portOf('PORT=3000 bun run dev')).toBe(3000)
+  expect(nameOf('uvicorn app:api --reload')).toBe('uvicorn')
+  expect(portOf('npx vite --port 5173')).toBe(5173)
+  expect(portOf('php -S localhost:8080')).toBe(8080)
+  expect(portOf('npm run dev')).toBeUndefined()
+  expect(label({ name: 'http.server', port: 8765 })).toBe('http.server :8765')
+  expect(statusText([{ name: 'dev', status: 'ready', port: 5173 } as never, { name: 'api', status: 'starting' } as never])).toBe(
+    '● dev :5173 · ◌ api starting',
+  )
 })
 
 test('output is split into lines with colour codes dropped', () => {
@@ -46,8 +63,19 @@ function machine(on: On) {
   const isKilled = new Promise<void>(resolve => {
     killed = resolve
   })
+  const ui = { status: [] as (string | undefined)[], opened: [] as { id: string; title?: string; focus?: true }[] }
   on('session.cwd', () => ({ value: '/w' }))
   on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', (_, e) => {
+    ui.status.push(e.text)
+
+    return { value: undefined }
+  })
+  on('ui.open', (_, e) => {
+    ui.opened.push({ id: e.id, ...(e.title === undefined ? {} : { title: e.title }), ...(e.focus === undefined ? {} : { focus: e.focus }) })
+
+    return { value: { isPlaced: true } }
+  })
   on('process.open', (_, e) => {
     opened.push({ argv: e.argv, ...(e.cwd === undefined ? {} : { cwd: e.cwd }) })
 
@@ -72,8 +100,11 @@ function machine(on: On) {
   })
   on('process.close', () => ({ value: undefined }))
 
-  return { clock, opened, signals }
+  return { clock, opened, signals, ui }
 }
+
+const typed = (command: string, args = '') =>
+  ({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 180 } }) as never
 
 test('a backgrounded dev server becomes a docked process with Restart and Stop', async ($, on) => {
   const { clock, opened, signals } = machine(on)
@@ -97,6 +128,38 @@ test('a backgrounded dev server becomes a docked process with Restart and Stop',
   await pressed
   await ui.unmount()
   expect(signals[0]).toBe('SIGTERM')
+})
+
+test('a takeover opens the log pane by itself; the chip row shows pid and uptime; the status line names it', async ($, on) => {
+  const { clock, ui } = machine(on)
+  const running = $.tool.run({ tool: 'Bash', command: 'python3 -m http.server 8765 &', tool_use_id: 'tu3' })
+  await clock.advance(1000)
+  await running
+
+  // Unasked (no focus): the surface places it where it has room.
+  expect(ui.opened).toEqual([{ id: 'process-dock', title: 'http.server · python3 -m http.server 8765' }])
+  // Ready on its URL's port, which here the command named too.
+  expect(ui.status).toContain('◌ http.server starting')
+  expect(ui.status.at(-1)).toBe('● http.server :5173')
+
+  await clock.advance(42_000)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const text = (await band.findAll({ type: 'Text' })).map(t => t.text).join(' ')
+  expect(text).toContain('● http.server :5173 ready')
+  expect(text).toContain('pid 42 · up 0:43')
+  const chip = await band.find({ type: 'Text', text: /● http.server/ })
+  expect(chip?.props.backgroundColor).toBe('#005f00')
+  await band.unmount()
+
+  // /dock brings the pane to the front: asked, with focus.
+  await $.command.run(typed('dock'))
+  expect(ui.opened.at(-1)).toEqual({ id: 'process-dock', title: 'http.server · python3 -m http.server 8765', focus: true })
+
+  const pane = await $.ui.mount({ plugin: 'conch-process-dock', component: 'Pane', requestId: 'process-dock', surface: 'terminal', props: { bodyColumns: 60, title: 'dock', placement: 'dock' } } as never)
+  const lines = (await pane.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  expect(lines).toContain('VITE v5 ready in 300 ms')
+  expect(lines).toContain('✓ ready · :5173')
+  await pane.unmount()
 })
 
 test('a plain Bash call is left alone', async ($, on) => {

@@ -100,6 +100,12 @@ function machine(on: On) {
 }
 
 test('a leaking command is denied, and the band turns red until the next prompt', async ($, on) => {
+  const status: (string | undefined)[] = []
+  on('ui.status', (_, e) => {
+    status.push(e.text)
+
+    return { value: undefined }
+  })
   machine(on)
   const denied = await $.tool.call({ tool: 'Bash', command: 'cat .env' })
   expect(denied.deny).toContain('would print a secret')
@@ -109,9 +115,15 @@ test('a leaking command is denied, and the band turns red until the next prompt'
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text' }))?.text).toBe('shield denied: `cat .env` prints a file of credentials')
+    const rows = (await ui.findAll({ type: 'Box' })).filter(b => b.props.backgroundColor !== undefined)
+    // Two red rows, no border.
+    expect(rows.map(b => b.props.backgroundColor)).toEqual(['#5f0000', '#5f0000'])
+    expect((await ui.findAll({ type: 'Box' })).some(b => b.props.borderStyle !== undefined)).toBe(false)
+    expect((await ui.find({ type: 'Text' }))?.text).toBe(' ✗ secret-shield blocked `cat .env` prints a file of credentials')
+    expect((await ui.find({ type: 'Text', text: /capture it/ }))?.text).toContain('kit secret run NAME=VAR -- cmd')
     await ui.unmount()
   }
+  expect(status.at(-1)).toBe('◈ shield · 1 blocked · 0 masked')
 
   await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })

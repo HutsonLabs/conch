@@ -35,21 +35,64 @@ export function takeover(command: string, isBackground: boolean): Takeover | und
   return { command: base, name: nameOf(base) }
 }
 
-// A short name: the script of `npm run dev`, else the program.
+// Interpreters whose script, not themselves, names what runs.
+const INTERPRETERS = /^(?:python[\d.]*|node|nodejs|bun|deno|ruby|php|perl|uv|poetry)$/
+
+// A short name, from what the command runs: the script of `npm run dev`
+// (dev), the module of `python3 -m http.server` (http.server), the script an
+// interpreter runs (`node server.js`: server), a runner's package (`npx
+// vite`: vite), else the program. The port it serves on goes beside the name
+// in the chip (portOf), not in it, so the name stays one word to pass to the
+// dock's tools.
 export function nameOf(command: string): string {
   const script = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)/.exec(command)
 
-  if (script?.[1] !== undefined && script[1] !== 'run') {
+  if (script?.[1] !== undefined && script[1] !== 'run' && !/\.[cm]?[jt]sx?$/.test(script[1])) {
     return script[1].replace(/[^\w.-]/g, '-')
   }
   const words = command
     .replace(/^(?:cd\s+\S+\s*&&\s*)/, '')
     .split(/\s+/)
-    .filter(w => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
-  // A runner's package names it: `npx vite` is vite.
-  const program = (/^(npx|bunx|pnpx|uvx)$/.test(words[0] ?? '') ? words[1] : words[0]) ?? 'proc'
+    .filter(w => w !== '' && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
+  const clean = (word: string) => (word.split('/').pop() ?? word).replace(/\.[cm]?[jt]sx?$|\.py$|\.rb$/, '').replace(/[^\w.-]/g, '-') || 'proc'
+  const first = words[0] ?? 'proc'
 
-  return (program.split('/').pop() ?? 'proc').replace(/[^\w.-]/g, '-') || 'proc'
+  if (/^(npx|bunx|pnpx|uvx)$/.test(first)) {
+    return clean(words[1] ?? first)
+  }
+
+  if (INTERPRETERS.test(clean(first))) {
+    const module = words.indexOf('-m')
+
+    if (module >= 0 && words[module + 1] !== undefined) {
+      return clean(words[module + 1] ?? first)
+    }
+    const run = words.slice(1).find(w => !w.startsWith('-') && !['run', 'exec', 'serve'].includes(w))
+
+    return clean(run ?? first)
+  }
+
+  return clean(first)
+}
+
+// The port a command asks for, when it says: `--port 5173`, `-p 3000`,
+// `PORT=8080 …`, `:8765`, or `http.server 8765`'s bare number.
+export function portOf(command: string): number | undefined {
+  const said =
+    /(?:--port[= ]|-p\s+|\bPORT=)(\d{2,5})\b/.exec(command)?.[1] ??
+    /(?:localhost|127\.0\.0\.1|0\.0\.0\.0)?:(\d{2,5})\b/.exec(command)?.[1] ??
+    /\bhttp\.server\s+(\d{2,5})\b/.exec(command)?.[1] ??
+    /\bphp\s+-S\s+\S*:(\d{2,5})\b/.exec(command)?.[1]
+  const port = said === undefined ? undefined : Number(said)
+
+  return port !== undefined && port > 0 && port < 65536 ? port : undefined
+}
+
+// The port a URL it printed names.
+export function urlPort(url: string | undefined): number | undefined {
+  const port = url === undefined ? undefined : /:(\d{2,5})(?:\/|$)/.exec(url)?.[1]
+
+  return port === undefined ? undefined : Number(port)
 }
 
 export function uniqueName(want: string, taken: readonly string[]): string {

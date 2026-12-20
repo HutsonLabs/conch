@@ -1,14 +1,25 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { BridgeState, BridgeStatus } from '../types'
-import { conchStatus, oneLine } from './conch'
+import type { BridgeMark, BridgeState, BridgeStatus } from '../types'
+import { conchPane, conchStatus, oneLine } from './conch'
+import { BAND, INK, clip, clock } from './look'
+
+const PLUGIN = 'conch-status-bridge'
+const PANE = 'turn'
+const PANE_TITLE = 'Turn timeline'
 
 const status = atom({ plugin: 'conch-status-bridge', key: 'status' } as const, {
   state: 'idle',
   since: 0,
 } as BridgeStatus)
 const now = atom({ plugin: 'conch-status-bridge', key: 'now' } as const, 0)
+const timeline = atom({ plugin: 'conch-status-bridge', key: 'timeline' } as const, [] as BridgeMark[])
+const turnAt = atom({ plugin: 'conch-status-bridge', key: 'turnAt' } as const, 0)
+const isPaneClosed = atom({ plugin: 'conch-status-bridge', key: 'isPaneClosed' } as const, false)
+const isInConch = atom({ plugin: 'conch-status-bridge', key: 'isInConch' } as const, false)
+// collision-guard's Allow / Deny, waiting on the person (read only).
+const collision = { plugin: 'conch-collision-guard', key: 'pending' } as const
 
 type Engine = EngineInterface
 
@@ -41,20 +52,32 @@ export function elapsed(ms: number): string {
   return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}:${String(s % 60).padStart(2, '0')}`
 }
 
-const LOOK: Record<BridgeState, { glyph: string; color: 'claude' | 'warning' | 'success' | 'error' | 'inactive' }> = {
-  idle: { glyph: '○', color: 'inactive' },
-  working: { glyph: '●', color: 'claude' },
-  blocked: { glyph: '◐', color: 'warning' },
-  done: { glyph: '✓', color: 'success' },
-  error: { glyph: '✗', color: 'error' },
+export const LOOK: Record<BridgeState, { glyph: string; ink: string; band: string; tab: string }> = {
+  idle: { glyph: '○', ink: INK.gray, band: BAND.quiet, tab: 'tab ✳' },
+  working: { glyph: '●', ink: INK.yellow, band: BAND.working, tab: 'tab ◐' },
+  blocked: { glyph: '◆', ink: INK.orange, band: BAND.blocked, tab: 'tab marked' },
+  done: { glyph: '✓', ink: INK.green, band: BAND.done, tab: 'tab ✳ · notified' },
+  error: { glyph: '✗', ink: INK.red, band: BAND.error, tab: 'tab ✗' },
+}
+
+// The state's name as the band and the status line say it.
+export function stateWord(s: Pick<BridgeStatus, 'state' | 'kind'>): string {
+  return s.state === 'blocked' && s.kind !== undefined ? `blocked · ${s.kind}` : s.state
+}
+
+// The pinned status line under the prompt: `conch ● working`.
+export function statusLine(s: Pick<BridgeStatus, 'state' | 'kind'>): string {
+  return `conch ${LOOK[s.state].glyph} ${stateWord(s)}`
 }
 
 // Conch calls go one at a time, in order, and never hold a hook up.
 let queue: Promise<unknown> = Promise.resolve()
 let lastSent = ''
+let lastState = ''
 let ticker: Timer | undefined
 let isInTurn = false
 
+// Tells Conch (in order, never holding a hook up) and pins the status line.
 function send($: Engine, next: BridgeStatus): void {
   const msg = next.detail
   const key = JSON.stringify([next.state, next.kind, next.title, msg])
@@ -63,6 +86,7 @@ function send($: Engine, next: BridgeStatus): void {
     return
   }
   lastSent = key
+  $.ui.status(statusLine(next))
   queue = queue
     .then(() =>
       conchStatus($, next.state, {
@@ -74,8 +98,28 @@ function send($: Engine, next: BridgeStatus): void {
     .catch(() => undefined)
 }
 
+// A mark on the timeline for each new state of a turn, with what Conch is
+// sent for it (nothing outside Conch).
+async function mark($: Engine, s: BridgeStatus): Promise<void> {
+  const stateKey = `${s.state}/${s.kind ?? ''}`
+
+  if (stateKey === lastState) {
+    return
+  }
+  lastState = stateKey
+
+  if (!isInTurn && s.state === 'idle') {
+    return
+  }
+  const at = await $.clock.now()
+  const label = s.detail === undefined ? stateWord(s) : `${stateWord(s)} · ${oneLine(s.detail, 60)}`
+  const sent = (await read($, isInConch)) ? `7501 ${stateWord(s)}` : undefined
+  await update($, timeline, list => [...list, { at, state: s.state, label, ...(sent === undefined ? {} : { sent }) }].slice(-60))
+}
+
 async function set($: Engine, change: (was: BridgeStatus) => BridgeStatus): Promise<void> {
   const next = await update($, status, change)
+  await mark($, next)
   send($, next)
 }
 
@@ -86,7 +130,51 @@ function tick($: Engine, isOn: boolean): void {
   if (isOn) {
     ticker = $.clock.every(1000, () => {
       void $.clock.now().then(t => update($, now, () => t))
+      void pollCollision($)
     })
+  }
+}
+
+// collision-guard's pending state, read each second of a turn as well as
+// heard as it is set (state.set below): whichever comes first.
+let heldPath: string | null = null
+
+async function pollCollision($: Engine): Promise<void> {
+  const pending = (await $.state.get(collision)).value ?? null
+  const path = pending === null ? null : pending.path
+
+  if (path !== heldPath) {
+    heldPath = path
+    await heldByCollision($, pending)
+  }
+}
+
+// The timeline opens beside the transcript by itself once a turn starts,
+// where the terminal has room (unasked, the engine places it from 144
+// columns, 110 once the person opened it; below that it waits undrawn and the
+// band carries the state). Never again once the person closed it.
+async function openUnasked($: Engine): Promise<void> {
+  if (await read($, isPaneClosed)) {
+    return
+  }
+
+  if ((await $.ui.panes()).some(p => p.id === PANE)) {
+    return
+  }
+  await $.ui.open({ id: PANE, title: PANE_TITLE })
+}
+
+// collision-guard's pane waits on the person (or stopped waiting).
+async function heldByCollision($: Engine, pending: { path: string } | null): Promise<void> {
+  if (!isInTurn) {
+    return
+  }
+
+  if (pending !== null) {
+    const file = pending.path.split('/').pop() ?? pending.path
+    await set($, was => ({ ...was, state: 'blocked', kind: 'question', detail: `collision · ${file} waits for your Allow / Deny`, isHeldByMod: true }))
+  } else {
+    await set($, was => (was.isHeldByMod === true ? { ...was, state: 'working', kind: undefined, detail: 'answered', isHeldByMod: false } : was))
   }
 }
 
@@ -94,7 +182,15 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     const t = await $.clock.now()
+    await $.command.register({
+      name: 'turn-timeline',
+      aliases: ['timeline'],
+      description: 'Show the Turn timeline: this turn as Conch heard it (working, blocked, done)',
+    })
+    await update($, isInConch, () => false)
     await set($, () => ({ state: 'idle', since: t }))
+    const pane = await conchPane($)
+    await update($, isInConch, () => pane !== undefined)
 
     return started
   })
@@ -104,8 +200,11 @@ export const register: Register = on => {
       isInTurn = true
       const t = await $.clock.now()
       await update($, now, () => t)
+      await update($, turnAt, () => t)
+      await update($, timeline, () => [])
       await set($, () => ({ state: 'working', title: oneLine(e.text, 60), since: t }))
       tick($, true)
+      await openUnasked($).catch(() => undefined)
     }
 
     return next(e)
@@ -123,6 +222,7 @@ export const register: Register = on => {
       state: isQuestion ? 'blocked' : 'working',
       ...(isQuestion ? { kind: 'question' as const } : { kind: undefined }),
       detail: isQuestion ? 'asks you a question' : detail,
+      isHeldByMod: false,
     }))
     const ran = await next(e)
 
@@ -132,6 +232,14 @@ export const register: Register = on => {
 
     return ran
   })
+
+  // Another mod's pane waiting on the person blocks the turn on them too.
+  on('state.set', { plugin: 'conch-collision-guard', key: 'pending' }, async ($, e, next) => {
+    const done = await next(e)
+    await pollCollision($).catch(() => undefined)
+
+    return done
+  }).catch(($, e, next) => next(e))
 
   on('session.state', async ($, e, next) => {
     if (isInTurn && e.status === 'waiting') {
@@ -143,7 +251,7 @@ export const register: Register = on => {
         detail: isPermission ? `${was.detail ?? 'a tool'} needs permission` : `waits on you (${e.waitingFor ?? 'input'})`,
       }))
     } else if (isInTurn && e.status === 'busy') {
-      await set($, was => (was.state === 'blocked' ? { ...was, state: 'working', kind: undefined } : was))
+      await set($, was => (was.state === 'blocked' && was.isHeldByMod !== true ? { ...was, state: 'working', kind: undefined } : was))
     }
 
     return next(e)
@@ -181,6 +289,23 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('command.run', { command: 'turn-timeline' }, async $ => {
+    await update($, isPaneClosed, () => false)
+    // Asked: placed at any width, and brought to the front (focus raises it).
+    const opened = await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true })
+    const s = await read($, status)
+
+    return { text: opened.isPlaced ? 'Turn timeline opened.' : `Turn timeline: ${stateWord(s)}${s.detail === undefined ? '' : ` · ${s.detail}`}.` }
+  })
+
+  on('ui.close', async ($, e, next) => {
+    if (e.id === PANE && e.origin.kind === 'person') {
+      await update($, isPaneClosed, () => true)
+    }
+
+    return next(e)
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const s = await read($, status)
 
@@ -190,18 +315,61 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const look = LOOK[s.state]
     const t = await read($, now)
+    const isConch = await read($, isInConch)
     const room = Math.max(20, e.props.bodyColumns - 2)
-    const clock = s.state === 'working' || s.state === 'blocked' ? ` · ${elapsed(t - s.since)}` : ''
-    const word = s.state === 'blocked' ? `blocked${s.kind === undefined ? '' : ` (${s.kind})`}` : s.state
+    const clockText = s.state === 'working' || s.state === 'blocked' ? ` · ${elapsed(t - s.since)}` : ''
+    const right = isConch ? `Conch: ${look.tab} · notch · Sessions` : ''
+    const word = stateWord(s)
     const detail = s.detail === undefined ? '' : ` · ${s.detail}`
-    const line = `${word}${detail}`
-    const cut = room - clock.length - 2
+    const showRight = right !== '' && room - right.length - 4 >= word.length + clockText.length + 24
+    const cut = room - 3 - word.length - clockText.length - (showRight ? right.length + 2 : 0)
 
     return (
-      <Box>
-        <Text color={look.color}>{look.glyph} </Text>
-        <Text>{line.length > cut ? `${line.slice(0, Math.max(0, cut - 1))}…` : line}</Text>
-        <Text dimColor>{clock}</Text>
+      <Box backgroundColor={look.band} justifyContent="space-between" width={e.props.bodyColumns}>
+        <Text>
+          <Text color={look.ink}>{`▌${look.glyph} `}</Text>
+          <Text color={look.ink} bold>
+            {word}
+          </Text>
+          <Text>{clip(detail, Math.max(0, cut))}</Text>
+          <Text dimColor>{clockText}</Text>
+        </Text>
+        {showRight && <Text dimColor>{`${right} `}</Text>}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const s = await read($, status)
+    const marks = await read($, timeline)
+    const start = await read($, turnAt)
+    const isConch = await read($, isInConch)
+    const look = LOOK[s.state]
+    const rows = Math.max(4, (e.viewport?.rows ?? 24) - 6)
+    const room = Math.max(16, e.props.bodyColumns - 2)
+
+    return (
+      <Box flexDirection="column" height="100%">
+        <Text dimColor>{isConch ? 'mirrored to Conch as it happens' : 'not in a Conch pane: nothing is sent'}</Text>
+        <Box flexDirection="column" flexGrow={1}>
+          {marks.length === 0 && <Text dimColor>no turn yet</Text>}
+          {marks.slice(-Math.floor(rows / 2)).map(m => (
+            <Box flexDirection="column">
+              <Text>
+                <Text dimColor>{`${clock(m.at - start)} `}</Text>
+                <Text color={LOOK[m.state].ink}>{`${LOOK[m.state].glyph} `}</Text>
+                {clip(m.label, room - 8)}
+              </Text>
+              {m.sent !== undefined && <Text dimColor>{`     ⇢ ${m.sent}`}</Text>}
+            </Box>
+          ))}
+        </Box>
+        <Text>
+          <Text color={look.ink}>{`${look.glyph} `}</Text>
+          {stateWord(s)}
+          <Text dimColor>{`  ·  /timeline · ${PLUGIN}`}</Text>
+        </Text>
       </Box>
     )
   })

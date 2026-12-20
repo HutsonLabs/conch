@@ -7,6 +7,11 @@ export type Touch = {
   // Last touched, in $.clock.now() milliseconds.
   at: number
   count: number
+  // The last thing done to it, in a few words: `read · 318 lines`, `+6 −6`,
+  // `new · 31 lines`, `bash sed -i`.
+  note?: string
+  // Touched by a Bash command (a redirect, cat, sed -i) at least once.
+  isBash?: boolean
 }
 
 declare module 'claude-code' {
@@ -14,6 +19,8 @@ declare module 'claude-code' {
     'conch-touch-map': {
       files: Shaped<Touch[]>
       cwd: string
+      // The person closed the touch map: the first touch no longer opens it.
+      isPaneClosed: boolean
     }
   }
 }

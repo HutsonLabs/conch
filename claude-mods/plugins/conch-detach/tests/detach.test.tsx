@@ -19,9 +19,24 @@ const BAND = {
 
 const BRIEF = '## Goal\nBisect the minimap flake\n## Next steps\n1. run 1161'
 
-function machine(on: On, options: { isConch: boolean; isForked: boolean; hasResume?: boolean }) {
+function machine(on: On, options: { isConch: boolean; isForked: boolean; hasResume?: boolean; pane?: string; failing?: string }) {
   mock.clock(on, { now: 1_000_000 })
-  mock.env(on, { HOME: '/h' })
+  mock.env(on, { HOME: '/h', ...(options.pane === undefined ? {} : { CONCH_PANE_ID: options.pane }) })
+  const opened: { id: string; title?: string; focus?: true }[] = []
+  const status: (string | undefined)[] = []
+  on('ui.open', (_, e) => {
+    opened.push({ id: e.id, ...(e.title === undefined ? {} : { title: e.title }), ...(e.focus === undefined ? {} : { focus: e.focus }) })
+
+    return { value: { isPlaced: true } }
+  })
+  on('ui.status', (_, e) => {
+    status.push(e.text)
+
+    return { value: undefined }
+  })
+  on('fs.stat', () => {
+    throw new Error('ENOENT')
+  })
   const runs: string[][] = []
   const writes: { path: string; text: string }[] = []
   on('session.cwd', () => ({ value: '/w' }))
@@ -49,12 +64,17 @@ function machine(on: On, options: { isConch: boolean; isForked: boolean; hasResu
     if (e.argv.includes('--resume') && options.hasResume !== true) {
       return { value: { exitCode: 2, stdout: '', stderr: "error: unexpected argument '--resume'", isStdoutTruncated: false, isStderrTruncated: false } }
     }
-    const stdout = e.argv[1] === 'agent' ? 'ag-7f3 · spawned · pid 9 · ~/.conch/agents/ag-7f3/\n✓ detached\n' : ''
+    if (e.argv[1] === 'agent' && options.failing !== undefined) {
+      return { value: { exitCode: 1, stdout: '', stderr: options.failing, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    const here = [{ id: 'hut_x_sh_p1', title: 'claude', cwd: '/w', command: 'claude', pid: 7, here: true }]
+    const stdout =
+      e.argv[1] === 'agent' ? 'ag-7f3 · spawned · pid 9 · ~/.conch/agents/ag-7f3/\n✓ detached\n' : e.argv[1] === 'panes' ? JSON.stringify(here) : ''
 
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
 
-  return { runs, writes }
+  return { runs, writes, opened, status }
 }
 
 test('the agent id and its progress are read from Conch\'s output', () => {
@@ -102,7 +122,7 @@ test('where conch cannot resume, /detach writes a brief and starts an agent with
     const ui = await $.ui.mount({ ...BAND, surface })
     expect(await ui.find({ type: 'Button', key: 'open' })).toBeDefined()
     expect(await ui.find({ type: 'Button', key: 'follow' })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /ag-7f3/ }))?.text).toBe('⇱ ag-7f3')
+    expect((await ui.find({ type: 'Text', text: /ag-7f3/ }))?.text).toBe(' ⇱ ag-7f3')
     await ui.unmount()
   }
 })
@@ -121,4 +141,34 @@ test('without Conch the session stays and says why', async ($, on) => {
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Button', key: 'open' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('a successful /detach opens the follow pane and pins the status line', async ($, on) => {
+  const { opened, status } = machine(on, { isConch: true, isForked: true, hasResume: true })
+  await $.command.run({ command: 'detach', args: '' } as never)
+
+  // The person's /detach: asked, so placed at any width, and at the front.
+  expect(opened).toEqual([{ id: 'detach', title: 'ag-7f3 · following', focus: true }])
+  expect(status.at(-1)).toBe('⇱ detached · ag-7f3')
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', key: 'follow' }))?.props.label).toBe('Following')
+  await ui.unmount()
+})
+
+test('conch failing says why, apart from conch missing', async ($, on) => {
+  machine(on, { isConch: true, isForked: true, hasResume: true, failing: 'hut: --cwd /w: No such file or directory (os error 2)' })
+  const ran = await $.command.run({ command: 'detach', args: '' } as never)
+  expect(ran.text).toContain('Conch could not start an agent: --cwd /w: No such file or directory (os error 2).')
+})
+
+test('Open, pressed in a Conch pane, opens the agent in a new Conch pane', async ($, on) => {
+  const { runs } = machine(on, { isConch: true, isForked: true, hasResume: true, pane: 'sh_p1' })
+  await $.command.run({ command: 'detach', args: '' } as never)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'open' })
+  await ui.unmount()
+
+  const split = runs.find(r => r[1] === 'split')
+  expect(split?.slice(0, 5)).toEqual(['conch', 'split', '--', 'sh', '-c'])
+  expect(split?.at(-1)).toBe('/h/.conch/agents/ag-7f3/out.ndjson')
 })

@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionMeasureInput, Timer } from 'claude-code'
 
 import type { Meter } from '../types'
+import { BAND, INK } from './look'
 
 const PANE = 'cache-keeper'
 const meter = atom({ plugin: 'conch-cache-keeper', key: 'meter' } as const, null)
@@ -38,10 +39,39 @@ export function leadMs(ttl: '5m' | '1h'): number {
   return ttl === '1h' ? 5 * 60_000 : 60_000
 }
 
+// The time left: m:ss under ten minutes (the seconds matter there), whole
+// minutes under the hour (an hour's cache), then h:mm.
 export function countdown(ms: number): string {
   const s = Math.max(0, Math.ceil(ms / 1000))
 
-  return s >= 600 ? `${Math.round(s / 60)}m` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+  if (s < 600) {
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+  }
+
+  return s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}h`
+}
+
+// The cache as the band says it, from what the engine reported and nothing
+// else: a warm cache with no expiry reported says warm, with no countdown.
+export function cacheWord(cache: Meter['cache'], now: number): { text: string; tone: 'warm' | 'cooling' | 'cold' } | undefined {
+  if (cache === undefined) {
+    return undefined
+  }
+
+  if (!cache.isWarm) {
+    return { text: `cache cold (${cache.ttl})`, tone: 'cold' }
+  }
+
+  if (cache.expiresAt === undefined) {
+    return { text: `cache warm (${cache.ttl})`, tone: 'warm' }
+  }
+  const left = cache.expiresAt - now
+
+  if (left <= 0) {
+    return { text: `cache cold (${cache.ttl})`, tone: 'cold' }
+  }
+
+  return { text: `${left <= leadMs(cache.ttl) ? 'cache cooling' : 'cache warm'} ${countdown(left)}`, tone: left <= leadMs(cache.ttl) ? 'cooling' : 'warm' }
 }
 
 export function bar(percent: number, cells: number): string {
@@ -132,7 +162,8 @@ export const register: Register = on => {
     } catch {
       // Keep the last reading.
     }
-    const opened = await $.ui.open({ id: PANE, title: 'Usage' })
+    // Asked: placed at any width; `focus` brings its tab to the front.
+    const opened = await $.ui.open({ id: PANE, title: 'Usage', focus: true })
 
     return { text: opened.isPlaced ? 'Usage pane opened.' : 'Usage: no pane here (try a wider terminal).' }
   })
@@ -145,26 +176,35 @@ export const register: Register = on => {
     }
     const { Box, Text } = $.ui.resolve(e)
     const t = await read($, now)
-    const parts: { text: string; color?: 'warning' | 'error' | 'success' }[] = []
+    const isWide = e.props.bodyColumns >= 90
+    // Each part: a label in its ink, the meter, the figure (bold where it counts).
+    const parts: { label?: string; ink?: string; meter?: string; text: string; isBold?: boolean; isHot?: boolean }[] = []
     const pct = m.context.percent
 
     if (pct !== undefined) {
-      parts.push({ text: `ctx ${bar(pct, 6)} ${pct}%`, ...(pct >= 80 ? { color: 'warning' as const } : {}) })
+      const tokens = m.context.tokens
+      parts.push({
+        label: 'ctx',
+        ink: INK.blue,
+        meter: bar(pct, isWide ? 12 : 6),
+        text: tokens !== undefined && isWide ? `${kTokens(tokens)}/${kTokens(m.context.window)}` : `${pct}%`,
+        isHot: pct >= 80,
+      })
     }
 
     for (const limit of m.limits) {
+      if (!Number.isFinite(limit.percentUsed)) {
+        continue
+      }
       const name = LIMIT_NAMES[limit.kind] ?? limit.kind
-      parts.push({ text: `${name} ${limit.percentUsed}%`, ...(limit.percentUsed >= 80 ? { color: 'warning' as const } : {}) })
+      parts.push({ label: name, ...(isWide ? { meter: bar(limit.percentUsed, 6) } : {}), text: `${limit.percentUsed}%`, isHot: limit.percentUsed >= 80 })
     }
+    const word = cacheWord(m.cache, t)
 
-    if (m.cache !== undefined) {
-      const left = (m.cache.expiresAt ?? 0) - t
-      const isWarm = m.cache.isWarm && left > 0
-      parts.push(
-        isWarm
-          ? { text: `cache ${countdown(left)} (${m.cache.ttl})`, ...(left <= leadMs(m.cache.ttl) ? { color: 'warning' as const } : { color: 'success' as const }) }
-          : { text: 'cache cold', color: 'error' },
-      )
+    if (word !== undefined) {
+      const ink = word.tone === 'warm' ? INK.green : word.tone === 'cooling' ? INK.yellow : INK.red
+      const [head, figure] = /^(.*?)( \d.*)?$/.exec(word.text)?.slice(1) ?? [word.text]
+      parts.push({ label: `♨ ${head ?? word.text}`, ink, text: figure?.trim() ?? '', isBold: true })
     }
 
     if (parts.length === 0) {
@@ -172,13 +212,17 @@ export const register: Register = on => {
     }
 
     return (
-      <Box>
-        {parts.map((part, i) => (
-          <Text color={part.color} dimColor={part.color === undefined}>
-            {i === 0 ? '' : ' · '}
-            {part.text}
-          </Text>
-        ))}
+      <Box backgroundColor={BAND.quiet} width={e.props.bodyColumns}>
+        <Text>
+          {parts.map((part, i) => (
+            <Text>
+              <Text dimColor>{i === 0 ? ' ' : ' │ '}</Text>
+              {part.label !== undefined && <Text color={part.isHot === true ? INK.yellow : part.ink}>{part.label}</Text>}
+              {part.meter !== undefined && <Text color={part.isHot === true ? INK.yellow : INK.blue}>{` ${part.meter}`}</Text>}
+              {part.text !== '' && <Text bold={part.isBold === true}>{` ${part.text}`}</Text>}
+            </Text>
+          ))}
+        </Text>
       </Box>
     )
   })
@@ -204,6 +248,10 @@ export const register: Register = on => {
         </Text>
         <Text bold>Limits</Text>
         {m.limits.length === 0 && <Text dimColor>None reported (no subscription windows on this account).</Text>}
+        {m.limits.length > 0 &&
+          (['five_hour', 'seven_day'] as const)
+            .filter(kind => !m.limits.some(l => l.kind === kind))
+            .map(kind => <Text dimColor>{`${LIMIT_NAMES[kind]?.padEnd(5)} not reported`}</Text>)}
         {m.limits.map(limit => (
           <Text>
             {`${(LIMIT_NAMES[limit.kind] ?? limit.kind).padEnd(5)} ${bar(limit.percentUsed, 20)} ${limit.percentUsed}%`}
@@ -214,9 +262,11 @@ export const register: Register = on => {
         {cache === undefined && <Text dimColor>Nothing cached yet.</Text>}
         {cache !== undefined && (
           <Text>
-            {cache.isWarm && (cache.expiresAt ?? 0) > t
-              ? `warm · cold in ${countdown((cache.expiresAt ?? 0) - t)} · TTL ${cache.ttl}`
-              : `cold · TTL ${cache.ttl}`}
+            {!cache.isWarm || (cache.expiresAt !== undefined && cache.expiresAt <= t)
+              ? `cold · TTL ${cache.ttl}`
+              : cache.expiresAt === undefined
+                ? `warm · TTL ${cache.ttl} · no expiry reported`
+                : `warm · cold in ${countdown(cache.expiresAt - t)} · TTL ${cache.ttl}`}
           </Text>
         )}
         {cache?.recacheTokens !== undefined && <Text dimColor>{`re-caching costs ~${kTokens(cache.recacheTokens)} tokens once cold`}</Text>}

@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { ApiContentBlock, EngineInterface, Register } from 'claude-code'
 
 import type { ShieldEntry } from '../types'
+import { BAND, INK, clip } from './look'
 import { denyText, leakOf, redactKnown } from './shield'
 
 const PANE = 'secret-shield'
@@ -65,8 +66,20 @@ async function maskResult($: Engine, block: ApiContentBlock, kinds: string[]): P
   return isChanged ? { ...block, content: parts } : undefined
 }
 
+// The way the band suggests instead: the value used, never printed.
+const HINT = 'TOKEN="$(kit secret get NAME)" cmd --token "$TOKEN" · kit secret run NAME=VAR -- cmd'
+
+// The pinned status line: how much the shield caught this session.
+export function statusText(list: readonly ShieldEntry[]): string | undefined {
+  const blocked = list.filter(x => x.kind === 'deny').length
+  const masked = list.filter(x => x.kind === 'redact').length
+
+  return blocked + masked === 0 ? undefined : `◈ shield · ${blocked} blocked · ${masked} masked`
+}
+
 async function note($: Engine, entry: ShieldEntry): Promise<void> {
-  await update($, log, list => [...list, entry].slice(-100))
+  const list = await update($, log, all => [...all, entry].slice(-100))
+  $.ui.status(statusText(list))
 }
 
 export const register: Register = on => {
@@ -77,6 +90,8 @@ export const register: Register = on => {
       aliases: ['shield'],
       description: 'Open the secret shield log: denied commands and masked tool output',
     })
+    // A reload or a resume keeps the log: the status line says it again.
+    $.ui.status(statusText(await read($, log)))
 
     return started
   })
@@ -134,7 +149,8 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'secret-shield' }, async $ => {
-    const opened = await $.ui.open({ id: PANE, title: 'Shield log' })
+    // Asked: placed at any width; `focus` brings its tab to the front.
+    const opened = await $.ui.open({ id: PANE, title: 'Shield log', focus: true })
     const list = await read($, log)
 
     return {
@@ -149,12 +165,26 @@ export const register: Register = on => {
       return next(e)
     }
     const { Box, Text } = $.ui.resolve(e)
-    const room = Math.max(20, e.props.bodyColumns - 4)
-    const line = `shield denied: ${entry.detail}`
+    const width = e.props.bodyColumns
+    const room = Math.max(20, width - 2)
+    const head = '✗ secret-shield blocked'
 
+    // Two tinted rows, as the design's red band: what was blocked, and the
+    // way that keeps the value out of the transcript.
     return (
-      <Box borderStyle="round" borderColor="error" paddingX={1}>
-        <Text color="error">{line.length > room ? `${line.slice(0, room - 1)}…` : line}</Text>
+      <Box flexDirection="column" width={width}>
+        <Box backgroundColor={BAND.red} width={width}>
+          <Text>
+            <Text color={INK.red} bold>{` ${head} `}</Text>
+            <Text color={INK.redText}>{clip(entry.detail, room - head.length - 3)}</Text>
+          </Text>
+        </Box>
+        <Box backgroundColor={BAND.red} width={width}>
+          <Text>
+            <Text color={INK.redDim}>{'   ↳ capture it: '}</Text>
+            <Text color={INK.redText}>{clip(HINT, room - 18)}</Text>
+          </Text>
+        </Box>
       </Box>
     )
   })

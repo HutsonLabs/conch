@@ -2,7 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { AgentLine, DetachedAgent } from '../types'
-import { conch, conchPane, oneLine } from './conch'
+import { conch, conchPane, conchTry, oneLine } from './conch'
+import { INK, clip } from './look'
 
 const PANE = 'detach'
 const agent = atom({ plugin: 'conch-detach', key: 'agent' } as const, null)
@@ -192,7 +193,9 @@ async function openPane($: Engine, a: DetachedAgent): Promise<void> {
   await update($, agent, was => (was === null ? was : { ...was, isFollowing: true }))
   follow($, true)
   await poll($)
-  await $.ui.open({ id: PANE, title: `${a.id} · following` })
+  // Only ever the person's (their /detach, their Follow): placed at any
+  // width, and `focus` brings its tab to the front when it is already open.
+  await $.ui.open({ id: PANE, title: `${a.id} · following`, focus: true })
 }
 
 export const register: Register = on => {
@@ -227,14 +230,16 @@ export const register: Register = on => {
     let how: string
 
     // The agent resumes this very conversation where Conch can (--resume).
-    let ran = await conch($, ['agent', 'run', '--resume', id, '--cwd', cwd, '--label', label, '--prompt', resumePrompt(note)], {
+    let ran = await conchTry($, ['agent', 'run', '--resume', id, '--cwd', cwd, '--label', label, '--prompt', resumePrompt(note)], {
       anywhere: true,
       timeoutMs: 30_000,
     })
     let briefPath: string | undefined
 
-    if (ran !== undefined && agentIdOf(ran.stdout) !== undefined) {
+    if (ran.isOk && agentIdOf(ran.stdout) !== undefined) {
       how = 'It resumed this conversation and carries on from here.'
+    } else if (!ran.isOk && ran.reason === 'missing') {
+      return { text: 'detach: Conch could not start an agent: the conch CLI is not on PATH here. This session goes on as before.' }
     } else {
       // An older conch: a fresh agent with a handoff brief instead.
       const info = await $.session.info()
@@ -257,23 +262,26 @@ export const register: Register = on => {
       } catch {
         return { text: `detach: could not write the handoff brief to ${briefPath}.` }
       }
-      ran = await conch($, ['agent', 'run', '--cwd', cwd, '--prompt-file', briefPath, '--label', label], {
+      ran = await conchTry($, ['agent', 'run', '--cwd', cwd, '--prompt-file', briefPath, '--label', label], {
         anywhere: true,
         timeoutMs: 30_000,
       })
       how = `It started from a handoff brief of this conversation (${briefPath}).`
     }
-    const agentId = ran === undefined ? undefined : agentIdOf(ran.stdout)
+    const stdout = ran.isOk ? ran.stdout : ''
+    const agentId = agentIdOf(stdout)
 
     if (agentId === undefined) {
+      const why = ran.isOk ? 'it printed no agent id' : oneLine(ran.stderr.replace(/^(?:conch|hut):\s*/, ''), 200)
+
       return {
-        text: `detach: Conch could not start an agent (is the conch CLI installed?).${briefPath === undefined ? '' : ` The brief is at ${briefPath}.`} This session goes on as before.`,
+        text: `detach: Conch could not start an agent: ${why}.${briefPath === undefined ? '' : ` The brief is at ${briefPath}.`} This session goes on as before.`,
       }
     }
     const a: DetachedAgent = {
       id: agentId,
       label,
-      dir: agentDirOf(ran?.stdout ?? '', agentId, h),
+      dir: agentDirOf(stdout, agentId, h),
       ...(briefPath === undefined ? {} : { briefPath }),
       startedAt: t,
       isFollowing: false,
@@ -284,6 +292,9 @@ export const register: Register = on => {
     carry = ''
     await update($, agent, () => a)
     $.ui.toast(`Moved to Conch agent ${agentId}: it keeps working after you quit`)
+    $.ui.status(`⇱ detached · ${agentId}`)
+    // The person's /detach: the follow pane opens at any width.
+    await openPane($, a).catch(() => undefined)
 
     return {
       text: [
@@ -302,27 +313,37 @@ export const register: Register = on => {
     }
     const { Box, Button, Text } = $.ui.resolve(e)
     const mark = a.status === 'done' ? '✓' : a.status === 'error' ? '✗' : '⇱'
+    const room = e.props.bodyColumns
 
     return (
-      <Box gap="sm">
-        <Text color={a.status === 'error' ? 'error' : 'success'}>{`${mark} ${a.id}`}</Text>
-        <Text dimColor>{a.status === 'working' ? 'detached' : a.status}</Text>
+      <Box gap={1}>
+        <Text color={a.status === 'error' ? INK.red : INK.green}>{` ${mark} ${a.id}`}</Text>
         <Button
           key="open"
           label="Open"
+          variant="primary"
+          hotkey="o"
           onPress={async () => {
+            // The person's press: a Conch pane may open for it (`conch split`);
+            // outside Conch, the follow pane instead.
             if (!(await openInConch($, a))) {
               await openPane($, a)
             }
           }}
         />
-        <Button key="follow" label={a.isFollowing ? 'Following' : 'Follow'} onPress={() => openPane($, a)} />
+        <Button key="follow" label={a.isFollowing ? 'Following' : 'Follow'} hotkey="f" onPress={() => openPane($, a)} />
+        {room > 60 && (
+          <Text dimColor>
+            {a.status !== 'working' ? a.status : a.isFollowing ? `following ${a.id} in the pane` : 'open it in Conch · follow it here'}
+          </Text>
+        )}
         <Button
           key="dismiss"
           label="✕"
           role="dismiss"
           onPress={async () => {
             follow($, false)
+            $.ui.status(undefined)
             await update($, agent, () => null)
           }}
         />
@@ -337,20 +358,24 @@ export const register: Register = on => {
     if (a === null) {
       return <Text dimColor>No detached agent. /detach hands this conversation to one.</Text>
     }
-    const rows = Math.max(3, (e.viewport?.rows ?? 24) - 3)
+    const rows = Math.max(3, (e.viewport?.rows ?? 24) - 5)
+    const room = Math.max(16, e.props.bodyColumns - 2)
 
     return (
       <Box flexDirection="column">
         <Text>
-          <Text color={a.status === 'error' ? 'error' : a.status === 'done' ? 'success' : 'warning'}>● </Text>
-          {`${a.status} · ${a.label}`}
+          <Text color={a.status === 'error' ? INK.red : a.status === 'done' ? INK.green : INK.yellow}>● </Text>
+          {a.status}
+          <Text dimColor>{` · ${a.lines.filter(l => l.kind === 'tool').length} tool calls`}</Text>
         </Text>
+        <Text dimColor>{clip(a.label, room)}</Text>
         {a.lines.length === 0 && <Text dimColor>Waiting for its first words…</Text>}
         {a.lines.slice(-rows).map(line => (
-          <Text color={line.kind === 'error' ? 'error' : line.kind === 'done' ? 'success' : undefined} dimColor={line.kind === 'tool'}>
+          <Text color={line.kind === 'error' ? INK.red : line.kind === 'done' ? INK.green : undefined} dimColor={line.kind === 'tool'} wrap="truncate">
             {line.kind === 'tool' ? `→ ${line.text}` : line.text}
           </Text>
         ))}
+        <Text dimColor>{clip(`${a.dir.replace(/^\/(?:Users|home)\/[^/]+/, '~')}/out.ndjson`, room)}</Text>
       </Box>
     )
   })
