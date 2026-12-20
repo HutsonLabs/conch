@@ -12,6 +12,13 @@
 //!   assets exactly as a real publish does, then prints every asset it would
 //!   upload and the URL each conch-server installer will download from, and
 //!   touches neither the network nor the credential store.
+//! - **Publish order.** A publish (against a fake GitHub) uploads every
+//!   asset, then checks each URL latest.json names at the site, then
+//!   uploads latest.json, then makes the release latest; in release.yml and
+//!   finish-release.yml the one job that writes latest.json needs every job
+//!   that uploads an asset. `scripts/spaces-dispatch.sh` (against a fake
+//!   Spaces API) retries an error object in place of the run list and names
+//!   a waited run's failed jobs.
 //! - **Release.** `scripts/release.sh` builds the server after the version
 //!   bump and before the app, and a failed server build stops the release
 //!   before anything is signed. Run in a scratch copy against stub tools
@@ -421,7 +428,7 @@ impl PublishFixture {
         fs::create_dir_all(root.join("src-tauri")).unwrap();
         // publish-release.sh runs these by path from its own scripts/ dir,
         // and publishes the install scripts.
-        for name in ["publish-release.sh", "latest-json-linux.sh"]
+        for name in ["publish-release.sh", "latest-json-linux.sh", "latest-json-check.sh"]
             .into_iter()
             .chain(INSTALL_SCRIPTS.iter().map(|(new, _)| new.strip_prefix("scripts/").unwrap()))
         {
@@ -491,6 +498,14 @@ impl PublishFixture {
     /// As [`publish`](Self::publish), with `GITHUB_TOKEN` set when `token`
     /// is given, so a real publish never looks for a stored credential.
     fn publish_with(&self, args: &[&str], token: Option<&str>) -> Output {
+        self.publish_env(args, token, &[])
+    }
+
+    /// As [`publish_with`](Self::publish_with), with `envs` set on top. The
+    /// release workflow's switches (HUT_SKIP_LINUX, HUT_NO_LATEST) and
+    /// SPACES_TOKEN are cleared unless `envs` sets them, and CI is set, so a
+    /// publish neither touches Spaces nor runs the Homebrew update.
+    fn publish_env(&self, args: &[&str], token: Option<&str>, envs: &[(&str, &str)]) -> Output {
         let path = format!("{}:{}", self.s.path("stub-bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut cmd = Command::new("bash");
         cmd
@@ -502,6 +517,13 @@ impl PublishFixture {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("HUT_SKIP_LINUX")
+            .env_remove("HUT_NO_LATEST")
+            .env_remove("SPACES_TOKEN")
+            .env_remove("MARKETING")
+            .env("CI", "1")
+            .env("LATEST_CHECK_DELAY", "0")
+            .envs(envs.iter().copied())
             .stdin(Stdio::null());
         match token {
             Some(t) => cmd.env("GITHUB_TOKEN", t),
@@ -512,6 +534,51 @@ impl PublishFixture {
 
     fn curl_calls(&self) -> String {
         fs::read_to_string(self.s.path("curl.log")).unwrap_or_default()
+    }
+
+    /// Swap the failing stub curl for a fake GitHub that a publish gets all
+    /// the way through: the tag exists, the release is created (id 7), each
+    /// upload succeeds, and the site's download URL
+    /// (https://hutsonlabs.com/conch/releases/download/<tag>/<name>) answers
+    /// only once <name> has been uploaded and isn't listed in the file
+    /// `never-up`. Every call is logged to curl.log as one line:
+    /// `METHOD URL DATA`.
+    fn fake_github(&self) {
+        let body = r#"#!/bin/bash
+url="" method=GET data=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) method="$2"; shift ;;
+    -d|--data|--data-binary) data="$2"; [ "$method" = GET ] && method=POST; shift ;;
+    -H|-o|-w|-r|--max-time|--retry) shift ;;
+    http*) url="$1" ;;
+  esac
+  shift
+done
+echo "$method $url $(printf %s "$data" | tr '\n' ' ')" >> '@LOG@'
+case "$url" in
+  https://hutsonlabs.com/conch/releases/download/*)
+    name="${url##*/}"
+    grep -qxF "$name" '@NEVER@' 2>/dev/null && { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+    grep -qF "assets?name=$name " '@LOG@' || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+    printf x ;;
+  */git/ref/tags/*) echo '{}' ;;
+  */releases\?per_page=100) echo '[]' ;;
+  */releases) echo '{"id": 7}' ;;
+  */releases/7) echo '{"draft": false, "html_url": "https://github.com/HutsonLabs/conch/releases/tag/v@PV@"}' ;;
+  */releases/7/assets) echo '[]' ;;
+  https://uploads.github.com/*) echo "{\"name\": \"${url##*name=}\", \"size\": 1}" ;;
+  *) exit 22 ;;
+esac
+"#
+        .replace("@LOG@", &self.s.path("curl.log").display().to_string())
+        .replace("@NEVER@", &self.s.path("never-up").display().to_string())
+        .replace("@PV@", PV);
+        write_exec(&self.s.path("stub-bin/curl"), &body);
+    }
+
+    fn never_up(&self, name: &str) {
+        fs::write(self.s.path("never-up"), format!("{name}\n")).unwrap();
     }
 }
 
@@ -701,6 +768,320 @@ fn publish_refuses_unknown_options_and_extra_arguments() {
         assert!(text(&out.stderr).contains("usage:"), "{args:?} prints the usage:\n{}", describe(&out));
         assert_eq!(f.curl_calls(), "", "{args:?} makes no network call");
     }
+}
+
+// --- publish order: latest.json last -------------------------------------------
+
+/// The asset name a logged upload (`POST https://uploads.github.com/...?name=X`) uploads.
+fn uploaded_name(call: &str) -> Option<&str> {
+    call.strip_prefix("POST https://uploads.github.com/")?.split("?name=").nth(1)?.split_whitespace().next()
+}
+
+/// A full publish against a fake GitHub: every asset is uploaded first, then
+/// each URL latest.json names is checked at the site, then latest.json goes
+/// up, and only then is the release made latest (it was created not latest).
+/// 261220.1605.231's latest.json went out before its linux packages were up,
+/// and its release was latest (on the site) before any asset was.
+#[test]
+fn publish_uploads_latest_json_after_every_asset_and_a_url_check() {
+    let f = PublishFixture::new("publish-order");
+    f.fake_github();
+    let out = f.publish_with(&[PV], Some("unused"));
+    assert!(out.status.success(), "{}", describe(&out));
+    let calls: Vec<String> = f.curl_calls().lines().map(str::to_string).collect();
+    let pos = |pred: &dyn Fn(&str) -> bool| calls.iter().position(|c| pred(c));
+    let rpos = |pred: &dyn Fn(&str) -> bool| calls.iter().rposition(|c| pred(c));
+
+    let create = calls
+        .iter()
+        .find(|c| c.starts_with("POST https://api.github.com/repos/HutsonLabs/conch/releases "))
+        .unwrap_or_else(|| panic!("the release is created:\n{}", calls.join("\n")));
+    assert!(create.contains(r#""make_latest":"false""#), "created not latest: {create}");
+
+    let latest_up = pos(&|c| uploaded_name(c) == Some("latest.json")).expect("latest.json uploaded");
+    let last_asset = rpos(&|c| uploaded_name(c).is_some_and(|n| n != "latest.json")).expect("assets uploaded");
+    // The checks: GETs of the site's download URLs (latest-json-linux.sh's
+    // lookups of .sigs not staged are GETs there too, before any upload).
+    let is_check = |c: &str| c.starts_with("GET https://hutsonlabs.com/") && !c.trim_end().ends_with(".sig");
+    let first_check = pos(&is_check).expect("URLs checked");
+    let last_check = rpos(&is_check).unwrap();
+    let make_latest = pos(&|c| c.contains(r#""make_latest":"true""#)).expect("made latest");
+    assert!(last_asset < first_check, "every asset is up before the check:\n{}", calls.join("\n"));
+    assert!(last_check < latest_up, "the check passes before latest.json goes up:\n{}", calls.join("\n"));
+    assert!(latest_up < make_latest, "latest.json is up before the release is latest:\n{}", calls.join("\n"));
+    assert!(
+        !calls[..make_latest].iter().any(|c| c.contains(r#""make_latest":"true""#)),
+        "made latest only once, at the end"
+    );
+
+    // Each URL latest.json names was checked, and every asset was uploaded.
+    let latest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(f.root().join("releases/latest.json")).unwrap()).unwrap();
+    for (key, p) in latest["platforms"].as_object().unwrap() {
+        let url = p["url"].as_str().unwrap();
+        assert!(calls[..latest_up].iter().any(|c| c.starts_with(&format!("GET {url} "))), "{key}: {url} checked");
+    }
+    for name in linux_packages().iter().chain([format!("Conch_{PV}.dmg")].iter()) {
+        let up = pos(&|c| uploaded_name(c) == Some(name.as_str())).unwrap_or_else(|| panic!("{name} uploaded"));
+        assert!(up < latest_up, "{name} before latest.json");
+    }
+}
+
+/// A URL latest.json names that never answers stops the publish before
+/// latest.json goes up (or the release is made latest), naming the URL.
+#[test]
+fn publish_refuses_to_publish_latest_json_naming_a_url_that_does_not_answer() {
+    let f = PublishFixture::new("publish-missing");
+    f.fake_github();
+    let missing = format!("conch_{PV}_arm64.deb");
+    f.never_up(&missing);
+    let out = f.publish_env(&[PV], Some("unused"), &[("LATEST_CHECK_TRIES", "3")]);
+    assert!(!out.status.success(), "{}", describe(&out));
+    let url = format!("https://hutsonlabs.com/conch/releases/download/v{PV}/{missing}");
+    assert!(text(&out.stderr).contains(&format!("{url} does not answer after 3 tries")), "{}", describe(&out));
+    let calls = f.curl_calls();
+    assert_eq!(calls.lines().filter(|c| c.starts_with(&format!("GET {url} "))).count(), 3, "three tries:\n{calls}");
+    assert!(!calls.lines().any(|c| uploaded_name(c) == Some("latest.json")), "no latest.json:\n{calls}");
+    assert!(!calls.contains(r#""make_latest":"true""#), "not made latest:\n{calls}");
+}
+
+/// HUT_NO_LATEST (release.yml's mac job) uploads the assets only: no
+/// latest.json, and the release is left not latest.
+#[test]
+fn publish_with_no_latest_leaves_latest_json_to_the_final_publish() {
+    let f = PublishFixture::new("publish-no-latest");
+    f.fake_github();
+    let out = f.publish_env(&[PV], Some("unused"), &[("HUT_NO_LATEST", "1")]);
+    assert!(out.status.success(), "{}", describe(&out));
+    let calls = f.curl_calls();
+    assert!(calls.lines().any(|c| uploaded_name(c) == Some(&format!("Conch_{PV}.dmg"))), "dmg uploaded:\n{calls}");
+    assert!(!calls.lines().any(|c| uploaded_name(c) == Some("latest.json")), "no latest.json:\n{calls}");
+    assert!(!calls.contains(r#""make_latest":"true""#), "not made latest:\n{calls}");
+}
+
+/// The jobs of a workflow file: (name, `needs`, the job's text).
+fn workflow_jobs(yml: &str) -> Vec<(String, Vec<String>, String)> {
+    let mut jobs: Vec<(String, Vec<String>, String)> = Vec::new();
+    let mut in_jobs = false;
+    for line in yml.lines() {
+        if line == "jobs:" {
+            in_jobs = true;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        let is_job = line.len() > 3
+            && line.starts_with("  ")
+            && !line[2..].starts_with([' ', '#'])
+            && line.trim_end().ends_with(':');
+        if is_job {
+            jobs.push((line.trim().trim_end_matches(':').to_string(), Vec::new(), String::new()));
+            continue;
+        }
+        let Some(job) = jobs.last_mut() else { continue };
+        if let Some(n) = line.strip_prefix("    needs:") {
+            job.1 = n.trim().trim_matches(['[', ']']).split(',').map(|x| x.trim().to_string()).collect();
+        }
+        if !line.trim_start().starts_with('#') {
+            job.2.push_str(line);
+            job.2.push('\n');
+        }
+    }
+    jobs
+}
+
+/// In each release workflow, latest.json is written by one job only (the
+/// one running publish-release.sh without HUT_NO_LATEST), and that job
+/// needs, directly or not, every job that uploads an asset (publish-release.sh
+/// or spaces-release.sh upload): the mac half, each linux arch's debs and
+/// rpms, each Arch package. So latest.json is never up before an asset it
+/// names (publish_uploads_latest_json_after_every_asset_and_a_url_check pins
+/// the order within the job).
+#[test]
+fn the_release_workflows_publish_latest_json_after_every_upload_job() {
+    for wf in [".workflows/release.yml", ".workflows/finish-release.yml"] {
+        let jobs = workflow_jobs(&read_doc(wf));
+        let uploaders: Vec<&String> = jobs
+            .iter()
+            .filter(|(_, _, t)| t.contains("spaces-release.sh upload") || t.contains("publish-release.sh"))
+            .map(|(n, _, _)| n)
+            .collect();
+        let publishers: Vec<&String> = jobs
+            .iter()
+            .filter(|(_, _, t)| t.contains("publish-release.sh") && !t.contains("HUT_NO_LATEST"))
+            .map(|(n, _, _)| n)
+            .collect();
+        assert_eq!(publishers.len(), 1, "{wf}: one job writes latest.json: {publishers:?} (jobs {jobs:?})");
+        let publisher = publishers[0];
+        assert!(uploaders.len() > 1, "{wf}: the jobs that upload assets: {uploaders:?}");
+        // Everything `publisher` waits for.
+        let mut after: Vec<String> = Vec::new();
+        let mut todo = vec![publisher.clone()];
+        while let Some(j) = todo.pop() {
+            let needs = jobs.iter().find(|(n, _, _)| *n == j).map(|(_, n, _)| n.clone()).unwrap_or_default();
+            for n in needs {
+                if !after.contains(&n) {
+                    after.push(n.clone());
+                    todo.push(n);
+                }
+            }
+        }
+        for u in uploaders.iter().filter(|u| **u != publisher) {
+            assert!(after.contains(u), "{wf}: {publisher} (latest.json) must need {u}, which uploads assets; it needs {after:?}");
+        }
+    }
+    // release.yml's mac job uploads its half without latest.json.
+    let jobs = workflow_jobs(&read_doc(".workflows/release.yml"));
+    let release = jobs.iter().find(|(n, _, _)| n == "release").expect("release job");
+    assert!(release.2.contains("HUT_NO_LATEST: 1"), "the mac job's publish sets HUT_NO_LATEST");
+}
+
+// --- spaces-dispatch.sh against a fake Spaces API --------------------------------
+
+/// A fake Spaces API for scripts/spaces-dispatch.sh: a stub `curl` that
+/// answers each endpoint (`runs` = the run list, `dispatch`, `run` = one run,
+/// `jobs` = a run's jobs) from `api/<key>.<n>` for its n-th call, else
+/// `api/<key>`, with the status in `<file>.code` (default 200), and counts
+/// the calls in `api/<key>.count`.
+struct FakeSpaces {
+    s: Scratch,
+}
+
+impl FakeSpaces {
+    fn new(tag: &str) -> Self {
+        let s = Scratch::new(tag);
+        fs::create_dir_all(s.path("api")).unwrap();
+        fs::create_dir_all(s.path("home")).unwrap();
+        let body = r#"#!/bin/bash
+D='@D@'
+url=""
+for a in "$@"; do case "$a" in http*) url="$a" ;; esac; done
+case "$url" in
+  */actions/runs\?limit=30) key=runs ;;
+  */dispatches) key=dispatch ;;
+  */actions/runs/*/jobs) key=jobs ;;
+  */actions/runs/*) key=run ;;
+  *) key=other ;;
+esac
+n=$(( $(cat "$D/$key.count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$D/$key.count"
+f="$D/$key.$n"; [ -e "$f" ] || f="$D/$key"
+cat "$f" 2>/dev/null
+printf '\n%s' "$(cat "$f.code" 2>/dev/null || echo 200)"
+"#
+        .replace("@D@", &s.path("api").display().to_string());
+        write_exec(&s.path("stub-bin/curl"), &body);
+        FakeSpaces { s }
+    }
+
+    fn answer(&self, key: &str, body: &str) {
+        fs::write(self.s.path("api").join(key), body).unwrap();
+    }
+
+    fn count(&self, key: &str) -> usize {
+        fs::read_to_string(self.s.path("api").join(format!("{key}.count")))
+            .map(|c| c.trim().parse().unwrap())
+            .unwrap_or(0)
+    }
+
+    fn dispatch(&self, args: &[&str]) -> Output {
+        Command::new("bash")
+            .arg(script("spaces-dispatch.sh"))
+            .args(args)
+            .env("PATH", format!("{}:{}", self.s.path("stub-bin").display(), std::env::var("PATH").unwrap_or_default()))
+            .env("HOME", self.s.path("home"))
+            .env("SPACES_TOKEN", "t")
+            .env("SPACES_URL", "https://spaces.invalid")
+            .env("SPACES_RETRIES", "3")
+            .env("SPACES_RETRY_DELAY", "0")
+            .env("SPACES_POLL", "0")
+            .env_remove("SPACES_REF")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+}
+
+/// What the Spaces API answered release run 1471's image job with, in place
+/// of the run list.
+const SPACES_ERROR: &str =
+    r#"{"message":"The workflow has not been executed yet","url":"https://repos.hutson.cloud/api/swagger"}"#;
+
+/// An error object where the run list should be is retried (its message
+/// printed), not fed to jq; a waited run that fails names its failed jobs,
+/// with their ids and URLs, and the run's own URL.
+#[test]
+fn spaces_dispatch_retries_an_error_object_and_names_the_failed_job() {
+    let f = FakeSpaces::new("dispatch-retry");
+    f.answer("runs.1", SPACES_ERROR);
+    f.answer("runs.2", r#"{"workflow_runs": [{"id": 10, "title": "release"}]}"#);
+    f.answer("runs.3", SPACES_ERROR);
+    fs::write(f.s.path("api/runs.3.code"), "500").unwrap();
+    f.answer(
+        "runs",
+        r#"{"workflow_runs": [{"id": 11, "title": "release", "html_url": "https://spaces.invalid/HutsonLabs/Conch/actions/runs/5"}, {"id": 10, "title": "release"}]}"#,
+    );
+    f.answer("dispatch", "");
+    fs::write(f.s.path("api/dispatch.code"), "204").unwrap();
+    f.answer("run", r#"{"id": 11, "status": "failure"}"#);
+    f.answer(
+        "jobs",
+        r#"[{"id": 3295, "name": "delta", "status": "success"},
+            {"id": 3296, "name": "preflight", "status": "skipped"},
+            {"id": 3303, "name": "image", "status": "failure", "html_url": "https://spaces.invalid/HutsonLabs/Conch/actions/runs/5/jobs/8/attempt/1"}]"#,
+    );
+    let out = f.dispatch(&["release.yml", "dry_run=false", "--wait"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "{}", describe(&out));
+    assert!(!stderr.contains("Cannot index"), "no bare jq error:\n{}", describe(&out));
+    assert!(stderr.contains("The workflow has not been executed yet"), "the API's message:\n{}", describe(&out));
+    assert!(stderr.contains("retrying"), "retried:\n{}", describe(&out));
+    assert_eq!(f.count("runs"), 4, "two errors, two lists");
+    assert!(stdout.contains("run 11: https://spaces.invalid/HutsonLabs/Conch/actions/runs/5"), "{}", describe(&out));
+    assert!(
+        stderr.contains("image: failure (job 3303) https://spaces.invalid/HutsonLabs/Conch/actions/runs/5/jobs/8/attempt/1"),
+        "names the failed job:\n{}",
+        describe(&out)
+    );
+    assert!(!stderr.contains("delta:") && !stderr.contains("preflight:"), "only failed jobs:\n{stderr}");
+}
+
+/// An API that keeps answering with an error object fails after
+/// SPACES_RETRIES tries, saying what it was reading and the API's message,
+/// before dispatching anything.
+#[test]
+fn spaces_dispatch_gives_up_on_a_persistent_error_with_a_clear_message() {
+    let f = FakeSpaces::new("dispatch-giveup");
+    f.answer("runs", SPACES_ERROR);
+    let out = f.dispatch(&["image.yml", "version=1"]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{}", describe(&out));
+    assert_eq!(f.count("runs"), 3, "SPACES_RETRIES tries:\n{}", describe(&out));
+    assert_eq!(f.count("dispatch"), 0, "nothing dispatched");
+    assert!(
+        stderr.contains("listing runs failed after 3 tries") && stderr.contains("The workflow has not been executed yet"),
+        "{}",
+        describe(&out)
+    );
+    assert!(!stderr.contains("Cannot index"), "{stderr}");
+}
+
+/// The happy path still works with a bare-array run list: the new run is
+/// found, followed to success, exit 0.
+#[test]
+fn spaces_dispatch_follows_a_run_to_success() {
+    let f = FakeSpaces::new("dispatch-ok");
+    f.answer("runs.1", r#"[{"id": 20, "title": "ui"}]"#);
+    f.answer("runs", r#"[{"id": 21, "title": "ui"}, {"id": 20, "title": "ui"}, {"id": 99, "title": "other"}]"#);
+    f.answer("dispatch", "");
+    f.answer("run.1", r#"{"id": 21, "status": "running"}"#);
+    f.answer("run", r#"{"id": 21, "status": "success"}"#);
+    let out = f.dispatch(&["ui.yml", "--wait"]);
+    assert!(out.status.success(), "{}", describe(&out));
+    assert!(text(&out.stdout).contains("run 21: success"), "{}", describe(&out));
+    assert_eq!(f.count("run"), 2);
+    assert_eq!(f.count("jobs"), 0);
 }
 
 // --- (3) release.sh ordering ----------------------------------------------------

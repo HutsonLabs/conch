@@ -253,12 +253,16 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/ci/commit-release.sh
       # The dmg, updater tarball, conch-server and installers, to the GitHub
-      # release repo and the Spaces release. latest.json names darwin only for now;
-      # `publish` rewrites it once the linux packages exist. HUT_SKIP_LINUX:
-      # the linux jobs below build the packages from the tag.
+      # release repo and the Spaces release. HUT_SKIP_LINUX: the linux jobs
+      # below build the packages from the tag. HUT_NO_LATEST: no latest.json
+      # and the release not made latest yet — `publish` uploads latest.json
+      # (naming every platform) only after every job that uploads an asset
+      # (this one, linux, arch) is done and each URL it names answers, and
+      # only then makes the release latest (release_readiness pins this).
       - name: publish dmg
         env:
           HUT_SKIP_LINUX: 1
+          HUT_NO_LATEST: 1
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -361,6 +365,8 @@ jobs:
 
   # Everything from the Spaces release, published again in full: the linux
   # packages reach the GitHub release repo, and latest.json names every platform.
+  # It needs every job that uploads an asset: latest.json goes up last,
+  # after scripts/latest-json-check.sh has seen each URL it names answer.
   publish:
     needs: [release, linux, arch]
     runs-on: macos

@@ -8,8 +8,12 @@
 # the release attaches to tag v<version>, which must already exist on origin.
 # On GitHub the script makes the tag itself (at the release repo's
 # default-branch head; it shares no history with the source) before the
-# release, and publishes the release only once every asset is up — never
-# leaving a draft.
+# release, which it creates published but not latest; latest.json goes up
+# only after every asset it names is uploaded and answers at its download URL
+# (scripts/latest-json-check.sh), and only then is the release made latest —
+# never leaving a draft. HUT_NO_LATEST=1 (the release workflow's mac job,
+# before the linux packages exist) uploads the assets only: no latest.json,
+# and the release is not made latest.
 #
 # Everything users fetch — the updater tarball, the dmg, the deb, and the
 # conch-server binaries remote hosts download — lives on the releases repo, not
@@ -248,13 +252,18 @@ else
 fi
 
 # Get-or-create, so a re-run (or the release workflow's publish job) reuses it.
+# Created published but not latest (make_latest "false"): the Worker serves
+# the latest release's latest.json and downloads, so a release made latest
+# before its assets and latest.json are up 404s every update client (261220.1605.231's
+# was latest from 16:12:03, its latest.json up at 16:12:25). The final PATCH
+# below makes it latest, once latest.json is up.
 # Looked up in the release list, not /releases/tags/$TAG: that skips drafts,
 # so a release left as a draft would get a duplicate on every re-run.
 GH_REL_ID="$(curl -sf "${GH_AUTH[@]}" "$GH_API/releases?per_page=100" \
   | jq -r --arg t "$TAG" '[.[] | select(.tag_name == $t)] | sort_by(.created_at) | last | .id // empty')"
 if [[ -z "$GH_REL_ID" ]]; then
   GH_REL_ID="$(curl -sf "${GH_AUTH[@]}" -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg t "$TAG" --arg n "$TITLE" '{tag_name: $t, name: $n, draft: false}')" \
+    -d "$(jq -nc --arg t "$TAG" --arg n "$TITLE" '{tag_name: $t, name: $n, draft: false, make_latest: "false"}')" \
     "$GH_API/releases" | jq -r '.id // empty')"
   [[ -n "$GH_REL_ID" ]] || { echo "creating release $TAG on $GH_REPO failed" >&2; exit 1; }
   echo "==> created release $TAG (id $GH_REL_ID)"
@@ -294,29 +303,49 @@ curl -sf "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
   && echo "==> release \"$TITLE\": notes written"
 
 GH_ASSETS="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/$GH_REL_ID/assets")"
-for f in "${ASSETS[@]}" "$LATEST"; do
+# Uploads $1, replacing a same-named latest.json (its pub_date changes on
+# every run) and skipping any other asset already there.
+gh_upload() {
+  local f="$1" NAME EXISTING_ID
   NAME="$(basename "$f")"
   EXISTING_ID="$(jq -r --arg n "$NAME" '.[] | select(.name == $n) | .id' <<<"$GH_ASSETS")"
   if [[ -n "$EXISTING_ID" ]]; then
-    # latest.json changes on re-runs (pub_date); replace rather than skip.
     if [[ "$NAME" == "latest.json" ]]; then
       curl -sf "${GH_AUTH[@]}" -X DELETE "$GH_API/releases/assets/$EXISTING_ID"
     else
       echo "==> asset $NAME already uploaded — nothing to do"
-      continue
+      return 0
     fi
   fi
   curl -sf "${GH_AUTH[@]}" -H 'Content-Type: application/octet-stream' \
     --data-binary "@$f" \
     "https://uploads.github.com/repos/$GH_REPO/releases/$GH_REL_ID/assets?name=$NAME" \
     | jq -r '"==> github: uploaded \(.name) (\(.size) bytes)"'
-done
+}
+# Every asset first; latest.json, which names some of them, only after all
+# of them are up and every URL it names answers (scripts/latest-json-check.sh,
+# with retries): an updater that reads it must find what it points at.
+for f in "${ASSETS[@]}"; do gh_upload "$f"; done
+if [[ -n "${HUT_NO_LATEST:-}" ]]; then
+  # The release workflow's mac job: the dmg half only. The linux jobs add
+  # the packages and its publish job writes latest.json naming every
+  # platform and makes the release latest; until then the previous release
+  # stays the one the Worker (and the updater) serves.
+  echo "==> HUT_NO_LATEST: latest.json not uploaded and $TAG not made latest — the publish job does both"
+else
+  "$ROOT/scripts/latest-json-check.sh" "$LATEST"
+  # pub_date is when it goes up, not when it was written.
+  jq --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.pub_date = $d' "$LATEST" > "$LATEST.tmp" && mv "$LATEST.tmp" "$LATEST"
+  gh_upload "$LATEST"
+fi
 
-# Publish last, once latest.json is up: the Worker serves the latest published
+# Latest last, once latest.json is up: the Worker serves the latest published
 # release, so a draft (or a release on the wrong tag) is invisible to the
 # updater. Re-asserting the tag repairs a draft an earlier run left untagged.
+# With HUT_NO_LATEST the release is left as it is (not made latest).
 GH_REL="$(curl -s "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
-  -d "$(jq -n --arg t "$TAG" '{tag_name: $t, draft: false, make_latest: "true"}')" \
+  -d "$(jq -nc --arg t "$TAG" --arg latest "${HUT_NO_LATEST:+keep}" \
+        '{tag_name: $t, draft: false} + (if $latest == "" then {make_latest: "true"} else {} end)')" \
   "$GH_API/releases/$GH_REL_ID")"
 GH_URL="$(jq -r 'if .draft == false then .html_url // empty else empty end' <<<"$GH_REL" 2>/dev/null || true)"
 if [[ "$GH_URL" != */tag/"$TAG" ]]; then
@@ -332,7 +361,10 @@ echo "==> published $GH_URL"
 if [[ -n "${SPACES_TOKEN:-}" || -r "$HOME/code/.spaces-tok" ]]; then
   BODY_FILE="$(mktemp)"
   printf '%s\n' "$GH_BODY" > "$BODY_FILE"
-  "$ROOT/scripts/spaces-release.sh" upload --body-file "$BODY_FILE" --name "$TITLE" "$TAG" "${ASSETS[@]}" "$LATEST"
+  # latest.json last, as on GitHub; not at all with HUT_NO_LATEST.
+  SPACES_FILES=("${ASSETS[@]}")
+  [[ -n "${HUT_NO_LATEST:-}" ]] || SPACES_FILES+=("$LATEST")
+  "$ROOT/scripts/spaces-release.sh" upload --body-file "$BODY_FILE" --name "$TITLE" "$TAG" "${SPACES_FILES[@]}"
   rm -f "$BODY_FILE"
 else
   echo "warning: SPACES_TOKEN not set and no ~/code/.spaces-tok — skipping the Spaces release" >&2
