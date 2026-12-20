@@ -1019,6 +1019,14 @@ pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     ExitCode::from(th_status(args) as u8)
 }
 
+/// Whether `name` is one of `th`'s verbs (split, send, read, wait, status,
+/// panes, api): what the app's `conch` hands to [`th_status`] rather than
+/// its own CLI, read off the parser so a new verb can't be left out.
+pub fn is_verb(name: &str) -> bool {
+    use clap::CommandFactory;
+    !name.starts_with('-') && ThCli::command().get_subcommands().any(|c| c.get_name() == name)
+}
+
 /// [`main_from`]'s exit status (0..=255), for a caller that exits itself
 /// (the app's `th`).
 pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {

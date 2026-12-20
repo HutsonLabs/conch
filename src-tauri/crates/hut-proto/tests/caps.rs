@@ -63,6 +63,7 @@ fn known_mutations_are_mutations() {
         "claude_trust_grant",
         "claude_skin_apply",
         "claude_skin_enable",
+        "claude_mods_set",
     ] {
         let cap = command_cap(cmd).unwrap_or_else(|| panic!("{cmd} missing from the table"));
         assert_eq!(cap.class, RequestClass::Mutation, "{cmd}");

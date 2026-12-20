@@ -2,7 +2,7 @@
 // note, from the state claude_mods_list / claude_mods_set answer
 // (src-tauri/src/claude_mods.rs, and the demo backend's design/app/demo.ts).
 import { describe, expect, test } from "bun:test";
-import { RELOAD_NOTE, claudeLine, footer, modRows } from "../src/claudeMods.js";
+import { RELOAD_NOTE, claudeLine, footer, forHost, modHosts, modRows } from "../src/claudeMods.js";
 
 const mods = [
   { name: "conch-status-bridge", title: "Status bridge", description: "Claude's turn drives the tab",
@@ -76,5 +76,49 @@ describe("footer", () => {
   test("is gone without Claude Code", () => {
     expect(footer(state({ claude: { installed: false } }))).toBe(null);
     expect(footer(null)).toBe(null);
+  });
+});
+
+describe("modHosts", () => {
+  const studio = { host: "studio", user: "hutson" };
+  const box = { host: "box", user: "dev", port: 2222 };
+  const pi = { host: "pi" };
+  const anchors = [
+    { id: "l", connection: null },
+    { id: "s1", connection: studio },
+    { id: "s2", connection: { ...studio } },
+    { id: "b", connection: box },
+    { id: "p", connection: pi },
+  ];
+  const connected = (c) => c.host !== "pi";
+  test("this machine, then each connected server once, in project order", () => {
+    const { hosts, selected } = modHosts({ anchors, connected, label: (c) => c.host.toUpperCase(), localLabel: "This Mac" });
+    expect(hosts).toEqual([
+      { key: "local", conn: null, label: "This Mac" },
+      { key: "hutson@studio:0", conn: studio, label: "STUDIO" },
+      { key: "dev@box:2222", conn: box, label: "BOX" },
+    ]);
+    expect(selected).toBe("local");
+  });
+  test("opens on the active project's host when it can answer, else this machine", () => {
+    expect(modHosts({ anchors, connected, activeConn: box }).selected).toBe("dev@box:2222");
+    expect(modHosts({ anchors, connected, activeConn: pi }).selected).toBe("local");
+    expect(modHosts({ anchors, connected, activeConn: null }).selected).toBe("local");
+  });
+  test("with nothing to go on it is this machine alone", () => {
+    expect(modHosts()).toEqual({ hosts: [{ key: "local", conn: null, label: "This Mac" }], selected: "local" });
+  });
+  test("a host's args carry its conn; this machine's none", () => {
+    expect(forHost({ name: "x" }, null)).toEqual({ name: "x" });
+    expect(forHost({ name: "x" }, box)).toEqual({ name: "x", conn: box });
+  });
+});
+
+describe("claudeLine on a server", () => {
+  test("names the server Claude Code is missing on", () => {
+    const line = claudeLine(state({ claude: { installed: false } }), "studio");
+    expect(line.tone).toBe("warn");
+    expect(line.text).toContain("isn't installed on studio");
+    expect(claudeLine(state({ claude: { installed: false } })).text).toContain("on this machine");
   });
 });

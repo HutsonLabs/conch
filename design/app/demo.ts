@@ -18,7 +18,9 @@
 // detached agent in the agents list; the scene shows in the Sessions view.
 // Settings › Claude mods turns the nine on and off here (claude_mods_list /
 // claude_mods_set, in memory, the shape src-tauri's answers), and the
-// shell's `claude mods` and `claude mod <n>` go by the same switches.
+// shell's `claude mods` and `claude mod <n>` go by the same switches. Its
+// host picker lists This Mac and the connected servers (studio, box), each
+// with mods of its own.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
@@ -336,6 +338,36 @@ export function backend(ctx: Ctx) {
     })),
     error: null,
   });
+  // A server's own mods (`conn`): each connected server's Claude Code has
+  // its own, starting at the defaults as a server's first sync leaves them;
+  // a switch there changes only that host's (the scenes play this Mac's).
+  const serverMods = new Map<string, { on: Map<string, boolean>; installed: Set<string>; reload: boolean }>();
+  const serverOf = (conn: { host: string }) => {
+    let m = serverMods.get(conn.host);
+    if (!m) {
+      m = {
+        on: new Map(MODS.map((x) => [x.id, x.defaultEnabled])),
+        installed: new Set(MODS.filter((x) => x.defaultEnabled).map((x) => x.id)),
+        reload: false,
+      };
+      serverMods.set(conn.host, m);
+    }
+    return m;
+  };
+  const serverModsState = (conn: { host: string }) => {
+    const m = serverOf(conn);
+    return {
+      claude: { installed: true, path: "/home/dev/.local/bin/claude", version: "2.1.353" },
+      dir: "~/.conch/claude-mods",
+      bundled: true,
+      reload: m.reload,
+      mods: MODS.map((x) => ({
+        name: x.id, title: x.name, description: x.description, defaultEnabled: x.defaultEnabled,
+        enabled: !!m.on.get(x.id), installed: m.installed.has(x.id),
+      })),
+      error: null,
+    };
+  };
   function play(sh: Shell, from: number, auto: boolean) {
     const io = {
       cols: () => sh.cols,
@@ -394,9 +426,21 @@ export function backend(ctx: Ctx) {
     update_status: () => null,
     cli_status: () => ({ installed: true, path: "/usr/local/bin/conch" }),
     claude_trust_status: () => ({ trusted: true }),
-    claude_mods_list: () => modsState(),
-    claude_mods_set: ({ name, enabled }) => {
+    claude_mods_list: ({ conn } = {}) => {
+      if (!conn) return modsState();
+      if (WORLD.serverOf(conn)?.state !== "connected") throw `${conn.host} is reached through its conch-server session, and it isn't connected`;
+      return serverModsState(conn);
+    },
+    claude_mods_set: ({ name, enabled, conn }) => {
       if (!modOn.has(name)) throw `no mod ${name}`;
+      if (conn) {
+        if (WORLD.serverOf(conn)?.state !== "connected") throw `${conn.host} is reached through its conch-server session, and it isn't connected`;
+        const m = serverOf(conn);
+        m.on.set(name, !!enabled);
+        m.reload = true;
+        if (enabled) m.installed.add(name);
+        return serverModsState(conn);
+      }
       modOn.set(name, !!enabled);
       reload = true;
       if (enabled) installed.add(name);

@@ -32,6 +32,9 @@
 // temp + fsync + rename + dir-fsync write the small state files share.
 // `claude_skin` is Claude Code in the app's theme: a custom theme file
 // from the picked colors, and the `theme` setting that selects it.
+// `claude_mods` is Conch's Claude Code mods on a host: the bundled
+// marketplace copied and registered with the host's Claude Code, and each
+// mod switched on or off, for the app's Mac and every conch-server host.
 
 pub mod agent_context;
 pub mod app_dir;
@@ -39,6 +42,7 @@ pub mod atomic;
 pub mod claude_skin;
 pub mod agents;
 pub mod claude_cli;
+pub mod claude_mods;
 pub mod claude_state;
 pub mod env;
 pub mod error;

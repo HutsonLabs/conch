@@ -120,6 +120,8 @@ if [[ "$VERSION" != "$CURRENT" ]]; then
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/conch-server-build.XXXXXX")"
   SCRATCH+=("$WORK")
   mkdir "$WORK/src-tauri"
+  # conch-server embeds Conch's Claude mods from ../claude-mods (its build.rs).
+  cp -R "$ROOT/claude-mods" "$WORK/claude-mods"
   for entry in "$TAURI"/* "$TAURI"/.[!.]*; do
     case "$(basename "$entry")" in target|target-*) continue ;; esac
     [[ -e "$entry" ]] || continue

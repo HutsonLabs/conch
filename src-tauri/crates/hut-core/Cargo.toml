@@ -47,3 +47,5 @@ libc = "0.2"
 [dev-dependencies]
 # kill(2) liveness checks on spawned agents, language servers and shells.
 libc = "0.2"
+# Temp homes and bundles for the Claude mods tests (claude_mods.rs).
+tempfile = "3"

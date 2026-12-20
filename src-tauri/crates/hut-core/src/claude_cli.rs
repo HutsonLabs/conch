@@ -17,6 +17,38 @@ use serde_json::{json, Map, Value};
 
 use crate::CoreError;
 
+// --- where the CLI is ----------------------------------------------------------------
+
+/// Where `claude` lives on this host. A GUI app, a systemd unit and an
+/// ssh-started daemon don't inherit the shell's PATH, so ask the login-PATH
+/// resolver (`toolpath`: the user's own login shell, so bash, fish and a
+/// PATH set in .zshrc all count), then fall back to the installers' usual
+/// locations. The app's `find_claude` and conch-server's both.
+pub fn find_claude() -> Option<std::path::PathBuf> {
+    let resolved = if crate::toolpath::probe("claude") { crate::toolpath::resolve("claude") } else { None };
+    let home = std::env::var("HOME").ok();
+    pick_claude(resolved, home.as_deref(), |p| p.is_file())
+}
+
+/// The resolver's answer, else the first fallback that exists.
+pub fn pick_claude(
+    resolved: Option<std::path::PathBuf>,
+    home: Option<&str>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    if resolved.is_some() {
+        return resolved;
+    }
+    let mut cands: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = home {
+        cands.push(format!("{home}/.local/bin/claude").into());
+        cands.push(format!("{home}/.claude/local/claude").into());
+    }
+    cands.push("/usr/local/bin/claude".into());
+    cands.push("/opt/homebrew/bin/claude".into());
+    cands.into_iter().find(|p| exists(p))
+}
+
 // --- workspace trust -----------------------------------------------------------------
 
 /// The `projects` key for `path`: verbatim minus trailing slashes, "/"

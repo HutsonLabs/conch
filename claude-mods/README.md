@@ -27,7 +27,13 @@ The app bundles this folder (Contents/Resources/claude-mods on the Mac,
 the Flatpak). At launch it copies it to `~/.conch/claude-mods` when the app
 version changes, adds that folder as Claude Code's `conch` marketplace, and
 installs once each mod `catalog.json` turns on by default; Settings › Claude
-mods switches each one (src-tauri/src/claude_mods.rs). In Claude Code terms:
+mods switches each one, on this Mac or a connected server it picks
+(hut_core::claude_mods; src-tauri/src/claude_mods.rs). conch-server carries the
+same folder in its binary (crates/hut-server/build.rs) and does the same on
+every host it runs shells on, when its daemon starts, so a Claude session in a
+pane on a remote host gets the mods from that host's Claude Code. A mod turned
+off on a host stays off there across restarts and upgrades
+(`~/.conch/claude-mods.json`). In Claude Code terms:
 
 ```sh
 claude plugin marketplace add ~/.conch/claude-mods

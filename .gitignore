@@ -28,7 +28,6 @@ flatpak/com.hutsonlabs.termhut.metainfo.xml
 ui/e2e/node_modules/
 # Vitest caches land here; Tauri refuses to bundle ui/ with a node_modules inside.
 ui/node_modules/
-xterm.js(*
 # Scratch BPMN diagram edited locally; not part of the product.
 diagram.bpmn
 Netflix*

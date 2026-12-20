@@ -248,6 +248,8 @@ pub fn example(name: &str) -> Option<&'static str> {
             r##"{"source": {"name": "Dracula", "variant": "dark", "background": "#282a36", "foreground": "#f8f8f2", "ansi": ["#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2", "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff"]}, "accent": "#bd93f9"}"##
         }
         "claude_skin_enable" => r#"{"on": true}"#,
+        "claude_mods_list" => "{}",
+        "claude_mods_set" => r#"{"name": "conch-status-bridge", "enabled": true}"#,
         "notch_listen" => r#"{"install": false}"#,
         "notch_decide" => r#"{"id": "ask-1", "allow": true}"#,
         // ---- the app's own (local only)

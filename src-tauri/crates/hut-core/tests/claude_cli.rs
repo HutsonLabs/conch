@@ -50,3 +50,24 @@ fn concurrent_grants_all_land() {
         .collect();
     assert!(left.is_empty(), "temp files left behind: {left:?}");
 }
+
+// ---- where the CLI is (moved from src-tauri claude.rs with find_claude) ----
+
+#[test]
+fn find_claude_prefers_the_login_path_resolver() {
+    use hut_core::claude_cli::pick_claude;
+    use std::path::PathBuf;
+    let got = pick_claude(Some("/x/bin/claude".into()), Some("/h"), |_| true);
+    assert_eq!(got, Some(PathBuf::from("/x/bin/claude")));
+}
+
+#[test]
+fn find_claude_falls_back_to_install_locations_in_order() {
+    use hut_core::claude_cli::pick_claude;
+    use std::path::{Path, PathBuf};
+    let got = pick_claude(None, Some("/h"), |p| p == Path::new("/opt/homebrew/bin/claude"));
+    assert_eq!(got, Some(PathBuf::from("/opt/homebrew/bin/claude")));
+    let got = pick_claude(None, Some("/h"), |p| p.starts_with("/h") || p.starts_with("/usr"));
+    assert_eq!(got, Some(PathBuf::from("/h/.local/bin/claude")));
+    assert_eq!(pick_claude(None, None, |_| false), None);
+}

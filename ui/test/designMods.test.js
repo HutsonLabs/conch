@@ -101,6 +101,24 @@ test("claude_mods_list / claude_mods_set: the nine with their defaults, toggled 
   await expect(demo.invoke("claude_mods_set", { name: "conch-nope", enabled: true })).rejects.toBe("no mod conch-nope");
 });
 
+test("a connected server's mods are its own; an unreachable one's can't be asked", async () => {
+  const { demo } = world({ allOn: false });
+  const studio = { host: "studio", user: "hutson" };
+  const box = { host: "box.tail3c1e.ts.net", user: "dev" };
+  const st = await demo.invoke("claude_mods_list", { conn: studio });
+  expect(st.mods.map((m) => m.name)).toEqual(NAMES);
+  expect(st.mods.every((m) => m.enabled === m.defaultEnabled)).toBe(true);
+  const off = await demo.invoke("claude_mods_set", { name: "conch-touch-map", enabled: false, conn: studio });
+  expect(off.mods.find((m) => m.name === "conch-touch-map").enabled).toBe(false);
+  expect(off.reload).toBe(true);
+  // This Mac's and box's are untouched.
+  const mac = await demo.invoke("claude_mods_list", {});
+  expect(mac.mods.find((m) => m.name === "conch-touch-map").enabled).toBe(true);
+  expect(mac.reload).toBe(false);
+  expect((await demo.invoke("claude_mods_list", { conn: box })).mods.find((m) => m.name === "conch-touch-map").enabled).toBe(true);
+  await expect(demo.invoke("claude_mods_list", { conn: { host: "pi.tail3c1e.ts.net", user: "hutson" } })).rejects.toContain("isn't connected");
+});
+
 test("an off mod is dimmed in the list, and claude mod <n> says how to turn it on instead of playing", async () => {
   const w = world({ allOn: false });
   await w.until(() => w.text.t1.includes("❯"), "the first prompt");

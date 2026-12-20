@@ -40,7 +40,7 @@ const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
 /// The server's own under both names (`hut_proto::server_env`).
-const SCRUBBED: [&str; 15] = [
+const SCRUBBED: [&str; 17] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
@@ -56,6 +56,8 @@ const SCRUBBED: [&str; 15] = [
     "HUT_SERVER_SILENCE_MS",
     "HUT_SERVER_BACKLOG_BYTES",
     "HUT_SERVER_TAILSCALED",
+    "CONCH_SERVER_CLAUDE_MODS",
+    "HUT_SERVER_CLAUDE_MODS",
 ];
 
 // ---------------------------------------------------------------------------
@@ -75,7 +77,11 @@ impl Home {
     pub fn new() -> Self {
         let dir = tempfile::Builder::new().prefix("hs").tempdir_in("/tmp").expect("temp home");
         let home = dir.path().to_path_buf();
-        Self { dir, home, env: vec![("CONCH_SERVER_IDLE_MS".into(), TEST_IDLE_MS.into())], extra_roots: Vec::new() }
+        // No Claude mods sync at start-up (claude_mods.rs): a host's real
+        // `claude` (found on its usual paths whatever HOME says) must not be
+        // run by every test's daemon. tests/claude_mods.rs turns it back on.
+        let env = vec![("CONCH_SERVER_IDLE_MS".into(), TEST_IDLE_MS.into()), ("CONCH_SERVER_CLAUDE_MODS".into(), "off".into())];
+        Self { dir, home, env, extra_roots: Vec::new() }
     }
 
     /// A home whose path alone is ~120 bytes, so the default state dir's

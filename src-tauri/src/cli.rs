@@ -329,8 +329,11 @@ pub fn parse() -> Launch {
     // directly (hut_server::ctl); `conch api` lists that daemon's methods (#60).
     // `conch open split` opens a file named so. Desktop only: a phone has no
     // hut-server (Cargo.toml's non-mobile dependencies) and no shell to run th.
+    // Every verb th has (split, send, read, wait, status, panes, api), read
+    // off its parser: `status` and `panes`, which the Claude mods call, once
+    // fell through to opening the app.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if matches!(first.as_str(), "split" | "send" | "read" | "wait" | "api") {
+    if hut_server::ctl::is_verb(&first) {
         std::process::exit(hut_server::ctl::th_status(std::env::args_os()));
     }
     if !matches!(
@@ -2206,6 +2209,19 @@ fn kit_link_plan(dest: &Path, kit: &Path) -> KitLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `conch status …` and `conch panes` (the Claude mods' calls, through
+    /// claude-mods/shared/conch.ts) reach the pane CLI like the other verbs;
+    /// the app's own commands don't.
+    #[test]
+    fn every_pane_verb_goes_to_th() {
+        for v in ["split", "send", "read", "wait", "status", "panes", "api"] {
+            assert!(hut_server::ctl::is_verb(v), "{v}");
+        }
+        for v in ["web", "install-cli", "open", "agent", "remote", "sessions", "--help", "-V", "", "help"] {
+            assert!(!hut_server::ctl::is_verb(v), "{v}");
+        }
+    }
 
     fn shell(session: &str, project: &str, command: &str, clients: u32) -> hut_core::pty::PaneSession {
         hut_core::pty::PaneSession {

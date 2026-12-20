@@ -1159,6 +1159,68 @@ test("Claude mods says so, and switches nothing, when Claude Code isn't installe
   });
 });
 
+test("Claude mods manages the active project's server, and the host picker switches to this Mac", async () => {
+  const { setModHostSource } = await import("../src/claudeMods.js");
+  const devbox = { host: "devbox", user: "me", port: null };
+  setModHostSource(() => ({
+    anchors: [{ id: "a", connection: null }, { id: "b", connection: devbox }, { id: "c", connection: { host: "down" } }],
+    activeConn: devbox,
+    connected: (c) => c.host === "devbox",
+    label: (c) => `srv ${c.host}`,
+    localLabel: "This Mac",
+  }));
+  const lists = [];
+  const sets = [];
+  replies.claude_mods_list = (a) => {
+    lists.push(a ?? {});
+    return a?.conn ? modsState({}, { claude: { installed: false, path: null, version: null } }) : modsState();
+  };
+  replies.claude_mods_set = (a) => {
+    sets.push(a);
+    return modsState({ [a.name]: a.enabled });
+  };
+  try {
+    await withModalAsync("claudeMods", async () => {
+      await settle();
+      const pane = openPane();
+      const picker = pane.querySelectorAll("select").find((x) => x.id === "set-claudeMods-host");
+      expect(pane.querySelector(".settings-mods-host").hidden).toBe(false);
+      expect(picker.querySelectorAll("option").map((o) => [o.value, o.textContent])).toEqual([
+        ["local", "This Mac"], ["me@devbox:0", "srv devbox"],
+      ]);
+      expect(picker.value).toBe("me@devbox:0");
+      expect(lists).toEqual([{ conn: devbox }]);
+      expect(pane.textContent).toContain("Claude Code isn't installed on srv devbox");
+
+      picker.value = "local";
+      fire(picker, "change");
+      await settle();
+      expect(lists[1]).toEqual({});
+      expect(openPane().textContent).toContain("Claude Code 2.1.353");
+      const sw = openPane().querySelectorAll("input").find((i) => i.id === "set-claudeMods-conch-kit-guard");
+      sw.checked = true;
+      fire(sw, "change");
+      await settle();
+      expect(sets).toEqual([{ name: "conch-kit-guard", enabled: true }]);
+
+      picker.value = "me@devbox:0";
+      fire(picker, "change");
+      await settle();
+      expect(lists[2]).toEqual({ conn: devbox });
+    });
+  } finally {
+    setModHostSource(null);
+  }
+});
+
+test("Claude mods shows no host picker with only this machine", async () => {
+  replies.claude_mods_list = () => modsState();
+  await withModalAsync("claudeMods", async () => {
+    await settle();
+    expect(openPane().querySelector(".settings-mods-host").hidden).toBe(true);
+  });
+});
+
 test("search finds Claude mods", () => {
   withModal("appearance", () => {
     type("claude mods");

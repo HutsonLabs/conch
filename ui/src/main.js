@@ -2,7 +2,7 @@ import { invoke, listen, forThisWindow, inApp, ownLabel } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
-import { allAnchors, initAnchors, onAnchorChange } from "./anchors.js";
+import { activeConn, allAnchors, initAnchors, localLabel, onAnchorChange, placeLabel } from "./anchors.js";
 import {
   initTerminals,
   setAnchor as setTerminalAnchor,
@@ -91,11 +91,12 @@ import {
 } from "./settings.js";
 import { ensureFontLoaded, loadBundledFonts, onFontFacesLoaded } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
-import { initRemoteUi } from "./remoteUi.js";
+import { initRemoteUi, remoteStatus } from "./remoteUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initNotch } from "./notchSync.js";
 import { initClaudeSkin } from "./claudeSkin.js";
+import { setModHostSource } from "./claudeMods.js";
 import { initAppIcon } from "./appIconSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
 import { initOmarchyTheme } from "./omarchyTheme.js";
@@ -657,6 +658,15 @@ async function bootstrap() {
     if (!inApp || ownLabel === "main" || ownLabel == null) {
       initClaudeSkin({ invoke, listen }, { settings, onSettingsChange });
     }
+    // Settings › Claude mods manages this machine or a connected server,
+    // opening on the active project's host (claudeMods.js modHosts).
+    setModHostSource(() => ({
+      anchors: allAnchors(),
+      activeConn: activeConn(),
+      connected: (conn) => remoteStatus.get(conn)?.state === "connected",
+      label: placeLabel,
+      localLabel: localLabel(),
+    }));
   }
   initAppIcon(); // the chosen Dock or home-screen icon (appIconSync.js); the macOS and iOS apps only
   initTree(); // registers its onAnchorChange listener synchronously

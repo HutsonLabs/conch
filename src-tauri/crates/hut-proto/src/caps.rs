@@ -348,6 +348,11 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // theme file, and the `theme` setting it switches and puts back.
     mutation("claude_skin_apply", On(Agents)),
     mutation("claude_skin_enable", On(Agents)),
+    // Conch's Claude Code mods (hut_core::claude_mods): the host's Claude
+    // Code is where a pane's Claude session gets them, so Settings › Claude
+    // mods lists and switches them on the host it picks.
+    read("claude_mods_list", On(Agents)),
+    mutation("claude_mods_set", On(Agents)),
     // What the host's Claude Code sessions are doing (hut_core::claude_state),
     // for the Sessions sidebar and the notch.
     read("claude_state", On(Agents)),

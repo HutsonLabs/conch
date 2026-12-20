@@ -1,12 +1,60 @@
 // Settings › Claude mods: what the pane shows from the backend's state
-// (src-tauri/src/claude_mods.rs; the design site's demo backend answers the
-// same shape, design/app/demo.ts). Pure, so the states are testable without
-// a DOM; settingsModal.js draws them.
+// (hut_core::claude_mods, through src-tauri/src/claude_mods.rs or a host's
+// conch-server; the design site's demo backend answers the same shape,
+// design/app/demo.ts). Pure, so the states are testable without a DOM;
+// settingsModal.js draws them.
 //
 // The state, from `claude_mods_list` and `claude_mods_set`:
 //   { claude: { installed, path, version }, dir, bundled, reload,
 //     mods: [{ name, title, description, defaultEnabled, enabled, installed }],
 //     error }
+//
+// Each host has its own: a Claude session in a pane runs on the pane's host,
+// with that host's Claude Code and its mods. Both commands take a `conn`,
+// and the pane picks the host ([modHosts]): this machine, or a connected
+// server, opening on the active project's.
+
+import { remoteKey } from "./remoteStatus.js";
+
+/// The hosts the pane can manage and the one it opens on. `anchors` are the
+/// projects (anchors.js allAnchors), `activeConn` the active project's
+/// connection (null: this machine), `connected(conn)` whether that server's
+/// session is up (only a connected one can answer), `label(conn)` what a
+/// server is called here. Answers `{ hosts: [{ key, conn, label }], selected }`:
+/// this machine first (key "local", conn null), then each connected server
+/// once, in project order; `selected` the active project's host when it's
+/// listed, else this machine.
+export function modHosts({ anchors = [], activeConn = null, connected = () => false, label = (c) => c.host, localLabel = "This Mac" } = {}) {
+  const hosts = [{ key: "local", conn: null, label: localLabel }];
+  const seen = new Set(["local"]);
+  for (const a of anchors) {
+    const conn = a?.connection;
+    if (!conn || typeof conn !== "object") continue;
+    const key = remoteKey(conn);
+    if (seen.has(key) || !connected(conn)) continue;
+    seen.add(key);
+    hosts.push({ key, conn, label: label(conn) });
+  }
+  const want = activeConn ? remoteKey(activeConn) : "local";
+  return { hosts, selected: seen.has(want) ? want : "local" };
+}
+
+let hostSource = null;
+
+/// Where the pane reads its hosts' inputs from (main.js: the anchors and
+/// the remote status store), a function answering [modHosts]' argument.
+/// Without one the pane manages this machine alone.
+export function setModHostSource(fn) {
+  hostSource = fn;
+}
+
+/// [modHosts] for the app as it is now.
+export function modHostsNow() {
+  return modHosts(hostSource?.() ?? {});
+}
+
+/// A command's args for the host `conn` (null: this machine, no `conn`).
+export const forHost = (args, conn) => (conn ? { ...args, conn } : args);
 
 /// Under the list, always: a switch changes Claude Code's settings, which a
 /// session already running reads again only when asked.
@@ -14,12 +62,16 @@ export const RELOAD_NOTE = "Running Claude sessions pick this up after /reload-p
 
 /// The status line above the mods: Claude Code's version and where the mods
 /// live, or why there is nothing to switch. `tone` "warn" when it's a problem.
-export function claudeLine(state) {
+/// `host` is the server's label when the pane shows one (null: this machine).
+export function claudeLine(state, host = null) {
   if (!state) return { text: "Checking Claude Code…", tone: null };
   if (!state.claude?.installed) {
     return {
-      text: "Claude Code isn't installed on this machine, so there's nothing to turn on. " +
-        "Install it and reopen Settings: Conch registers its mods with it on the next launch.",
+      text: host
+        ? `Claude Code isn't installed on ${host}, so there's nothing to turn on. ` +
+          "Install it there: Conch's server registers its mods with it when it next starts."
+        : "Claude Code isn't installed on this machine, so there's nothing to turn on. " +
+          "Install it and reopen Settings: Conch registers its mods with it on the next launch.",
       tone: "warn",
     };
   }

@@ -209,6 +209,10 @@ pub fn run(args: RunArgs) -> ExitCode {
         }
     };
     let shared = Shared::new(faults, server_log);
+    // Conch's Claude Code mods, registered with this host's Claude Code in
+    // the background (claude_mods.rs): a Claude session in a pane here is
+    // this host's Claude Code.
+    crate::claude_mods::spawn_sync();
     // The opt-in tailnet listener (`tailnet`), while its setting is on: what
     // it admits comes in through the sockets just bound, like a proxy.
     crate::tailnet::run_in_daemon(crate::tailnet::Target {

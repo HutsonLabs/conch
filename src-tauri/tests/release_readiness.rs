@@ -1439,6 +1439,14 @@ fn every_package_ships_the_claude_mods() {
     );
     let flatpak = read_doc("flatpak/com.hutsonlabs.termhut.yml");
     assert!(flatpak.contains("cp -R usr/lib/conch/claude-mods /app/lib/conch/claude-mods"), "the Flatpak installs the mods");
+    // And every conch-server carries them in its binary, for the hosts it
+    // runs shells on (hut-server build.rs, src/claude_mods.rs): its build
+    // embeds ../claude-mods, refuses to build without it, and the
+    // build script's other-version rehearsal copies it beside its src-tauri.
+    let build_rs = read_doc("src-tauri/crates/hut-server/build.rs");
+    assert!(build_rs.contains(r#"join("../../../claude-mods")"#) && build_rs.contains("panic!("), "hut-server embeds the mods");
+    let server = read_doc("scripts/build-conch-server.sh");
+    assert!(server.contains(r#"cp -R "$ROOT/claude-mods" "$WORK/claude-mods""#), "the rehearsal copy has the mods");
 }
 
 #[test]

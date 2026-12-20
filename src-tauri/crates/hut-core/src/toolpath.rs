@@ -212,6 +212,12 @@ pub fn invalidate() {
     g.generation += 1;
 }
 
+/// `cmd`, made to run on the host: as it is, or through flatpak-spawn in
+/// the Flatpak (`configure`). The caller sets the environment and stdio.
+pub fn wrap(cmd: Command) -> Command {
+    (host().wrap)(cmd)
+}
+
 /// The login shell's PATH for a program this process runs itself — git,
 /// whose credential helpers and hooks (`!gh auth git-credential`, a
 /// pre-commit running bun) are found on it. None in a sandbox, where this

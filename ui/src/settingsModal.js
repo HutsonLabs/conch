@@ -55,7 +55,7 @@ import { appIconStyle } from "./appIconSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
 import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
-import { claudeLine, footer as modsFooter, modRows } from "./claudeMods.js";
+import { claudeLine, footer as modsFooter, forHost, modHostsNow, modRows } from "./claudeMods.js";
 
 /// Why matching Claude Code does nothing on this machine, or null.
 function claudeSkinProblem() {
@@ -1481,23 +1481,45 @@ class SettingsModal {
     return row;
   }
 
-  /// Settings › Claude mods (claudeMods.js, the states; claude_mods.rs runs
-  /// them): Claude Code's line, then a switch per mod, then the reload note.
-  /// Each switch goes through `claude plugin`, and what it shows is what
-  /// Claude Code answers back, not a stored setting.
+  /// Settings › Claude mods (claudeMods.js, the states; hut_core's
+  /// claude_mods runs them, on this machine or a server): the host picker
+  /// when there is more than this machine, Claude Code's line, then a switch
+  /// per mod, then the reload note. Each switch goes through the host's
+  /// `claude plugin`, and what it shows is what that Claude Code answers
+  /// back, not a stored setting.
   claudeModsRow(f) {
     const box = div("settings-mods");
     const { row: head, hint: headHint } = this.frame(f);
     headHint.hidden = false;
     box.appendChild(head);
+    // The host: this machine, or a connected server (claudeMods.js
+    // modHosts), opening on the active project's.
+    const { hosts, selected } = modHostsNow();
+    const hostRow = div("settings-row settings-mods-host");
+    hostRow.hidden = hosts.length < 2;
+    const hostText = div("settings-text");
+    const hostLabel = el("label", "settings-label", "Host");
+    hostLabel.htmlFor = "set-claudeMods-host";
+    hostText.append(hostLabel, div("settings-hint", "The machine whose Claude Code these switches change: a Claude session gets the mods of the host its pane runs on."));
+    const hostSel = el("select", "settings-input");
+    hostSel.id = "set-claudeMods-host";
+    for (const h of hosts) {
+      const o = el("option", null, h.label);
+      o.value = h.key;
+      hostSel.appendChild(o);
+    }
+    hostSel.value = selected;
+    hostRow.append(hostText, hostSel);
+    box.appendChild(hostRow);
     const list = div("settings-mods-list");
     const note = div("settings-row settings-mods-note");
     const noteText = div("settings-hint");
     note.appendChild(noteText);
     box.append(list, note);
-    const st = { state: null, busy: null };
+    const st = { state: null, busy: null, host: hosts.find((h) => h.key === selected) ?? hosts[0] };
+    const serverLabel = () => (st.host.conn ? st.host.label : null);
     const paint = () => {
-      const line = claudeLine(st.state);
+      const line = claudeLine(st.state, serverLabel());
       headHint.textContent = st.state?.error ? `${line.text} — ${st.state.error}` : line.text;
       headHint.className = "settings-hint" + (line.tone || st.state?.error ? " settings-warn" : "");
       head.title = st.state?.claude?.path ?? "";
@@ -1533,21 +1555,35 @@ class SettingsModal {
     const toggle = async (name, enabled) => {
       st.busy = { name, enabled };
       paint();
+      const host = st.host;
       try {
-        st.state = await invoke("claude_mods_set", { name, enabled });
+        const next = await invoke("claude_mods_set", forHost({ name, enabled }, host.conn));
+        if (st.host === host) st.state = next;
       } catch (e) {
-        st.state = { ...(st.state ?? {}), error: String(e) };
+        if (st.host === host) st.state = { ...(st.state ?? {}), error: String(e) };
       }
       st.busy = null;
       paint();
     };
-    paint();
-    invoke("claude_mods_list")
-      .then((s) => { st.state = s; })
-      .catch((e) => {
-        st.state = { claude: { installed: false }, mods: [], error: String(e) };
-      })
-      .finally(paint);
+    // The host's state; a pick made meanwhile wins over a slower answer.
+    const load = () => {
+      const host = st.host;
+      st.state = null;
+      paint();
+      const args = forHost({}, host.conn);
+      (host.conn ? invoke("claude_mods_list", args) : invoke("claude_mods_list"))
+        .then((s) => { if (st.host === host) st.state = s; })
+        .catch((e) => {
+          if (st.host === host) st.state = { claude: { installed: false }, mods: [], error: String(e) };
+        })
+        .finally(paint);
+    };
+    hostSel.addEventListener("change", () => {
+      st.host = hosts.find((h) => h.key === hostSel.value) ?? hosts[0];
+      st.busy = null;
+      load();
+    });
+    load();
     return box;
   }
 

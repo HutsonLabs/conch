@@ -736,6 +736,14 @@ fn agent(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let on: bool = a.get("on")?;
             reply(claude_skin::enable_on_host(&home, on && claude_skin::claude_installed(&home), on))
         }
+        // Settings › Claude mods for this host (claude_mods.rs): the mods
+        // this host's Claude Code has, and one switched on or off.
+        "claude_mods_list" => Ok(json!(hut_core::claude_mods::list_cmd(crate::claude_mods::ctx().as_ref()))),
+        "claude_mods_set" => {
+            let name: String = a.get("name")?;
+            let enabled: bool = a.get("enabled")?;
+            Ok(json!(hut_core::claude_mods::set_cmd(crate::claude_mods::ctx().as_ref(), &name, enabled)))
+        }
         "claude_state" => {
             let pids: Vec<u32> = a.get::<Option<Vec<u32>>>("panePids")?.unwrap_or_default();
             reply(Ok(claude_state::claude_state(&home()?, &pids)))
