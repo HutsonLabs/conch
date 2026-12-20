@@ -7,20 +7,37 @@
 //
 // A scene is a made-up Claude Code session drawn the way the TUI draws it
 // (⏺ tool rows, ⎿ results, the prompt box) on the alternate screen, and all
-// of the mod's UI stays inside that TUI, in the one terminal:
+// of the mod's UI is what Claude Code 2.1.353's mod API can draw in that
+// TUI, in the one terminal:
 //   - the conversation on the left;
-//   - the mod's pane, a bordered column on the right with a title bar and a
-//     key hint (a mod opens it with `$.ui.open({ id, title })`), whose
-//     content updates as the scene runs. Under 90 columns it waits below the
-//     conversation: boxed when there are rows for it, else a one-line tab
-//     strip of its title and latest row;
-//   - the mod's treatment above the prompt (a `ui.render` hook on
-//     `AbovePrompt`), a different one per scene: a status band, an
-//     autocomplete list and an attached chip, a process chip row with
-//     buttons, an amber warning band with buttons, a meter band with a
-//     countdown, a slim summary, a red alert band and a toast, a toast with
-//     buttons, a banner that collapses and a suggestion row;
-//   - the prompt box, and the status line under it.
+//   - the mod's pane ($.ui.open), in the engine's chrome, not the mod's: a
+//     single rule on its left and a top row with ✕ that lists the open
+//     panes as tabs ("│ Usage   Touched   Process dock   ✕"; a lone pane's
+//     row has no title), no foot row, no key hint. Where it goes is the
+//     engine's call, by the terminal's width (seat()): docked to the right
+//     of the transcript from 110 columns (DOCK_ASKED) for a pane the person
+//     opened (a command, a prompt, a press), from 144 (DOCK_UNASKED) for one
+//     the mod opened unasked (110 once the person has opened it). Below
+//     that, a pane the person opened is a box above the prompt; one opened
+//     unasked isn't placed at all, and the mod's band carries the news.
+//     Unasked, on the mod's own events: status bridge's Turn pane when a
+//     turn starts, process dock's when it takes a job, touch map's at the
+//     first touched file, @pane mentions' preview when a prompt with an
+//     @pane is sent, detach's follow pane after /detach, kit guard's on a
+//     deny, collision guard's on a pause (and under 144 columns, where it
+//     can't be placed, collision guard asks with Claude Code's own question
+//     dialog instead). Cache keeper's and secret shield's open only on their
+//     commands (/cache-keeper, /secret-shield);
+//   - the mod's band above the prompt (a `ui.render` hook on `AbovePrompt`:
+//     rows, a Box backgroundColor tinting one, Buttons drawn "[ Label ]"):
+//     a status band, an attached chip, a process chip row with buttons, a
+//     warning row with buttons, a meter row, a slim summary, a red row and a
+//     toast, a toast with buttons, a banner that folds and a deny row;
+//     @pane's autocomplete is Claude Code's own suggestion list under the
+//     prompt, which the mod adds rows to;
+//   - one-line notices in the transcript ($.ui.log), and the mod's status
+//     line entry ($.ui.status) under the prompt;
+//   - no ⌘ keys anywhere: a terminal never receives them.
 //
 // The mod's touches on Conch itself are the light ones a hook can make
 // through the tty, and the scene makes them for real, through ModIO: OSC 0
@@ -71,8 +88,8 @@ const LINES: [id: string, line: string][] = [
   ["conch-pane-mentions", "@pane:<name> attaches another Conch pane's screen to your prompt, previewed in a pane"],
   ["conch-process-dock", "`cmd &` becomes a managed process: its log in a pane, ready detection, Restart / Stop"],
   ["conch-collision-guard", "pauses an edit to a file another agent changed minutes ago"],
-  ["conch-cache-keeper", "context, 5h and weekly limits, and the prompt cache's countdown, above the prompt"],
-  ["conch-touch-map", "a column of every file read, edited or created this session, with ⌘⇧Y Review"],
+  ["conch-cache-keeper", "context, the account's own limit windows and the prompt cache's countdown, above the prompt"],
+  ["conch-touch-map", "every file read, edited or created this session (Bash redirects too), in a pane and /touched"],
   ["conch-secret-shield", "denies a command that would print a secret, redacts one in tool output"],
   ["conch-detach", "moves the session to a detached Conch agent that keeps working"],
   ["conch-kit-guard", "kit's guard in-process (no git writes in a jj repo) and a SessionStart banner"],
@@ -89,11 +106,20 @@ if (MODS.length !== LINES.length) throw new Error(`design/app/mods.ts: ${LINES.l
 
 const PLUGIN = "~/.conch/claude-mods/plugins";
 
-/// The pane goes beside the conversation from this width; under it, below.
-export const PANE_BESIDE = 90;
-/// Under PANE_BESIDE, the pane is boxed below the conversation from this
-/// many rows; with fewer it's a one-line tab strip.
-export const PANE_STACK = 28;
+/// A pane the person opened docks beside the transcript from this width
+/// (Claude Code's fullscreen layout); under it, it's a box above the prompt.
+export const DOCK_ASKED = 110;
+/// A pane the mod opened unasked is placed (docked) only from this width, or
+/// from DOCK_ASKED once the person has opened it; under it, it isn't placed.
+export const DOCK_UNASKED = 144;
+
+/// Where Claude Code seats a pane at `cols` columns: "dock" beside the
+/// transcript, "inline" (a box above the prompt), or null (not placed).
+export type Seat = "dock" | "inline" | null;
+export function seat(asked: boolean, cols: number): Seat {
+  if (cols >= DOCK_UNASKED || (asked && cols >= DOCK_ASKED)) return "dock";
+  return asked ? "inline" : null;
+}
 
 /* ---- styles ---- */
 
@@ -194,11 +220,11 @@ const chip = (label: string, bg = 237, col = WHITE) => `${bgc(bg)}${ESC}38;5;${c
 /// across the whole width.
 type Row = string | { text: string; right?: string; short?: string; bg?: Color };
 
-/// The mod's pane ($.ui.open): title bar, rows (the latest when `tail`), a
-/// foot row, and a key hint in its bottom border; `peek` is its gist when it
-/// can only be a one-line strip.
-/// `sig` (live): what counts as the pane changing, when its rows tick (a countdown) without news.
-type PaneView = { title: string; rows: string[]; foot?: string; keys?: string; tail?: boolean; color?: Color; peek?: string; sig?: string };
+/// The mod's pane ($.ui.open): its title (the engine's tab), the rows the
+/// mod draws (the latest when `tail`), and `asked`: the person opened it (a
+/// command, a prompt, a press) rather than the mod on its own, which is what
+/// decides where Claude Code seats it (seat()).
+type PaneView = { title: string; rows: string[]; tail?: boolean; asked?: boolean };
 
 type Toast = { lines: string[]; color: Color; shift: number; fade: boolean };
 
@@ -227,31 +253,63 @@ function rowText(r: Row, w: number): string {
   return fit(s, w, r.bg);
 }
 
-function paneBox(p: PaneView, w: number, h: number): string[] {
-  const col = p.color ?? GRAY;
-  const close = " ✕ ";
-  const tl = Math.min(vlen(p.title) + 4, w - 4 - close.length);
-  const top = fg(col, "╭─") + bold(fit(` ◫ ${p.title} `, tl)) + fg(col, "─".repeat(Math.max(0, w - 4 - tl - close.length))) + dim(close) + fg(col, "─╮");
-  const keys = p.keys ? ` ${p.keys} ` : "";
-  const kl = Math.min(vlen(keys), w - 3);
-  const bottom = fg(col, "╰─") + dim(fit(keys, kl)) + fg(col, "─".repeat(Math.max(0, w - 3 - kl)) + "╯");
-  const body = Math.max(0, h - 2 - (p.foot ? 1 : 0));
-  const rows = p.tail && p.rows.length > body ? p.rows.slice(-body) : p.rows.slice(0, body);
-  while (rows.length < body) rows.push("");
-  if (p.foot && h > 2) rows.push(p.foot);
-  return [top, ...rows.map((r) => fg(col, "│") + fit(" " + r, w - 2) + fg(col, "│")), bottom].slice(0, Math.max(2, h));
+/// The engine's top row of the pane frame: the open panes as tabs (the one
+/// shown bold) when there's more than one, nothing when it's alone, and ✕.
+function tabRow(panes: PaneView[], active: number, w: number): string {
+  const room = Math.max(0, w - 2);
+  return fit(panes.length > 1 ? tabsText(panes, active, room) : "", room) + " " + dim("✕");
 }
 
-/// The pane as a one-line tab strip (no room for it): its title and latest row.
-function paneStrip(p: PaneView, w: number): string {
-  const col = p.color ?? GRAY;
-  const rows = p.tail ? [...p.rows].reverse() : p.rows;
-  const peek = plain(p.peek ?? rows.find((r) => plain(r).trim()) ?? "").trim();
-  const right = dim(`pane ≥${PANE_BESIDE} cols`);
-  const left = `${fg(col, "▸ ◫")} ${bold(p.title)} ${dim("›")} ${peek}`;
-  const room = w - vlen(right) - 2;
-  return room > 30 ? fit(left, room) + "  " + fit(right, w - room - 2) : fit(left, w);
+/// The tabs in `w` columns, the shown one bold; when they don't all fit,
+/// the ones furthest from it go first, counted at the edge ("+2 ‹").
+function tabsText(panes: PaneView[], active: number, w: number): string {
+  let lo = active, hi = active;
+  const width = (a: number, b: number) =>
+    panes.slice(a, b + 1).reduce((n, p) => n + [...p.title].length + 3, -3) + (a > 0 ? 5 : 0) + (b < panes.length - 1 ? 5 : 0);
+  for (let grew = true; grew; ) {
+    grew = false;
+    if (lo > 0 && width(lo - 1, hi) <= w) (lo--, (grew = true));
+    if (hi < panes.length - 1 && width(lo, hi + 1) <= w) (hi++, (grew = true));
+  }
+  const shown = panes.slice(lo, hi + 1).map((p, i) => (lo + i === active ? bold(p.title) : dim(p.title))).join("   ");
+  return (lo > 0 ? dim(`+${lo} ‹ `) : "") + shown + (hi < panes.length - 1 ? dim(` › +${panes.length - 1 - hi}`) : "");
 }
+
+/// The rows a pane's body shows in `h` rows: the first ones, or the latest
+/// when it's a log (`tail`).
+function bodyRows(p: PaneView, h: number): string[] {
+  const rows = p.tail && p.rows.length > h ? p.rows.slice(-h) : p.rows.slice(0, h);
+  while (rows.length < h) rows.push("");
+  return rows;
+}
+
+/// Docked beside the transcript (`w` columns with the rule, `h` rows): the
+/// engine's left rule, its top row, and the shown pane's body.
+function dockColumn(panes: PaneView[], active: number, w: number, h: number): string[] {
+  const rule = fg(GRAY, "│");
+  const p = panes[active];
+  return [tabRow(panes, active, w - 2), ...bodyRows(p, Math.max(0, h - 1))].slice(0, h).map((r) => rule + " " + fit(r, w - 2));
+}
+
+/// Inline above the prompt (a pane the person opened, too narrow to dock):
+/// the engine's rounded border with ✕ in its top edge, the tab row while
+/// there's more than one, the body as tall as it is (up to `maxH` rows).
+function inlineBox(panes: PaneView[], active: number, cols: number, maxH: number): string[] {
+  const p = panes[active];
+  const tabs = panes.length > 1;
+  const room = Math.max(1, maxH - 2 - (tabs ? 1 : 0));
+  const body = bodyRows(p, Math.min(room, Math.max(1, p.rows.length)));
+  const side = (s: string) => fg(GRAY, "│") + " " + fit(s, cols - 4) + " " + fg(GRAY, "│");
+  return [
+    fg(GRAY, "╭" + "─".repeat(cols - 6)) + dim(" ✕ ") + fg(GRAY, "─╮"),
+    ...(tabs ? [side(tabsText(panes, active, cols - 4))] : []),
+    ...body.map(side),
+    fg(GRAY, "╰" + "─".repeat(cols - 2) + "╯"),
+  ];
+}
+
+/// The dock's width at `cols` columns.
+const dockWidth = (cols: number) => Math.max(34, Math.min(56, Math.floor(cols * 0.34)));
 
 function toastRows(t: Toast, cols: number): string[] {
   const col = t.fade ? 239 : t.color;
@@ -284,16 +342,18 @@ const PROMPT_COL = 3;
 function render(f: Frame, cols: number, rows: number): { text: string; screen: string } {
   cols = Math.max(40, cols);
   rows = Math.max(12, rows);
-  const beside = !!f.pane && cols >= PANE_BESIDE;
-  const paneW = beside ? Math.max(30, Math.min(44, Math.floor(cols * 0.36))) : 0;
+  const where = f.pane ? seat(!!f.pane.asked, cols) : null;
+  const beside = where === "dock";
+  const paneW = beside ? dockWidth(cols) : 0;
   const W = beside ? cols - paneW - 1 : cols;
 
-  // The bottom, full width: spinner, the mod's AbovePrompt treatment, the
-  // prompt, the status line.
+  // The bottom, full width: spinner, a toast, the pane when it's inline, the
+  // mod's AbovePrompt band, the prompt, the status line.
   const bottom: string[] = [];
   if (f.spin) bottom.push(fit(f.spin, cols));
   bottom.push(fit("", cols));
   if (f.toast) bottom.push(...toastRows(f.toast, cols));
+  if (where === "inline") bottom.push(...inlineBox([f.pane!], 0, cols, Math.floor(rows * 0.4)));
   bottom.push(...f.above.map((r) => rowText(r, cols)));
   const promptAt = bottom.length + 1;
   const border = f.box ? f.box.border : f.accent === ORANGE ? GRAY : f.accent;
@@ -303,25 +363,16 @@ function render(f: Frame, cols: number, rows: number): { text: string; screen: s
   else bottom.push(rowText({ text: dim("  ? for shortcuts"), right: f.statusR }, cols));
   if (f.hint) bottom.push(fit(f.hint, cols));
 
-  // The pane below the conversation, when it can't go beside.
-  let under: string[] = [];
-  if (f.pane && !beside) {
-    if (rows >= PANE_STACK) {
-      const want = f.pane.rows.length + 2 + (f.pane.foot ? 1 : 0);
-      under = paneBox(f.pane, cols, Math.max(4, Math.min(want, Math.floor(rows * 0.3))));
-    } else under = [paneStrip(f.pane, cols)];
-  }
-
-  const room = Math.max(0, rows - bottom.length - under.length);
+  const room = Math.max(0, rows - bottom.length);
   const top = f.log.slice(-rows * 2).flatMap((l) => wrap(l, W)).slice(-room);
   while (top.length < room) top.push("");
-  const side = beside && room >= 4 ? paneBox(f.pane!, paneW, room) : null;
+  const side = beside && room >= 2 ? dockColumn([f.pane!], 0, paneW, room) : null;
   const upper = top.map((l, r) => (side ? fit(l, W) + " " + side[r] : fit(l, cols)));
 
-  const all = [...upper, ...under, ...bottom];
+  const all = [...upper, ...bottom];
   const cut = Math.max(0, all.length - rows);
   const out = all.slice(cut);
-  const cursorRow = f.box || f.hint ? -1 : upper.length + under.length + promptAt - cut;
+  const cursorRow = f.box || f.hint ? -1 : upper.length + promptAt - cut;
   let text = `${ESC}?25l${ESC}H` + out.join("\r\n");
   if (cursorRow >= 0 && cursorRow < rows) text += `${ESC}${cursorRow + 1};${PROMPT_COL + vlen(f.input)}H${ESC}?25h`;
   return { text, screen: out.map((l) => plain(l).trimEnd()).join("\n") };
@@ -424,8 +475,12 @@ class Scene {
   say(text: string) {
     this.log(`${fg(this.th.text, "⏺")} ${text}`, "");
   }
+  /// A mod's $.ui.log: one dim line in the transcript, like a system notice.
+  notice(text: string) {
+    this.log(dim(text), "");
+  }
   tool(name: string, arg: string) {
-    this.doing = `${name} ${arg}`;
+    this.doing = `${name}: ${arg}`;
     this.log(`${fg(this.th.tool, "⏺")} ${bold(name)}(${arg})`);
   }
   out(...lines: string[]) {
@@ -580,42 +635,37 @@ const SCENES: ((sc: Scene) => Promise<void>)[] = [];
 // 1. Status bridge: Stop/Notification/PreToolUse hooks write OSC 7501 (and
 // the title and 9;4 progress) to the tty, so the tab, the notch and the
 // Sessions view know where the turn is without reading the screen.
-// Pane: the turn's timeline as Conch heard it. Above the prompt: a one-line
-// live status band.
+// Pane "Turn": the turn's timeline as Conch heard it, opened unasked when a
+// turn starts (docked from 144 columns; under that only the band shows it).
+// Above the prompt: the one-line status band, "● working · Edit: README.md ·
+// 0:14" → "✓ done · <the reply's first line>"; its status line entry under
+// the prompt.
 SCENES.push(async (sc) => {
   const tl: string[] = [];
   const mark = (glyph: string, label: string, sent: string) => {
     tl.push(`${dim(mmss(sc.clock))} ${glyph} ${label}`, `     ${dim("⇢ " + sent)}`);
   };
-  let st = { col: GRAY, glyph: "○", name: "idle", tab: "tab ✳" };
-  const set = (col: number, glyph: string, name: string, tab: string) => (st = { col, glyph, name, tab });
+  let st = { col: GRAY, glyph: "○", name: "idle", detail: "" };
+  const set = (col: number, glyph: string, name: string, detail = "") => (st = { col, glyph, name, detail });
   let since = 0;
-  sc.paneFn = () => ({
-    title: "Turn timeline",
-    rows: [dim("mirrored to Conch as it happens"), "", ...(tl.length ? tl : [dim("no turn yet")])],
-    foot: `${fg(st.col, st.glyph)} ${st.name}`,
-    keys: "⌥T hide",
-    tail: true,
-  });
+  let open = false;
+  sc.paneFn = () => (open ? { title: "Turn", rows: [dim("as Conch hears it: tab, notch, Sessions"), "", ...tl], tail: true } : null);
   sc.aboveFn = () => {
-    const what =
-      st.name === "working" ? sc.doing : st.name === "idle" ? "waiting for a prompt" : st.name === "done" ? "12/12 pass" : "Bash: bun test ui/test/minimap.test.js";
-    return [{
-      bg: 235,
-      text: ` ${fg(st.col, "▌")}${fg(st.col, st.glyph)} ${fg(st.col, bold(st.name))} ${dim("·")} ${what}${st.name === "working" ? dim(" · " + mmss(sc.clock - since)) : ""}`,
-      right: dim(`Conch: ${st.tab} · notch · Sessions`),
-    }];
+    if (st.name === "idle") return [];
+    const detail = st.name === "working" ? sc.doing : st.detail;
+    const clock = st.name === "done" ? "" : dim(" · " + mmss(sc.clock - since));
+    return [` ${fg(st.col, st.glyph)} ${st.name}${detail ? ` ${dim("·")} ${detail}` : ""}${clock}`];
   };
-  const entry = (s: string) => (sc.f.statusR = `${dim("conch")} ${s}`);
-  entry(fg(GRAY, "○ idle"));
+  const entry = (s: string) => (sc.f.statusR = s);
   sc.welcome(1);
   await sc.type("fix the flaky minimap test");
   await sc.send();
   sc.start("Fix the flaky minimap test");
   since = sc.clock;
   sc.progress(3);
-  set(YELLOW, "●", "working", "tab ◐");
+  set(YELLOW, "●", "working");
   mark(fg(YELLOW, "●"), "working", "7501 working · 9;4;3");
+  open = true;
   entry(fg(YELLOW, "● working"));
   await sc.spin("Reading", 1500);
   sc.tool("Read", "ui/test/minimap.test.js");
@@ -632,7 +682,7 @@ SCENES.push(async (sc) => {
   sc.progress(4);
   sc.notify("Claude needs your permission: bun test ui/test/minimap.test.js");
   sc.title(`✳ ${sc.task}`);
-  set(ORANGE, "◆", "blocked · permission", "tab marked");
+  set(ORANGE, "◆", "blocked · permission", "Bash: bun test ui/test/minimap.test.js");
   mark(fg(ORANGE, "◆"), "blocked · permission", "7501 blocked · 9;4;4 · OSC 9");
   entry(fg(ORANGE, "◆ blocked · permission"));
   await sc.choose(
@@ -641,7 +691,7 @@ SCENES.push(async (sc) => {
     [0],
   );
   sc.state("working");
-  set(YELLOW, "●", "working", "tab ◐ · progress");
+  set(YELLOW, "●", "working");
   mark(fg(YELLOW, "●"), "working · allowed", "7501 working");
   entry(fg(YELLOW, "● working"));
   sc.tool("Bash", "bun test ui/test/minimap.test.js");
@@ -654,16 +704,19 @@ SCENES.push(async (sc) => {
   sc.progress(0);
   sc.finish("Fixed the minimap flake — 12/12 pass");
   sc.notify("Claude is done: fixed the minimap flake — 12/12 pass");
-  set(GREEN, "✓", "done", "tab ✳ · notified");
+  set(GREEN, "✓", "done", "Fixed: the test now awaits the first frame. 12/12 pass.");
   mark(fg(GREEN, "✓"), "done · 12/12 pass", "7501 done · 9;4;0 · OSC 9");
   entry(fg(GREEN, "✓ done"));
   sc.draw();
 });
 
-// 2. @pane mentions: a UserPromptSubmit hook expands @pane:<name> with
-// `conch read`, and the mod's autocomplete (above the prompt) lists the
-// workspace's panes. The mod's pane previews the mentioned Conch pane's
-// screen, live; it doesn't open one.
+// 2. @pane mentions: a prompt.submit hook expands @pane:<name> with `conch
+// read`, and a prompt.autocomplete hook adds the workspace's panes to Claude
+// Code's own suggestion list under the prompt, each by a unique name (its
+// title and a disambiguator: bun·conch, claude·conch, zsh·2). Picked, it's a
+// chip above the prompt until the prompt is sent; sent, the mod opens its
+// preview pane unasked, the mentioned Conch pane's screen kept live. It
+// never opens a Conch pane.
 SCENES.push(async (sc) => {
   const FAIL = [
     `${fg(VIOLET, "~/c/conch")} ${fg(BLUE, "main")} ❯ bun test --watch`,
@@ -686,52 +739,40 @@ SCENES.push(async (sc) => {
     ` ${fg(GREEN, "12 pass")} 0 fail`,
     dim("Watching for changes…"),
   ];
-  const NAS = [`${fg(VIOLET, "~/stacks")} ❯ docker compose ps`, "immich    Up 3 days", "jellyfin  Up 3 days", "restic    Exited (0) 2h ago"];
   let tests = FAIL;
-  const panes: { name: string; desc: string; screen: () => string[] }[] = [
-    { name: "tests", desc: "bun test --watch · 1 fail · right", screen: () => tests },
-    { name: "shell-1", desc: "this pane", screen: () => [dim("this pane — Claude Code")] },
-    { name: "nas", desc: "ssh nas · ~/stacks", screen: () => NAS },
+  // The workspace's other panes (this one isn't offered), by unique name.
+  const panes: [name: string, desc: string][] = [
+    ["bun·conch", "bun test --watch · ~/code/conch"],
+    ["claude·conch", "claude · ~/code/conch"],
+    ["zsh·2", "ssh nas · ~/stacks"],
   ];
-  let shown: number | null = null;
-  let attached = false;
-  sc.paneFn = () =>
-    shown == null
-      ? null
-      : {
-          title: `pane:${panes[shown].name} · ${attached ? "attached" : "preview"}`,
-          rows: panes[shown].screen(),
-          foot: dim(`conch read · live · ${panes[shown].screen().length} lines`),
-          keys: "⌥P pin",
-          color: BLUE,
-          peek: panes[shown].screen().find((l) => /pass/.test(plain(l))),
-        };
+  let open = false;
+  sc.paneFn = () => (open ? { title: "pane:bun·conch", rows: tests } : null);
   sc.welcome(2);
   await sc.type("fix this @pane:");
+  // Claude Code's suggestion list under the prompt, the mod's rows in it.
   let sel = 0;
-  sc.aboveFn = () => [
-    dim("  panes in this Conch workspace · ↑↓ ⇥"),
-    ...panes.map((p, i) =>
-      i === sel
-        ? `${bgc(236)}${fg(BLUE, `  ❯ @pane:${p.name.padEnd(9)}`)}${bgc(236)} ${fg(BLUE, p.desc)}${R}`
-        : `    ${"@pane:" + p.name.padEnd(9)} ${dim(p.desc)}`,
-    ),
-  ];
-  shown = 0;
+  const list = () =>
+    (sc.f.below = panes.map(([n, d], i) =>
+      i === sel ? fg(BLUE, `  ❯ ${("@pane:" + n).padEnd(20)}`) + fg(BLUE, d) : `    ${("@pane:" + n).padEnd(20)}` + dim(d),
+    ));
   await sc.focus([2, 0], (i) => {
     sel = i;
-    shown = i;
+    list();
   }, 600);
-  sc.f.input = "fix this @pane:tests ";
-  attached = true;
-  sc.aboveFn = () => [`  ${chip("⧉ pane:tests", 24)} ${chip("10 lines", 236, 250)} ${dim("attached on send · ⌫ removes")}`];
+  sc.f.below = [];
+  sc.f.input = "fix this @pane:bun·conch ";
+  sc.aboveFn = () => [` ${chip("⧉ pane:bun·conch", 24)} ${dim("10 lines · attached on send")}`];
   sc.draw();
   await sc.wait(1600);
   await sc.send();
   sc.aboveFn = null;
   sc.f.above = [];
   sc.f.log.pop();
-  sc.out(`${fg(BLUE, "⧉ pane:tests")} — 10 lines from conch read`, "✗ scrolls to the caret", "  Expected: 0  Received: -18", "  at ui/test/minimap.test.js:88:29");
+  sc.out(`${fg(BLUE, "⧉ pane:bun·conch")} — 10 lines from conch read`, "✗ scrolls to the caret", "  Expected: 0  Received: -18", "  at ui/test/minimap.test.js:88:29");
+  // Sent: the preview opens by itself (unasked).
+  open = true;
+  sc.aboveFn = () => [` ${chip("⧉ pane:bun·conch", 24)} ${dim("previewing · " + plain(tests.find((l) => /pass/.test(plain(l))) ?? "").trim())}`];
   sc.start("Fix the failing minimap test");
   await sc.spin("Reading", 1300);
   sc.tool("Read", "ui/src/minimap.js");
@@ -743,19 +784,19 @@ SCENES.push(async (sc) => {
   await sc.wait(700);
   tests = PASS;
   sc.draw();
-  sc.tool("conch_read", 'pane: "tests", tail: 3');
+  sc.tool("conch_read", 'pane: "bun·conch", tail: 3');
   sc.out(fg(GREEN, "12 pass"), "0 fail", "Watching for changes…");
-  sc.say("Fixed: firstRow is clamped at 0, and the tests pane is green (12 pass).");
-  sc.finish("Fixed — the tests pane is green");
-  sc.f.above = [`  ${chip("⧉ pane:tests", 22)} ${fg(GREEN, "12 pass")} ${dim("· still watching · @pane:tests attaches it again")}`];
+  sc.say("Fixed: firstRow is clamped at 0, and the bun·conch pane is green (12 pass).");
+  sc.finish("Fixed — the bun·conch pane is green");
   sc.draw();
 });
 
 // 3. Process dock: a PreToolUse hook takes a backgrounded Bash command (a job
 // that would die with the turn) and runs it as a process the mod manages; the
-// mod's pane shows its log, a matcher spots "ready", and dock_wait lets
-// Claude wait on it. Above the prompt: the process as a chip, with Restart
-// and Stop.
+// mod's pane, opened unasked when it takes the job, shows its log; a matcher
+// spots "ready", and dock_wait lets Claude wait on it. Above the prompt: the
+// process as a chip row, "● http.server :8765 ready [ Restart ] [ Stop ] pid
+// 4242 · up 0:12".
 SCENES.push(async (sc) => {
   const log: string[] = [];
   let state: "none" | "starting" | "ready" = "none";
@@ -765,60 +806,52 @@ SCENES.push(async (sc) => {
     state === "none"
       ? null
       : {
-          title: "dev · bun run dev",
-          rows: log,
-          tail: true,
-          foot: state === "ready" ? `${fg(GREEN, "✓ ready")} · :5173 ${dim("· matched /ready in/")}` : `${fg(YELLOW, "◌ starting")} ${dim("· waiting for /ready in/")}`,
-          keys: "⌥L follow · ⌥K stop",
-          color: state === "ready" ? GREEN : YELLOW,
+          title: "Process dock",
+          rows: [
+            `${state === "ready" ? fg(GREEN, "●") : fg(YELLOW, "◌")} http.server ${dim(`${state} · pid 4242 · up ${mmss(sc.clock - upAt)}`)}`,
+            dim("python3 -m http.server 8765 · ~/code/conch/design"),
+            "",
+            ...log,
+          ],
         };
   sc.aboveFn = () =>
     state === "none"
       ? []
       : [
-          `  ${state === "ready" ? chip("● dev :5173 ready", 22, 120) : chip("◌ dev starting…", 58, 229)} ${btn("Restart", focus === 0)} ${btn("Stop", focus === 1, RED)}  ${dim("pid 48121 · up " + mmss(sc.clock - upAt))}`,
+          ` ${state === "ready" ? fg(GREEN, "● http.server :8765 ready") : fg(YELLOW, "◌ http.server starting")} ${btn("Restart", focus === 0)} ${btn("Stop", focus === 1, RED)} ${dim("pid 4242 · up " + mmss(sc.clock - upAt))}`,
         ];
   sc.welcome(3);
-  await sc.type("start the dev server and check the page loads");
+  await sc.type("serve the design site and check the index loads");
   await sc.send();
-  sc.start("Start the dev server");
+  sc.start("Serve the design site");
   await sc.spin("Thinking", 1300);
-  sc.tool("Bash", "bun run dev &");
-  sc.out(
-    fg(YELLOW, "PreToolUse:Bash · process-dock took the job"),
-    `→ ${bold("dock start dev -- bun run dev")}`,
-    "a job backgrounded here dies with the turn; the dock keeps it and shows its log",
-  );
+  sc.tool("Bash", "cd design && python3 -m http.server 8765 &");
+  sc.notice("process-dock: took the background job as http.server (dock start)");
   state = "starting";
   upAt = sc.clock;
-  sc.f.statusR = fg(YELLOW, "◌ dev starting");
+  sc.f.statusR = fg(YELLOW, "◌ http.server");
   sc.draw();
-  sc.tool("dock_wait", 'name: "dev", ready: /ready in/, timeout: "30s"');
+  sc.tool("dock_wait", 'name: "http.server", ready: /Serving HTTP/, timeout: "30s"');
   const lines = [
-    `${fg(VIOLET, "~/c/conch")} ${fg(BLUE, "main")} ❯ bun run dev`,
-    dim("$ vite --port 5173"),
-    "",
-    `  ${fg(GREEN, bold("VITE"))} ${fg(GREEN, "v6.0.7")}  ready in ${bold("2318")} ms`,
-    "",
-    `  ${fg(GREEN, "➜")}  ${bold("Local")}:   ${fg(80, "http://localhost:5173/")}`,
-    dim("  ➜  Network: use --host to expose"),
+    dim("$ python3 -m http.server 8765"),
+    "Serving HTTP on :: port 8765 (http://[::]:8765/) ...",
   ];
-  const steps = [300, 700, 300, 700, 150, 150, 250];
+  const steps = [600, 900];
   for (let i = 0; i < lines.length; i++) {
     log.push(lines[i]);
-    if (i === 3) {
+    if (i === 1) {
       state = "ready";
-      sc.f.statusR = fg(GREEN, "● dev :5173");
+      sc.f.statusR = fg(GREEN, "● http.server :8765");
     }
-    await sc.spin("Waiting on dev", steps[i]);
+    await sc.spin("Waiting on http.server", steps[i]);
   }
-  sc.out('ready after 2.3s · matched "ready in 2318 ms"', "http://localhost:5173/");
-  sc.tool("Fetch", "http://localhost:5173/");
+  sc.out('ready after 1.5s · matched "Serving HTTP"', "http://localhost:8765/");
+  sc.tool("Fetch", "http://localhost:8765/");
   await sc.spin("Fetching", 700);
-  log.push(dim("  GET / 200 · 14.2 KB"));
-  sc.out("200 OK · 14.2 KB · <title>Conch</title>");
-  sc.say("The dev server is up on :5173 in the process dock, and the page loads. It keeps running after this turn.");
-  sc.finish("Dev server up on :5173");
+  log.push(`::1 - - [20/Dec/2026 13:42:07] "GET / HTTP/1.1" 200 -`);
+  sc.out("200 OK · 9.8 KB · <title>Conch — design</title>");
+  sc.say("The design site is served on :8765 from the process dock, and the index loads. It keeps running after this turn.");
+  sc.finish("Design site up on :8765");
   focus = 0;
   sc.draw();
   await sc.wait(900);
@@ -826,43 +859,32 @@ SCENES.push(async (sc) => {
   sc.draw();
 });
 
-// 4. Collision guard: PreToolUse on Edit/Write asks Conch which
-// agent last touched the file, and asks you before stepping on it. Pane: the
-// other agent's diff. Above the prompt: an amber warning band with buttons.
+// 4. Collision guard: a tool.call hook on Edit/Write asks Conch's journal
+// which session last changed the file, and holds the edit for the person.
+// From 144 columns it opens its pane unasked (their change, and Allow the
+// edit / Deny) with a warning row and buttons above the prompt. Under 144
+// the pane can't be placed, so it asks with Claude Code's own question
+// dialog instead: Allow / Deny / Show diff (which logs their change and asks
+// again). Decided, a "Denied — …" row.
 SCENES.push(async (sc) => {
-  const AGENTS = [
-    `${fg(YELLOW, "✶")} Fix ssh reconnect backoff`,
-    dim("  working · ui/src/terminals.js +14 −3"),
-    `${fg(GRAY, "✳")} Cut the 26.10.33 release`,
-    dim("  idle · 20m"),
-    `${fg(ORANGE, "●")} this session`,
-  ];
   const DIFF = [
-    bold("Fix ssh reconnect backoff"),
-    dim("hut_sh_backoff · m5max · 6m ago"),
-    dim("ui/src/terminals.js · +14 −3"),
+    fg(YELLOW, "ui/src/terminals.js"),
+    dim(`changed 6m ago by "Fix ssh reconnect backoff" · Edit`),
     "",
-    fg(VIOLET, "@@ backoff() @@"),
-    `${bgc(52)}- const FIRST_RETRY_MS = 2000;${R}`,
-    `${bgc(22)}+ const FIRST_RETRY_MS = 250;${R}`,
-    `${bgc(22)}+ const MAX_RETRY_MS = 30_000;${R}`,
-    fg(VIOLET, "@@ link.nudge() @@"),
-    `${bgc(52)}- if (asleep) return;${R}`,
-    `${bgc(22)}+ if (asleep) this.retry();${R}`,
+    fg(RED, "- const FIRST_RETRY_MS = 2000;"),
+    fg(GREEN, "+ const FIRST_RETRY_MS = 250;"),
+    fg(GREEN, "+ const MAX_RETRY_MS = 30_000;"),
   ];
-  let mode: "agents" | "diff" = "agents";
-  let showing = false;
+  let open = false;
+  let paused = false;
+  let sel = -1;
   sc.paneFn = () =>
-    mode === "agents"
-      ? { title: "Agents · this repo", rows: AGENTS, foot: dim("conch-collision is watching"), keys: "⌥A" }
-      : {
-          title: "Their diff · terminals.js",
-          rows: DIFF,
-          foot: showing ? fg(YELLOW, "▸ opened by [ Show diff ]") : dim("their change, not yet landed"),
-          keys: "j/k scroll",
-          color: YELLOW,
-          peek: "'Fix ssh reconnect backoff' · +14 −3",
-        };
+    open
+      ? {
+          title: "Collision · terminals.js",
+          rows: [...DIFF, ...(paused ? ["", `${btn("Allow the edit", sel === 0, YELLOW)} ${btn("Deny", sel === 1, YELLOW)}`] : [])],
+        }
+      : null;
   sc.welcome(4);
   await sc.type("make the reconnect retry faster after the Mac wakes");
   await sc.send();
@@ -872,165 +894,152 @@ SCENES.push(async (sc) => {
   sc.out("Read 4012 lines");
   sc.say("I'll shorten the first retry in the link's backoff.");
   sc.tool("Update", "ui/src/terminals.js");
-  sc.out(fg(YELLOW, "PreToolUse:Update · paused by conch-collision"));
   sc.state("blocked", { kind: "question", msg: "terminals.js was edited by 'Fix ssh reconnect backoff' 6m ago" });
   sc.notify("Collision: ui/src/terminals.js was edited by 'Fix ssh reconnect backoff' 6m ago");
   sc.title(`✳ ${sc.task}`);
-  mode = "diff";
-  sc.f.placeholder = "paused by conch-collision — choose above (←/→ ⏎)";
-  sc.f.statusR = fg(YELLOW, "⚠ collision · terminals.js");
-  let sel = 0;
-  sc.aboveFn = () => [
-    {
-      bg: 94,
-      text: ` ${fg(229, bold("⚠ ui/src/terminals.js"))} ${fg(230, "was edited by")} ${fg(229, bold("'Fix ssh reconnect backoff'"))} ${fg(230, "6m ago")}`,
-      right: fg(223, "m5max · +14 −3"),
-      short: ` ${fg(229, bold("⚠ terminals.js"))} ${fg(230, "edited by")} ${fg(229, bold("'Fix ssh reconnect backoff'"))} ${fg(230, "6m ago")}`,
-    },
-    {
-      bg: 58,
-      text: `   ${btn("Allow", sel === 0, YELLOW)} ${btn("Deny", sel === 1, YELLOW)} ${btn("Show diff", sel === 2, YELLOW)}  ${fg(223, "edit anyway · leave it to them · their change →")}`,
-      short: `   ${btn("Allow", sel === 0, YELLOW)} ${btn("Deny", sel === 1, YELLOW)} ${btn("Show diff", sel === 2, YELLOW)}`,
-    },
-  ];
-  await sc.focus([2, 1], (i) => {
-    sel = i;
-    if (i === 2) showing = true;
-  }, 450);
-  sc.f.placeholder = null;
-  sc.aboveFn = () => [{ bg: 52, text: ` ${fg(RED, "✗")} ${fg(224, "Denied — left ui/src/terminals.js to 'Fix ssh reconnect backoff'")}`, short: ` ${fg(RED, "✗")} ${fg(224, "Denied — left terminals.js to the other agent")}` }];
+  paused = true;
+  const wide = sc.io.cols() >= DOCK_UNASKED;
+  sc.aboveFn = () =>
+    paused
+      ? [` ${fg(YELLOW, `⚠ terminals.js changed 6m ago by "Fix ssh reconnect backoff"`)} ${btn("Allow")} ${btn("Deny")} ${btn("Show diff")}`]
+      : [];
+  if (wide) {
+    // The pane can be placed: it opens with the focus, and the person denies.
+    open = true;
+    await sc.focus([1], (i) => (sel = i), 450);
+  } else {
+    // It can't: Claude Code's own question, the same three answers.
+    const head = [bold("Collision"), "", "terminals.js was changed by another session 6m ago. Edit it anyway?"];
+    await sc.choose(head, ["Allow", "Deny", "Show diff"], [2], YELLOW);
+    sc.notice(`Fix ssh reconnect backoff changed ui/src/terminals.js 6m ago: FIRST_RETRY_MS 2000 → 250`);
+    await sc.choose(head, ["Allow", "Deny", "Show diff"], [1], YELLOW);
+  }
+  paused = false;
+  sc.aboveFn = () => [{ bg: 52, text: ` ${fg(RED, "✗")} ${fg(224, "Denied — left ui/src/terminals.js to 'Fix ssh reconnect backoff'")}`, short: ` ${fg(RED, "✗")} ${fg(224, "Denied — left terminals.js to the other session")}` }];
   sc.state("working");
-  sc.deny("Denied by conch-collision: 'Fix ssh reconnect backoff' is still working on this file");
+  sc.deny("conch-collision-guard: the person declined this edit. ui/src/terminals.js was changed 6m ago by another session");
   await sc.spin("Thinking", 1100);
   sc.say("Another agent is mid-change in terminals.js and already shortened the first retry. I'll send it the wake case instead of editing over it.");
   sc.tool("conch_send", `agent: "Fix ssh reconnect backoff", text: "also retry at once on wake (NSWorkspace didWake)"`);
   sc.out("queued for its next turn");
-  sc.aboveFn = () => [{ bg: 235, text: ` ${fg(GREEN, "✓")} sent to 'Fix ssh reconnect backoff' ${dim("· queued for its next turn")}`, short: ` ${fg(GREEN, "✓")} sent to 'Fix ssh reconnect backoff'` }];
-  sc.f.statusR = fg(GREEN, "✓ no collision");
   sc.finish("Left terminals.js to the other agent");
   sc.draw();
 });
 
-// 5. Cache keeper: a band above the prompt from the statusline JSON and
-// the usage API, a countdown to the prompt cache's expiry, and 9;4 progress
-// mirroring the context's fill on the tab. Pane: the usage in detail.
+// 5. Cache keeper: a session.measure hook keeps the engine's own readings
+// (the context's fill, the account's limit windows as it reports them, the
+// prompt cache's TTL and expiry) and draws them as one row above the prompt:
+// "ctx ▰▰▰▰▱▱ 71% · wk 50% · cache 59m (1h)". This account has a weekly
+// window and no 5h one, and a 1h cache, whose countdown goes by minutes and
+// by seconds under ten. Five minutes before it goes cold, a toast; nothing
+// re-warms it. /cache-keeper opens the Usage pane (asked: docked from 110
+// columns, a box above the prompt under that).
 SCENES.push(async (sc) => {
   let ctx = 142;
-  let warmUntil = 222; // 3:42
-  let lastPct = -1;
-  let rewarmed = false;
+  const TTL = 3600;
+  let coldAt = TTL;
+  let open = false;
+  const pct = () => Math.round((ctx / 200) * 100);
+  const bar = (p: number, w: number) => "▰".repeat(Math.round((p / 100) * w)) + "▱".repeat(w - Math.round((p / 100) * w));
+  const countdown = (s: number) => (s >= 600 ? `${Math.round(s / 60)}m` : mmss(Math.ceil(s)));
+  const request = () => (coldAt = sc.clock + TTL);
   sc.aboveFn = () => {
-    const left = Math.max(0, warmUntil - sc.clock);
-    const warm = rewarmed ? fg(GREEN, "♨ re-warmed") : left > 60 ? fg(GREEN, "♨ cache warm") : fg(YELLOW, "♨ cache cooling");
-    return [{
-      bg: 235,
-      text: ` ${fg(BLUE, "ctx")} ${meter(ctx / 200, 12)} ${ctx}k/200k ${dim("│")} 5h ${meter(0.61, 6)} 61% ${dim("│")} wk ${meter(0.23, 6)} 23% ${dim("│")} ${warm} ${bold(mmss(left))}`,
-      short: ` ${fg(BLUE, "ctx")} ${meter(ctx / 200, 6)} ${ctx}k ${dim("│")} 5h 61% ${dim("│")} wk 23% ${dim("│")} ${warm} ${bold(mmss(left))}`,
-    }];
+    const left = coldAt - sc.clock;
+    const cache = left > 0 ? fg(left <= 300 ? YELLOW : GREEN, `cache ${countdown(left)} (1h)`) : fg(RED, "cache cold");
+    return [` ${dim(`ctx ${bar(pct(), 6)} ${pct()}% · wk 50% ·`)} ${cache}`];
   };
   sc.paneFn = () => {
-    const left = Math.max(0, warmUntil - sc.clock);
-    const parts: [string, number][] = [["system", 3.1], ["tools", 18.4], ["memory", 2.2], ["files", 23.7 + (ctx - 142)], ["messages", 94.6]];
+    if (!open) return null;
+    const left = coldAt - sc.clock;
     return {
       title: "Usage",
+      asked: true,
       rows: [
-        `${bold("context")}  ${ctx}k / 200k`,
-        ` ${meter(ctx / 200, 20)}`,
-        ...parts.map(([k, v]) => ` ${dim(k.padEnd(9))}${v.toFixed(1).padStart(5)}k ${fg(BLUE, "▪".repeat(Math.max(1, Math.round(v / 10))))}`),
-        "",
-        bold("limits"),
-        ` 5h ${meter(0.61, 10)} 61% ${dim("· resets 2:14")}`,
-        ` wk ${meter(0.23, 10)} 23% ${dim("· resets Thu")}`,
-        "",
-        bold("prompt cache"),
-        ` ${left > 60 ? fg(GREEN, "♨ warm") : fg(YELLOW, "♨ cooling")} · ${mmss(left)} left of 5:00`,
-        ` ${meter(left / 300, 20)}`,
-        dim(` ${rewarmed ? "re-warmed · 1 ping" : "last write 12:41"} · ${ctx}k cached`),
+        bold("Context"),
+        `${bar(pct(), 20)} ${pct()}% · ${ctx}k of 200k`,
+        bold("Limits"),
+        `wk    ${bar(50, 20)} 50%${dim(" · resets 2026-12-24 09:00")}`,
+        bold("Prompt cache"),
+        left > 0 ? `warm · cold in ${countdown(left)} · TTL 1h` : "cold · TTL 1h",
+        dim(`re-caching costs ~${ctx}k tokens once cold`),
+        dim("cost so far ~$1.84 (a client-side estimate, not the bill)"),
       ],
-      foot: dim("statusline JSON + usage API"),
-      keys: "⌥U",
-      peek: `${ctx}k ctx · cache ${mmss(left)}`,
     };
-  };
-  sc.onDraw = () => {
-    const pct = Math.round((ctx / 200) * 100);
-    if (pct !== lastPct) {
-      lastPct = pct;
-      sc.progress(1, pct);
-    }
   };
   sc.ticking = true;
   sc.welcome(5);
   await sc.type("add a test for the cache countdown");
   await sc.send();
+  request();
   sc.start("Test the cache countdown");
   await sc.spin("Reading", 1200);
   sc.tool("Read", "ui/src/usage.js");
   ctx += 4;
+  request();
   sc.out("Read 188 lines");
   sc.tool("Read", "ui/test/usage.test.js");
   ctx += 3;
+  request();
   sc.out("Read 240 lines");
   await sc.spin("Writing", 1400);
   sc.tool("Write", "ui/test/cacheCountdown.test.js");
   ctx += 2;
+  request();
   sc.out("Wrote 48 lines to ui/test/cacheCountdown.test.js");
   sc.tool("Bash", "bun test ui/test/cacheCountdown.test.js");
   await sc.spin("Running", 1000);
   ctx += 1;
+  request();
   sc.out(fg(GREEN, "6 pass"), "0 fail");
   sc.say("Added ui/test/cacheCountdown.test.js: 6 cases, all green.");
   sc.finish("Added the cache countdown test");
-  sc.log(dim("  (idle: the band keeps counting down — fast-forward ×40)"), "");
+  await sc.wait(800);
+  // The person asks for the pane.
+  await sc.type("/cache-keeper", 70);
+  await sc.send();
+  sc.f.log.pop();
+  open = true;
+  sc.out("Usage pane opened.");
+  sc.log(dim("  (idle: the row keeps counting down — fast-forward)"), "");
+  sc.warp = 240;
+  while (coldAt - sc.clock > 600) await sc.wait(250);
   sc.warp = 40;
-  while (warmUntil - sc.clock > 14) await sc.wait(250);
+  while (coldAt - sc.clock > 300) await sc.wait(250);
   sc.warp = 1;
-  sc.notify("Cache keeper re-warmed the prompt cache (5:00)");
-  warmUntil = sc.clock + 300;
-  rewarmed = true;
-  sc.f.statusR = fg(GREEN, "♨ re-warmed before expiry");
-  sc.draw();
-  await sc.wait(2400);
-  rewarmed = false;
-  sc.draw();
+  await sc.toast([`Prompt cache goes cold in ${countdown(coldAt - sc.clock)} · ~${ctx}k tokens to re-cache after`], YELLOW, 2600);
   sc.ticking = false;
+  sc.draw();
 });
 
-// 6. Touch map: PostToolUse on Read/Edit/Write keeps a list, drawn as
-// the mod's pane; ⌘⇧Y opens the review of the edits. Above the prompt: a
-// slim one-line summary.
+// 6. Touch map: a tool hook on Read/Edit/Write, and on Bash commands that
+// redirect into a file (`> file`, `>> file`, `tee`), keeps the list of files
+// touched; its pane opens unasked at the first one (docked from 144
+// columns), and /touched opens it on demand. Above the prompt: a slim one
+// line, "R 3 · E 2 · C 1 · /touched".
 SCENES.push(async (sc) => {
-  const files: { kind: "read" | "edit" | "new"; path: string; note: string }[] = [];
-  let reads = 0;
-  const icon = (k: string) => (k === "read" ? fg(BLUE, "◎") : k === "edit" ? fg(YELLOW, "✎") : fg(GREEN, "✚"));
-  const count = (k: string) => files.filter((f) => f.kind === k).length;
-  const touch = (kind: "read" | "edit" | "new", path: string, note: string) => {
-    if (kind === "read") reads++;
-    const at = files.findIndex((f) => f.path === path);
-    const row = { kind, path, note };
-    if (at >= 0) files[at] = row;
-    else files.push(row);
+  const files: { kinds: Set<"read" | "edit" | "new">; path: string; at: number }[] = [];
+  let asked = false;
+  const count = (k: "read" | "edit" | "new") => files.filter((f) => f.kinds.has(k)).length;
+  const touch = (kind: "read" | "edit" | "new", path: string) => {
+    const f = files.find((f) => f.path === path);
+    if (f) (f.kinds.add(kind), (f.at = sc.clock));
+    else files.push({ kinds: new Set([kind]), path, at: sc.clock });
     sc.draw();
   };
-  sc.paneFn = () => {
-    const changed = count("edit") + count("new");
-    return {
-      title: `Touched · ${files.length}`,
-      rows: files.length
-        ? [...files.flatMap((f) => [`${icon(f.kind)} ${f.path.replace(/^ui\//, "")}`, `  ${dim(f.note)}`]), "", dim(`${icon("read")} read  ${icon("edit")} edited  ${icon("new")} new`)]
-        : [dim("nothing yet")],
-      foot: changed ? `${fg(ORANGE, "⌘⇧Y")} Review ${changed} →` : dim("nothing changed yet"),
-      keys: "⏎ open · ⌘⇧Y review",
-      peek: files.length ? `${files.at(-1)!.path.replace(/^ui\//, "")} · ${changed} to review` : "nothing yet",
-    };
-  };
-  sc.aboveFn = () => {
-    const changed = count("edit") + count("new");
-    return [
-      `  ${fg(BLUE, "R")} ${reads} ${dim("·")} ${fg(YELLOW, "E")} ${count("edit")} ${dim("·")} ${fg(GREEN, "C")} ${count("new")}` +
-        (changed ? ` ${dim("·")} ${fg(ORANGE, "⌘⇧Y")} Review` : ""),
-    ];
-  };
+  const marks = (k: Set<string>) =>
+    (k.has("new") ? fg(GREEN, "C") : dim("·")) + (k.has("edit") ? fg(YELLOW, "E") : dim("·")) + (k.has("read") ? fg(BLUE, "R") : dim("·"));
+  sc.paneFn = () =>
+    files.length
+      ? {
+          title: "Touched",
+          asked,
+          rows: [
+            dim(`${files.length} files · R ${count("read")} · E ${count("edit")} · C ${count("new")}`),
+            ...[...files].sort((a, b) => b.at - a.at).map((f) => `${marks(f.kinds)} ${f.path}`),
+          ],
+        }
+      : null;
+  sc.aboveFn = () => (files.length ? [` ${dim(`R ${count("read")} · E ${count("edit")} · C ${count("new")} · /touched`)}`] : []);
   sc.welcome(6);
   await sc.type("rename minimap's firstRow to topRow everywhere");
   await sc.send();
@@ -1039,53 +1048,59 @@ SCENES.push(async (sc) => {
   sc.tool("Search", 'pattern: "firstRow", path: "ui"');
   sc.out("Found 2 files");
   sc.tool("Read", "ui/src/minimap.js");
-  touch("read", "ui/src/minimap.js", "read · 318 lines");
+  touch("read", "ui/src/minimap.js");
   sc.out("Read 318 lines");
   sc.tool("Read", "ui/test/minimap.test.js");
-  touch("read", "ui/test/minimap.test.js", "read · 212 lines");
+  touch("read", "ui/test/minimap.test.js");
   sc.out("Read 212 lines");
   sc.tool("Read", "ui/src/minimapCanvas.js");
-  touch("read", "ui/src/minimapCanvas.js", "read · 96 lines · no hits");
+  touch("read", "ui/src/minimapCanvas.js");
   sc.out("Read 96 lines");
   await sc.spin("Editing", 1200);
   sc.tool("Update", "ui/src/minimap.js");
-  touch("edit", "ui/src/minimap.js", "+6 −6");
+  touch("edit", "ui/src/minimap.js");
   sc.out("Updated ui/src/minimap.js with 6 additions and 6 removals");
   sc.tool("Update", "ui/test/minimap.test.js");
-  touch("edit", "ui/test/minimap.test.js", "+2 −2");
+  touch("edit", "ui/test/minimap.test.js");
   sc.out("Updated ui/test/minimap.test.js with 2 additions and 2 removals");
   await sc.spin("Writing", 900);
-  sc.tool("Write", "ui/test/minimapRows.test.js");
-  touch("new", "ui/test/minimapRows.test.js", "new · 31 lines");
-  sc.out("Wrote 31 lines to ui/test/minimapRows.test.js");
+  // A file made by a shell redirect counts as created too.
+  sc.tool("Bash", "cat > ui/test/minimapRows.test.js <<'EOF' … EOF");
+  touch("new", "ui/test/minimapRows.test.js");
+  sc.out("(no output)");
   sc.tool("Bash", "bun test ui/test/minimap");
   await sc.spin("Running", 900);
   sc.out(fg(GREEN, "14 pass"), "0 fail");
-  sc.say(`Renamed in 2 files and added a test. Press ${fg(ORANGE, "⌘⇧Y")} to review the 3 changes.`);
+  sc.say("Renamed in 2 files and added a test. /touched lists the 3 changes.");
   sc.finish("Renamed firstRow → topRow");
-  sc.draw();
+  await sc.wait(800);
+  // The person opens it: placed at any width now (a box above the prompt
+  // under 110 columns).
+  await sc.type("/touched", 70);
+  await sc.send();
+  sc.f.log.pop();
+  asked = true;
+  sc.out("Touched: 4 files · R 3 · E 2 · C 1");
 });
 
-// 7. Secret shield: PreToolUse denies a command that would print a secret's
-// value; PostToolUse redacts one that turns up in a tool's output. Pane: the
-// shield's log. Above the prompt: a red alert band, then a toast.
+// 7. Secret shield: a tool hook denies a command that would print a secret's
+// value, and masks one that turns up in a tool's output before the model
+// sees it. Above the prompt: a red-tinted row while a deny stands; a toast
+// for a mask. /secret-shield opens its log pane (asked; it never opens
+// unasked).
 SCENES.push(async (sc) => {
   let blocked = 0, redacted = 0;
   const events: string[] = [];
-  const ev = (glyph: string, text: string, sub?: string) => {
-    events.push(`${dim(mmss(sc.clock))} ${glyph} ${text}`);
-    if (sub) events.push(`     ${dim(sub)}`);
-  };
-  sc.paneFn = () => ({
-    title: "Shield log",
-    rows: [dim("guarding kit secrets (names only):"), dim("ghcr · spaces · anthropic-ci · …"), "", ...(events.length ? events : [dim("nothing caught yet")])],
-    foot: `${fg(RED, `✗ ${blocked}`)} blocked · ${fg(VIOLET, `◈ ${redacted}`)} redacted`,
-    keys: "⌥S",
-    color: blocked ? VIOLET : GRAY,
-    tail: true,
-  });
-  const entry = () => (sc.f.statusR = fg(VIOLET, `◈ shield · ${blocked} blocked · ${redacted} redacted`));
-  entry();
+  let open = false;
+  const ev = (deny: boolean, text: string) => events.push(deny ? fg(RED, `✗ 0m Bash ${text}`) : fg(YELLOW, `▒ 0m Bash ${text}`));
+  sc.paneFn = () =>
+    open
+      ? {
+          title: "Shield log",
+          asked: true,
+          rows: [dim("Commands that would print a secret are denied; credentials in tool output are masked."), ...[...events].reverse()],
+        }
+      : null;
   sc.welcome(7);
   await sc.type("push the dev image to ghcr");
   await sc.send();
@@ -1093,51 +1108,44 @@ SCENES.push(async (sc) => {
   await sc.spin("Thinking", 1300);
   sc.tool("Bash", "TOKEN=$(kit secret get ghcr) && echo $TOKEN");
   blocked++;
-  entry();
-  ev(fg(RED, "✗"), "blocked echo $TOKEN", "would print ghcr");
+  ev(true, "echo $TOKEN would print ghcr");
   sc.deny(
     "Denied by secret-shield: this prints the ghcr secret into the transcript (echo $TOKEN)",
     dim("Pass it on stdin instead: kit secret get ghcr | docker login ghcr.io -u hutson --password-stdin"),
   );
   sc.notify("Secret shield blocked a command that would print the ghcr secret");
-  sc.f.above = [
-    {
-      bg: 52,
-      text: ` ${fg(RED, bold("✗ secret-shield blocked"))} ${fg(224, "echo $TOKEN would print the ghcr secret into the transcript")}`,
-      short: ` ${fg(RED, bold("✗ secret-shield blocked"))} ${fg(224, "echo $TOKEN (ghcr)")}`,
-    },
-    {
-      bg: 52,
-      text: `   ${fg(217, "↳ on stdin:")} ${fg(224, "kit secret get ghcr | docker login ghcr.io --password-stdin")}`,
-      short: `   ${fg(217, "↳ pass it on stdin:")} ${fg(224, "… | docker login --password-stdin")}`,
-    },
-  ];
+  sc.f.above = [{ bg: 52, text: ` ${fg(224, "✗ shield denied: echo $TOKEN would print the ghcr secret into the transcript")}`, short: ` ${fg(224, "✗ shield denied: echo $TOKEN (ghcr)")}` }];
   sc.draw();
   await sc.wait(2200);
   sc.tool("Bash", "kit secret get ghcr | docker login ghcr.io -u hutson --password-stdin");
   await sc.spin("Running", 900);
-  ev(fg(GREEN, "✓"), "ghcr passed on stdin");
   sc.f.above = [];
   sc.out("Login Succeeded");
   sc.tool("Bash", "cat ~/.docker/config.json");
   redacted++;
-  entry();
-  ev(fg(VIOLET, "◈"), "redacted 1 value", "ghcr · docker config.json");
-  sc.out("{", '  "auths": {', `    "ghcr.io": { "auth": "${fg(VIOLET, "••••redacted")}" }`, "  }", "}", fg(VIOLET, "secret-shield redacted 1 value (ghcr) before Claude saw it"));
-  await sc.toast([`${fg(VIOLET, "◈ secret-shield")} redacted 1 value`, dim("ghcr, in cat ~/.docker/config.json")], VIOLET, 2000);
+  ev(false, "1 masked (docker auth)");
+  sc.out("{", '  "auths": {', `    "ghcr.io": { "auth": "${fg(YELLOW, "••••masked")}" }`, "  }", "}");
+  await sc.toast(["secret shield: masked 1 secret in Bash output"], YELLOW, 2000);
   sc.tool("Bash", "docker push ghcr.io/hutsonlabs/conch:dev");
   await sc.spin("Pushing", 1500);
   sc.out("dev: digest: sha256:4f1c9a…e902 size: 1784");
   sc.say("Pushed ghcr.io/hutsonlabs/conch:dev. The token went through stdin and never reached the transcript.");
-  sc.f.above = [{ bg: 235, text: ` ${fg(VIOLET, "◈")} shield ${dim("·")} ${fg(RED, "1 blocked")} ${dim("·")} ${fg(VIOLET, "1 redacted")} ${dim("·")} ${fg(GREEN, "no secret reached the transcript")}`, short: ` ${fg(VIOLET, "◈")} shield ${dim("·")} ${fg(RED, "1 blocked")} ${dim("·")} ${fg(VIOLET, "1 redacted")} ${dim("·")} ${fg(GREEN, "nothing leaked")}` }];
   sc.finish("Pushed conch:dev to ghcr");
-  sc.draw();
+  await sc.wait(800);
+  // The person opens the log: it never opens unasked.
+  await sc.type("/secret-shield", 70);
+  await sc.send();
+  sc.f.log.pop();
+  open = true;
+  sc.out(`Shield log opened: ${blocked} denied, ${redacted} masked.`);
 });
 
 // 8. /detach: a slash command that hands the session to a detached Conch
 // agent (`conch agent run --resume`), which keeps working after you quit.
-// Pane: the agent's live progress. Above the prompt: a toast and [ Open ]
-// [ Follow ].
+// Above the prompt: a toast, "Moved to Conch agent ag-7f3: …", and a row
+// with [ Open ] [ Follow ]. The follow pane (the agent's live progress)
+// opens unasked after /detach (docked from 144 columns); [ Follow ] is the
+// person opening it, so it's placed at any width from then on.
 SCENES.push(async (sc) => {
   const steps: [number, number, string][] = [];
   let lo = 1140, hi = 1183, detached = false, follow = false, focus = -1;
@@ -1145,7 +1153,8 @@ SCENES.push(async (sc) => {
     !detached
       ? null
       : {
-          title: `ag-7f3 · ${follow ? "following" : "detached"}`,
+          title: "ag-7f3 · following",
+          asked: follow,
           rows: [
             `${fg(YELLOW, "●")} working ${dim(`· turn ${3 + steps.length}`)}`,
             dim("Bisect the minimap flake"),
@@ -1156,9 +1165,6 @@ SCENES.push(async (sc) => {
             ...steps.map(([run, of, note]) => ` ${run} ${note === "good" ? fg(GREEN, "✓ good") : fg(RED, `✗ flaky ${of}/20`)}`),
           ],
           tail: true,
-          foot: dim("conch agent attach ag-7f3"),
-          keys: "⌥F follow",
-          color: GREEN,
         };
   sc.welcome(8);
   sc.user("bisect the minimap flake over the last 40 nightly runs");
@@ -1196,10 +1202,9 @@ SCENES.push(async (sc) => {
   sc.title("✳ detached → ag-7f3");
   sc.state("done", { msg: "Detached to Conch agent ag-7f3" });
   sc.notify("Moved to Conch agent ag-7f3 — it keeps working after you quit");
-  sc.f.statusR = fg(GREEN, "⇱ detached · ag-7f3");
   detached = true;
-  sc.aboveFn = () => [`  ${btn("Open", focus === 0, GREEN)} ${btn("Follow", focus === 1, GREEN)}  ${dim(follow ? "following ag-7f3 in the pane" : "open it in Conch · follow it here")}`];
-  await sc.toastIn([`${fg(GREEN, "⇱")} Moved to Conch agent ${bold("ag-7f3")}`, dim("it keeps working after you quit · Sessions")], GREEN);
+  sc.aboveFn = () => [` ${fg(GREEN, "⇱ ag-7f3")} ${dim("working ·")} ${btn("Open", focus === 0, GREEN)} ${btn(follow ? "Following" : "Follow", focus === 1, GREEN)}`];
+  await sc.toastIn(["Moved to Conch agent ag-7f3: it keeps working after you quit"], GREEN);
   sc.say("This session now runs as ag-7f3. You can quit here; it'll ring when the bisect is done.");
   await sc.focus([1], (i) => (focus = i), 500);
   follow = true;
@@ -1224,11 +1229,13 @@ SCENES.push(async (sc) => {
 // 9. kit guard: kit's guard and session context as the mod's own hooks,
 // in-process: a SessionStart banner of machines and secret names (no
 // values), and git writes in a jj repo denied with the jj command to use.
-// Pane: the guard's rules and its decisions. Above the prompt: the banner,
-// collapsing to one line, and a suggestion row after the deny.
+// Above the prompt: the banner, folding to one line after ~2s (or at the
+// first prompt), and a deny row with [ Use jj command ] [ Dismiss ]. Its
+// pane, the rules and its decisions, opens unasked on a deny (docked from
+// 144 columns).
 SCENES.push(async (sc) => {
   const decisions: string[] = [];
-  sc.paneFn = () => ({
+  sc.paneFn = () => !decisions.length ? null : ({
     title: "kit guard",
     rows: [
       bold("rules"),
@@ -1239,15 +1246,11 @@ SCENES.push(async (sc) => {
       ` ${fg(GREEN, "✓")} read-only git`,
       "",
       bold("decisions"),
-      ...(decisions.length ? decisions : [dim(" none yet")]),
+      ...decisions,
     ],
-    foot: dim("in-process · no kit call per hook"),
-    keys: "⌥G",
-    color: GREEN,
-    peek: decisions.length ? `${decisions.length > 2 ? "✓ jj commit" : "✗ git commit → jj"} · 5 rules` : "5 rules · no decisions yet",
   });
   const BANNER: Row[] = [
-    { bg: 235, text: ` ${fg(GREEN, "⛭")} ${bold("SessionStart · kit")}`, right: dim("folds to a line in a moment") },
+    { bg: 235, text: ` ${fg(GREEN, "⛭")} ${bold("SessionStart · kit")}` },
     { bg: 235, text: `   ${dim("machines")}  m5max ${dim("(here)")} · nas · studio · box · pi ${fg(RED, "(down)")}` },
     { bg: 235, text: `   ${dim("secrets ")}  ghcr · spaces · anthropic-ci · asc-key · tailscale ${dim("(names only)")}`, short: `   ${dim("secrets ")}  ghcr · spaces · anthropic-ci · asc-key · …` },
     { bg: 235, text: `   ${dim("repo    ")}  jj · trunk main · workspace agent-aa50 · @ kxryzmor`, short: `   ${dim("repo    ")}  jj · main · agent-aa50 · @ kxryzmor` },
@@ -1257,17 +1260,17 @@ SCENES.push(async (sc) => {
     text: ` ${fg(GREEN, "⛭")} kit ${dim("·")} m5max ${dim("·")} 5 machines ${fg(RED, "(pi down)")} ${dim("·")} 5 secrets ${dim("·")} jj ${fg(VIOLET, "@")} kxryzmor ${dim("·")} ${fg(GREEN, "guard on")}`,
     short: ` ${fg(GREEN, "⛭")} kit ${dim("·")} 5 machines ${fg(RED, "(pi down)")} ${dim("·")} 5 secrets ${dim("·")} ${fg(VIOLET, "@")} kxryzmor`,
   };
-  let suggest: Row | null = null;
+  let suggest = false;
   sc.f.above = BANNER;
   sc.f.statusR = fg(GREEN, "⛭ kit guard on");
   sc.welcome(9);
-  await sc.wait(2400);
+  await sc.wait(2000);
   for (const n of [3, 2]) {
     sc.f.above = BANNER.slice(0, n);
     sc.draw();
     await sc.wait(150);
   }
-  sc.aboveFn = () => [LINE, ...(suggest ? [suggest] : [])];
+  sc.aboveFn = () => [LINE];
   sc.draw();
   await sc.type("commit the minimap fix");
   await sc.send();
@@ -1277,18 +1280,26 @@ SCENES.push(async (sc) => {
   decisions.push(` ${fg(RED, "✗")} git commit -am …`, `   ${dim("→ jj commit -m …")}`);
   sc.deny("Denied by kit guard (in-process): git writes bypass jj in a jj repo", `Use: ${bold('jj commit -m "fix(minimap): await the first frame"')}`);
   sc.notify("kit guard: use jj commit, not git commit, in a jj repo");
-  suggest = {
-    text: `  ${fg(YELLOW, "↳ in a jj repo:")} ${bold('jj commit -m "fix(minimap): await the first frame"')}  ${btn("⇥ use", true, YELLOW)} ${btn("esc")}`,
-    short: `  ${fg(YELLOW, "↳")} ${bold('jj commit -m "fix(minimap): …"')}  ${btn("⇥ use", true, YELLOW)} ${btn("esc")}`,
-  };
-  sc.draw();
-  await sc.wait(1800);
+  let focus = -1;
+  const buttons = () => `${btn("Use jj command", focus === 0, YELLOW)} ${btn("Dismiss", focus === 1, YELLOW)}`;
+  sc.aboveFn = () => [
+    LINE,
+    ...(suggest
+      ? [{
+          bg: 52,
+          text: ` ${fg(224, "✗ git commit denied — use")} ${fg(230, 'jj commit -m "fix(minimap): await the first frame"')}  ${buttons()}`,
+          short: ` ${fg(224, "✗ git commit denied — use jj commit")}  ${buttons()}`,
+        }]
+      : []),
+  ];
+  suggest = true;
+  await sc.focus([0], (i) => (focus = i), 500);
+  suggest = false;
   sc.tool("Bash", 'jj commit -m "fix(minimap): await the first frame"');
   await sc.spin("Running", 700);
   decisions.push(` ${fg(GREEN, "✓")} jj commit -m …`);
   sc.out("Working copy  (@) now at: zpqrsnlk 1c9e04a2 (empty) (no description set)", "Parent commit (@-)      : kxryzmor 7d2f61b0 fix(minimap): await the first frame");
   sc.say("Committed as kxryzmor. Land it with kit merge when you're ready.");
-  suggest = `  ${fg(GREEN, "↳ next:")} ${btn("kit merge", true, GREEN)} ${btn("jj log")} ${btn("kit push")}`;
   sc.finish("Committed kxryzmor");
   sc.draw();
 });
@@ -1418,12 +1429,14 @@ export function playMods(io: ModIO, from: number, auto: boolean, on: (n: number)
 /* ---- live: every mod that's on, together, in one session ---- */
 
 // `claude mods live` plays one Claude Code session with every mod that's on
-// running at once, so their sum shows: their panes share the column beside
-// the conversation (the two most recently changed boxed, the rest one-line
-// strips), their AbovePrompt rows stack in mod order, their entries share
-// the status line's right side — except what a pane in the column already
-// shows: while it's there, its mod's informational rows and entry go (its
-// buttons and alerts stay), and they come back when the panes go below.
+// running at once, so their sum shows: their placed panes share the
+// engine's one dock as tabs ("│ Turn   Touched   Process dock   ✕", the most
+// recently opened shown), placed by the same rules as a scene's (seat(): an
+// unasked pane only from 144 columns), their AbovePrompt rows stack in mod
+// order, their entries share the status line's right side — except what a
+// placed pane already shows: while it's there, its mod's informational rows
+// and entry go (its buttons and alerts stay), and they come back when it
+// isn't placed.
 // Keys 1–9 turn a mod on or off mid-session (the same switch as Settings ›
 // Claude mods) and the screen follows at once; what a mod would have done, it does from its next hook. Where a mod
 // that's off would have acted, a dim ※ line says what didn't happen.
@@ -1492,7 +1505,8 @@ const MODE_LINE: Record<string, string> = {
 /// Short names for the legend, in MODS order.
 const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit"];
 
-type Slot = { view: () => PaneView | null; sig: string; at: number };
+/// A mod's pane in the live session; `at` orders them by when they opened.
+type Slot = { view: () => PaneView | null; at: number };
 
 class LiveScene extends Scene {
   /// Each mod's parts, by mod id; drawn only while the mod is on.
@@ -1518,7 +1532,7 @@ class LiveScene extends Scene {
     return this.isOn(id);
   }
   pane(id: string, view: () => PaneView | null) {
-    this.panes.set(id, { view, sig: "", at: 0 });
+    this.panes.set(id, { view, at: 0 });
   }
   /// What didn't happen because a mod is off.
   note(text: string) {
@@ -1532,24 +1546,27 @@ class LiveScene extends Scene {
   draw() {
     this.onDraw?.();
     const ids = MODS.map((m) => m.id).filter((id) => this.on(id));
-    const panes: { p: PaneView; at: number }[] = [];
+    const cols = Math.max(40, this.io.cols());
+    const panes: { p: PaneView; at: number; seat: Seat }[] = [];
     const paned = new Set<string>();
     for (const id of ids) {
       const slot = this.panes.get(id);
       const p = slot?.view();
-      if (!slot || !p) continue;
-      const sig = p.sig ?? p.title + "\n" + p.rows.join("\n") + (p.foot ?? "");
-      if (sig !== slot.sig) {
-        slot.sig = sig;
-        slot.at = ++this.ticks;
+      if (!slot) continue;
+      if (!p) {
+        slot.at = 0;
+        continue;
       }
-      panes.push({ p, at: slot.at });
+      if (!slot.at) slot.at = ++this.ticks;
+      const where = seat(!!p.asked, cols);
+      if (!where) continue;
+      panes.push({ p, at: slot.at, seat: where });
       paned.add(id);
     }
-    // A pane in the column beside the conversation already says what the
-    // mod's band and status entry would; those go while it's there, so the
-    // prompt isn't crowded. Narrow (the pane below, one at a time), they're back.
-    const shown = (id: string) => paned.has(id) && Math.max(40, this.io.cols()) >= PANE_BESIDE;
+    // A placed pane already says what the mod's band and status entry
+    // would; those go while it's there, so the prompt isn't crowded. Where
+    // it isn't placed, they're back.
+    const shown = (id: string) => paned.has(id);
     const above = ids.flatMap((id) => [...(shown(id) ? [] : this.aboves.get(id)?.() ?? []), ...(this.acts.get(id)?.() ?? [])]);
     const right = ids.map((id) => (shown(id) ? "" : this.entries.get(id)?.() ?? "")).filter(Boolean).join(dim(" · "));
     let status = this.look.statusLine ?? "";
@@ -1557,65 +1574,43 @@ class LiveScene extends Scene {
     const legend = MODS.map((m, i) =>
       this.on(m.id) ? `${fg(this.th.claude, String(i + 1))}${fg(GREEN, "●")}${SHORT[i]}` : dim(`${i + 1}○${SHORT[i]}`),
     ).join(" ");
+    const compact = MODS.map((m, i) => (this.on(m.id) ? `${fg(this.th.claude, String(i + 1))}${fg(GREEN, "●")}` : dim(`${i + 1}○`))).join(" ");
     const { text, screen } = renderLive({
       f: this.f, th: this.th, panes, above, status, right,
       mode: MODE_LINE[this.look.mode] ?? "",
-      legend: { text: ` ${legend}`, right: this.legendNote || dim("1–9 on/off · r replay · q quit") },
+      legend: { text: ` ${legend}`, short: ` ${compact}`, right: this.legendNote || dim("1–9 on/off · r replay · q quit") },
     }, this.io.cols(), this.io.rows());
     this.io.write(text);
     this.io.live(this.shown || null, screen);
   }
 }
 
-/// The column beside the conversation: every open pane, in mod order; the
-/// two most recently changed boxed (as tall as they need, shared), the rest
-/// one-line strips of their title and gist.
-function paneColumn(panes: { p: PaneView; at: number }[], w: number, h: number): string[] {
-  if (!panes.length || h < 1) return [];
-  const recent = panes.map((_, i) => i).sort((a, b) => panes[b].at - panes[a].at);
-  const natural = (p: PaneView) => p.rows.length + 2 + (p.foot ? 1 : 0);
-  // Box the most recent first, each as tall as it needs, while the rest
-  // still get a strip row each; the newest gets what's left if it's short.
-  const boxes = new Map<number, number>();
-  let left = h - panes.length;
-  for (const i of recent) {
-    const want = Math.max(4, natural(panes[i].p)) - 1;
-    if (want <= left) boxes.set(i, want + 1), (left -= want);
-    else if (!boxes.size && left >= 3) boxes.set(i, left + 1), (left = 0);
-  }
-  const out: string[] = [];
-  panes.forEach(({ p }, i) => {
-    const bh = boxes.get(i);
-    if (bh) out.push(...paneBox(p, w, bh));
-    else out.push(stripRow(p, w));
-  });
-  while (out.length < h) out.push(" ".repeat(w));
-  return out.slice(0, h);
-}
-
-function stripRow(p: PaneView, w: number): string {
-  const rows = p.tail ? [...p.rows].reverse() : p.rows;
-  const peek = plain(p.peek ?? rows.find((r) => plain(r).trim()) ?? "").trim();
-  return fit(`${fg(p.color ?? GRAY, "▸ ◫")} ${bold(p.title)} ${dim("› " + peek)}`, w);
+/// The placed panes in opening order, and which is shown: the newest.
+function tabsOf(panes: { p: PaneView; at: number }[]): { list: PaneView[]; active: number } {
+  const sorted = [...panes].sort((a, b) => a.at - b.at);
+  return { list: sorted.map((x) => x.p), active: sorted.length - 1 };
 }
 
 type LiveView = {
-  f: Frame; th: Theme; panes: { p: PaneView; at: number }[]; above: Row[];
-  status: string; right: string; mode: string; legend: { text: string; right: string };
+  f: Frame; th: Theme; panes: { p: PaneView; at: number; seat: Seat }[]; above: Row[];
+  status: string; right: string; mode: string; legend: { text: string; short: string; right: string };
 };
 
 function renderLive(v: LiveView, cols: number, rows: number): { text: string; screen: string } {
   const { f, th } = v;
   cols = Math.max(40, cols);
   rows = Math.max(12, rows);
-  const beside = v.panes.length > 0 && cols >= PANE_BESIDE;
-  const paneW = beside ? Math.max(30, Math.min(46, Math.floor(cols * 0.36))) : 0;
+  const docked = tabsOf(v.panes.filter((x) => x.seat === "dock"));
+  const inline = tabsOf(v.panes.filter((x) => x.seat === "inline"));
+  const beside = docked.list.length > 0;
+  const paneW = beside ? dockWidth(cols) : 0;
   const W = beside ? cols - paneW - 1 : cols;
 
   const bottom: string[] = [];
   if (f.spin) bottom.push(fit(f.spin, cols));
   bottom.push(fit("", cols));
   if (f.toast) bottom.push(...toastRows(f.toast, cols));
+  if (inline.list.length) bottom.push(...inlineBox(inline.list, inline.active, cols, Math.floor(rows * 0.35)));
   bottom.push(...v.above.map((r) => rowText(r, cols)));
   const promptAt = bottom.length + 1;
   const border = f.box ? f.box.border : th.border;
@@ -1627,26 +1622,19 @@ function renderLive(v: LiveView, cols: number, rows: number): { text: string; sc
     if (v.mode) bottom.push(fit(`  ${fg(th.mode, v.mode)} ${dim("(shift+tab to cycle)")}`, cols));
   }
   // The demo's own row, not Claude Code's: which mods are on.
-  bottom.push(rowText({ text: v.legend.text, right: v.legend.right, bg: 234 }, cols));
+  const roomy = vlen(v.legend.text) + vlen(v.legend.right) + 3 <= cols;
+  bottom.push(rowText({ text: roomy ? v.legend.text : v.legend.short, right: v.legend.right, bg: 234 }, cols));
 
-  let under: string[] = [];
-  if (v.panes.length && !beside) {
-    const top = [...v.panes].sort((a, b) => b.at - a.at)[0].p;
-    const more = v.panes.length > 1 ? dim(` +${v.panes.length - 1}`) : "";
-    if (rows >= PANE_STACK) under = paneBox(top, cols, Math.max(4, Math.min(top.rows.length + 3, Math.floor(rows * 0.3))));
-    else under = [fit(stripRow(top, cols - 4) + more, cols)];
-  }
-
-  const room = Math.max(0, rows - bottom.length - under.length);
+  const room = Math.max(0, rows - bottom.length);
   const top = f.log.slice(-rows * 2).flatMap((l) => wrap(l, W)).slice(-room);
   while (top.length < room) top.push("");
-  const side = beside ? paneColumn(v.panes, paneW, room) : null;
+  const side = beside && room >= 2 ? dockColumn(docked.list, docked.active, paneW, room) : null;
   const upper = top.map((l, r) => (side ? fit(l, W) + " " + side[r] : fit(l, cols)));
 
-  const all = [...upper, ...under, ...bottom];
+  const all = [...upper, ...bottom];
   const cut = Math.max(0, all.length - rows);
   const out = all.slice(cut);
-  const cursorRow = f.box ? -1 : upper.length + under.length + promptAt - cut;
+  const cursorRow = f.box ? -1 : upper.length + promptAt - cut;
   let text = `${ESC}?25l${ESC}H` + out.join("\r\n");
   if (cursorRow >= 0 && cursorRow < rows) text += `${ESC}${cursorRow + 1};${PROMPT_COL + vlen(f.input)}H${ESC}?25h`;
   return { text, screen: out.map((l) => plain(l).trimEnd()).join("\n") };
@@ -1667,15 +1655,11 @@ async function liveScene(sc: LiveScene) {
     st = { col, glyph, name, what };
     if (ON("conch-status-bridge")) tl.push(`${dim(mmss(sc.clock))} ${fg(col, glyph)} ${name}`, `     ${dim("⇢ " + sent)}`);
   };
-  sc.pane("conch-status-bridge", () => ({
-    title: "Turn timeline", rows: tl.length ? tl : [dim("no turn yet")], foot: `${fg(st.col, st.glyph)} ${st.name}`,
-    keys: "⌥T", tail: true, peek: `${st.glyph} ${st.name}`,
-  }));
-  sc.aboves.set("conch-status-bridge", () => [{
-    bg: 235,
-    text: ` ${fg(st.col, "▌" + st.glyph)} ${fg(st.col, bold(st.name))} ${dim("·")} ${st.name === "working" ? sc.doing + dim(" · " + mmss(sc.clock - since)) : st.what}`,
-    right: dim("Conch: tab · notch · Sessions"),
-  }]);
+  // Opens unasked with the first turn.
+  sc.pane("conch-status-bridge", () => (tl.length ? { title: "Turn", rows: tl, tail: true } : null));
+  sc.aboves.set("conch-status-bridge", () => st.name === "idle" ? [] : [
+    ` ${fg(st.col, st.glyph)} ${st.name} ${dim("·")} ${st.name === "working" ? sc.doing : st.what}${st.name === "working" || st.name.startsWith("blocked") ? dim(" · " + mmss(sc.clock - since)) : ""}`,
+  ]);
   sc.entries.set("conch-status-bridge", () => fg(st.col, `${st.glyph} ${st.name.split(" ")[0]}`));
 
   /* -- 2 @pane mentions -- */
@@ -1686,11 +1670,9 @@ async function liveScene(sc: LiveScene) {
     dim("  at ui/test/minimap.test.js:88:29"),
     ` ${fg(GREEN, "11 pass")} ${fg(RED, "1 fail")}`,
   ];
-  let mention: "none" | "preview" | "attached" = "none";
-  sc.pane("conch-pane-mentions", () => mention === "none" ? null : {
-    title: `pane:tests · ${mention}`, rows: tests, foot: dim("conch read · live"), color: BLUE, keys: "⌥P",
-    peek: plain(tests.at(-1)!).trim(),
-  });
+  // The preview opens unasked when the prompt with the mention is sent.
+  let mention: "none" | "attached" | "sent" = "none";
+  sc.pane("conch-pane-mentions", () => (mention === "sent" ? { title: "pane:bun·conch", rows: tests } : null));
   let mentionRows: Row[] = [];
   sc.acts.set("conch-pane-mentions", () => mentionRows);
 
@@ -1698,98 +1680,89 @@ async function liveScene(sc: LiveScene) {
   const dockLog: string[] = [];
   let dock: "none" | "starting" | "ready" = "none";
   let upAt = 0;
+  // Opens unasked when it takes the job.
   sc.pane("conch-process-dock", () => dock === "none" ? null : {
-    title: "dev · bun run dev", rows: dockLog, tail: true, color: dock === "ready" ? GREEN : YELLOW, keys: "⌥L",
-    foot: dock === "ready" ? `${fg(GREEN, "✓ ready")} · :5173` : fg(YELLOW, "◌ starting"),
-    peek: dock === "ready" ? "ready · :5173" : "starting",
+    title: "Process dock",
+    rows: [`${dock === "ready" ? fg(GREEN, "●") : fg(YELLOW, "◌")} dev ${dim(`${dock} · pid 48121 · up ${mmss(sc.clock - upAt)}`)}`, dim("bun run dev · ~/code/conch"), "", ...dockLog],
   });
   sc.aboves.set("conch-process-dock", () => dock === "none" ? [] : [
-    `  ${dock === "ready" ? chip("● dev :5173", 22, 120) : chip("◌ dev starting…", 58, 229)} ${btn("Restart")} ${btn("Stop", false, RED)}  ${dim("pid 48121 · up " + mmss(sc.clock - upAt))}`,
+    ` ${dock === "ready" ? fg(GREEN, "● dev :5173 ready") : fg(YELLOW, "◌ dev starting")} ${btn("Restart")} ${btn("Stop", false, RED)} ${dim("pid 48121 · up " + mmss(sc.clock - upAt))}`,
   ]);
   sc.entries.set("conch-process-dock", () => dock === "ready" ? fg(GREEN, "● dev") : dock === "starting" ? fg(YELLOW, "◌ dev") : "");
 
   /* -- 4 collision guard -- */
   let collide: "watch" | "paused" | "allowed" = "watch";
-  let collideSel = 0;
+  let collidePane = false;
+  let collideSel = -1;
   const THEIRS = [
-    bold("Tidy minimap scroll"), dim("hut_sh_tidy · m5max · 4m ago"), "", fg(VIOLET, "@@ scrollTo() @@"),
-    `${bgc(th.delBg)}- const pad = 2;${R}`, `${bgc(th.addBg)}+ const pad = PAD_ROWS;${R}`,
+    fg(th.warn, "ui/src/minimap.js"), dim(`changed 4m ago by "Tidy minimap scroll" · Edit`), "",
+    fg(th.err, "- const pad = 2;"), fg(th.ok, "+ const pad = PAD_ROWS;"),
   ];
-  sc.pane("conch-collision-guard", () => collide === "watch"
-    ? { title: "Agents · this repo", rows: [`${fg(YELLOW, "✶")} Tidy minimap scroll`, dim("  working · ui/src/minimap.js")], keys: "⌥A", peek: "1 other agent" }
-    : { title: "Their diff · minimap.js", rows: THEIRS, color: YELLOW, keys: "j/k", peek: "Tidy minimap scroll · line 31" });
-  sc.acts.set("conch-collision-guard", () => collide === "paused" ? [
-    { bg: 94, text: ` ${fg(229, bold("⚠ ui/src/minimap.js"))} ${fg(230, "was edited by")} ${fg(229, bold("'Tidy minimap scroll'"))} ${fg(230, "4m ago")}`, short: ` ${fg(229, bold("⚠ minimap.js"))} ${fg(230, "edited by another agent 4m ago")}` },
-    { bg: 58, text: `   ${btn("Allow", collideSel === 0, YELLOW)} ${btn("Deny", collideSel === 1, YELLOW)} ${btn("Show diff", collideSel === 2, YELLOW)}  ${fg(223, "theirs: line 31 · yours: line 142")}` },
-  ] : []);
-  sc.entries.set("conch-collision-guard", () => collide === "paused" ? fg(YELLOW, "⚠ collision") : "");
-
-  /* -- 5 cache keeper -- */
-  let ctx = 38;
-  let warmUntil = 300;
-  let rewarmed = false;
-  sc.aboves.set("conch-cache-keeper", () => {
-    const left = Math.max(0, warmUntil - sc.clock);
-    const warm = rewarmed ? fg(GREEN, "♨ re-warmed") : left > 60 ? fg(GREEN, "♨ cache warm") : fg(YELLOW, "♨ cache cooling");
-    return [{
-      bg: 235,
-      text: ` ${fg(BLUE, "ctx")} ${meter(ctx / 200, 12)} ${ctx}k/200k ${dim("│")} 5h ${meter(0.61, 6)} 61% ${dim("│")} wk ${meter(0.23, 6)} 23% ${dim("│")} ${warm} ${bold(mmss(left))}`,
-      short: ` ${fg(BLUE, "ctx")} ${ctx}k ${dim("│")} 5h 61% ${dim("│")} ${warm} ${bold(mmss(left))}`,
-    }];
-  });
-  sc.pane("conch-cache-keeper", () => ({
-    title: "Usage",
-    rows: [` ctx ${meter(ctx / 200, 14)} ${ctx}k`, ` 5h  ${meter(0.61, 14)} 61%`, ` wk  ${meter(0.23, 14)} 23%`, ` cache ${mmss(warmUntil - sc.clock)} left of 5:00`],
-    keys: "⌥U", peek: `${ctx}k ctx · cache ${mmss(warmUntil - sc.clock)}`, sig: `${ctx} ${rewarmed}`,
-  }));
-
-  /* -- 6 touch map -- */
-  const files: { kind: "read" | "edit" | "new"; path: string }[] = [];
-  let reads = 0;
-  const icon = (k: string) => (k === "read" ? fg(BLUE, "◎") : k === "edit" ? fg(YELLOW, "✎") : fg(GREEN, "✚"));
-  const count = (k: string) => files.filter((f) => f.kind === k).length;
-  const touch = (kind: "read" | "edit" | "new", path: string) => {
-    if (!ON("conch-touch-map")) return;
-    if (kind === "read") reads++;
-    const at = files.findIndex((f) => f.path === path);
-    if (at >= 0) files[at] = { kind, path };
-    else files.push({ kind, path });
-  };
-  sc.pane("conch-touch-map", () => files.length ? {
-    title: `Touched · ${files.length}`, rows: files.map((f) => `${icon(f.kind)} ${f.path.replace(/^ui\//, "")}`),
-    foot: count("edit") + count("new") ? `${fg(th.claude, "⌘⇧Y")} Review ${count("edit") + count("new")} →` : undefined,
-    keys: "⌘⇧Y", peek: `${files.at(-1)!.path.replace(/^ui\//, "")}`,
+  // Opens unasked on a pause, where it can be placed (from 144 columns).
+  sc.pane("conch-collision-guard", () => collidePane ? {
+    title: "Collision · minimap.js",
+    rows: [...THEIRS, ...(collide === "paused" ? ["", `${btn("Allow the edit", collideSel === 0, YELLOW)} ${btn("Deny", collideSel === 1, YELLOW)}`] : [])],
   } : null);
-  sc.aboves.set("conch-touch-map", () => files.length
-    ? [`  ${fg(BLUE, "R")} ${reads} ${dim("·")} ${fg(YELLOW, "E")} ${count("edit")} ${dim("·")} ${fg(GREEN, "C")} ${count("new")}${count("edit") ? ` ${dim("·")} ${fg(th.claude, "⌘⇧Y")} Review` : ""}`]
+  sc.acts.set("conch-collision-guard", () => collide === "paused"
+    ? [` ${fg(th.warn, `⚠ minimap.js changed 4m ago by "Tidy minimap scroll"`)} ${btn("Allow")} ${btn("Deny")} ${btn("Show diff")}`]
     : []);
 
-  /* -- 7 secret shield -- */
+  /* -- 5 cache keeper -- */
+  // Its Usage pane opens only on /cache-keeper; the row is all it shows here.
+  let ctx = 38;
+  const TTL = 3600;
+  let coldAt = TTL;
+  const request = () => (coldAt = sc.clock + TTL);
+  const countdown = (s: number) => (s >= 600 ? `${Math.round(s / 60)}m` : mmss(Math.ceil(s)));
+  const bar = (p: number, w: number) => "▰".repeat(Math.round((p / 100) * w)) + "▱".repeat(w - Math.round((p / 100) * w));
+  sc.aboves.set("conch-cache-keeper", () => {
+    const left = coldAt - sc.clock;
+    const p = Math.round((ctx / 200) * 100);
+    const cache = left > 0 ? fg(left <= 300 ? th.warn : th.ok, `cache ${countdown(left)} (1h)`) : fg(th.err, "cache cold");
+    return [` ${dim(`ctx ${bar(p, 6)} ${p}% · wk 50% ·`)} ${cache}`];
+  });
+
+  /* -- 6 touch map -- */
+  const files: { kinds: Set<"read" | "edit" | "new">; path: string; at: number }[] = [];
+  const count = (k: "read" | "edit" | "new") => files.filter((f) => f.kinds.has(k)).length;
+  const touch = (kind: "read" | "edit" | "new", path: string) => {
+    if (!ON("conch-touch-map")) return;
+    const f = files.find((f) => f.path === path);
+    if (f) (f.kinds.add(kind), (f.at = sc.clock));
+    else files.push({ kinds: new Set([kind]), path, at: sc.clock });
+  };
+  const marks = (k: Set<string>) =>
+    (k.has("new") ? fg(th.ok, "C") : dim("·")) + (k.has("edit") ? fg(th.warn, "E") : dim("·")) + (k.has("read") ? fg(BLUE, "R") : dim("·"));
+  // Opens unasked at the first touched file.
+  sc.pane("conch-touch-map", () => files.length ? {
+    title: "Touched",
+    rows: [dim(`${files.length} files · R ${count("read")} · E ${count("edit")} · C ${count("new")}`), ...[...files].sort((a, b) => b.at - a.at).map((f) => `${marks(f.kinds)} ${f.path}`)],
+  } : null);
+  sc.aboves.set("conch-touch-map", () => files.length ? [` ${dim(`R ${count("read")} · E ${count("edit")} · C ${count("new")} · /touched`)}`] : []);
+
+  /* -- 7 secret shield: a toast for a mask; its log pane only on /secret-shield -- */
   let redacted = 0;
-  const shieldLog: string[] = [];
-  let shieldBand: Row[] = [];
-  sc.pane("conch-secret-shield", () => ({
-    title: "Shield log", rows: shieldLog.length ? shieldLog : [dim("nothing caught yet")], tail: true,
-    color: redacted ? VIOLET : GRAY, keys: "⌥S", peek: `${redacted} redacted`,
-  }));
-  sc.acts.set("conch-secret-shield", () => shieldBand);
-  sc.entries.set("conch-secret-shield", () => fg(VIOLET, `◈ ${redacted}`));
 
   /* -- 8 detach -- */
   let agent = false;
+  let follow = false;
+  let detachSel = -1;
   const steps: string[] = [];
+  // Opens unasked after /detach; [ Follow ] is the person opening it.
   sc.pane("conch-detach", () => agent ? {
-    title: "ag-7f3 · following", rows: [`${fg(YELLOW, "●")} working`, dim("Push the dev image"), ...steps], tail: true,
-    color: GREEN, keys: "⌥F", peek: steps.at(-1) ?? "working",
+    title: "ag-7f3 · following", asked: follow, rows: [`${fg(YELLOW, "●")} working`, dim("Push the dev image"), ...steps], tail: true,
   } : null);
-  sc.entries.set("conch-detach", () => agent ? fg(GREEN, "⇱ ag-7f3") : "");
+  sc.acts.set("conch-detach", () => agent
+    ? [` ${fg(GREEN, "⇱ ag-7f3")} ${dim("working ·")} ${btn("Open", detachSel === 0, GREEN)} ${btn(follow ? "Following" : "Follow", detachSel === 1, GREEN)}`]
+    : []);
 
   /* -- 9 kit guard -- */
   const decisions: string[] = [];
   let banner = 4;
-  let suggest: Row | null = null;
+  let suggest = false;
+  let kitSel = -1;
   const BANNER: Row[] = [
-    { bg: 235, text: ` ${fg(GREEN, "⛭")} ${bold("SessionStart · kit")}`, right: dim("folds to a line") },
+    { bg: 235, text: ` ${fg(GREEN, "⛭")} ${bold("SessionStart · kit")}` },
     { bg: 235, text: `   ${dim("machines")}  m5max ${dim("(here)")} · m1pro · nas · mini · dev` },
     { bg: 235, text: `   ${dim("secrets ")}  apple-signing · ghcr · spaces · site · … ${dim("(names only)")}` },
     { bg: 235, text: `   ${dim("repo    ")}  jj · trunk main · @ kxryzmor` },
@@ -1797,11 +1770,14 @@ async function liveScene(sc: LiveScene) {
   sc.aboves.set("conch-kit-guard", () => [
     ...(banner > 1 ? BANNER.slice(0, banner) : [{ bg: 235 as Color, text: ` ${fg(GREEN, "⛭")} kit ${dim("·")} m5max ${dim("·")} 5 machines ${dim("·")} 15 secrets ${dim("·")} jj ${fg(VIOLET, "@")} kxryzmor ${dim("·")} ${fg(GREEN, "guard on")}` }]),
   ]);
-  sc.acts.set("conch-kit-guard", () => (suggest ? [suggest] : []));
-  sc.pane("conch-kit-guard", () => ({
-    title: "kit guard", rows: decisions.length ? decisions : [dim("no decisions yet")], color: GREEN, keys: "⌥G",
-    peek: decisions.length ? plain(decisions.at(-1)!).trim() : "5 rules",
-  }));
+  const kitButtons = () => `${btn("Use jj command", kitSel === 0, YELLOW)} ${btn("Dismiss", kitSel === 1, YELLOW)}`;
+  sc.acts.set("conch-kit-guard", () => (suggest ? [{
+    bg: 52,
+    text: ` ${fg(224, "✗ git commit denied — use")} ${fg(230, 'jj commit -m "fix(minimap): clamp firstRow at 0"')}  ${kitButtons()}`,
+    short: ` ${fg(224, "✗ git commit denied — use jj commit")}  ${kitButtons()}`,
+  }] : []));
+  // Opens unasked on a deny.
+  sc.pane("conch-kit-guard", () => decisions.length ? { title: "kit guard", rows: decisions } : null);
   sc.entries.set("conch-kit-guard", () => fg(GREEN, "⛭ guard"));
 
   /* -- the header -- */
@@ -1828,18 +1804,16 @@ async function liveScene(sc: LiveScene) {
   const usedMention = ON("conch-pane-mentions");
   if (usedMention) {
     await sc.type("fix the failing test in @pane:");
-    const names = [["tests", "bun test --watch · 1 fail"], ["shell-1", "this pane"], ["nas", "ssh nas"]];
+    // Claude Code's suggestion list under the prompt, the mod's rows in it.
+    const names = [["bun·conch", "bun test --watch · ~/code/conch"], ["claude·conch", "claude · ~/code/conch"], ["zsh·2", "ssh nas · ~/stacks"]];
     let sel = 0;
-    mentionRows = [];
-    const list = () => (mentionRows = [
-      dim("  panes in this Conch workspace · ↑↓ ⇥"),
-      ...names.map(([n, d], i) => i === sel ? `${bgc(236)}${fg(BLUE, `  ❯ @pane:${n.padEnd(9)}`)}${bgc(236)} ${fg(BLUE, d)}${R}` : `    @pane:${n.padEnd(9)} ${dim(d)}`),
-    ]);
-    mention = "preview";
+    const list = () => (sc.f.below = names.map(([n, d], i) =>
+      i === sel ? fg(BLUE, `  ❯ ${("@pane:" + n).padEnd(20)}`) + fg(BLUE, d) : `    ${("@pane:" + n).padEnd(20)}` + dim(d)));
     await sc.focus([1, 0], (i) => { sel = i; list(); }, 450);
-    sc.f.input = "fix the failing test in @pane:tests ";
+    sc.f.below = [];
+    sc.f.input = "fix the failing test in @pane:bun·conch ";
     mention = "attached";
-    mentionRows = [`  ${chip("⧉ pane:tests", 24)} ${chip("5 lines", 236, 250)} ${dim("attached on send")}`];
+    mentionRows = [` ${chip("⧉ pane:bun·conch", 24)} ${dim("5 lines · attached on send")}`];
     sc.draw();
     await sc.wait(1200);
   } else await sc.type("fix the failing minimap test");
@@ -1847,7 +1821,8 @@ async function liveScene(sc: LiveScene) {
   mentionRows = [];
   if (usedMention) {
     sc.f.log.pop();
-    sc.out(`${fg(BLUE, "⧉ pane:tests")} — 5 lines from conch read`, "✗ scrolls to the caret", "  Expected: 0  Received: -18");
+    sc.out(`${fg(BLUE, "⧉ pane:bun·conch")} — 5 lines from conch read`, "✗ scrolls to the caret", "  Expected: 0  Received: -18");
+    mention = "sent";
   }
   sc.start("Fix the failing minimap test");
   since = sc.clock;
@@ -1870,17 +1845,24 @@ async function liveScene(sc: LiveScene) {
   /* -- the edit: collision guard -- */
   sc.tool("Update", "ui/src/minimap.js");
   if (ON("conch-collision-guard")) {
-    sc.out(fg(YELLOW, "PreToolUse:Update · paused by conch-collision"));
     collide = "paused";
     sc.state("blocked", { kind: "question", msg: "minimap.js was edited by 'Tidy minimap scroll' 4m ago" });
     if (ON("conch-status-bridge")) {
       sc.progress(4);
       sc.notify("Collision: ui/src/minimap.js was edited by 'Tidy minimap scroll' 4m ago");
     }
-    turn(ORANGE, "◆", "blocked · question", "7501 blocked · 9;4;4 · OSC 9", "conch-collision is asking about minimap.js");
-    sc.f.placeholder = "paused by conch-collision — choose above (←/→ ⏎)";
-    await sc.focus([2, 0], (i) => (collideSel = i), 450);
-    sc.f.placeholder = null;
+    turn(ORANGE, "◆", "blocked · question", "7501 blocked · 9;4;4 · OSC 9", "Update: ui/src/minimap.js");
+    if (Math.max(40, sc.io.cols()) >= DOCK_UNASKED) {
+      // Its pane can be placed: it opens with the focus, and the person allows.
+      collidePane = true;
+      await sc.focus([0], (i) => (collideSel = i), 450);
+    } else {
+      // It can't: Claude Code's own question.
+      const head = [bold("Collision"), "", "minimap.js was changed by another session 4m ago. Edit it anyway?"];
+      await sc.choose(head, ["Allow", "Deny", "Show diff"], [2], th.warn);
+      sc.notice("Tidy minimap scroll changed ui/src/minimap.js 4m ago: pad = 2 → PAD_ROWS (line 31)");
+      await sc.choose(head, ["Allow", "Deny", "Show diff"], [0], th.warn);
+    }
     collide = "allowed";
     sc.state("working");
     if (ON("conch-status-bridge")) sc.progress(3);
@@ -1899,7 +1881,7 @@ async function liveScene(sc: LiveScene) {
       `${fg(VIOLET, "~/c/conch")} ${fg(BLUE, "main")} ❯ bun test --watch`, dim("[rerun] ui/src/minimap.js changed"),
       `${fg(GREEN, "✓")} scrolls to the caret`, ` ${fg(GREEN, "12 pass")} 0 fail`,
     ];
-    sc.tool("conch_read", 'pane: "tests", tail: 2');
+    sc.tool("conch_read", 'pane: "bun·conch", tail: 2');
     sc.out(fg(GREEN, "12 pass"), "0 fail");
   } else {
     sc.tool("Bash", "bun test ui/test/minimap.test.js");
@@ -1911,7 +1893,7 @@ async function liveScene(sc: LiveScene) {
   /* -- the page: process dock -- */
   sc.tool("Bash", "bun run dev &");
   if (ON("conch-process-dock")) {
-    sc.out(fg(YELLOW, "PreToolUse:Bash · process-dock took the job"), `→ ${bold("dock start dev -- bun run dev")}`);
+    sc.notice("process-dock: took the background job as dev (dock start)");
     dock = "starting";
     upAt = sc.clock;
     sc.draw();
@@ -1936,7 +1918,7 @@ async function liveScene(sc: LiveScene) {
   sc.out("200 OK · <title>Conch</title>");
   sc.say("Fixed (firstRow clamped at 0); 12/12 pass and the page loads.");
   sc.finish("Fixed the minimap test");
-  turn(GREEN, "✓", "done", "7501 done · 9;4;0 · OSC 9", "12/12 pass · the tab rang");
+  turn(GREEN, "✓", "done", "7501 done · 9;4;0 · OSC 9", "Fixed (firstRow clamped at 0); 12/12 pass and the page loads.");
   if (ON("conch-status-bridge")) {
     sc.progress(0);
     sc.notify("Claude is done: fixed the minimap test — 12/12 pass");
@@ -1954,12 +1936,11 @@ async function liveScene(sc: LiveScene) {
   if (ON("conch-kit-guard")) {
     decisions.push(` ${fg(RED, "✗")} git commit → jj`);
     sc.deny("Denied by kit guard (in-process): git writes bypass jj in a jj repo", `Use: ${bold('jj commit -m "fix(minimap): clamp firstRow at 0"')}`);
-    suggest = { text: `  ${fg(YELLOW, "↳ in a jj repo:")} ${bold('jj commit -m "fix(minimap): clamp firstRow at 0"')}  ${btn("⇥ use", true, YELLOW)} ${btn("esc")}` };
-    sc.draw();
-    await sc.wait(1400);
+    suggest = true;
+    await sc.focus([0], (i) => (kitSel = i), 450);
   } else if (L.kitHooks) {
     sc.deny("PreToolUse:Bash hook error: [kit hook guard]: git writes bypass jj in a jj repo — use jj commit");
-    sc.note("kit guard off — settings.json's own kit hook still denied it (a kit process per tool call); no banner, rules pane or suggestion row");
+    sc.note("kit guard off — settings.json's own kit hook still denied it (a kit process per tool call); no banner, rules pane or deny row");
   } else {
     sc.out("[main 7d2f61b] fix(minimap): clamp firstRow at 0", " 1 file changed, 1 insertion(+), 1 deletion(-)");
     sc.note("kit guard off — git wrote behind jj's back in a jj repo");
@@ -1968,7 +1949,7 @@ async function liveScene(sc: LiveScene) {
     sc.tool("Bash", 'jj commit -m "fix(minimap): clamp firstRow at 0"');
     await sc.spin("Running", 600);
     if (ON("conch-kit-guard")) decisions.push(` ${fg(GREEN, "✓")} jj commit`);
-    suggest = null;
+    suggest = false;
     sc.out("Parent commit (@-): kxryzmor 7d2f61b0 fix(minimap): clamp firstRow at 0");
   }
   sc.dirty = false;
@@ -1980,12 +1961,8 @@ async function liveScene(sc: LiveScene) {
   sc.tool("Bash", "cat ~/.docker/config.json");
   if (ON("conch-secret-shield")) {
     redacted++;
-    shieldLog.push(`${dim(mmss(sc.clock))} ${fg(VIOLET, "◈")} redacted ghcr`, `     ${dim("docker config.json")}`);
-    sc.out("{", `  "auths": { "ghcr.io": { "auth": "${fg(VIOLET, "••••redacted")}" } }`, "}", fg(VIOLET, "secret-shield redacted 1 value (ghcr) before Claude saw it"));
-    shieldBand = [{ bg: 52, text: ` ${fg(VIOLET, bold("◈ secret-shield"))} ${fg(224, "redacted the ghcr credential in cat ~/.docker/config.json")}` }];
-    sc.draw();
-    await sc.wait(1600);
-    shieldBand = [];
+    sc.out("{", `  "auths": { "ghcr.io": { "auth": "${fg(th.warn, "••••masked")}" } }`, "}");
+    await sc.toast([`secret shield: masked ${redacted} secret in Bash output`], YELLOW, 1600);
   } else {
     // A made-up value: base64 of "hutson:ghp_demo_not_a_real_token_000".
     sc.out("{", '  "auths": { "ghcr.io": { "auth": "aHV0c29uOmdocF9kZW1vX25vdF9hX3JlYWxfdG9rZW5fMDAw" } }', "}");
@@ -2010,11 +1987,17 @@ async function liveScene(sc: LiveScene) {
     sc.title("✳ detached → ag-7f3");
     sc.state("done", { msg: "Detached to Conch agent ag-7f3" });
     turn(GREEN, "⇱", "detached", "7501 done", "ag-7f3 carries on in Conch");
-    await sc.toast([`${fg(GREEN, "⇱")} Moved to Conch agent ${bold("ag-7f3")}`, dim("it keeps working after you quit")], GREEN, 1400);
+    await sc.toastIn(["Moved to Conch agent ag-7f3: it keeps working after you quit"], GREEN);
+    // The person follows it: placed at any width from now on.
+    await sc.focus([1], (i) => (detachSel = i), 450);
+    follow = true;
+    detachSel = -1;
+    sc.draw();
     for (const s of ["docker push ghcr.io/hutsonlabs/conch:dev", "  digest sha256:4f1c9a…", fg(GREEN, "✓ pushed")]) {
       await sc.wait(700);
       steps.push(s);
       sc.draw();
+      if (steps.length === 1) await sc.toastOut();
     }
   } else {
     await sc.send();
@@ -2031,17 +2014,15 @@ async function liveScene(sc: LiveScene) {
 
   /* -- idle: the cache keeper's countdown -- */
   if (ON("conch-cache-keeper")) {
-    sc.log(dim("  (idle — fast-forward ×40)"), "");
+    request();
+    sc.log(dim("  (idle — fast-forward)"), "");
+    sc.warp = 400;
+    while (coldAt - sc.clock > 600 && ON("conch-cache-keeper")) await sc.wait(250);
     sc.warp = 40;
-    while (warmUntil - sc.clock > 14 && ON("conch-cache-keeper")) await sc.wait(250);
+    while (coldAt - sc.clock > 300 && ON("conch-cache-keeper")) await sc.wait(250);
     sc.warp = 1;
-    if (ON("conch-cache-keeper")) {
-      sc.notify("Cache keeper re-warmed the prompt cache (5:00)");
-      warmUntil = sc.clock + 300;
-      rewarmed = true;
-      sc.draw();
-    }
-  } else sc.note(`cache keeper off — no meter; idle 5 minutes and the next prompt re-reads all ${ctx}k of context uncached`);
+    if (ON("conch-cache-keeper")) await sc.toast([`Prompt cache goes cold in ${countdown(coldAt - sc.clock)} · ~${ctx}k tokens to re-cache after`], YELLOW, 1600);
+  } else sc.note(`cache keeper off — no meter and no warning; idle past the hour and the next prompt re-reads all ${ctx}k of context uncached`);
 }
 
 /// `claude mods live` (or `claude mod live`).

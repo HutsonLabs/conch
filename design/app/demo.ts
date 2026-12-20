@@ -13,7 +13,9 @@
 // The shell is scripted (a handful of read-only commands), not a real one:
 // the page may be open on another device on the LAN. Its `claude mod <n>`
 // plays a Claude Code mod's scene (mods.ts): all of it drawn inside Claude
-// Code's TUI in this one pane, with the light touches a mod gives the app's
+// Code's TUI in this one pane, only what Claude Code 2.1.353's mod API can
+// draw (where a mod's own pane sits follows the terminal's width: mods.ts
+// seat()), with the light touches a mod gives the app's
 // chrome (the tab's title, progress and marks, program status) and a
 // detached agent in the agents list; the scene shows in the Sessions view.
 // Settings › Claude mods turns the nine on and off here (claude_mods_list /
