@@ -33,6 +33,8 @@
 // Deterministic: no randomness, and every wait goes through ModIO.delay, so
 // a test can run a scene at speed 0 (ui/test/designMods.test.js).
 
+import CATALOG from "../../claude-mods/catalog.json";
+
 export type StatusRecord = {
   id: string | null;
   state: "idle" | "working" | "done" | "blocked" | "error";
@@ -59,20 +61,31 @@ export type ModIO = {
 };
 
 /// The nine, as they ship with Conch (claude-mods/, the `conch` plugin
-/// marketplace): `id` is the plugin's name, `name` its title in Settings ›
-/// Claude mods, `line` its description there; `defaultEnabled`, whether a
-/// first install turns it on.
-export const MODS = [
-  { id: "conch-status-bridge", name: "Status bridge", line: "Claude's turn drives the tab: working, blocked on a permission, done (OSC 7501, 9;4)", defaultEnabled: true },
-  { id: "conch-pane-mentions", name: "@pane mentions", line: "@pane:<name> attaches another Conch pane's screen to your prompt, previewed in a pane", defaultEnabled: true },
-  { id: "conch-process-dock", name: "Process dock", line: "`cmd &` becomes a managed process: its log in a pane, ready detection, Restart / Stop", defaultEnabled: true },
-  { id: "conch-collision-guard", name: "Multi-agent collision guard", line: "pauses an edit to a file another agent changed minutes ago", defaultEnabled: true },
-  { id: "conch-cache-keeper", name: "Cache keeper band", line: "context, 5h and weekly limits, and the prompt cache's countdown, above the prompt", defaultEnabled: true },
-  { id: "conch-touch-map", name: "Touch map pane", line: "a column of every file read, edited or created this session, with ⌘⇧Y Review", defaultEnabled: true },
-  { id: "conch-secret-shield", name: "Secret shield", line: "denies a command that would print a secret, redacts one in tool output", defaultEnabled: true },
-  { id: "conch-detach", name: "/detach", line: "moves the session to a detached Conch agent that keeps working", defaultEnabled: true },
-  { id: "conch-kit-guard", name: "kit-in-a-mod", line: "kit's guard in-process (no git writes in a jj repo) and a SessionStart banner", defaultEnabled: false },
+/// marketplace), in scene order. `id` is the plugin's name and `line` the
+/// short line `claude mods` prints; the rest comes from
+/// claude-mods/catalog.json at load, so the demo can't drift from what ships:
+/// `name` is its title in Settings › Claude mods, `description` its
+/// description there, `defaultEnabled` whether a first install turns it on.
+const LINES: [id: string, line: string][] = [
+  ["conch-status-bridge", "Claude's turn drives the tab: working, blocked on a permission, done (OSC 7501, 9;4)"],
+  ["conch-pane-mentions", "@pane:<name> attaches another Conch pane's screen to your prompt, previewed in a pane"],
+  ["conch-process-dock", "`cmd &` becomes a managed process: its log in a pane, ready detection, Restart / Stop"],
+  ["conch-collision-guard", "pauses an edit to a file another agent changed minutes ago"],
+  ["conch-cache-keeper", "context, 5h and weekly limits, and the prompt cache's countdown, above the prompt"],
+  ["conch-touch-map", "a column of every file read, edited or created this session, with ⌘⇧Y Review"],
+  ["conch-secret-shield", "denies a command that would print a secret, redacts one in tool output"],
+  ["conch-detach", "moves the session to a detached Conch agent that keeps working"],
+  ["conch-kit-guard", "kit's guard in-process (no git writes in a jj repo) and a SessionStart banner"],
 ];
+
+type CatalogEntry = { name: string; title: string; description: string; defaultEnabled: boolean };
+
+export const MODS = (CATALOG as CatalogEntry[]).map((c, i) => {
+  const [id, line] = LINES[i] ?? [];
+  if (id !== c.name) throw new Error(`design/app/mods.ts: scene ${i + 1} is ${id ?? "missing"}, catalog.json has ${c.name}`);
+  return { id, name: c.title, line, description: c.description, defaultEnabled: c.defaultEnabled === true };
+});
+if (MODS.length !== LINES.length) throw new Error(`design/app/mods.ts: ${LINES.length} scenes, ${MODS.length} in catalog.json`);
 
 const PLUGIN = "~/.conch/claude-mods/plugins";
 
@@ -782,7 +795,7 @@ SCENES.push(async (sc) => {
   sc.draw();
 });
 
-// 4. Multi-agent collision guard: PreToolUse on Edit/Write asks Conch which
+// 4. Collision guard: PreToolUse on Edit/Write asks Conch which
 // agent last touched the file, and asks you before stepping on it. Pane: the
 // other agent's diff. Above the prompt: an amber warning band with buttons.
 SCENES.push(async (sc) => {
@@ -867,7 +880,7 @@ SCENES.push(async (sc) => {
   sc.draw();
 });
 
-// 5. Cache keeper band: a band above the prompt from the statusline JSON and
+// 5. Cache keeper: a band above the prompt from the statusline JSON and
 // the usage API, a countdown to the prompt cache's expiry, and 9;4 progress
 // mirroring the context's fill on the tab. Pane: the usage in detail.
 SCENES.push(async (sc) => {
@@ -952,7 +965,7 @@ SCENES.push(async (sc) => {
   sc.ticking = false;
 });
 
-// 6. Touch map pane: PostToolUse on Read/Edit/Write keeps a list, drawn as
+// 6. Touch map: PostToolUse on Read/Edit/Write keeps a list, drawn as
 // the mod's pane; ⌘⇧Y opens the review of the edits. Above the prompt: a
 // slim one-line summary.
 SCENES.push(async (sc) => {
@@ -1177,7 +1190,7 @@ SCENES.push(async (sc) => {
   }
 });
 
-// 9. kit-in-a-mod: kit's guard and session context as the mod's own hooks,
+// 9. kit guard: kit's guard and session context as the mod's own hooks,
 // in-process: a SessionStart banner of machines and secret names (no
 // values), and git writes in a jj repo denied with the jj command to use.
 // Pane: the guard's rules and its decisions. Above the prompt: the banner,

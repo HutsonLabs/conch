@@ -331,7 +331,7 @@ export function backend(ctx: Ctx) {
     bundled: true,
     reload,
     mods: MODS.map((m) => ({
-      name: m.id, title: m.name, description: m.line, defaultEnabled: m.defaultEnabled,
+      name: m.id, title: m.name, description: m.description, defaultEnabled: m.defaultEnabled,
       enabled: !!modOn.get(m.id), installed: installed.has(m.id),
     })),
     error: null,
