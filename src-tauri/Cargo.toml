@@ -10,7 +10,7 @@ resolver = "2"
 
 [package]
 name = "conch"
-version = "261220.1605.231"
+version = "261220.1745.238"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
