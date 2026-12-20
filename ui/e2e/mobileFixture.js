@@ -90,7 +90,7 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
         return { entries, capped: false, total: entries.length };
       });
       b.on("fs_search", ({ query }) =>
-        ["ui/src/termLigatures.js", "ui/src/terminals.js", "ui/src/termAsk.js", "ui/src/main.js"]
+        ["ui/src/termLigatures.js", "ui/src/terminals.js", "ui/src/termAsk.js", "ui/src/main.js", "claude-mods/shared/conch.ts"]
           .filter((p) => p.toLowerCase().includes(query.toLowerCase())));
       b.on("fs_read_text", ({ path, withHash }) => {
         const text = path.endsWith(".md")

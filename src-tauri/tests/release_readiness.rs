@@ -1835,3 +1835,56 @@ fn no_dockerfile_defaults_targetarch() {
     let image = fs::read_to_string(repo_root().join("docker/Dockerfile")).unwrap();
     assert!(image.contains("${TARGETARCH:-$(dpkg --print-architecture)}"), "the image resolves the arch from the platform, else dpkg");
 }
+
+/// The release builds its image in its own run: release.yml's (and
+/// finish-release.yml's) `image` job
+/// calls image.yml as a reusable workflow once the publish is live (the
+/// Dockerfile downloads the debs), handing on the repo's secrets
+/// (REGISTRY_TOKEN, GHCR_TOKEN), instead of dispatching it through the API
+/// with a personal token (a stale SPACES_TOKEN failed the image job of
+/// release runs 1453, 1471 and 1479; 1479's log shows the HTTP 401).
+/// image.yml takes the version both ways,
+/// and each of its jobs checks out the tag itself, since a called run's ref
+/// is main. With nothing on the tag, kit release's release-check is told
+/// none is expected.
+#[test]
+fn the_release_run_builds_the_image_itself() {
+    // finish-release.yml finishes a release the same way.
+    for (wf, version) in [
+        (".workflows/release.yml", "version: ${{ needs.release.outputs.version }}"),
+        (".workflows/finish-release.yml", "version: ${{ inputs.version }}"),
+    ] {
+        let yml = read_doc(wf);
+        let jobs = workflow_jobs(&yml);
+        let (_, needs, text) = jobs.iter().find(|(n, _, _)| n == "image").unwrap_or_else(|| panic!("{wf} has an image job"));
+        assert!(needs.iter().any(|n| n == "publish"), "{wf}: image needs publish (the debs are live): {needs:?}");
+        for want in ["uses: ./.workflows/image.yml", version, "secrets: inherit"] {
+            assert!(text.contains(want), "{wf}'s image job has `{want}`:\n{text}");
+        }
+        assert!(!text.contains("runs-on:"), "{wf}: a caller job with runs-on would go to a runner as is:\n{text}");
+        let code: String = yml.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+        assert!(!code.contains("spaces-dispatch.sh image.yml"), "{wf} no longer dispatches image.yml");
+        assert!(!code.contains("secrets.SPACES_TOKEN"), "{wf} leans on no personal Spaces token");
+    }
+
+    let image = read_doc(".workflows/image.yml");
+    let on = image.split("\njobs:").next().unwrap();
+    for trigger in ["workflow_dispatch:", "workflow_call:"] {
+        let at = on.find(&format!("  {trigger}")).unwrap_or_else(|| panic!("image.yml is on {trigger}"));
+        let block = &on[at..];
+        assert!(block.contains("      version:") && block.contains("required: true"), "image.yml's {trigger} takes the version:\n{block}");
+    }
+    let image_jobs = workflow_jobs(&image);
+    assert!(image_jobs.len() >= 3, "image.yml's jobs: {image_jobs:?}");
+    for (name, _, text) in &image_jobs {
+        assert!(text.contains("ref: refs/tags/v${{ inputs.version }}"), "image.yml's {name} checks out the tag:\n{text}");
+    }
+    for secret in ["REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}", "GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}"] {
+        assert!(image.contains(secret), "image.yml reads {secret}");
+    }
+
+    let devkit = read_doc(".devkit.toml");
+    let rel = &devkit[devkit.find("\n[release]").expect("[release]")..];
+    let rel = &rel[..rel[1..].find("\n[").map_or(rel.len(), |i| i + 1)];
+    assert!(rel.lines().any(|l| l.trim() == "tag_run = false"), "[release] tag_run = false: no run on the tag is expected:\n{rel}");
+}

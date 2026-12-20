@@ -7,16 +7,20 @@
 # before the rename) and to ghcr.io/hutsonlabs/conch and
 # ghcr.io/hutsonlabs/term.hut. All of it is scripts/ci/image.sh.
 #
-# release.yml's `image` job dispatches this on the release's tag once the
-# publish is live (the Dockerfile downloads the debs from
-# hutsonlabs.com/conch), so the run's ref is v<ID>: kit release's
-# release-check looks for a green run on the tag, and this is that run.
-# Rebuild an already released ID (a base-image bump, a failed push), which
-# also moves :latest to it:
+# release.yml's `image` job calls this (workflow_call, secrets: inherit)
+# once the publish is live (the Dockerfile downloads the debs from
+# hutsonlabs.com/conch), so its jobs run in the release run; every job
+# checks out the tag v<ID> itself. Rebuild an already released ID (a
+# base-image bump, a failed push), which also moves :latest to it, by
+# dispatching it on the tag:
 #
 #   SPACES_REF=refs/tags/v<ID> scripts/spaces-dispatch.sh image.yml version=<ID> --wait
 #
-# Secrets (Spaces, repo or org level):
+# The concurrency group below holds for a dispatched run; a called one is
+# the release run's (release.yml's group, one release at a time).
+#
+# Secrets (Spaces, repo or org level; a caller hands them on with
+# secrets: inherit):
 #   REGISTRY_TOKEN  a Repos access token with package write access (its
 #                   login in the REGISTRY_USER variable, else the run's
 #                   actor). Required.
@@ -33,9 +37,16 @@ on:
         description: 'The released ID to build (e.g. 261218.1530.42); dispatch on its tag, refs/tags/v<ID>'
         type: string
         required: true
+  workflow_call:
+    inputs:
+      version:
+        description: 'The released ID to build; its tag v<ID> is pushed and published'
+        type: string
+        required: true
 
-# One image run at a time, never cancelled, so :latest ends up the last one
-# started. Not release.yml's group: release.yml starts this while it runs.
+# One dispatched image run at a time, never cancelled, so :latest ends up the
+# last one started. Not release.yml's group, so a rebuild can run beside a
+# release.
 concurrency:
   group: image
   cancel-in-progress: false

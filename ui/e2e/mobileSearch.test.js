@@ -139,7 +139,7 @@ describe.skipIf(!ready)("the iPhone's Search tab", () => {
       expect(await texts(ui, '.m-srow[data-kind="file"] mark')).toEqual(["key", "key"]);
       // Files: asked of each project on a connected server; pi is down.
       const roots = ui.backend.callsOf("fs_search").filter((c) => c.query === "key").map((c) => c.root).sort();
-      expect(roots).toEqual(["/Users/hutson/code/dotfiles", "/Users/hutson/code/hut-docs", "/Users/hutson/code/conch", "/home/dev/code/hut-server", "/home/dev/code/vtparse"]);
+      expect(roots).toEqual(["/Users/hutson/code/conch", "/Users/hutson/code/dotfiles", "/Users/hutson/code/hut-docs", "/home/dev/code/hut-server", "/home/dev/code/vtparse"]);
       expect(ui.backend.callsOf("fs_search").some((c) => c.conn?.host === connOf("pi").host)).toBe(false);
       // A scope narrows; the counts stay; a kind's whole list.
       await ui.page.click('.m-sscope[data-scope="files"]');

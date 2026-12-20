@@ -35,10 +35,13 @@ pub fn curl(args: &[&str]) -> Ran {
 
 /// What a failed curl means, in urllib's words where the two share a failure: a refused
 /// connection (exit 7) is `[Errno 61] Connection refused`, a timeout (exit 28) `timed out`;
-/// otherwise curl's own line without its `curl: (N) ` prefix.
+/// otherwise curl's own line without its `curl: (N) ` prefix. curl words a refusal three ways
+/// across versions (the errno's text in older ones, "Couldn't connect to server" in macOS 26's
+/// 8.7, "Could not connect to server" in newer ones), so all three count.
 pub fn error(code: i32, stderr: &str) -> String {
     let msg = stderr.trim();
-    if code == 7 && msg.contains("Couldn't connect") {
+    let refused = ["Connection refused", "Couldn't connect", "Could not connect"];
+    if code == 7 && refused.iter().any(|r| msg.contains(r)) {
         let e = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
         return format!("[Errno {}] {}", libc::ECONNREFUSED, strerror(&e));
     }
@@ -294,7 +297,19 @@ mod tests {
         drop(l);
         let url = format!("http://127.0.0.1:{port}/");
         let e = request("GET", &url, &[], None, 5).unwrap_err();
-        assert_eq!(e, format!("GET {url}: [Errno {}] {}", libc::ECONNREFUSED, strerror(&std::io::Error::from_raw_os_error(libc::ECONNREFUSED))));
+        let refused = format!("[Errno {}] {}", libc::ECONNREFUSED, strerror(&std::io::Error::from_raw_os_error(libc::ECONNREFUSED)));
+        assert_eq!(e, format!("GET {url}: {refused}"));
+        // Every curl's wording of a refusal, not only the installed one's: older curls name the
+        // errno, 8.7 says "Couldn't", newer ones (CI's macOS 27) "Could not".
+        for line in [
+            "curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Connection refused",
+            "curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server",
+            "curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Could not connect to server",
+        ] {
+            assert_eq!(error(7, line), refused, "{line}");
+        }
+        // An exit 7 that is not a refusal keeps curl's words.
+        assert_eq!(error(7, "curl: (7) Failed to connect to 10.0.0.1 port 9 after 3 ms: Network is unreachable"), "Failed to connect to 10.0.0.1 port 9 after 3 ms: Network is unreachable");
         assert_eq!(error(28, "curl: (28) Operation timed out"), "timed out");
         assert_eq!(error(6, "curl: (6) Could not resolve host: x"), "Could not resolve host: x");
         assert_eq!(error(3, ""), "curl exit 3");

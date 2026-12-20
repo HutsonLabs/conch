@@ -296,6 +296,20 @@ class RunsAndReleaseTest(SpacesCase):
         self.assertIn("release.yml on v1.2.3: failure", r.stdout)
         self.assertNotIn("gave up", r.stderr)
 
+    def test_release_check_no_tag_run(self):
+        # a repo whose release run builds everything: no run on the tag is not missing...
+        self.forge.runs = [run(3, "release.yml", "main", "success")]
+        r = self.sp("release-check", "1.2.3", "--wait", "1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("MISSING  no Actions run for v1.2.3 yet", r.stdout)
+        r = self.sp("release-check", "1.2.3", "--no-tag-run", "--wait", "5", check=True)
+        self.assertIn("no Actions run for v1.2.3 (none expected: --no-tag-run)", r.stdout)
+        # ...and one there (a rebuild) still has to be green
+        self.forge.runs = [run(4, "image.yml", "v1.2.3", "failure")]
+        r = self.sp("release-check", "1.2.3", "--no-tag-run", "--wait", "60")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("image.yml on v1.2.3: failure", r.stdout)
+
     def test_prefixed_tag(self):
         # a repo tagging app-1.2.3: runs and release on that tag, the image still tagged 1.2.3
         self.forge.runs = [run(3, "release.yml", "app-1.2.3", "success")]

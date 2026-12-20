@@ -11,7 +11,8 @@ kit release, from the main checkout on the integration branch with a clean tree:
      origin lacks: the integration branch (`kit push`) and the tag (v{version})
   4. with spaces: `kit spaces release-check V` (blocks until the Release run is green, the Spaces
      release exists and registry :latest is V), then `kit spaces latest V`; both get `--tag T`
-     (the filled [release] tag) when tag isn't the default v{version}
+     (the filled [release] tag) when tag isn't the default v{version}, and release-check gets
+     `--no-tag-run` when [release] tag_run = false
   5. deploys each of [release] devices, once the release is green
 One line per step, then `released V: spaces ✓ latest ✓ tv ✓ iphone ✗ (reason)`, a desktop
 notification (unless KIT_NO_NOTIFY), and a nonzero exit if anything failed.
@@ -28,6 +29,8 @@ kit deploy TARGET... runs [[device]] entries (no TARGET: [release] devices, else
     devices = ["tv", "iphone"]          # [[device]] names deployed after a green release
     tag = "v{version}"                  # pushed after run if only local, and the tag release-check
                                         # and latest look for (default v{version})
+    tag_run = false                     # optional: the release run builds everything, so no
+                                        # run on the tag is expected (default true)
     wait = 3600                         # optional: release-check --wait seconds
 
     [[device]]                          # a command

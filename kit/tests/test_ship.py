@@ -113,6 +113,15 @@ class ReleaseTest(ShipCase):
         r = self.kit("release", "--dry-run", cwd=root)
         self.assertIn("kit spaces release-check V --tag app-V, then kit spaces latest V --tag app-V", r.stdout)
 
+    def test_no_tag_run_is_passed_to_release_check(self):
+        root = self.project(RELEASE.replace("spaces = true", "spaces = true\ntag_run = false"))
+        r = self.kit("release", "--no-devices", cwd=root)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), ["push", "push", "spaces release-check 1.2.3 --no-tag-run",
+                                        "spaces latest 1.2.3"])
+        r = self.kit("release", "--dry-run", cwd=root)
+        self.assertIn("kit spaces release-check V --no-tag-run, then kit spaces latest V", r.stdout)
+
     def test_red_release_skips_devices(self):
         root = self.project(RELEASE)
         r = self.kit("release", cwd=root, env={"FAKE_SPACES_RC": "1"})

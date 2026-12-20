@@ -30,8 +30,9 @@
 # input, else App Store Connect's next), and goes into latest.json and the
 # release title (a tag whose publish-release.sh predates the field ignores
 # it) and to testflight.sh as $MARKETING. After the publish, the `image` job
-# dispatches image.yml on the tag, as release.yml's does: the container
-# image, and the run `kit spaces release-check` waits for.
+# calls image.yml as a reusable workflow, as release.yml's does: the
+# container image, built in this run (`kit spaces release-check <ID>
+# --no-tag-run` then waits for registry :latest == <ID>).
 name: finish-release
 on:
   workflow_dispatch:
@@ -140,22 +141,14 @@ jobs:
           MARKETING: ${{ steps.marketing.outputs.marketing }}
         run: scripts/publish-release.sh "$VERSION"
 
-  # The container image (image.yml on the tag), as release.yml's image job.
+  # The container image: image.yml's jobs in this run (each checks out the
+  # tag), as release.yml's image job.
   image:
     needs: publish
-    runs-on: macos
-    steps:
-      - name: checkout main
-        uses: actions/checkout@v4
-        with:
-          ref: main
-      - name: start image.yml on the tag
-        env:
-          SPACES_URL: ${{ github.server_url }}
-          SPACES_TOKEN: ${{ secrets.SPACES_TOKEN || github.token }}
-          SPACES_REF: refs/tags/v${{ inputs.version }}
-          VERSION: ${{ inputs.version }}
-        run: scripts/spaces-dispatch.sh image.yml "version=$VERSION"
+    uses: ./.workflows/image.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
 
   # main's scripts/ci/brew-cask.sh: it reads nothing from the tag's tree.
   brew:

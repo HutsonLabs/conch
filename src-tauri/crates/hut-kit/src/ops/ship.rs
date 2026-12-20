@@ -184,6 +184,9 @@ pub enum Release {
         spaces: bool,
         devices: Vec<Py>,
         tag: String,
+        /// `[release] tag_run` (default true): a run on the tag is expected; false passes
+        /// release-check --no-tag-run (the release run builds everything).
+        tag_run: bool,
         wait: Py,
         source: String,
     },
@@ -234,6 +237,7 @@ pub fn release_config(top: &Path, cfg: &Py) -> Result<Option<Release>, String> {
         spaces: rel.get("spaces").map_or(spaces_default, Py::truthy),
         devices: rel.at("devices").arr().to_vec(),
         tag: rel.get("tag").map_or("v{version}".into(), Py::py_str),
+        tag_run: rel.get("tag_run").is_none_or(Py::truthy),
         wait: rel.at("wait").clone(),
         source,
     }))
@@ -848,7 +852,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
             "no release step: add [release] run = \"<command>\" to .devkit.toml (release-looking scripts here: {hint})"
         ));
     };
-    let (run_cmd, version_spec, spaces, rel_devices, tag_t, wait, source) = match rel {
+    let (run_cmd, version_spec, spaces, rel_devices, tag_t, tag_run, wait, source) = match rel {
         Release::Skill(p) => {
             crate::core::sys::println(&format!(
                 "kit release: this repo releases with a skill; follow {}",
@@ -862,9 +866,10 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
             spaces,
             devices,
             tag,
+            tag_run,
             wait,
             source,
-        } => (run, version, spaces, devices, tag, wait, source),
+        } => (run, version, spaces, devices, tag, tag_run, wait, source),
     };
     if let Some(dirty) = git(&root, &["status", "--porcelain"]).filter(|d| !d.is_empty()) {
         return refuse(&format!(
@@ -916,8 +921,9 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
             } else {
                 format!(" --tag {}", tag_t.replace("{version}", "V"))
             };
+            let no_run = if tag_run { "" } else { " --no-tag-run" };
             o(&format!(
-                "  {n}. kit spaces release-check V{tag_arg}, then kit spaces latest V{tag_arg}"
+                "  {n}. kit spaces release-check V{tag_arg}{no_run}, then kit spaces latest V{tag_arg}"
             ));
             n += 1;
         }
@@ -1071,6 +1077,9 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         let mut a: Vec<&str> = vec!["spaces", "release-check", &version];
         a.extend(wait_args.iter().map(String::as_str));
         a.extend(tag_args.iter().map(String::as_str));
+        if !tag_run {
+            a.push("--no-tag-run");
+        }
         let rc = kit_status(&a, &root, false);
         steps.push(("spaces".into(), rc == 0, format!("release-check exit {rc}")));
         say(&format!("spaces {}", if rc == 0 { OK } else { BAD }));

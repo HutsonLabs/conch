@@ -6,7 +6,7 @@ kit spaces: the Spaces (Forgejo) API for this checkout's repo, token from `kit s
     kit spaces issue verify N [--tick] [--timeout S]   run the `commands` in its ### Acceptance checkboxes
     kit spaces milestone list | create TITLE [--description FILE]
     kit spaces runs [--limit N]                     recent Actions runs and their status
-    kit spaces release-check VERSION [--wait SECONDS] [--package NAME] [--tag TAG]
+    kit spaces release-check VERSION [--wait SECONDS] [--package NAME] [--tag TAG] [--no-tag-run]
     kit spaces latest VERSION [--package NAME] [--tag TAG] [--demote-newer]
     kit spaces api METHOD PATH [JSON_FILE|-]        raw: PATH under /api/v1 (or a full URL)
 
@@ -27,6 +27,8 @@ on the tag vVERSION (or VERSION; --tag TAG for a repo that tags otherwise, e.g. 
 the Spaces release for the tag exists, and, if the repo publishes a container package, the
 registry's `latest` has VERSION's digest (the image is tagged VERSION or vVERSION, whatever --tag). Exit 0 only if all
 hold; otherwise it prints what's missing. A desktop notification fires at the end (KIT_NO_NOTIFY).
+--no-tag-run is for a repo whose release run (on its branch) builds everything, image included:
+no run on the tag is then not missing, and one there (a rebuild) still has to be green.
 
 latest marks VERSION's release (the one on --tag TAG if given) published (not draft or prerelease) and points the container's
 `latest` tag at VERSION's manifest. Spaces calls the newest published release latest, so a newer

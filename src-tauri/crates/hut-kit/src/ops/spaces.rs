@@ -815,6 +815,8 @@ pub struct Args {
     pub package: Option<String>,
     pub tag: Option<String>,
     pub demote_newer: bool,
+    /// release-check: no run on the tag is expected (the release run built everything).
+    pub no_tag_run: bool,
     pub method: String,
     pub path: String,
 }
@@ -873,6 +875,7 @@ pub fn parse_args(argv: &[String]) -> Option<Args> {
                     ("release-check", _, "--wait" | "--package" | "--tag") => true,
                     ("latest", _, "--package" | "--tag") => true,
                     ("latest", _, "--demote-newer") => false,
+                    ("release-check", _, "--no-tag-run") => false,
                     _ => return None,
                 },
             };
@@ -897,6 +900,7 @@ pub fn parse_args(argv: &[String]) -> Option<Args> {
             match (name.as_str(), val) {
                 ("--json", _) => a.json = true,
                 ("--demote-newer", _) => a.demote_newer = true,
+                ("--no-tag-run", _) => a.no_tag_run = true,
                 ("--repo", v) => a.repo = v,
                 ("--host", v) => a.host = v,
                 ("--milestone", v) => a.milestone = v,
@@ -1252,12 +1256,15 @@ fn json_cmp(a: &Py, b: &Py) -> std::cmp::Ordering {
     }
 }
 
-/// ([(ok, line)], fatal): each condition release-check waits for.
+/// ([(ok, line)], fatal): each condition release-check waits for. `tag_run`: a run on the tag
+/// is expected (false: the repo's release run builds everything, so none on the tag is not
+/// missing; one there, a rebuild, still has to be green).
 pub fn release_state(
     s: &Spaces,
     version: &str,
     package: Option<&str>,
     tag: Option<&str>,
+    tag_run: bool,
 ) -> R<(Vec<(bool, String)>, bool)> {
     let tags = tags_for(version, tag);
     let img_tag = image_tags(version).remove(0);
@@ -1274,8 +1281,10 @@ pub fn release_state(
             newest.push((wf, r));
         }
     }
-    if newest.is_empty() {
+    if newest.is_empty() && tag_run {
         lines.push((false, format!("no Actions run for {} yet", tags[0])));
+    } else if newest.is_empty() {
+        lines.push((true, format!("no Actions run for {} (none expected: --no-tag-run)", tags[0])));
     }
     newest.sort_by(|a, b| json_cmp(&a.0, &b.0));
     for (wf, r) in &newest {
@@ -1365,7 +1374,7 @@ fn cmd_release_check(s: &Spaces, a: &Args) -> R<i32> {
     ));
     let mut last: Option<Vec<String>> = None;
     let (lines, fatal, ok) = loop {
-        let (lines, fatal) = match release_state(s, &a.version, pkg, a.tag.as_deref()) {
+        let (lines, fatal) = match release_state(s, &a.version, pkg, a.tag.as_deref(), !a.no_tag_run) {
             Ok(x) => x,
             Err(e @ (E::Api { .. } | E::Conn(_))) => (vec![(false, e.to_string())], false),
             Err(e) => return Err(e),
@@ -1974,11 +1983,28 @@ mod tests {
         }
         let runs = s.runs(15).unwrap();
         assert_eq!(took(runs[0].at("started"), runs[0].at("stopped")), "1m30s");
-        let (lines, fatal) = release_state(&s, "1.2.3", None, None).unwrap();
+        let (lines, fatal) = release_state(&s, "1.2.3", None, None, true).unwrap();
         assert!(!fatal);
         assert_eq!(
             lines[0],
             (true, "run release.yml on v1.2.3: success (u3)".to_string())
+        );
+        // A run on the tag counts the same when none is expected.
+        let (other, _) = release_state(&s, "1.2.3", None, None, false).unwrap();
+        assert_eq!(
+            other[0],
+            (true, "run release.yml on v1.2.3: success (u3)".to_string())
+        );
+        // No run on the tag: missing, unless the release run built everything.
+        let (other, fatal) = release_state(&s, "1.2.4", None, None, true).unwrap();
+        assert_eq!(
+            (other[0].clone(), fatal),
+            ((false, "no Actions run for v1.2.4 yet".to_string()), false)
+        );
+        let (other, _) = release_state(&s, "1.2.4", None, None, false).unwrap();
+        assert_eq!(
+            other[0],
+            (true, "no Actions run for v1.2.4 (none expected: --no-tag-run)".to_string())
         );
         assert_eq!(
             lines[1].1,

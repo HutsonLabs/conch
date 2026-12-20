@@ -59,14 +59,17 @@
 # testflight.sh as $MARKETING. Empty (App Store Connect didn't answer) leaves
 # the field out and testflight.sh asks again.
 #
-# The container image: after the publish, the `image` job dispatches
-# image.yml on the tag (scripts/ci/image.sh: linux/amd64 + linux/arm64 from
+# The container image: after the publish, the `image` job calls image.yml
+# as a reusable workflow (scripts/ci/image.sh: linux/amd64 + linux/arm64 from
 # the release's debs, <ID> and latest on this instance's registry, as
 # hutsonlabs/conch and hutsonlabs/term.hut, and on ghcr.io/hutsonlabs/conch
-# and ghcr.io/hutsonlabs/term.hut). It runs on its
-# own, on the tag v<ID>, which is the run `kit release`'s
-# `kit spaces release-check` waits for, together with the Spaces release and
-# registry :latest == <ID>.
+# and ghcr.io/hutsonlabs/term.hut), so its jobs are this run's and no
+# personal token has to start another run (dispatching it took the
+# SPACES_TOKEN secret, which went stale: HTTP 401 on three releases). Nothing
+# runs on the tag v<ID>, so `kit release`'s
+# `kit spaces release-check` is told none is expected ([release] tag_run =
+# false: --no-tag-run) and waits for the Spaces release and registry
+# :latest == <ID>; this run, image included, is the one kit release waits on.
 #
 # Cut a release with `kit release` from the main checkout (.devkit.toml
 # [release]): it pushes main, dispatches this with dry_run=false and waits,
@@ -93,9 +96,8 @@
 #                        follows it). Unset:
 #                        publish-release.sh uses the mini's git credential
 #                        store (with a warning).
-#   SPACES_TOKEN         a Repos token the `image` job dispatches image.yml
-#                        with; unset, the job token tries.
-#   REGISTRY_TOKEN, GHCR_TOKEN   image.yml's (see there).
+#   REGISTRY_TOKEN, GHCR_TOKEN   image.yml's (see there), passed to its jobs
+#                        by the `image` job's secrets: inherit.
 # Spaces itself needs none: the job token writes this repo's commits, tags
 # and releases.
 #
@@ -394,25 +396,17 @@ jobs:
         run: scripts/publish-release.sh "$VERSION"
 
   # The container image, once the publish is live (the Dockerfile installs
-  # the debs from hutsonlabs.com/conch): image.yml, dispatched on the tag so
-  # its run is the one kit spaces release-check finds there. Not waited on
-  # here (release-check waits for it), so it doesn't hold the mac runner
-  # from brew and testflight; a failed dispatch fails this job.
+  # the debs from hutsonlabs.com/conch): image.yml's jobs, called as a
+  # reusable workflow, so they run in this run (on the linux runners, beside
+  # brew and testflight on the mac) with this repo's secrets (REGISTRY_TOKEN,
+  # GHCR_TOKEN), and no personal token has to start another run. Nothing runs on the
+  # tag: .devkit.toml's [release] tag_run = false tells release-check so.
   image:
     needs: [release, publish]
-    runs-on: macos
-    steps:
-      - name: checkout the tag
-        uses: actions/checkout@v4
-        with:
-          ref: v${{ needs.release.outputs.version }}
-      - name: start image.yml on the tag
-        env:
-          SPACES_URL: ${{ github.server_url }}
-          SPACES_TOKEN: ${{ secrets.SPACES_TOKEN || github.token }}
-          SPACES_REF: refs/tags/v${{ needs.release.outputs.version }}
-          VERSION: ${{ needs.release.outputs.version }}
-        run: scripts/spaces-dispatch.sh image.yml "version=$VERSION"
+    uses: ./.workflows/image.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+    secrets: inherit
 
   # The Homebrew cask hl-conch (hutsonlabs/tap), once the publish is live:
   # scripts/ci/brew-cask.sh runs devkit's `kit brew sync`, which waits for

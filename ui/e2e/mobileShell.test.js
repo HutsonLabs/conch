@@ -262,12 +262,13 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await sleep(200);
       expect(await ui.page.evaluate(() => document.activeElement?.classList.contains("m-sinput") ?? false)).toBe(false);
       // The results are Search's own (mobileSearch.test.js pins them): the
-      // project, its files by name from fs_search on its server, a command.
-      await ui.page.fill(".m-sinput", "term");
+      // project, its files by name from fs_search on its server, a command;
+      // the project's name is the query, so all three answer it.
+      await ui.page.fill(".m-sinput", "conch");
       await ui.page.waitForSelector('.m-srow[data-kind="file"]');
       expect(await texts(ui, '.m-srow[data-kind="project"] .m-srow-title')).toEqual(["conch"]);
-      expect(await ui.page.textContent('.m-srow[data-kind="file"] mark')).toBe("term");
-      expect(ui.backend.callsOf("fs_search")).toContainEqual({ root: "/Users/hutson/code/conch", query: "term", conn: STUDIO });
+      expect(await ui.page.textContent('.m-srow[data-kind="file"] mark')).toBe("conch");
+      expect(ui.backend.callsOf("fs_search")).toContainEqual({ root: "/Users/hutson/code/conch", query: "conch", conn: STUDIO });
       expect(await texts(ui, '.m-srow[data-kind="command"] .m-srow-title')).toContain("New agent in conch");
       await ui.page.click('.m-srow[data-kind="project"][data-key="p1"]');
       expect((await ui.page.textContent("#status-path")).trim()).toBe("conch");
