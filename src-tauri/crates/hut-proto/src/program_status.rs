@@ -198,6 +198,50 @@ pub fn parse_report(body: &str) -> Option<Report> {
     Some(Report::Set(StatusRecord { id, state, kind, progress, app, title, msg }))
 }
 
+/// The body (what follows `7501;`) of a report that sets `rec`: what a
+/// program writes to say it, and what `conch status` writes for the pane
+/// it names. `parse_report` reads it back as `rec`, or None when `rec` breaks
+/// a limit (a title or message too long, an id or app malformed).
+pub fn report_body(rec: &StatusRecord) -> String {
+    let state = match rec.state {
+        State::Idle => "idle",
+        State::Working => "working",
+        State::Done => "done",
+        State::Blocked => "blocked",
+        State::Error => "error",
+    };
+    let mut body = format!("state={state}");
+    if let Some(id) = &rec.id {
+        body.push_str(&format!(":id={id}"));
+    }
+    if let Some(kind) = rec.kind {
+        let kind = match kind {
+            Kind::Permission => "permission",
+            Kind::Question => "question",
+            Kind::Auth => "auth",
+        };
+        body.push_str(&format!(":kind={kind}"));
+    }
+    if let Some(p) = rec.progress {
+        body.push_str(&format!(":progress={p}"));
+    }
+    if let Some(app) = &rec.app {
+        body.push_str(&format!(":app={app}"));
+    }
+    if let Some(title) = &rec.title {
+        body.push_str(&format!(":title={}", B64.encode(title)));
+    }
+    if let Some(msg) = &rec.msg {
+        body.push_str(&format!(":msg={}", B64.encode(msg)));
+    }
+    body
+}
+
+/// The whole sequence for `body`: `ESC ] 7501 ; body ST`.
+pub fn sequence(body: &str) -> Vec<u8> {
+    format!("\x1b]{OSC};{body}\x1b\\").into_bytes()
+}
+
 /// A terminal's records, least recently updated first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Records {

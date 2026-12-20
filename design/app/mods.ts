@@ -1,7 +1,9 @@
-// Claude Code mods in the clickable app's demo shell (app/demo.ts): ten
-// proposed plugins of TypeScript hooks for Claude Code in Conch, each played
-// as a scene. `claude mods` lists them, `claude mod <n>` plays one and
-// `claude mod all` plays them back to back.
+// Claude Code mods in the clickable app's demo shell (app/demo.ts): the nine
+// plugins of TypeScript hooks for Claude Code that ship with Conch, each
+// played as a scene. `claude mods` lists them (an off one dimmed: Settings ›
+// Claude mods turns them on and off, the demo backend's claude_mods_list /
+// claude_mods_set), `claude mod <n>` plays one and `claude mod all` plays
+// the ones that are on back to back.
 //
 // A scene is a made-up Claude Code session drawn the way the TUI draws it
 // (⏺ tool rows, ⎿ results, the prompt box) on the alternate screen, and all
@@ -16,14 +18,14 @@
 //     `AbovePrompt`), a different one per scene: a status band, an
 //     autocomplete list and an attached chip, a process chip row with
 //     buttons, an amber warning band with buttons, a meter band with a
-//     countdown, a slim summary, a red alert band and a toast, a breadcrumb,
-//     a toast with buttons, a banner that collapses and a suggestion row;
+//     countdown, a slim summary, a red alert band and a toast, a toast with
+//     buttons, a banner that collapses and a suggestion row;
 //   - the prompt box, and the status line under it.
 //
 // The mod's touches on Conch itself are the light ones a hook can make
 // through the tty, and the scene makes them for real, through ModIO: OSC 0
 // titles, OSC 9;4 tab progress, OSC 9 messages and BEL marking the tab, OSC
-// 7501 program status (pty://status), OSC 11/12 colours; a detached agent
+// 7501 program status (pty://status); a detached agent
 // joins the agents list (/detach), and the scene's screen and title feed the
 // Sessions view as a card of its own. Nothing opens a second Conch pane or
 // panel. The outputs, files and hosts are made up; the secret values are fake.
@@ -56,20 +58,23 @@ export type ModIO = {
   live(title: string | null, screen: string | null): void;
 };
 
+/// The nine, as they ship with Conch (claude-mods/, the `conch` plugin
+/// marketplace): `id` is the plugin's name, `name` its title in Settings ›
+/// Claude mods, `line` its description there; `defaultEnabled`, whether a
+/// first install turns it on.
 export const MODS = [
-  { id: "status-bridge", name: "Status bridge", line: "Claude's turn drives the tab: working, blocked on a permission, done (OSC 7501, 9;4)" },
-  { id: "pane-mentions", name: "@pane mentions", line: "@pane:<name> attaches another Conch pane's screen to your prompt, previewed in a pane" },
-  { id: "process-dock", name: "Process dock", line: "`cmd &` becomes a managed process: its log in a pane, ready detection, Restart / Stop" },
-  { id: "collision-guard", name: "Multi-agent collision guard", line: "pauses an edit to a file another agent changed minutes ago" },
-  { id: "cache-keeper", name: "Cache keeper band", line: "context, 5h and weekly limits, and the prompt cache's countdown, above the prompt" },
-  { id: "touch-map", name: "Touch map pane", line: "a column of every file read, edited or created this session, with ⌘⇧Y Review" },
-  { id: "secret-shield", name: "Secret shield", line: "denies a command that would print a secret, redacts one in tool output" },
-  { id: "host-theme", name: "Host-tinted theme + band", line: "host, jj change and workspace in a band; the accent follows the host" },
-  { id: "detach", name: "/detach", line: "moves the session to a detached Conch agent that keeps working" },
-  { id: "kit-guard", name: "kit-in-a-mod", line: "kit's guard in-process (no git writes in a jj repo) and a SessionStart banner" },
+  { id: "conch-status-bridge", name: "Status bridge", line: "Claude's turn drives the tab: working, blocked on a permission, done (OSC 7501, 9;4)", defaultEnabled: true },
+  { id: "conch-pane-mentions", name: "@pane mentions", line: "@pane:<name> attaches another Conch pane's screen to your prompt, previewed in a pane", defaultEnabled: true },
+  { id: "conch-process-dock", name: "Process dock", line: "`cmd &` becomes a managed process: its log in a pane, ready detection, Restart / Stop", defaultEnabled: true },
+  { id: "conch-collision-guard", name: "Multi-agent collision guard", line: "pauses an edit to a file another agent changed minutes ago", defaultEnabled: true },
+  { id: "conch-cache-keeper", name: "Cache keeper band", line: "context, 5h and weekly limits, and the prompt cache's countdown, above the prompt", defaultEnabled: true },
+  { id: "conch-touch-map", name: "Touch map pane", line: "a column of every file read, edited or created this session, with ⌘⇧Y Review", defaultEnabled: true },
+  { id: "conch-secret-shield", name: "Secret shield", line: "denies a command that would print a secret, redacts one in tool output", defaultEnabled: true },
+  { id: "conch-detach", name: "/detach", line: "moves the session to a detached Conch agent that keeps working", defaultEnabled: true },
+  { id: "conch-kit-guard", name: "kit-in-a-mod", line: "kit's guard in-process (no git writes in a jj repo) and a SessionStart banner", defaultEnabled: false },
 ];
 
-const PLUGIN = "~/.claude/plugins/conch-mods";
+const PLUGIN = "~/.conch/claude-mods/plugins";
 
 /// The pane goes beside the conversation from this width; under it, below.
 export const PANE_BESIDE = 90;
@@ -86,7 +91,6 @@ const bgc = (n: number) => `${ESC}48;5;${n}m`;
 const dim = (s: string) => `${ESC}2m${s}${R}`;
 const bold = (s: string) => `${ESC}1m${s}${R}`;
 const ORANGE = 209, GRAY = 244, GREEN = 114, RED = 203, YELLOW = 221, BLUE = 75, VIOLET = 141, WHITE = 255;
-const HEX: Record<number, string> = { [ORANGE]: "#ff875f", [RED]: "#ff5f5f" };
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 export const plain = (s: string) => s.replace(ANSI, "");
@@ -365,7 +369,7 @@ class Scene {
       row(dim("  cwd: ~/code/conch")),
       fg(ORANGE, "╰" + "─".repeat(w - 2) + "╯"),
       "",
-      dim(` ※ ${m.name} (mod ${n} of 10) — ${PLUGIN}/${m.id}`),
+      dim(` ※ ${m.name} (mod ${n} of ${MODS.length}) — ${PLUGIN}/${m.id}`),
       "",
     );
     this.draw();
@@ -1086,71 +1090,7 @@ SCENES.push(async (sc) => {
   sc.draw();
 });
 
-// 8. Host-tinted theme + band: SessionStart and a PostToolUse on ssh set a
-// breadcrumb (host, jj change, workspace) and the accent, and tint the pane
-// itself with OSC 11/12. Pane: the hosts, the current one highlighted.
-SCENES.push(async (sc) => {
-  type Host = { name: string; where: string; path: string; change: string; ws: string; accent: number; bg: string | null };
-  const m5: Host = { name: "m5max", where: "hutson@m5max", path: "~/code/conch", change: "kxryzmor", ws: "agent-aa50", accent: ORANGE, bg: null };
-  const nas: Host = { name: "nas", where: "homelab@nas.lan", path: "~/stacks", change: "prqlwmzt", ws: "default", accent: RED, bg: "#22141a" };
-  const HOSTS: [string, string, number, string][] = [
-    ["m5max", "hutson@m5max", ORANGE, ""],
-    ["nas", "homelab@nas.lan", RED, ""],
-    ["studio", "hutson@studio", BLUE, ""],
-    ["box", "dev@box", GREEN, ""],
-    ["pi", "pi@pi.lan", 240, "down"],
-  ];
-  let cur = m5;
-  sc.paneFn = () => ({
-    title: "Hosts",
-    rows: HOSTS.flatMap(([n, where, col, note]) =>
-      n === cur.name
-        ? [`${bgc(236)}${fg(col, "▸ ●")}${bgc(236)} ${fg(col, bold(n.padEnd(7)))}${bgc(236)} ${fg(250, "this session")}${R}`, `    ${dim(where)}`]
-        : [`  ${fg(col, note ? "○" : "●")} ${n.padEnd(7)} ${dim(note)}`, `    ${dim(where)}`],
-    ),
-    foot: `${fg(cur.accent, "■")} accent ${dim("· OSC 11/12 tint")}`,
-    keys: "⏎ ssh",
-    color: cur.accent,
-    peek: `● ${cur.name} · ${cur.where}`,
-  });
-  sc.aboveFn = () => {
-    const a = cur.accent;
-    const sep = fg(a, " › ");
-    return [` ${fg(a, "◆")} ${fg(a, bold(cur.name))}${sep}${cur.path}${sep}${fg(VIOLET, "@")} ${cur.change}${sep}${dim("ws")} ${cur.ws}`];
-  };
-  const use = (h: Host) => {
-    cur = h;
-    sc.f.accent = h.accent;
-    sc.f.statusR = fg(h.accent, `● ${h.name}`);
-    sc.io.write(osc(`12;${HEX[h.accent]}`) + (h.bg ? osc(`11;${h.bg}`) : osc("111")));
-    sc.title(`✳ ${h.name} · ${h.path.split("/").pop()}`);
-  };
-  use(m5);
-  sc.welcome(8);
-  await sc.type("what's filling the disk on the nas?");
-  await sc.send();
-  sc.task = "nas disk";
-  sc.state("working");
-  await sc.spin("Thinking", 1000);
-  sc.say("I'll look on the nas.");
-  sc.tool("Bash", "kit ssh nas");
-  await sc.spin("Connecting", 900);
-  sc.out("connected · homelab@nas.lan (kit host nas)");
-  use(nas);
-  sc.notify("Host changed: nas — the accent is red");
-  sc.draw();
-  sc.tool("Bash", "df -h /volume1");
-  await sc.spin("Running", 700);
-  sc.out("Filesystem  Size  Used Avail Use% Mounted on", "/dev/md2     11T  9.8T  1.2T  90% /volume1");
-  sc.tool("Bash", "du -sh /volume1/* | sort -h | tail -3");
-  await sc.spin("Running", 1100);
-  sc.out("1.1T  /volume1/photos", "2.4T  /volume1/backups", "5.9T  /volume1/media");
-  sc.say("The nas is 90% full: media is 5.9T and the backups 2.4T. The oldest backup sets are the cheapest win.");
-  sc.finish("nas is 90% full: media and backups");
-  sc.draw();
-});
-
-// 9. /detach: a slash command that hands the session to a detached Conch
+// 8. /detach: a slash command that hands the session to a detached Conch
 // agent (`conch agent run --resume`), which keeps working after you quit.
 // Pane: the agent's live progress. Above the prompt: a toast and [ Open ]
 // [ Follow ].
@@ -1176,7 +1116,7 @@ SCENES.push(async (sc) => {
           keys: "⌥F follow",
           color: GREEN,
         };
-  sc.welcome(9);
+  sc.welcome(8);
   sc.user("bisect the minimap flake over the last 40 nightly runs");
   sc.start("Bisect the minimap flake");
   sc.tool("Task", "Bisect the nightly runs 1140–1183");
@@ -1237,7 +1177,7 @@ SCENES.push(async (sc) => {
   }
 });
 
-// 10. kit-in-a-mod: kit's guard and session context as the mod's own hooks,
+// 9. kit-in-a-mod: kit's guard and session context as the mod's own hooks,
 // in-process: a SessionStart banner of machines and secret names (no
 // values), and git writes in a jj repo denied with the jj command to use.
 // Pane: the guard's rules and its decisions. Above the prompt: the banner,
@@ -1276,7 +1216,7 @@ SCENES.push(async (sc) => {
   let suggest: Row | null = null;
   sc.f.above = BANNER;
   sc.f.statusR = fg(GREEN, "⛭ kit guard on");
-  sc.welcome(10);
+  sc.welcome(9);
   await sc.wait(2400);
   for (const n of [3, 2]) {
     sc.f.above = BANNER.slice(0, n);
@@ -1311,16 +1251,28 @@ SCENES.push(async (sc) => {
 
 /* ---- the menu and the player ---- */
 
-export function modsMenu(): string {
-  const rows = MODS.map((m, i) => `  ${fg(ORANGE, String(i + 1).padStart(2))}  ${bold(m.name.padEnd(28))} ${dim(m.line)}`);
+/// The `claude mods` list; a mod in `off` (by id) is dimmed and says so.
+export function modsMenu(off: Set<string> = new Set()): string {
+  const rows = MODS.map((m, i) =>
+    off.has(m.id)
+      ? `  ${dim(String(i + 1).padStart(2))}  ${dim(m.name.padEnd(28))} ${dim("off")} ${dim(m.line)}`
+      : `  ${fg(ORANGE, String(i + 1).padStart(2))}  ${bold(m.name.padEnd(28))} ${dim(m.line)}`,
+  );
   return [
-    `${fg(ORANGE, "✻")} ${bold("Claude Code mods for Conch")} ${dim("— 10 proposals, each a plugin of TypeScript hooks")}`,
+    `${fg(ORANGE, "✻")} ${bold("Claude Code mods for Conch")} ${dim(`— ${MODS.length} plugins of TypeScript hooks, shipped with Conch`)}`,
     "",
     ...rows,
     "",
-    `  Play one: ${bold("claude mod 3")} · all ten: ${bold("claude mod all")} · in a scene: n next · p back · r replay · q quit`,
+    `  Play one: ${bold("claude mod 3")} · every one that's on: ${bold("claude mod all")} · in a scene: n next · p back · r replay · q quit`,
+    `  Manage: ${bold("Settings → Claude mods")}`,
     "",
   ].join("\r\n");
+}
+
+/// What `claude mod <n>` says for a mod that is off, instead of playing it.
+export function modOff(n: number): string {
+  const m = MODS[n - 1];
+  return `${m.name} (mod ${n}, ${m.id}) is off. Turn it on in Settings → Claude mods, then run claude mod ${n} again.\r\n`;
 }
 
 /// `claude mod <n|all>` as what to play, or null when the line isn't one.
@@ -1336,8 +1288,9 @@ export type Player = { key(ch: string): void; redraw(): void; done: Promise<void
 
 /// Plays from mod `from` on the alternate screen until q (or, with `auto`,
 /// through the last one). Keys while a scene runs: n skips it, q / esc /
-/// ^C quits; once it's played: n ⏎ next, p back, r replay, 1–9 0 a mod, q quit.
-export function playMods(io: ModIO, from: number, auto: boolean): Player {
+/// ^C quits; once it's played: n ⏎ next, p back, r replay, 1–9 a mod, q quit.
+/// A mod `on` says is off is passed over, in the direction of travel.
+export function playMods(io: ModIO, from: number, auto: boolean, on: (n: number) => boolean = () => true): Player {
   const ctl: Ctl = { stop: false, skip: false, records: [] };
   let waiting: ((k: string | null) => void) | null = null;
   let scene: Scene | null = null;
@@ -1366,8 +1319,14 @@ export function playMods(io: ModIO, from: number, auto: boolean): Player {
   const run = async () => {
     io.write(`${ESC}?1049h${ESC}H${ESC}2J`);
     let n = from;
+    let dir = 1;
     try {
       while (n >= 1 && n <= MODS.length) {
+        if (!on(n)) {
+          n += dir;
+          continue;
+        }
+        dir = 1;
         ctl.skip = false;
         io.write(`${ESC}H${ESC}2J`);
         scene = new Scene(io, ctl);
@@ -1378,20 +1337,24 @@ export function playMods(io: ModIO, from: number, auto: boolean): Player {
           n++;
           continue;
         }
-        const last = n === MODS.length;
+        let last = true;
+        for (let m = n + 1; m <= MODS.length; m++) if (on(m)) last = false;
         scene.f.hint =
-          `  ${fg(ORANGE, "■")} ${bold(`mod ${n}/10`)} ${MODS[n - 1].name} ${dim("—")} ` +
+          `  ${fg(ORANGE, "■")} ${bold(`mod ${n}/${MODS.length}`)} ${MODS[n - 1].name} ${dim("—")} ` +
           (auto && !last ? dim("next in 4s · ") : "") +
           dim(`${last ? "" : "n next · "}p back · r replay · q quit`);
         scene.draw();
         const k = await nextKey(auto && !last ? 4000 : null);
         if (k === null || k === "n" || k === "\r" || k === " ") n++;
-        else if (k === "p") n = Math.max(1, n - 1);
+        else if (k === "p") {
+          n = Math.max(1, n - 1);
+          dir = -1;
+        }
         else if (k === "r") continue;
-        else if (/^[0-9]$/.test(k)) n = k === "0" ? 10 : Number(k);
+        else if (/^[1-9]$/.test(k) && Number(k) <= MODS.length) n = Number(k);
         else break;
-        // Between scenes the pane is a fresh one: its marks and colours reset.
-        io.write(osc("9;4;0") + osc("111") + osc("112"));
+        // Between scenes the pane is a fresh one: its marks reset.
+        io.write(osc("9;4;0"));
       }
     } catch (e) {
       if (e !== STOP) throw e;
@@ -1400,7 +1363,7 @@ export function playMods(io: ModIO, from: number, auto: boolean): Player {
       // in the pane (programStatus.js).
       io.status(ctl.records.filter((r) => r.state === "done" || r.state === "error"));
       io.live(null, null);
-      io.write(osc("9;4;0") + osc("111") + osc("112") + osc("0;") + `${ESC}?1049l${ESC}?25h`);
+      io.write(osc("9;4;0") + osc("0;") + `${ESC}?1049l${ESC}?25h`);
     }
   };
 

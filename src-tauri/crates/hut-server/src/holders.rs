@@ -98,6 +98,49 @@ pub fn foreground(shell_pid: u32) -> Option<String> {
     Some(comm.trim_end().to_string()).filter(|n| !n.is_empty())
 }
 
+/// The terminal `shell_pid` is in (its controlling terminal, the pane's
+/// PTY): where a write shows as the pane's own output, as a program in it
+/// printing (`conch status`'s OSC 7501). None where the OS won't say.
+#[cfg(target_os = "macos")]
+pub fn tty_of(shell_pid: u32) -> Option<PathBuf> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let got = unsafe { libc::proc_pidinfo(shell_pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    if got != size || info.e_tdev == u32::MAX || info.e_tdev == 0 {
+        return None;
+    }
+    // devname answers from a static buffer.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let name = unsafe { libc::devname(info.e_tdev as libc::dev_t, libc::S_IFCHR) };
+    if name.is_null() {
+        return None;
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned();
+    (!name.is_empty() && !name.starts_with('?')).then(|| PathBuf::from("/dev").join(name))
+}
+
+/// As on macOS, from `/proc`: the shell's own tty fds, else its stat
+/// line's `tty_nr` (the 7th field, the 5th after the parenthesised name)
+/// for a Unix 98 pty (majors 136–143).
+#[cfg(not(target_os = "macos"))]
+pub fn tty_of(shell_pid: u32) -> Option<PathBuf> {
+    for fd in 0..3 {
+        if let Ok(p) = std::fs::read_link(format!("/proc/{shell_pid}/fd/{fd}")) {
+            let s = p.to_string_lossy();
+            if s.starts_with("/dev/pts/") || s.starts_with("/dev/tty") {
+                return Some(p);
+            }
+        }
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?;
+    let after = &stat[stat.rfind(')')? + 1..];
+    let tty: u64 = after.split_whitespace().nth(4)?.parse().ok()?;
+    let major = (tty >> 8) & 0xfff;
+    let minor = (tty & 0xff) | ((tty >> 12) & 0xfff00);
+    (136..=143).contains(&major).then(|| PathBuf::from(format!("/dev/pts/{}", (major - 136) * 256 + minor)))
+}
+
 /// The holders dir for this process's environment.
 pub fn holders_dir() -> HoldersDir {
     HoldersDir::resolve_on_host(&PathEnv::from_process())

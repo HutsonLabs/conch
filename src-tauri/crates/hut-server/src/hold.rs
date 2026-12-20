@@ -752,7 +752,7 @@ fn serve(mut stream: UnixStream, id: u64, holder: &Holder) {
 
 /// The shell's current directory, where the OS will say.
 #[cfg(target_os = "macos")]
-fn shell_cwd(pid: u32) -> Option<String> {
+pub(crate) fn shell_cwd(pid: u32) -> Option<String> {
     let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
     let got =
@@ -765,7 +765,7 @@ fn shell_cwd(pid: u32) -> Option<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn shell_cwd(pid: u32) -> Option<String> {
+pub(crate) fn shell_cwd(pid: u32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.to_string_lossy().into_owned())
 }
 

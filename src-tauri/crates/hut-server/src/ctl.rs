@@ -32,6 +32,21 @@
 // - `term.wait{pane, pattern, timeout_ms, scrollback}`: read every
 //   `WAIT_POLL` until the regex (multi-line: `^`/`$` match at lines)
 //   matches; the reply is the matching line.
+// - `pane.status{pane, state, kind?, title?, msg?}`: set the pane's program
+//   status exactly as a program in it would, with OSC 7501
+//   (hut_proto::program_status): the report is written to the pane's
+//   terminal (its shell's controlling tty), so it reaches the holder as the
+//   pane's own output, and the holder keeps it in its record and every
+//   client (the app's tab and notch, a daemon's clients) hears of it the
+//   way they hear of any program's. Nothing in holder protocol v1 changes,
+//   so a holder from any release takes it. The reply waits (briefly) for
+//   the holder's record to show the change: `recorded`. `state` `clear`
+//   clears the pane's records. Claude Code mods' hooks call it (`conch
+//   status`).
+// - `pane.list{}`: the panes the caller can address with these verbs (every
+//   live holder in this holders dir, the same set `send` and `read` reach):
+//   `{id, title, cwd, command}` each, `title` the newest program status
+//   title, else the foreground program.
 // - `api.list`: this daemon's methods for `th api list/describe` (api.rs):
 //   these verbs and the cap table's, each with its class, whether this
 //   daemon serves it and a JSON example. It only describes; it runs
@@ -61,8 +76,9 @@
 // `~/.conch/bin/th` pointing at itself (`link_th`; the app dir, under its old
 // name `~/.term-hut` on a host set up before 27.1), and holders put that
 // dir first on their shells' PATH (hold.rs), so an agent in a pane on the
-// host just runs `conch` (or `th`). Its help lists these verbs and
-// `conch api`, and nothing else. The app's own `conch` forwards them here, so on the Mac they work the same
+// host just runs `conch` (or `th`). Its help lists these verbs (`status`
+// and `panes` being `pane.status` and `pane.list`) and `conch api`, and
+// nothing else. The app's own `conch` forwards them here, so on the Mac they work the same
 // against its holders. Exit statuses: 0 done (wait: matched), 1 wait timed out, 2 usage
 // (no pane, a bad regex), 3 failed (refused, the layout said no, a holder
 // that wouldn't start), 80 the pane has no holder, 81 its holder went away
@@ -92,6 +108,11 @@ pub const SPLIT: &str = "pane.split";
 pub const SEND: &str = "pane.send";
 pub const READ: &str = "term.read";
 pub const WAIT: &str = "term.wait";
+pub const STATUS: &str = "pane.status";
+pub const PANES: &str = "pane.list";
+
+/// How long `pane.status` waits for the holder's record to show the report.
+const STATUS_SETTLE: Duration = Duration::from_secs(2);
 
 /// The links, under the app dir (hut_core::app_dir), every daemon points at
 /// its own binary, so the pane CLI is at a fixed place on the host under both
@@ -184,6 +205,21 @@ pub(crate) struct ReadArgs {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct StatusArgs {
+    pane: String,
+    state: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    msg: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PanesArgs {}
+
+#[derive(Deserialize)]
 pub(crate) struct WaitArgs {
     pane: String,
     pattern: String,
@@ -216,24 +252,134 @@ impl Ctl {
             serde_json::from_value(args.clone()).map_err(|e| CtlError::new(EXIT_USAGE, format!("{cmd}: bad args: {e}")))
         }
         match cmd {
-            SPLIT => self.split(parse(cmd, args)?),
+            SPLIT => {
+                let mut a: SplitArgs = parse(cmd, args)?;
+                a.pane = self.holder_pane(&a.pane);
+                self.split(a)
+            }
             SEND => {
                 let a: SendArgs = parse(cmd, args)?;
-                send(&self.holders, &a.pane, a.text.as_bytes())?;
+                send(&self.holders, &self.holder_pane(&a.pane), a.text.as_bytes())?;
                 Ok(json!({}))
             }
             READ => {
                 let a: ReadArgs = parse(cmd, args)?;
-                let text = attach::screen(&self.holders, &a.pane, a.scrollback).map_err(ended)?;
+                let text = attach::screen(&self.holders, &self.holder_pane(&a.pane), a.scrollback).map_err(ended)?;
                 Ok(json!({ "text": text }))
             }
             WAIT => {
-                let a: WaitArgs = parse(cmd, args)?;
+                let mut a: WaitArgs = parse(cmd, args)?;
+                a.pane = self.holder_pane(&a.pane);
                 wait(&self.holders, &a).map(|line| json!({ "line": line }))
+            }
+            STATUS => {
+                let mut a: StatusArgs = parse(cmd, args)?;
+                a.pane = self.holder_pane(&a.pane);
+                self.status(&a)
+            }
+            PANES => {
+                let _: PanesArgs = parse(cmd, &if args.is_null() { json!({}) } else { args.clone() })?;
+                self.panes()
             }
             crate::api::LIST => Ok(crate::api::list()),
             _ => Err(CtlError::new(EXIT_USAGE, format!("unknown command: {cmd}"))),
         }
+    }
+
+    /// The holder id `pane` names: itself, or, for a pane key (`sh_…`, the
+    /// app's `$CONCH_PANE_ID`) with no holder of that name, the live holder
+    /// whose id ends in it (`hut_<key>` or `hut_<install>_<key>`).
+    fn holder_pane(&self, pane: &str) -> String {
+        if !pane.starts_with("sh_") || matches!(self.holders.lookup(pane), Ok(Some(_))) {
+            return pane.to_string();
+        }
+        let tail = format!("_{pane}");
+        self.holders
+            .list()
+            .ok()
+            .and_then(|recs| recs.into_iter().find(|r| r.pane.starts_with("hut_") && r.pane.ends_with(&tail)))
+            .map_or_else(|| pane.to_string(), |r| r.pane)
+    }
+
+    /// `pane.status`: the report written to the pane's terminal.
+    fn status(&self, a: &StatusArgs) -> Result<Value, CtlError> {
+        use hut_proto::program_status::{parse_report, report_body, sequence, Kind, Report, State, StatusRecord};
+        let usage = |m: String| CtlError::new(EXIT_USAGE, m);
+        let body = if a.state == "clear" {
+            "state=clear".to_string()
+        } else {
+            let state = match a.state.as_str() {
+                "idle" => State::Idle,
+                "working" => State::Working,
+                "done" => State::Done,
+                "blocked" => State::Blocked,
+                "error" => State::Error,
+                s => return Err(usage(format!("no state {s:?}: idle, working, done, blocked, error or clear"))),
+            };
+            let kind = match a.kind.as_deref() {
+                None => None,
+                Some(_) if state != State::Blocked => return Err(usage("--kind is for a blocked status".into())),
+                Some("permission") => Some(Kind::Permission),
+                Some("question") => Some(Kind::Question),
+                Some("auth") => Some(Kind::Auth),
+                Some(k) => return Err(usage(format!("no kind {k:?}: permission, question or auth"))),
+            };
+            let one_line = |t: &Option<String>| t.as_ref().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+            let rec = StatusRecord { id: None, state, kind, progress: None, app: None, title: one_line(&a.title), msg: one_line(&a.msg) };
+            let body = report_body(&rec);
+            if !matches!(parse_report(&body), Some(Report::Set(_))) {
+                return Err(usage("the status is over OSC 7501's limits (a title up to 192 bytes, a message up to 2048)".into()));
+            }
+            body
+        };
+        let rec = self
+            .holders
+            .lookup(&a.pane)
+            .map_err(|e| failed(format!("pane {}'s holder: {e}", a.pane)))?
+            .ok_or_else(|| CtlError::new(EXIT_NOT_FOUND, format!("no holder for pane {}", a.pane)))?;
+        let tty = holders::tty_of(rec.shell_pid)
+            .ok_or_else(|| CtlError::new(EXIT_HOLDER_GONE, format!("pane {}'s terminal: its shell has none", a.pane)))?;
+        let before = rec.status;
+        write_tty(&tty, &sequence(&body)).map_err(|e| failed(format!("pane {}'s terminal {}: {e}", a.pane, tty.display())))?;
+        let deadline = Instant::now() + STATUS_SETTLE;
+        let recorded = loop {
+            match self.holders.lookup(&a.pane) {
+                Ok(Some(now)) if now.status != before => break true,
+                Ok(Some(_)) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                _ => break false,
+            }
+        };
+        // A report equal to the record already kept changes nothing: that is
+        // recorded too.
+        let same = parse_report(&body).is_some_and(|r| {
+            let mut recs = hut_proto::program_status::Records::default();
+            for r in &before {
+                recs.apply(Report::Set(r.clone()));
+            }
+            !recs.apply(r)
+        });
+        Ok(json!({ "pane": a.pane, "recorded": recorded || same }))
+    }
+
+    /// `pane.list`: every live holder, as an agent addresses it.
+    fn panes(&self) -> Result<Value, CtlError> {
+        let recs = self.holders.list().map_err(|e| failed(format!("the holders: {e}")))?;
+        let out: Vec<Value> = recs
+            .into_iter()
+            .map(|r| {
+                let cwd = crate::hold::shell_cwd(r.shell_pid).unwrap_or_else(|| r.cwd.clone());
+                let shell = r.cmd.first().map(|c| c.rsplit('/').next().unwrap_or(c).trim_start_matches('-').to_string());
+                let command = r.foreground.clone().or(shell).unwrap_or_default();
+                let title = r
+                    .status
+                    .iter()
+                    .rev()
+                    .find_map(|s| s.title.clone())
+                    .unwrap_or_else(|| command.clone());
+                json!({ "id": r.pane, "title": title, "cwd": cwd, "command": command })
+            })
+            .collect();
+        Ok(Value::Array(out))
     }
 
     fn split(&self, a: SplitArgs) -> Result<Value, CtlError> {
@@ -398,6 +544,30 @@ fn send(dir: &HoldersDir, pane: &str, bytes: &[u8]) -> Result<(), CtlError> {
             Err(e) => return Err(gone(e)),
         }
     }
+}
+
+/// Write `bytes` to the terminal at `tty` in one write, never blocking for
+/// long (a terminal whose output is stopped, ^S, would hold a blocking one).
+fn write_tty(tty: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(tty)?;
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut off = 0;
+    while off < bytes.len() {
+        match f.write(&bytes[off..]) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => off += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Read `a.pane`'s screen until `a.pattern` matches; the matching line.
@@ -639,6 +809,25 @@ struct ThCli {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum StatusState {
+    Idle,
+    Working,
+    Done,
+    /// Waiting on the user (`--kind` says for what).
+    Blocked,
+    Error,
+    /// Clear the pane's status.
+    Clear,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum StatusKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum SplitDir {
     /// The new panel to the right of this pane's panel.
     Row,
@@ -700,6 +889,31 @@ enum Verb {
         timeout: f64,
         #[arg(long, default_value_t = 0)]
         scrollback: u32,
+    },
+    /// Set this pane's program status, as a program printing OSC 7501 would:
+    /// the tab, the notch and every attached Conch show it. A new shell
+    /// prompt drops working and blocked.
+    Status {
+        #[arg(value_enum)]
+        state: StatusState,
+        /// What a blocked status waits for.
+        #[arg(long, value_enum)]
+        kind: Option<StatusKind>,
+        /// A short title (up to 192 bytes).
+        #[arg(long)]
+        title: Option<String>,
+        /// A one-line message (up to 2048 bytes).
+        #[arg(long)]
+        msg: Option<String>,
+        /// The pane; this one (`$HUT_PANE`, else `$CONCH_PANE_ID`) if none.
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    /// List the panes these verbs can address: id, title, cwd, command.
+    Panes {
+        /// As JSON: `[{id, title, cwd, command}]`.
+        #[arg(long)]
+        json: bool,
     },
     /// List or describe the methods of the running daemon (this th's own
     /// when none runs): each request's class, events, and JSON examples.
@@ -767,6 +981,32 @@ fn api(holders: &HoldersDir, verb: ApiVerb) -> Result<Option<String>, CtlError> 
     }
 }
 
+/// The pane this process is in, from its environment: the holder's
+/// `HUT_PANE`, else the app's pane key (`CONCH_PANE_ID`, through 26.12.15
+/// `TERMHUT_PANE_ID`, and `TERM_HUT_PANE_ID`, which some scripts spelled).
+fn env_pane() -> Option<String> {
+    std::env::var("HUT_PANE")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .or_else(|| hut_core::env::var(hut_core::env::PANE_ID).filter(|p| !p.is_empty()))
+        .or_else(|| std::env::var("TERM_HUT_PANE_ID").ok().filter(|p| !p.is_empty()))
+}
+
+/// `conch panes`' table: a header, then a row per pane, columns padded.
+fn panes_table(v: &Value) -> String {
+    let rows: Vec<[String; 4]> = std::iter::once(["ID", "TITLE", "CWD", "COMMAND"].map(String::from))
+        .chain(v.as_array().into_iter().flatten().map(|p| {
+            ["id", "title", "cwd", "command"].map(|k| p[k].as_str().unwrap_or("").to_string())
+        }))
+        .collect();
+    let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
+    let w = [width(0), width(1), width(2)];
+    rows.iter()
+        .map(|r| format!("{:w0$}  {:w1$}  {:w2$}  {}", r[0], r[1], r[2], r[3], w0 = w[0], w1 = w[1], w2 = w[2]).trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `th <verb> …` with `args` (argv, the program name first): ask the live
 /// daemon through ctl.sock, or, with none, do it here.
 pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
@@ -785,8 +1025,11 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
     };
     let holders = cli.holders_dir.map(HoldersDir::at).unwrap_or_else(holders::holders_dir);
     let caller = |p: Option<String>| {
-        p.or_else(|| std::env::var("HUT_PANE").ok()).filter(|p| !p.is_empty()).ok_or_else(|| {
-            CtlError::new(EXIT_USAGE, "no pane: run this in a Conch pane (it sets HUT_PANE) or pass --pane")
+        p.filter(|p| !p.is_empty()).or_else(env_pane).ok_or_else(|| {
+            CtlError::new(
+                EXIT_USAGE,
+                "not in a Conch pane: none of HUT_PANE, CONCH_PANE_ID (or TERMHUT_PANE_ID) is set; run this in a Conch pane or pass --pane",
+            )
         })
     };
     let call = |cmd: &str, args: Value| -> Result<Value, CtlError> {
@@ -835,6 +1078,36 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
                 let args = json!({ "pane": caller(pane)?, "pattern": pattern, "timeout_ms": timeout_ms, "scrollback": scrollback });
                 let v = call(WAIT, args)?;
                 Ok(v["line"].as_str().map(str::to_string))
+            }
+            Verb::Status { state, kind, title, msg, pane } => {
+                let state = match state {
+                    StatusState::Idle => "idle",
+                    StatusState::Working => "working",
+                    StatusState::Done => "done",
+                    StatusState::Blocked => "blocked",
+                    StatusState::Error => "error",
+                    StatusState::Clear => "clear",
+                };
+                let mut args = json!({ "pane": caller(pane)?, "state": state });
+                if let Some(k) = kind {
+                    args["kind"] = json!(match k {
+                        StatusKind::Permission => "permission",
+                        StatusKind::Question => "question",
+                        StatusKind::Auth => "auth",
+                    });
+                }
+                if let Some(t) = title {
+                    args["title"] = json!(t);
+                }
+                if let Some(m) = msg {
+                    args["msg"] = json!(m);
+                }
+                call(STATUS, args)?;
+                Ok(None)
+            }
+            Verb::Panes { json } => {
+                let v = call(PANES, json!({}))?;
+                Ok(Some(if json { v.to_string() } else { panes_table(&v) }))
             }
             Verb::Api { verb } => api(&holders, verb),
         }

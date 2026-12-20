@@ -27,14 +27,24 @@ fn ctl_example(name: &str) -> &'static str {
         ctl::SEND => r#"{"pane": "hut_sh_a1b2", "text": "ls\r"}"#,
         ctl::READ => r#"{"pane": "hut_sh_a1b2", "scrollback": 0}"#,
         ctl::WAIT => r#"{"pane": "hut_sh_a1b2", "pattern": "^test result", "timeout_ms": 30000, "scrollback": 0}"#,
+        ctl::STATUS => r#"{"pane": "hut_sh_a1b2", "state": "blocked", "kind": "permission", "title": "Claude", "msg": "Allow Bash: cargo test?"}"#,
+        ctl::PANES => "{}",
         _ => "{}",
     }
 }
 
-/// The ctl verbs: a split and a send change panes, a read and a wait look.
+/// The ctl verbs: a split, a send and a status change panes; a read, a wait
+/// and the list look.
 fn ctl_methods() -> Vec<Method> {
     use RequestClass::{Mutation, Read};
-    [(ctl::SPLIT, Mutation), (ctl::SEND, Mutation), (ctl::READ, Read), (ctl::WAIT, Read)]
+    [
+        (ctl::SPLIT, Mutation),
+        (ctl::SEND, Mutation),
+        (ctl::READ, Read),
+        (ctl::WAIT, Read),
+        (ctl::STATUS, Mutation),
+        (ctl::PANES, Read),
+    ]
         .into_iter()
         .map(|(name, class)| {
             let example = serde_json::from_str(ctl_example(name)).unwrap_or(Value::Null);
@@ -76,9 +86,17 @@ mod tests {
         serde_json::from_value::<ctl::SendArgs>(example(ctl::SEND)).unwrap();
         serde_json::from_value::<ctl::ReadArgs>(example(ctl::READ)).unwrap();
         serde_json::from_value::<ctl::WaitArgs>(example(ctl::WAIT)).unwrap();
+        serde_json::from_value::<ctl::StatusArgs>(example(ctl::STATUS)).unwrap();
+        serde_json::from_value::<ctl::PanesArgs>(example(ctl::PANES)).unwrap();
         // The keys are the arg structs' fields, every one shown.
         let src = include_str!("ctl.rs");
-        for (name, ty) in [(ctl::SPLIT, "SplitArgs"), (ctl::SEND, "SendArgs"), (ctl::READ, "ReadArgs"), (ctl::WAIT, "WaitArgs")] {
+        for (name, ty) in [
+            (ctl::SPLIT, "SplitArgs"),
+            (ctl::SEND, "SendArgs"),
+            (ctl::READ, "ReadArgs"),
+            (ctl::WAIT, "WaitArgs"),
+            (ctl::STATUS, "StatusArgs"),
+        ] {
             let body = &src[src.find(&format!("struct {ty} {{")).unwrap()..];
             let body = &body[..body.find("\n}").unwrap()];
             let fields: BTreeSet<String> = body

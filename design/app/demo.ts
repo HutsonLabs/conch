@@ -14,13 +14,16 @@
 // the page may be open on another device on the LAN. Its `claude mod <n>`
 // plays a Claude Code mod's scene (mods.ts): all of it drawn inside Claude
 // Code's TUI in this one pane, with the light touches a mod gives the app's
-// chrome (the tab's title, progress and marks, program status, the tint) and
-// a detached agent in the agents list; the scene shows in the Sessions view.
+// chrome (the tab's title, progress and marks, program status) and a
+// detached agent in the agents list; the scene shows in the Sessions view.
+// Settings › Claude mods turns the nine on and off here (claude_mods_list /
+// claude_mods_set, in memory, the shape src-tauri's answers), and the
+// shell's `claude mods` and `claude mod <n>` go by the same switches.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
-import { modsMenu, parseModCommand, playMods, type Player } from "./mods.ts";
+import { MODS, modOff, modsMenu, parseModCommand, playMods, type Player } from "./mods.ts";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
@@ -168,7 +171,7 @@ const CLAUDE =
   " Do you want to proceed?\r\n \x1b[35m❯ 1. Yes\x1b[0m\r\n   2. Yes, and don't ask again for bun test commands\r\n" +
   "   3. No, and tell Claude what to do differently \x1b[2m(esc)\x1b[0m\r\n";
 
-function runCommand(line: string, cwd: string): string {
+function runCommand(line: string, cwd: string, off: Set<string> = new Set()): string {
   const [cmd, ...args] = line.trim().split(/\s+/);
   const nl = (s: string) => s.replace(/\r?\n/g, "\r\n");
   const here = inRepo(cwd) ? cwd : null;
@@ -211,12 +214,12 @@ function runCommand(line: string, cwd: string): string {
       return `git ${sub}: not in this demo (try status, log, branch, diff)\r\n`;
     }
     case "claude":
-      if (args[0] === "mods") return modsMenu();
-      if (args[0] === "mod") return "usage: claude mod <1-10> | claude mod all (claude mods lists them)\r\n";
+      if (args[0] === "mods") return modsMenu(off);
+      if (args[0] === "mod") return `usage: claude mod <1-${MODS.length}> | claude mod all (claude mods lists them)\r\n`;
       return CLAUDE;
     case "help":
       return "A demo shell. Try: ls, cat <file>, git status|log|branch|diff, claude, pwd, clear.\r\n" +
-        "Claude Code mods for Conch: claude mods lists ten, claude mod <n> plays one, claude mod all plays them all.\r\n";
+        "Claude Code mods for Conch: claude mods lists the nine, claude mod <n> plays one, claude mod all plays every one that's on.\r\n";
     default:
       return `${cmd}: not in this demo shell (type help)\r\n`;
   }
@@ -312,6 +315,25 @@ export function backend(ctx: Ctx) {
   let live: { title: string | null; screen: string; at: number } | null = null;
   // Detached agents a scene started (/detach), for agents_list.
   const detached: unknown[] = [];
+  // Settings › Claude mods: which of the nine are on (each starts at its
+  // defaultEnabled, as a first install does), in memory.
+  const modOn = new Map(MODS.map((m) => [m.id, m.defaultEnabled]));
+  // Installed in Claude Code: the ones a first install turned on, and any
+  // turned on since (turning one off disables it, installed still).
+  const installed = new Set(MODS.filter((m) => m.defaultEnabled).map((m) => m.id));
+  const offIds = () => new Set(MODS.filter((m) => !modOn.get(m.id)).map((m) => m.id));
+  const isOn = (n: number) => !!modOn.get(MODS[n - 1]?.id);
+  const modsState = () => ({
+    claude: { installed: true, path: "/usr/local/bin/claude", version: "2.1.353" },
+    dir: "/Users/hutson/.conch/claude-mods",
+    bundled: true,
+    reload: true,
+    mods: MODS.map((m) => ({
+      name: m.id, title: m.name, description: m.line, defaultEnabled: m.defaultEnabled,
+      enabled: !!modOn.get(m.id), installed: installed.has(m.id),
+    })),
+    error: null,
+  });
   function play(sh: Shell, from: number, auto: boolean) {
     const io = {
       cols: () => sh.cols,
@@ -324,7 +346,7 @@ export function backend(ctx: Ctx) {
         live = screen == null ? null : { title, screen, at: Math.floor(Date.now() / 1000) };
       },
     };
-    const player = playMods(io, from, auto);
+    const player = playMods(io, from, auto, isOn);
     sh.player = player;
     player.done
       .catch((e) => console.error("demo: mods scene failed", e))
@@ -370,6 +392,13 @@ export function backend(ctx: Ctx) {
     update_status: () => null,
     cli_status: () => ({ installed: true, path: "/usr/local/bin/conch" }),
     claude_trust_status: () => ({ trusted: true }),
+    claude_mods_list: () => modsState(),
+    claude_mods_set: ({ name, enabled }) => {
+      if (!modOn.has(name)) throw `no mod ${name}`;
+      modOn.set(name, !!enabled);
+      if (enabled) installed.add(name);
+      return modsState();
+    },
     os_reduce_transparency: () => false,
     gui_windows: () => [],
     take_pending_opens: () => [],
@@ -483,12 +512,27 @@ export function backend(ctx: Ctx) {
           const line = sh.line;
           sh.line = "";
           const mod = parseModCommand(line);
-          if (mod && mod !== "usage") {
+          const off = offIds();
+          // An off mod isn't played: it says where to turn it on. `all`
+          // passes over the off ones, and says which.
+          const refusal =
+            mod && mod !== "usage" && !mod.auto && !isOn(mod.from) ? modOff(mod.from)
+            : mod && mod !== "usage" && mod.auto && off.size === MODS.length ? "Every mod is off. Turn some on in Settings → Claude mods.\r\n"
+            : null;
+          if (mod && mod !== "usage" && !refusal) {
+            const skipped = mod.auto ? MODS.filter((m) => off.has(m.id)).map((m) => m.name) : [];
+            if (skipped.length) {
+              out(sh, `\r\n\x1b[2mSkipping what's off: ${skipped.join(", ")} (Settings → Claude mods)\x1b[0m`);
+              // A moment to read it before the alternate screen covers it.
+              const at = sh;
+              setTimeout(() => { out(at, `\r\n${OSC("C")}`); play(at, mod.from, mod.auto); }, 1200 * (ctx.speed ?? 1));
+              continue;
+            }
             out(sh, `\r\n${OSC("C")}`);
             play(sh, mod.from, mod.auto);
             continue;
           }
-          out(sh, `\r\n${OSC("C")}${runCommand(line, sh.cwd)}${OSC("D;0")}${PROMPT(sh.cwd)}`);
+          out(sh, `\r\n${OSC("C")}${refusal ?? runCommand(line, sh.cwd, off)}${OSC("D;0")}${PROMPT(sh.cwd)}`);
         } else if (ch === "\x7f") {
           if (sh.line) {
             sh.line = sh.line.slice(0, -1);

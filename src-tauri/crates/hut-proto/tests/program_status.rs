@@ -3,7 +3,7 @@
 //! the records a terminal keeps from them, and the scanner that finds them
 //! (and OSC 133 prompts, and RIS) in a pane's output.
 
-use hut_proto::program_status::{parse_report, Kind, Records, Report, Scan, Seen, State, StatusRecord, MAX_RECORDS};
+use hut_proto::program_status::{parse_report, report_body, sequence, Kind, Records, Report, Scan, Seen, State, StatusRecord, MAX_RECORDS};
 
 /// Standard base64, as a program's `msg` / `title`.
 fn b64(s: &str) -> String {
@@ -208,4 +208,28 @@ fn the_scanner_drops_an_overlong_or_broken_sequence() {
     let long = format!("\x1b]7501;state=done:msg={}\x07", "A".repeat(5000));
     let got = scan_all(&mut scan, &[long.as_bytes(), b"\x1b]7501;state=idle\x18", b"\x1b]7501;state=error\x07"]);
     assert_eq!(got, [Seen::Report("state=error".into())]);
+}
+
+/// `report_body` is what `conch status` writes: it parses back as the
+/// record it was made from, a sequence the scanner finds, and a record too
+/// big for the protocol makes a report the parser discards.
+#[test]
+fn a_report_body_parses_back_as_its_record() {
+    let rec = StatusRecord {
+        id: Some("claude/tool".into()),
+        state: State::Blocked,
+        kind: Some(Kind::Question),
+        progress: Some(30),
+        app: Some("claude".into()),
+        title: Some("Claude · conch".into()),
+        msg: Some("Which branch? (main or release)".into()),
+    };
+    assert_eq!(set(&report_body(&rec)), rec);
+    let bare = StatusRecord { id: None, state: State::Done, kind: None, progress: None, app: None, title: None, msg: None };
+    assert_eq!(report_body(&bare), "state=done");
+    let mut found = Vec::new();
+    Scan::default().feed(&sequence(&report_body(&rec)), |s| found.push(s));
+    assert_eq!(found, vec![Seen::Report(report_body(&rec))]);
+    let huge = StatusRecord { msg: Some("x".repeat(5000)), ..bare };
+    assert_eq!(parse_report(&report_body(&huge)), None);
 }
