@@ -20,12 +20,16 @@
 // claude_mods_set, in memory, the shape src-tauri's answers), and the
 // shell's `claude mods` and `claude mod <n>` go by the same switches. Its
 // host picker lists This Mac and the connected servers (studio, box), each
-// with mods of its own.
+// with mods of its own. `claude mods live` plays one session with every mod
+// that's on running together (1–9 turn them on and off as it plays), in
+// this Mac's Claude Code look (deviceLook: ~/.claude's theme, status line,
+// mode, output style).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
-import { MODS, modOff, modsMenu, parseModCommand, playMods, type Player } from "./mods.ts";
+import { homedir } from "node:os";
+import { isLiveCommand, type Look, MODS, modOff, modsMenu, parseModCommand, playLive, playMods, type Player, SNAPSHOT } from "./mods.ts";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
@@ -221,7 +225,7 @@ function runCommand(line: string, cwd: string, off: Set<string> = new Set()): st
       return CLAUDE;
     case "help":
       return "A demo shell. Try: ls, cat <file>, git status|log|branch|diff, claude, pwd, clear.\r\n" +
-        "Claude Code mods for Conch: claude mods lists the nine, claude mod <n> plays one, claude mod all plays every one that's on.\r\n";
+        "Claude Code mods for Conch: claude mods lists the nine, claude mod <n> plays one, claude mod all plays every one that's on, claude mods live runs them together.\r\n";
     default:
       return `${cmd}: not in this demo shell (type help)\r\n`;
   }
@@ -295,8 +299,52 @@ const REMOTE_WINDOWS: Record<string, string> = {
 
 /* ---- the backend ---- */
 
-/// `speed` scales the mods scenes' waits (0: no waiting, for tests).
-type Ctx = { emit: (event: string, payload: unknown) => void; speed?: number };
+/// How Claude Code looks on this Mac, for `claude mods live`: the theme
+/// settings.json names (a custom one's overrides from ~/.claude/themes), the
+/// status line command's own output for this repo, the permission mode,
+/// output style, spinner tips, and whether settings.json runs kit's hooks.
+/// SNAPSHOT where there's no ~/.claude to read.
+export function deviceLook(home = homedir()): Look {
+  let s: any;
+  try {
+    s = JSON.parse(readFileSync(join(home, ".claude/settings.json"), "utf8"));
+  } catch {
+    return SNAPSHOT;
+  }
+  let themeName = s.theme ?? "dark", theme: Record<string, string> = {};
+  const custom = /^custom:(.+)$/.exec(themeName);
+  if (custom) {
+    try {
+      const t = JSON.parse(readFileSync(join(home, ".claude/themes", `${custom[1]}.json`), "utf8"));
+      themeName = t.name ?? custom[1];
+      theme = t.overrides ?? {};
+    } catch {}
+  }
+  let statusLine: string | null = null;
+  if (s.statusLine?.type === "command" && s.statusLine.command) {
+    const input = JSON.stringify({ cwd: REPO, workspace: { current_dir: REPO, project_dir: REPO }, model: { display_name: SNAPSHOT.model } });
+    try {
+      const r = Bun.spawnSync(["sh", "-c", s.statusLine.command], { cwd: REPO, stdin: new TextEncoder().encode(input), timeout: 3000 });
+      statusLine = new TextDecoder().decode(r.stdout).split("\n")[0] || null;
+    } catch {}
+  }
+  return {
+    source: "~/.claude/settings.json",
+    model: SNAPSHOT.model,
+    version: SNAPSHOT.version,
+    themeName,
+    theme,
+    statusLine,
+    outputStyle: s.outputStyle ?? "Default",
+    mode: s.permissions?.defaultMode ?? "default",
+    spinnerTips: s.spinnerTipsEnabled !== false,
+    kitHooks: /kit'? hook guard/.test(JSON.stringify(s.hooks ?? {})),
+  };
+}
+
+/// `speed` scales the mods scenes' waits (0: no waiting, for tests); `look`
+/// is `claude mods live`'s (deviceLook when not given).
+type Ctx = { emit: (event: string, payload: unknown) => void; speed?: number; look?: Look };
 
 // The mods scene's card in the Sessions view, as a window of this Mac's.
 const LIVE_SESSION = "hut_sh_mods";
@@ -368,7 +416,7 @@ export function backend(ctx: Ctx) {
       error: null,
     };
   };
-  function play(sh: Shell, from: number, auto: boolean) {
+  function play(sh: Shell, from: number, auto: boolean | "live") {
     const io = {
       cols: () => sh.cols,
       rows: () => sh.rows,
@@ -380,7 +428,9 @@ export function backend(ctx: Ctx) {
         live = screen == null ? null : { title, screen, at: Math.floor(Date.now() / 1000) };
       },
     };
-    const player = playMods(io, from, auto, isOn);
+    const player = auto === "live"
+      ? playLive(io, ctx.look ?? deviceLook(), isOn, (n) => void H.claude_mods_set({ name: MODS[n - 1].id, enabled: !isOn(n) }))
+      : playMods(io, from, auto, isOn);
     sh.player = player;
     player.done
       .catch((e) => console.error("demo: mods scene failed", e))
@@ -558,6 +608,11 @@ export function backend(ctx: Ctx) {
         } else if (ch === "\r") {
           const line = sh.line;
           sh.line = "";
+          if (isLiveCommand(line)) {
+            out(sh, `\r\n${OSC("C")}`);
+            play(sh, 1, "live");
+            continue;
+          }
           const mod = parseModCommand(line);
           const off = offIds();
           // An off mod isn't played: it says where to turn it on. `all`

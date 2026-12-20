@@ -7,7 +7,7 @@
 // and the shell's list and `claude mod <n>` follow them.
 import { test, expect } from "bun:test";
 import { backend } from "../../design/app/demo.ts";
-import { MODS, modsMenu, parseModCommand, plain as plainOf } from "../../design/app/mods.ts";
+import { MODS, modsMenu, parseModCommand, plain as plainOf, SNAPSHOT } from "../../design/app/mods.ts";
 import { readScreen } from "../src/agentSessions.js";
 import CATALOG from "../../claude-mods/catalog.json";
 
@@ -147,11 +147,16 @@ test("an off mod is dimmed in the list, and claude mod <n> says how to turn it o
 /// The mod pane's frame in a screen: its title bar (`╭─ ◫ title … ✕ ─╮`),
 /// beside the conversation or across the width, and its bottom border.
 const paneTitle = (screen) => /╭─ ◫ ([^─]+?) +─*( ✕ )?─╮/.exec(screen)?.[1] ?? null;
-/// The prompt box: the last ╭…╮ spanning the width, and the rows above it.
+/// Claude Code's prompt as it draws it: a full-width rule, the `> ` input
+/// line, a rule (no sides, no rounded corners).
+const PROMPT = /^─+\n>( .*)?\n─+$/m;
+/// The rows above the prompt: above the last rule / `> ` / rule triple.
 function abovePrompt(screen) {
   const lines = screen.split("\n");
+  const rule = (l) => /^─+$/.test(l ?? "");
   let i = lines.length - 1;
-  while (i >= 0 && !/^╭─+╮$/.test(lines[i])) i--;
+  while (i >= 0 && !(rule(lines[i]) && /^>( |$)/.test(lines[i + 1] ?? "") && rule(lines[i + 2]))) i--;
+  expect(i).toBeGreaterThanOrEqual(0);
   const rows = [];
   for (let j = i - 1; j >= 0 && lines[j].trim(); j--) rows.unshift(lines[j]);
   return rows;
@@ -185,7 +190,8 @@ async function play(n) {
   for (const line of narrow.split("\n")) expect([...line].length).toBeLessThanOrEqual(64);
   expect(narrow.split("\n").length).toBeLessThanOrEqual(20);
   expect(narrow).toContain("▸ ◫");
-  expect(narrow).toMatch(/^╭─+╮$/m);
+  expect(narrow).toMatch(PROMPT);
+  expect(narrow).not.toMatch(/^╭─+╮$/m);
   // Taller but still narrow: the pane is boxed across the width.
   await w.demo.invoke("pty_resize", { termId: "t1", cols: 64, rows: 34 });
   const stacked = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
@@ -379,3 +385,103 @@ test("^C stops a scene mid-play", async () => {
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
   expect(w.text.t1).not.toContain("mod 5/9");
 });
+
+/// `claude mods live` in a world whose Look is the snapshot (not this machine's ~/.claude).
+async function live(off = [], { cols = 120, rows = 40 } = {}) {
+  const events = [];
+  let t = "";
+  const demo = backend({
+    speed: 0, look: SNAPSHOT,
+    emit: (event, payload) => {
+      events.push({ event, payload });
+      if (event === "pty://output/t1") t += dec.decode(new Uint8Array(payload.bytes));
+    },
+  });
+  for (const m of MODS) await demo.invoke("claude_mods_set", { name: m.id, enabled: !off.includes(m.id) });
+  await demo.invoke("pty_spawn", { termId: "t1", cwd: null, cols, rows });
+  const send = (data) => demo.invoke("pty_write", { termId: "t1", data });
+  const until = async (pred, what) => {
+    for (let i = 0; i < 30000; i++) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  };
+  await until(() => t.includes("❯"), "the first prompt");
+  send("claude mods live\r");
+  await until(() => t.includes("done · 1–9"), "the live session to finish");
+  const screen = await demo.invoke("pane_capture", { session: "hut_sh_mods" });
+  return { demo, events, send, until, screen, text: () => t, all: () => plainOf(t) };
+}
+
+test("claude mods live: every mod that's on in one session — panes share the column, their rows stack above the prompt", async () => {
+  const w = await live();
+  const lines = w.screen.split("\n");
+  for (const line of lines) expect([...line].length).toBeLessThanOrEqual(120);
+  expect(lines.length).toBeLessThanOrEqual(40);
+  // Several panes at once: boxed ones and one-line strips, beside the conversation.
+  expect((w.screen.match(/╭─ ◫ /g) ?? []).length).toBeGreaterThan(1);
+  expect(w.screen).toContain("▸ ◫ ");
+  // The prompt is Claude Code's: rules above and below the `> ` line.
+  expect(w.screen).toMatch(PROMPT);
+  expect(w.screen).not.toMatch(/^╭─+╮$/m);
+  // A mod whose pane is in the column doesn't repeat it above the prompt or
+  // on the status line's right: no dock chip, cache band, R·E·C, kit line,
+  // bridge band.
+  const above = abovePrompt(w.screen).join("\n");
+  for (const s of ["dev :5173", "ctx", "R 1 · E 1", "⛭ kit", "detached"]) expect(above).not.toContain(s);
+  const status = w.screen.split("\n").find((l) => l.includes("~/code/conch main"));
+  for (const s of ["● dev", "◈", "⛭ guard", "⇱ ag-7f3"]) expect(status).not.toContain(s);
+  // Narrower than PANE_BESIDE, the panes go below one at a time and the rows are back.
+  await w.demo.invoke("pty_resize", { termId: "t1", cols: 80, rows: 40 });
+  const narrow = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
+  for (const line of narrow.split("\n")) expect([...line].length).toBeLessThanOrEqual(80);
+  expect(narrow).toMatch(PROMPT);
+  const back = abovePrompt(narrow).join("\n");
+  for (const s of ["dev :5173", "ctx", "R 1 · E 1", "⛭ kit", "detached"]) expect(back).toContain(s);
+  expect(narrow).toContain("⛭ guard");
+  await w.demo.invoke("pty_resize", { termId: "t1", cols: 120, rows: 40 });
+  // This Mac's look: its status line, its mode, the legend.
+  expect(w.screen).toContain("~/code/conch main");
+  expect(w.screen).toContain("⏵⏵ auto mode on");
+  expect(w.screen).toMatch(/1●bridge .* 9●kit/);
+  // Each mod acted.
+  const all = w.all();
+  for (const s of ["@pane:tests", "paused by conch-collision", "process-dock took the job", "Denied by kit guard (in-process)", "••••redacted", "moved to Conch agent ag-7f3"])
+    expect(all).toContain(s);
+  expect(all).not.toMatch(/※ [^※]* off —/);
+  // The theme's colours, as 24-bit (Conch — Subliminal's claude blue).
+  expect(w.text()).toContain("38;2;102;153;204");
+  w.send("q");
+  await w.until(() => prompts(w.text()) === 1, "the shell back");
+}, 30000);
+
+test("claude mods live with every mod off is plain Claude Code, a ※ line where each would have acted", async () => {
+  const w = await live(NAMES);
+  const all = w.all();
+  for (const s of ["paused by conch-collision", "process-dock took the job", "••••redacted", "moved to Conch agent"]) expect(all).not.toContain(s);
+  expect(all).toContain("Unknown slash command: detach");
+  // settings.json's own kit hook still guards git, without the mod.
+  expect(all).toContain("PreToolUse:Bash hook error: [kit hook guard]");
+  expect((all.match(/※ \S+[^※]* off —/g) ?? []).length).toBeGreaterThanOrEqual(7);
+  expect(w.screen).not.toContain("◫");
+  expect(w.text()).not.toContain("\x1b]7501;");
+}, 30000);
+
+test("claude mods live: 1–9 turn a mod on and off as it plays, the same switch as Settings", async () => {
+  const w = await live();
+  w.send("5");
+  expect((await w.demo.invoke("claude_mods_list", {})).mods.find((m) => m.name === "conch-cache-keeper").enabled).toBe(false);
+  const screen = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
+  expect(screen).toContain("5○cache");
+  expect(screen).not.toContain("Usage");
+  // Narrow, where the band would be back if cache keeper were on.
+  await w.demo.invoke("pty_resize", { termId: "t1", cols: 80, rows: 40 });
+  const narrow = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
+  expect(abovePrompt(narrow).join("\n")).not.toContain("ctx");
+  expect(abovePrompt(narrow).join("\n")).toContain("R 1 · E 1");
+  w.send("5");
+  expect((await w.demo.invoke("claude_mods_list", {})).mods.find((m) => m.name === "conch-cache-keeper").enabled).toBe(true);
+  w.send("q");
+  await w.until(() => prompts(w.text()) === 1, "the shell back");
+}, 30000);
