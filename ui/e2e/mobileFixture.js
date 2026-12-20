@@ -25,10 +25,10 @@ export const MINI = { host: "m1mini", user: "hutson" };
 export const PHONE_INSTALL = "iphone1";
 
 export const KEY =
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj iphone@term.hut";
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj iphone@conch";
 
 export const ANCHORS = [
-  { id: "p1", path: "/Users/hutson/code/term.hut", connection: STUDIO, lastUsed: 3 },
+  { id: "p1", path: "/Users/hutson/code/conch", connection: STUDIO, lastUsed: 3 },
   { id: "p2", path: "/Users/hutson/code/excali-rust", connection: STUDIO, lastUsed: 1 },
   { id: "p3", path: "/home/dev/code/api", connection: BOX, lastUsed: 2 },
 ];
@@ -46,7 +46,7 @@ export const LOCAL_ONLY = [
 const dir = (name) => ({ name, isDir: true, size: null, mtime: 0 });
 const file = (name) => ({ name, isDir: false, size: 120, mtime: 0 });
 const TREE = {
-  "/Users/hutson/code/term.hut": [dir("docs"), dir("src-tauri"), dir("ui"), file("README.md"), file("PRODUCT.md")],
+  "/Users/hutson/code/conch": [dir("docs"), dir("src-tauri"), dir("ui"), file("README.md"), file("PRODUCT.md")],
 };
 
 const enc = (s) => [...new TextEncoder().encode(s)];
@@ -81,7 +81,7 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
       // Mid-turn agents work; one that exited long ago is history (agentModel.js).
       b.on("agents_list", ({ conn }) =>
         conn.host === "studio"
-          ? [{ id: "ag1", live: true, midTurn: true, turns: 1, mtime: Math.floor(Date.now() / 1000), meta: { cwd: "/Users/hutson/code/term.hut" } },
+          ? [{ id: "ag1", live: true, midTurn: true, turns: 1, mtime: Math.floor(Date.now() / 1000), meta: { cwd: "/Users/hutson/code/conch" } },
              { id: "ag2", live: false, mtime: 1, meta: { cwd: "/Users/hutson/code/excali-rust" } }]
           : [{ id: "ag3", live: true, midTurn: true, turns: 2, mtime: Math.floor(Date.now() / 1000), meta: { cwd: "/home/dev/code/api/server" } }]);
       b.on("ssh_pubkey", () => KEY);
@@ -94,7 +94,7 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
           .filter((p) => p.toLowerCase().includes(query.toLowerCase())));
       b.on("fs_read_text", ({ path, withHash }) => {
         const text = path.endsWith(".md")
-          ? "# term.hut\n\nA terminal for agents, on every machine you work on.\n\n## Mobile\n\nConnects over SSH straight to each server.\n"
+          ? "# conch\n\nA terminal for agents, on every machine you work on.\n\n## Mobile\n\nConnects over SSH straight to each server.\n"
           : "";
         return withHash ? { text, hash: "h" } : text;
       });
@@ -152,7 +152,7 @@ export const IPAD = {
 };
 
 /// Boot the iPad page: the same fake world, an iPad's window, studio's
-/// term.hut the active project. `desk`: the desktop page in the same world
+/// conch the active project. `desk`: the desktop page in the same world
 /// and window size, to hold the iPad against (the parity test).
 export async function bootIpad(pw, { extra = null, desk = false } = {}) {
   const touch = () => Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
@@ -194,7 +194,7 @@ export const claudeSession =
   "   3. No, and tell Claude what to do differently \x1b[2m(esc)\x1b[0m\r\n";
 
 /// The project's working tree, as the status service reports it.
-export function gitSnapshot(ui, { root = "/Users/hutson/code/term.hut", ahead = 2 } = {}) {
+export function gitSnapshot(ui, { root = "/Users/hutson/code/conch", ahead = 2 } = {}) {
   ui.backend.emit("git://status", {
     root,
     snapshot: {

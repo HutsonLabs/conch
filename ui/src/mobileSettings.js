@@ -352,7 +352,7 @@ function termTextSection() {
   preview.setAttribute("aria-hidden", "true");
   preview.style.fontSize = `${tt.size}px`;
   const line1 = el("div");
-  line1.append(el("span", "p", "~/term.hut"), " ", el("span", "d", "main"), " $ cargo test");
+  line1.append(el("span", "p", "~/conch"), " ", el("span", "d", "main"), " $ cargo test");
   const line2 = el("div");
   line2.append(el("span", "ok", "test result: ok."), " 48 passed; 0 failed");
   preview.append(line1, line2);

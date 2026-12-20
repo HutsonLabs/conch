@@ -30,7 +30,7 @@ const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("
 const settled = (p, sel) =>
   p.waitForFunction((s) => document.querySelector(s) && document.querySelector(s).getAnimations({ subtree: true }).every((a) => a.playState !== "running"), sel);
 
-/// Boot on term.hut's first shell, as a session.
+/// Boot on conch's first shell, as a session.
 async function openSession() {
   const last = { view: "session", id: "termhut/term:tab1", ref: `${STUDIO_KEY}/termhut/term:tab1` };
   const ui = await bootPhone(pw, {

@@ -80,7 +80,10 @@ export async function openFileHistory() {
       return;
     }
     entries = r?.entries ?? [];
-    const store = target.conn ? `~/.term-hut/history/ on ${where}` : "~/.term-hut/history/";
+    // Where the store is: the host's answer (an install not moved yet still
+    // has ~/.term-hut), home shown as ~.
+    const dir = (r?.dir || "~/.conch/history").replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~").replace(/\/?$/, "/");
+    const store = target.conn ? `${dir} on ${where}` : dir;
     usage.textContent = `retention ${r?.days ?? 30} days · ${megabytes(r?.bytes)} of ${megabytes(r?.cap)} · ${store}`;
   }
 

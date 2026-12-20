@@ -1,6 +1,6 @@
 // The iPhone's branch sheet (design/iphone/project.html D; PJ4), driven on
 // harness.js's fake backend with `?mobile=1` at 390×844 on the mockups'
-// world (iphoneWorld.js BRANCHES: term.hut on ios-now ↑2 ↓1, claude working
+// world (iphoneWorld.js BRANCHES: conch on ios-now ↑2 ↓1, claude working
 // in .worktrees/ios-projects, main and keyrow-dock). The repo here answers
 // the desktop branch menu's commands (titlebar.js buildBranchMenu) the way
 // a real one would and sends the status service's next snapshot.
@@ -31,7 +31,7 @@ const WT = `${TERMHUT.path}/${BRANCHES.worktrees[1].path}`;
 const DIRTY = "error: Your local changes to the following files would be overwritten by checkout:\n\tui/src/keyRow.js\nPlease commit your changes or stash them before you switch branches.\nAborting";
 const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
 
-/// term.hut's repo as the branch commands change it.
+/// conch's repo as the branch commands change it.
 function repo({ vcs = "git" } = {}) {
   const base = iphoneWorld().snapshot(TERMHUT);
   const r = {
@@ -54,7 +54,7 @@ function repo({ vcs = "git" } = {}) {
   return r;
 }
 
-/// Boot on term.hut's Sessions with the repo answering, claude working in
+/// Boot on conch's Sessions with the repo answering, claude working in
 /// a worktree of it.
 async function openBranches(opts = {}) {
   const r = repo(opts);
@@ -145,7 +145,7 @@ describe.skipIf(!ready)("the branch sheet (project D)", () => {
       expect(await p.getAttribute(".m-br-filter", "placeholder")).toBe("Filter branches");
       expect(await texts(ui, ".m-br-group")).toEqual(["Worktrees", "Branches", "Remote branches"]);
       expect(await rows(ui)).toEqual([
-        ["worktrees", [["ios-now", "~/code/term.hut·↑2 ↓1", true], ["ios-projects", "claude working·.worktrees/ios-projects", false]]],
+        ["worktrees", [["ios-now", "~/code/conch·↑2 ↓1", true], ["ios-projects", "claude working·.worktrees/ios-projects", false]]],
         ["branches", [["main", "origin/main", false], ["keyrow-dock", "local only", false]]],
         ["remotes", [["origin/feat/ipad", "switching makes a local branch", false]]],
       ]);
@@ -268,7 +268,7 @@ describe.skipIf(!ready)("the branch sheet (project D)", () => {
       const route = JSON.parse(await p.evaluate(() => localStorage.getItem("hut.mobile.nav"))).route;
       expect(route.ref.startsWith("hutson@studio:0/termhut/term:")).toBe(true);
       // claude's own pane, the one working in .worktrees/ios-projects.
-      await p.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "claude · term.hut", null, { timeout: 8000 });
+      await p.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "claude · conch", null, { timeout: 8000 });
       await p.waitForFunction(() => document.querySelector(".m-ses-state")?.textContent.startsWith("Working"), null, { timeout: 8000 });
       expect(ui.backend.callsOf("git_checkout")).toEqual([]);
       // (pi is down in this world: that toast is not this sheet's.)

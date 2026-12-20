@@ -236,13 +236,13 @@ test("no servers: first run (states A), the app's model in one sentence and one 
   // The worked example: server › project › an agent and a terminal.
   expect(FIRST_RUN.tree.map((n) => [n.level, n.icon, n.name, n.sub])).toEqual([
     [0, "server", "studio", "a server · your Mac, a VM, a Pi"],
-    [1, "projects", "term.hut", "a project"],
+    [1, "projects", "conch", "a project"],
     [2, "sparkle", "claude", "an agent"],
     [2, "terminal", "zsh", "a terminal"],
   ]);
   expect(FIRST_RUN.tree[1].branch).toBe("main");
   // A picture: VoiceOver reads it as one sentence (states A, note 2).
-  expect(FIRST_RUN.label).toBe("For example: the server studio has the project term.hut on branch main, with a claude session and a zsh terminal");
+  expect(FIRST_RUN.label).toBe("For example: the server studio has the project conch on branch main, with a claude session and a zsh terminal");
   expect(FIRST_RUN.cta).toBe("Add server");
   expect(FIRST_RUN.help).toBe("How Conch connects");
   // Signing in is the first step; the rest is conch-server's. The word SSH

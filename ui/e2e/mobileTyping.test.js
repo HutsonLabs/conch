@@ -35,7 +35,7 @@ const composeShown = (ui) => ui.page.evaluate(() => {
 });
 const CLEAR = "\x1b[2J\x1b[3J\x1b[H";
 
-/// Boot on Now with term.hut's first shell as the last session and open it
+/// Boot on Now with conch's first shell as the last session and open it
 /// from the accessory. `landscape`: on its side first.
 async function openSession({ landscape = false } = {}) {
   const last = { view: "session", id: "termhut/term:tab1", ref: REF("tab1") };
@@ -207,7 +207,7 @@ describe.skipIf(!ready)("typing on the iPhone (session B, D; accessibility E)", 
       const mini = await box(ui, ".m-ses-mini");
       expect([mini.height, Math.round(mini.x + mini.width / 2)]).toEqual([30, 195]);
       expect(await p.getAttribute(".m-ses-mini", "role")).toBe("button");
-      expect(await p.getAttribute(".m-ses-mini", "aria-label")).toBe("claude in term.hut, waiting on you");
+      expect(await p.getAttribute(".m-ses-mini", "aria-label")).toBe("claude in conch, waiting on you");
       expect(await p.getAttribute(".m-ses-mini", "aria-description")).toBe("Double-tap for the toolbar");
       // The terminal ends on the dock, and starts just under the capsule.
       const stack = await box(ui, "#terminal-stack");

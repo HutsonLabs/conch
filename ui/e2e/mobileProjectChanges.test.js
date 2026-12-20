@@ -29,7 +29,7 @@ const TERMHUT = PROJECTS.find((p) => p.id === "termhut");
 const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
 const navNow = (ui) => ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")));
 
-/// term.hut's repo as the commands change it.
+/// conch's repo as the commands change it.
 function repo() {
   const files = [
     ...CHANGES.staged.map((f) => ({ ...f, side: "staged" })),
@@ -48,7 +48,7 @@ function repo() {
   return s;
 }
 
-/// Boot on term.hut's Changes, the repo answering the git commands.
+/// Boot on conch's Changes, the repo answering the git commands.
 async function openChanges({ ahead, behind } = {}) {
   const r = repo();
   if (ahead != null) r.ahead = ahead;

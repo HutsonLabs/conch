@@ -43,7 +43,7 @@ async function openProjects(states = {}) {
   return ui;
 }
 
-/// The status service's snapshot for term.hut (it's the watched project):
+/// The status service's snapshot for conch (it's the watched project):
 /// what ↑/↓ reads from.
 const termhutSnapshot = (ui) => {
   const p = ui.world.projects.find((x) => x.id === "termhut");
@@ -71,7 +71,7 @@ describe.skipIf(!ready)("the iPhone's Projects tab", () => {
         "m-glyph ok", "m-glyph ok", "m-glyph error",
       ]);
       // Projects A's rows, in order, under their servers.
-      expect(await texts(ui, `${SEC("studio")} .m-prow-title`)).toEqual(["term.hut", "hut-docs", "dotfiles"]);
+      expect(await texts(ui, `${SEC("studio")} .m-prow-title`)).toEqual(["conch", "hut-docs", "dotfiles"]);
       expect(await texts(ui, `${SEC("box")} .m-prow-title`)).toEqual(["hut-server", "vtparse"]);
       expect(await texts(ui, `${SEC("studio")} .m-branch`)).toEqual(["ios-now", "main", "main"]);
       expect(await texts(ui, `${SEC("box")} .m-branch`)).toEqual(["fix/attach-resize", "perf/table"]);
@@ -118,7 +118,7 @@ describe.skipIf(!ready)("the iPhone's Projects tab", () => {
         if (!c.waiting && !c.working) parts.push("nothing running");
         expect(await ui.page.getAttribute(row, "aria-label")).toBe(parts.join(", "));
       }
-      // The world's working agents (term.hut's and vtparse's) are counted.
+      // The world's working agents (conch's and vtparse's) are counted.
       expect(counts.termhut?.working).toBe(1);
       expect(counts.vtparse?.working).toBe(1);
       // A quiet project shows nothing but its chevron.
@@ -265,7 +265,7 @@ describe.skipIf(!ready)("the iPhone's Projects tab", () => {
       await assertNames(ui.page.locator(".m-nav"));
       // Each row is one element: its parts are never spoken on their own.
       const snap = await ui.page.locator(`${SEC("studio")} .m-plist`).ariaSnapshot();
-      expect(snap).toContain('button "term.hut, branch ios-now');
+      expect(snap).toContain('button "conch, branch ios-now');
       expect(snap).not.toContain("ios-now\n");
       // Section heads are headings; the menu button says it opens a menu.
       expect(await ui.page.$$eval(".m-psec h2", (els) => els.length)).toBe(3);

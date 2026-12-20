@@ -29,11 +29,11 @@ describe("the world", () => {
   });
 
   test("the projects per server, with branches and ahead/behind (projects A, B; project header)", () => {
-    expect(on("studio")).toEqual(["term.hut", "hut-docs", "dotfiles"]);
+    expect(on("studio")).toEqual(["conch", "hut-docs", "dotfiles"]);
     expect(on("box")).toEqual(["hut-server", "vtparse"]);
     expect(on("pi")).toEqual(["homelab", "sensors"]);
     const by = Object.fromEntries(PROJECTS.map((p) => [p.name, p]));
-    expect([by["term.hut"].branch, by["term.hut"].ahead, by["term.hut"].behind]).toEqual(["ios-now", 2, 1]);
+    expect([by["conch"].branch, by["conch"].ahead, by["conch"].behind]).toEqual(["ios-now", 2, 1]);
     expect(by["hut-server"].branch).toBe("fix/attach-resize");
     expect(by.vtparse.branch).toBe("perf/table");
     expect(by.sensors.branch).toBe("mqtt-retry");
@@ -50,17 +50,17 @@ describe("the world", () => {
     const row = (a) => [a.project, a.lastLine, a.agent, a.branch, a.server, a.ago];
     const up = AGENTS.filter((a) => a.server !== "pi");
     expect(up.filter((a) => a.state === "waiting").map(row)).toEqual([
-      ["term.hut", "Allow edit to src/lib.rs?", "claude", "main", "studio", "2m"],
+      ["conch", "Allow edit to src/lib.rs?", "claude", "main", "studio", "2m"],
       ["hut-server", "Run cargo test -p hut-proto? (y/n)", "claude", "fix/attach-resize", "box", "6m"],
     ]);
     expect(up.filter((a) => a.state === "working").map(row)).toEqual([
       ["vtparse", "Rewriting Parser::advance as a table-driven state machine", "codex", "perf/table", "box", "12m"],
-      ["term.hut", "Reading ui/src/mobileNav.js", "claude", "ios-now", "studio", "now"],
+      ["conch", "Reading ui/src/mobileNav.js", "claude", "ios-now", "studio", "now"],
     ]);
     expect(up.filter((a) => a.state === "done" || a.state === "ended").map(row)).toEqual([
       ["hut-server", "Opened PR #212: wake holders on SSH reconnect", "claude", "wake-reconnect", "box", "25m"],
       ["vtparse", "All 48 tests pass. Benchmarks in BENCH.md: 2.3× faster on the vttest corpus", "claude", "main", "box", "1h"],
-      ["term.hut", "Fixed: the key row no longer jumps when the keyboard docks", "claude", "keyrow-dock", "studio", "2h"],
+      ["conch", "Fixed: the key row no longer jumps when the keyboard docks", "claude", "keyrow-dock", "studio", "2h"],
     ]);
   });
 
@@ -71,19 +71,19 @@ describe("the world", () => {
     const sensors = agent("sensors-wait");
     expect([sensors.server, sensors.state, sensors.lastLine, sensors.lastKnown]).toEqual(["pi", "waiting", "Retry MQTT with backoff? (y/n)", "9:12"]);
     expect(agent("homelab-error").state).toBe("error");
-    // Session A: claude in term.hut on studio, waiting at an edit to attach.rs.
+    // Session A: claude in conch on studio, waiting at an edit to attach.rs.
     expect(SCREENS[agent("termhut-wait").session]).toContain("Do you want to make this edit to attach.rs?");
   });
 
   test("project A's sessions as drawn (agents and shells)", () => {
-    expect(PROJECT_SESSIONS.project).toBe("term.hut");
+    expect(PROJECT_SESSIONS.project).toBe("conch");
     expect(PROJECT_SESSIONS.agents.map((s) => [s.agent, s.state, s.branch, s.lastLine, s.ago])).toEqual([
       ["claude", "waiting", "ios-now", "Allow edit to mobileNav.js?", "2m"],
       ["claude", "working", "ios-projects", "Writing project.html", "now"],
       ["codex", "done", "keyrow-dock", "Fixed sticky Ctrl; tests pass", "40m"],
     ]);
     expect(PROJECT_SESSIONS.shells.map((s) => [s.name, s.state, s.lastLine ?? null, s.ago])).toEqual([
-      ["zsh ~/code/term.hut", "running", "$ cargo watch -x test", "14m"],
+      ["zsh ~/code/conch", "running", "$ cargo watch -x test", "14m"],
       ["zsh ui/src", "prompt", null, "1h"],
     ]);
   });
@@ -103,16 +103,16 @@ describe("the world", () => {
     ]);
   });
 
-  test("project B's files: term.hut/ui/src as drawn", () => {
-    const rows = FILES["/Users/hutson/code/term.hut/ui/src"];
+  test("project B's files: conch/ui/src as drawn", () => {
+    const rows = FILES["/Users/hutson/code/conch/ui/src"];
     expect(rows.map((e) => e.name)).toEqual(["themes", "workers", "keyRow.js", "mobileNav.js", "mobileStore.js", "mobileUi.js", "mobileViewport.js"]);
-    expect(FILES["/Users/hutson/code/term.hut/ui/src/themes"]).toHaveLength(14);
-    expect(FILES["/Users/hutson/code/term.hut/ui/src/workers"]).toHaveLength(3);
+    expect(FILES["/Users/hutson/code/conch/ui/src/themes"]).toHaveLength(14);
+    expect(FILES["/Users/hutson/code/conch/ui/src/workers"]).toHaveLength(3);
     expect(rows.find((e) => e.name === "mobileUi.js").size).toBe(52 * 1024);
   });
 
   test("the review target (review A–D): summary, files with turns, commits, hunks", () => {
-    expect([REVIEW.project, REVIEW.branch, REVIEW.server, REVIEW.turns]).toEqual(["term.hut", "keyrow-dock", "studio", 3]);
+    expect([REVIEW.project, REVIEW.branch, REVIEW.server, REVIEW.turns]).toEqual(["conch", "keyrow-dock", "studio", 3]);
     expect(REVIEW.title).toBe("The key row holds its place when the keyboard docks");
     expect(REVIEW.files.map((f) => [f.status, f.dir, f.name, f.turn, f.added, f.deleted])).toEqual([
       ["M", "ui/src", "mobileTyping.js", 2, 17, 3],
@@ -132,7 +132,7 @@ describe("the world", () => {
     expect(diff).toContain("@@ -515,");
     expect(diff).toContain("+  transition: bottom .25s cubic-bezier(.2, .8, .2, 1);");
     expect(unifiedDiff(typing)).toContain("@@ -84,5 +91,9 @@ placeRow(kb)");
-    // The review is of the done term.hut agent on keyrow-dock.
+    // The review is of the done conch agent on keyrow-dock.
     expect(agent(REVIEW.agent).branch).toBe("keyrow-dock");
   });
 });
@@ -161,10 +161,10 @@ describe("the world's backend", () => {
   test("pane_list_remote: every holder on the server, as panes.rs list_line writes them, other devices' included", () => {
     // studio is the Mac: its panes are its own desktop's (unscoped names).
     expect(H.pane_list_remote({ conn: studio })).toBe([
-      "@h4100\thut_sh_termhutwait\tterm-hut\t0\tclaude\t/Users/hutson/code/term.hut",
-      "@h4103\thut_sh_termhutwork\tterm-hut\t0\tclaude\t/Users/hutson/code/term.hut",
-      "@h4106\thut_sh_termhutdone\tterm-hut\t0\tclaude\t/Users/hutson/code/term.hut",
-      "@h4099\thut_sh_termhutzsh\tterm-hut\t0\tzsh\t/Users/hutson/code/term.hut",
+      "@h4100\thut_sh_termhutwait\tconch\t0\tclaude\t/Users/hutson/code/conch",
+      "@h4103\thut_sh_termhutwork\tconch\t0\tclaude\t/Users/hutson/code/conch",
+      "@h4106\thut_sh_termhutdone\tconch\t0\tclaude\t/Users/hutson/code/conch",
+      "@h4099\thut_sh_termhutzsh\tconch\t0\tzsh\t/Users/hutson/code/conch",
       "",
     ].join("\n"));
     // box's are the panes the Mac started there; the ended one is a legacy
@@ -241,7 +241,7 @@ describe("the world's backend", () => {
 
   test("git status, the Changes snapshot, and fs listings", () => {
     expect(H.git_status({ path: "/home/dev/code/vtparse", conn: box }).branch).toBe("perf/table");
-    const snap = H.git_status_watch({ root: "/Users/hutson/code/term.hut", conn: studio });
+    const snap = H.git_status_watch({ root: "/Users/hutson/code/conch", conn: studio });
     expect(snap.entries.map((e) => [e.path, e.index, e.work])).toEqual([
       ["ui/src/mobileNav.js", "M", ""],
       ["design/iphone/projects.html", "A", ""],
@@ -250,7 +250,7 @@ describe("the world's backend", () => {
       ["ui/src/mobileTabs.js", "", "D"],
       ["design/iphone/project.html", "", "U"],
     ]);
-    expect(H.fs_list({ path: "/Users/hutson/code/term.hut/ui/src", conn: studio }).total).toBe(7);
+    expect(H.fs_list({ path: "/Users/hutson/code/conch/ui/src", conn: studio }).total).toBe(7);
   });
 });
 

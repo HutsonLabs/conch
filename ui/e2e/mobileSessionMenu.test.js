@@ -31,7 +31,7 @@ const typing = (ui) => ui.page.evaluate(() => !!document.activeElement?.matches?
 const rows = (p) => p.$$eval('.m-menu [role^="menuitem"]', (els) => els.map((e) => e.getAttribute("aria-label") ?? e.querySelector(".txt")?.firstChild?.textContent?.trim() ?? e.textContent.trim()));
 const row = (p, label) => p.locator(".m-menu .m-menu-row", { has: p.locator(".txt", { hasText: label }) }).first();
 
-/// Boot on term.hut's first shell as a session. `holders`: studio holds this
+/// Boot on conch's first shell as a session. `holders`: studio holds this
 /// phone's panes (hut-server there), so each tab's shell is a holder of its
 /// own that stopSessions can end.
 async function openSession({ holders = false } = {}) {
@@ -183,7 +183,7 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       await p.waitForSelector(".confirm-modal input");
       await p.fill(".confirm-modal input", "the ask");
       await p.click(".confirm-modal .modal-btn.primary");
-      await p.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "the ask · term.hut");
+      await p.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "the ask · conch");
       // Copy screen: the rows in view, as text.
       await p.evaluate(() => {
         window.__copied = null;
@@ -238,7 +238,7 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       // (once the agents' first read is in: the waiting, the working, and
       // Done recently's last ten minutes).
       await p.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 4, null, { timeout: 15000 });
-      expect(await p.textContent('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1) .m-now-title')).toBe("term.hut");
+      expect(await p.textContent('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1) .m-now-title')).toBe("conch");
       await p.click('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1)');
       await p.waitForFunction(() => document.body.dataset.mview === "session");
       await p.waitForSelector(".m-ses-title");
@@ -312,7 +312,7 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       await row(p, "Close session").click();
       await p.waitForSelector(".confirm-modal");
       expect(await p.textContent(".confirm-modal .modal-title")).toBe("Close “claude”?");
-      expect(await p.textContent(".confirm-modal .confirm-body")).toBe("This ends the shell claude runs in, in term.hut, and closes its tab.");
+      expect(await p.textContent(".confirm-modal .confirm-body")).toBe("This ends the shell claude runs in, in conch, and closes its tab.");
       expect(await p.textContent(".confirm-modal .modal-btn.primary")).toBe("Close session");
       // Destructive: Cancel has the focus.
       expect(await p.evaluate(() => document.activeElement?.textContent)).toBe("Cancel");
@@ -367,7 +367,7 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       expect(await row(p, "Close session").locator("small").textContent()).toBe("Ends this shell");
       await row(p, "Close session").click();
       await p.waitForSelector(".confirm-modal");
-      expect(await p.textContent(".confirm-modal .confirm-body")).toBe("This ends the shell in term.hut and closes its tab.");
+      expect(await p.textContent(".confirm-modal .confirm-body")).toBe("This ends the shell in conch and closes its tab.");
       await p.click(".confirm-modal .modal-btn.primary");
       await p.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 2);
       await p.waitForFunction(() => document.body.dataset.mview !== "session");

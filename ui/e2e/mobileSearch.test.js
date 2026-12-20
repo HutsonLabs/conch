@@ -88,12 +88,12 @@ describe.skipIf(!ready)("the iPhone's Search tab", () => {
       expect(await focused(ui)).toBe(false);
       expect(await texts(ui, ".m-srecents h2")).toEqual(["Recent searches"]);
       expect(await texts(ui, ".m-srecents .m-srow-title")).toEqual(["hostkey", "mobileNav", "cargo test"]);
-      expect(await texts(ui, ".m-sopened .m-srow-title")).toEqual(["term.hut · claude", "keyRow.js", "vtparse", "New agent in hut-server"]);
+      expect(await texts(ui, ".m-sopened .m-srow-title")).toEqual(["conch · claude", "keyRow.js", "vtparse", "New agent in hut-server"]);
       expect(await texts(ui, ".m-sopened time")).toEqual(["2m", "1h", "3h", "Yesterday"]);
       // Each names its kind in words; the session carries its live state.
       expect(await texts(ui, '.m-sopened .m-srow[data-kind="session"] .m-state')).toEqual(["Waiting on you"]);
-      expect(await ui.page.getAttribute('.m-sopened .m-srow[data-kind="session"]', "aria-label")).toBe("Session: claude in term.hut, waiting on you, studio");
-      expect(await texts(ui, '.m-sopened .m-srow[data-kind="file"] .m-srow-meta > span')).toEqual(["File", "·", "ui/src", "·", "term.hut"]);
+      expect(await ui.page.getAttribute('.m-sopened .m-srow[data-kind="session"]', "aria-label")).toBe("Session: claude in conch, waiting on you, studio");
+      expect(await texts(ui, '.m-sopened .m-srow[data-kind="file"] .m-srow-meta > span')).toEqual(["File", "·", "ui/src", "·", "conch"]);
       // A recent search runs again with one tap, without raising the keyboard.
       await ui.page.click('.m-srecent:has-text("hostkey")');
       await ui.page.waitForSelector('.m-srow[data-kind="file"]');
@@ -129,17 +129,17 @@ describe.skipIf(!ready)("the iPhone's Search tab", () => {
       expect(await ui.page.getAttribute('.m-sscope[data-scope="projects"]', "aria-label")).toBe("Projects, none");
       expect(await texts(ui, ".m-ssec h2")).toEqual(["Sessions", "Commands", "Files"]);
       // A session: project · agent · server, its state as shape + word, the line it said.
-      expect(await texts(ui, '.m-srow[data-kind="session"] .m-srow-title')).toEqual(["term.hut · claude · studio"]);
+      expect(await texts(ui, '.m-srow[data-kind="session"] .m-srow-title')).toEqual(["conch · claude · studio"]);
       expect(await texts(ui, '.m-srow[data-kind="session"] .m-state')).toEqual(["Done"]);
       expect(await texts(ui, '.m-srow[data-kind="session"] mark')).toEqual(["key"]);
       expect(await texts(ui, '.m-srow[data-kind="command"] .m-srow-title')).toEqual(["Customize key rows", "Copy this iPhone's key", "Keyboard"]);
       // Two keyRow.js-like names can't be confused: each says where it lives.
       expect(await texts(ui, '.m-srow[data-kind="file"] .m-srow-title')).toEqual(["keyRow.js", "hostkey.rs"]);
-      expect(await texts(ui, '.m-srow[data-kind="file"] .m-srow-meta')).toEqual(["ui/src·term.hut", "src/ssh·hut-server"]);
+      expect(await texts(ui, '.m-srow[data-kind="file"] .m-srow-meta')).toEqual(["ui/src·conch", "src/ssh·hut-server"]);
       expect(await texts(ui, '.m-srow[data-kind="file"] mark')).toEqual(["key", "key"]);
       // Files: asked of each project on a connected server; pi is down.
       const roots = ui.backend.callsOf("fs_search").filter((c) => c.query === "key").map((c) => c.root).sort();
-      expect(roots).toEqual(["/Users/hutson/code/dotfiles", "/Users/hutson/code/hut-docs", "/Users/hutson/code/term.hut", "/home/dev/code/hut-server", "/home/dev/code/vtparse"]);
+      expect(roots).toEqual(["/Users/hutson/code/dotfiles", "/Users/hutson/code/hut-docs", "/Users/hutson/code/conch", "/home/dev/code/hut-server", "/home/dev/code/vtparse"]);
       expect(ui.backend.callsOf("fs_search").some((c) => c.conn?.host === connOf("pi").host)).toBe(false);
       // A scope narrows; the counts stay; a kind's whole list.
       await ui.page.click('.m-sscope[data-scope="files"]');
@@ -277,7 +277,7 @@ describe.skipIf(!ready)("the iPhone's Search tab", () => {
       await assertNames(ui.page.locator(".m-screen"));
       await assertNames(ui.page.locator(".m-tabbar"));
       const snap = await ui.page.locator(".m-sopened .m-slist").ariaSnapshot();
-      expect(snap).toContain('button "Session: claude in term.hut, waiting on you, studio"');
+      expect(snap).toContain('button "Session: claude in conch, waiting on you, studio"');
       expect(snap).not.toContain("Waiting on you\n");
       await assertContrast(ui.page, [".m-srch .m-ltitle", ".m-ssec-head h2", ".m-ssec-more", ".m-srow-title", ".m-srow-meta .m-kind", ".m-srow-meta .m-state", ".m-srow-trail time", ".m-sscope.on", ".m-sscope:not(.on)"]);
       await type(ui, "codex");

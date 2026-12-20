@@ -7,12 +7,12 @@
 // clickable app and its device frames. Everything else falls through to kit
 // trace's mounts (/app/* → ui/) and root (design/).
 //
-// /app/ is the real app: this working tree's ui/, served as `th web` serves it,
+// /app/ is the real app: this working tree's ui/, served as `conch web` serves it,
 // its backend the demo world in app/demo.ts (this repo's files read-only, the
 // rest made up, a scripted shell). /app/?mobile=1 is the phone layout and
 // /view/phone and /view/ipad frame it at a device's size. The desktop page
 // stands in for the macOS app's chrome (traffic lights, the glass) unless
-// ?chrome=web asks for the plain browser page `th web` serves.
+// ?chrome=web asks for the plain browser page `conch web` serves.
 //
 // kit trace's server can't upgrade a WebSocket, so the app's /app/ws lives on a
 // side server on a random port, started when this module loads; the /app/ page
@@ -113,7 +113,7 @@ function mockups() {
       const page = e.isDirectory() ? join(ROOT, e.name, "index.html") : e.name.endsWith(".html") ? join(ROOT, e.name) : null;
       if (!page || !existsSync(page)) return [];
       const html = readFileSync(page, "utf8");
-      const title = (html.match(/<title>([^<]*)<\/title>/)?.[1] ?? e.name).replace(/^term\.hut\s*[—-]\s*/, "");
+      const title = (html.match(/<title>([^<]*)<\/title>/)?.[1] ?? e.name).replace(/^(?:Conch|term\.hut)\s*[—-]\s*/, "");
       const href = e.isDirectory() ? `/${e.name}/` : `/${e.name}`;
       return [{ name: e.name, href, title, date: lastChanged(join(ROOT, e.name)) }];
     })
@@ -256,7 +256,7 @@ export default function routes(req: Request): Response | undefined {
   if (path === "/view/phone" || path === "/view/ipad") return html(viewPage(path.endsWith("phone") ? "phone" : "ipad"));
   if (path === "/app") return Response.redirect("/app/" + url.search, 301);
   if (path === "/app/" || path === "/app/index.html") return html(appHtml(url));
-  // `th web` advertises the host's web fonts here; the demo's are the ones the phone bundles.
+  // `conch web` advertises the host's web fonts here; the demo's are the ones the phone bundles.
   if (path === "/app/webfonts.json") return file(join(UI, "fonts"), "/fonts.json") ?? notFound();
   if (path.startsWith("/app/webfont/")) return file(join(UI, "fonts"), path.slice("/app/webfont".length)) ?? notFound();
   if (path.startsWith("/app/")) return undefined; // ui/, via the /app mount

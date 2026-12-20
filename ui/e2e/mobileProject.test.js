@@ -37,7 +37,7 @@ const ptys = (ui) => [...new Set(ui.backend.callsOf("pty_spawn").map((a) => a.te
 const enc = (s) => [...new TextEncoder().encode(s)];
 const OSC = (s) => `\x1b]133;${s}\x07`;
 
-/// Boot on term.hut's project screen, pushed onto Projects (as a tap on
+/// Boot on conch's project screen, pushed onto Projects (as a tap on
 /// Projects would leave it), with its first shell up.
 async function openProject({ seg = "sessions" } = {}) {
   const nav = { v: 2, tab: "projects", route: { view: "project", id: "termhut", seg }, last: null };
@@ -51,7 +51,7 @@ async function openProject({ seg = "sessions" } = {}) {
   return ui;
 }
 
-/// The world's git status for term.hut: ios-now, ↑2 ↓1, six changes.
+/// The world's git status for conch: ios-now, ↑2 ↓1, six changes.
 const gitStatus = (ui) => ui.backend.emit("git://status", { root: TERMHUT.path, snapshot: iphoneWorld().snapshot(TERMHUT) });
 
 describe.skipIf(!ready)("the project screen (project A)", () => {
@@ -66,7 +66,7 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
       expect(await p.isVisible("#terminal-pane")).toBe(false); // the old panel steps aside
       expect(await p.isVisible(".m-ptabs")).toBe(false);
       expect(await p.isVisible("#status-path")).toBe(false);
-      expect(await p.textContent(".m-pj-title")).toBe("term.hut");
+      expect(await p.textContent(".m-pj-title")).toBe("conch");
       expect(await p.evaluate(() => document.querySelector(".m-pj-title").tagName)).toBe("H1");
       gitStatus(ui);
       await p.waitForFunction(() => document.querySelector(".m-pj-ab")?.textContent === "↑2 ↓1");
@@ -134,7 +134,7 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
       ui.out(a, `\x1b]0;✳ Claude Code\x07${SCREENS.hut_sh_termhutwait.replace(/\n/g, "\r\n")}`);
       ui.out(b, `\x1b]0;cargo watch -x test\x07${OSC("A")}$ ${OSC("B")}cargo watch -x test\r\n${OSC("C")}`);
       ui.out(c, `\x1b]0;zsh\x07${OSC("A")}$ ${OSC("B")}`);
-      // The world's agents on studio in term.hut come in with the cards.
+      // The world's agents on studio in conch come in with the cards.
       await p.waitForFunction(() => document.querySelectorAll('.m-pj-row[data-kind="agent"]').length === 4, null, { timeout: 15_000 });
       await p.waitForFunction(() => document.querySelector('.m-pj-row[data-kind="shell"] .m-state')?.textContent === "Running");
       expect(await texts(ui, ".m-pj-sh")).toEqual(["Agents4", "Shells2"]);

@@ -1,4 +1,4 @@
-// Open in term.hut from Spaces (ui/src/spacesLinkUi.js), driven on
+// Open in Conch from Spaces (ui/src/spacesLinkUi.js), driven on
 // harness.js's fake backend: one sheet with the clone's place and folder
 // already chosen, its one button, and the steps after it. On the iPad the
 // clone goes onto a server — the server's key is redeemed with, git runs
@@ -66,12 +66,12 @@ const sheetUp = (ui) => ui.page.waitForSelector(".spaces-link .spaces-go:not([di
 const text = (ui, sel) => ui.page.textContent(sel).then((t) => t.trim());
 const asked = (ui) => new Set(ui.backend.calls.map((c) => c.cmd));
 
-describe.skipIf(!ready)("Open in term.hut", () => {
+describe.skipIf(!ready)("Open in Conch", () => {
   test("iPad: one sheet on the active project's server, Trust & Clone, and the clone is a project there", async () => {
     const ui = await bootIpad(pw, { extra: (b) => servers(b) });
     try {
       ui.connect(STUDIO);
-      await link(ui, "/Users/hutson/code/term.hut");
+      await link(ui, "/Users/hutson/code/conch");
       await sheetUp(ui);
       expect(await text(ui, ".spaces-link .modal-title")).toBe("Open from Spaces");
       expect(await text(ui, ".spaces-line")).toBe("Clone from spaces.hutson.cloud onto studio in ~/code");
@@ -116,7 +116,7 @@ describe.skipIf(!ready)("Open in term.hut", () => {
         servers(b, { failClone: 1 });
         // A forge trusted already, and two servers.
         b.on("anchors_load", () => ({
-          rev: 1, anchors: [{ id: "p1", path: "/Users/hutson/code/term.hut", connection: STUDIO, lastUsed: 3 }],
+          rev: 1, anchors: [{ id: "p1", path: "/Users/hutson/code/conch", connection: STUDIO, lastUsed: 3 }],
           activeAnchorId: "p1", servers: [STUDIO, BOX], location: null, trustedForges: [FORGE],
         }));
       },
@@ -124,7 +124,7 @@ describe.skipIf(!ready)("Open in term.hut", () => {
     try {
       ui.connect(STUDIO);
       ui.connect(BOX);
-      await link(ui, "/Users/hutson/code/term.hut", "t2");
+      await link(ui, "/Users/hutson/code/conch", "t2");
       await sheetUp(ui);
       expect(await text(ui, ".spaces-go")).toBe("Clone");
       expect(await ui.page.isVisible(".spaces-trust")).toBe(false);
@@ -162,7 +162,7 @@ describe.skipIf(!ready)("Open in term.hut", () => {
     const ui = await openUi(pw, (b) => {
       b.on("font_families", () => []);
       b.on("anchors_load", () => ({
-        rev: 1, anchors: [{ id: "l1", path: "/Users/me/code/term.hut", lastUsed: 1 }], activeAnchorId: "l1",
+        rev: 1, anchors: [{ id: "l1", path: "/Users/me/code/conch", lastUsed: 1 }], activeAnchorId: "l1",
         servers: [STUDIO], location: null, trustedForges: [FORGE],
       }));
       b.on("anchors_apply", ({ ops }) => {
@@ -179,7 +179,7 @@ describe.skipIf(!ready)("Open in term.hut", () => {
     ui.page.setDefaultTimeout(8000);
     try {
       await ui.page.waitForSelector("#titlebar");
-      await link(ui, "/Users/me/code/term.hut", "t3");
+      await link(ui, "/Users/me/code/conch", "t3");
       await sheetUp(ui);
       expect(await text(ui, ".spaces-line")).toMatch(/^Clone from spaces\.hutson\.cloud onto (This Mac|Local) in \/Users\/me\/code$/);
       await ui.page.click(".spaces-change");

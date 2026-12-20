@@ -245,7 +245,7 @@ export function fakeHistory(backend, files) {
     bytes: [...blobs.values()].reduce((n, t) => n + t.length, 0),
     cap: 256 * 1024 * 1024,
     days: 30,
-    dir: "/Users/me/.term-hut/history",
+    dir: "/Users/me/.conch/history",
   }));
   backend.on("history_read", ({ hash: h }) => {
     if (!blobs.has(h)) throw `No such file or directory (os error 2)`;

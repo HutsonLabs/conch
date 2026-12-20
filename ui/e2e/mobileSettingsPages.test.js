@@ -63,9 +63,9 @@ describe.skipIf(!ready)("Settings › a server, Settings › This iPhone's key",
       expect(await ui.page.locator(ROW("connect")).count()).toBe(0);
       // Its projects, with their branches.
       expect(await texts(ui, ".m-sset-head")).toEqual(["Projects"]);
-      expect(await texts(ui, ".m-srow[data-project] .m-srow-title")).toEqual(["term.hut", "hut-docs", "dotfiles"]);
+      expect(await texts(ui, ".m-srow[data-project] .m-srow-title")).toEqual(["conch", "hut-docs", "dotfiles"]);
       await ui.page.waitForFunction(() => document.querySelector('.m-srow[data-project="termhut"] .m-saddr')?.textContent === "ios-now");
-      expect(await ui.page.getAttribute('.m-srow[data-project="termhut"]', "aria-label")).toBe("term.hut, branch ios-now");
+      expect(await ui.page.getAttribute('.m-srow[data-project="termhut"]', "aria-label")).toBe("conch, branch ios-now");
       // A tap pushes the project, onto Settings' stack.
       await ui.page.click('.m-srow[data-project="termhut"]');
       await ui.page.waitForFunction(() => document.body.dataset.mview === "project");
@@ -232,7 +232,7 @@ describe.skipIf(!ready)("Settings › a server, Settings › This iPhone's key",
       await assertTargets(ui.page, ".m-screen");
       await assertNames(ui.page.locator(".m-screen"));
       const snap = await ui.page.locator('.m-sset[data-group="projects"]').ariaSnapshot();
-      expect(snap).toContain('button "term.hut, branch');
+      expect(snap).toContain('button "conch, branch');
       await assertContrast(ui.page, [".m-srow-title", ".m-srow-trail .m-state", ".m-sval", ".m-saddr"]);
       // The key's page.
       await ui.page.click(".m-nav .m-back");

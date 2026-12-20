@@ -35,11 +35,11 @@ const box = (ui, sel) => ui.page.locator(sel).first().boundingBox();
 const typing = (ui) => ui.page.evaluate(() => !!document.activeElement?.matches?.(".xterm-helper-textarea"));
 const stored = (ui, key) => ui.page.evaluate((k) => JSON.parse(localStorage.getItem(`hut.mobile.${k}`) ?? "null"), key);
 const state = (ui) => ui.page.evaluate(async () => (await import("/src/mobileDpad.js")).dpadState());
-// Claude asking (the world's waiting term.hut screen).
+// Claude asking (the world's waiting conch screen).
 const ASK = SCREENS.hut_sh_termhutwait ?? SCREENS.hut_studio_termhut_wait ?? "Do you want to make this edit?";
 const ptys = (ui) => [...new Set(ui.backend.callsOf("pty_spawn").map((a) => a.termId))];
 
-/// Boot with term.hut's first shell as the last session, the pad on (and
+/// Boot with conch's first shell as the last session, the pad on (and
 /// any `store` kept on the device), and open the session; claude asks in it.
 async function openPad({ store = {}, settings = {}, landscape = false } = {}) {
   const last = { view: "session", id: "termhut/term:tab1", ref: REF("tab1") };
@@ -549,8 +549,8 @@ describe.skipIf(!ready)("the D-pad on its side, its switches, and Settings › K
       const [title, tools] = await Promise.all([".m-dpad-col-title", ".m-dpad-tools"].map((s) => box(ui, s)));
       expect([Math.round(title.x), Math.round(title.y), title.width, title.height]).toEqual([633, 16, 144, 48]);
       expect([Math.round(tools.x), Math.round(tools.y), tools.width]).toEqual([633, 74, 144]);
-      await p.waitForFunction(() => document.querySelector(".m-dpad-col-title")?.getAttribute("aria-label") === "claude in term.hut, waiting on you");
-      expect(await p.textContent(".m-dpad-col-title .m-dpad-col-name")).toBe("claude · term.hut");
+      await p.waitForFunction(() => document.querySelector(".m-dpad-col-title")?.getAttribute("aria-label") === "claude in conch, waiting on you");
+      expect(await p.textContent(".m-dpad-col-title .m-dpad-col-name")).toBe("claude · conch");
       const names = await p.$$eval(".m-dpad-tools > button", (bs) => bs.map((b) => [b.getAttribute("aria-label"), b.getAttribute("role"), b.getAttribute("aria-checked")]));
       expect(names).toEqual([["Show keyboard", null, null], ["D-pad", "switch", "true"], ["Session menu", null, null]]);
       for (const sel of [".m-ses-top", ".m-ses-mini", ".m-ses-bar"]) expect(await p.isVisible(sel)).toBe(false);

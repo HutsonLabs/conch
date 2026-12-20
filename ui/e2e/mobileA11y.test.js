@@ -229,7 +229,7 @@ describe.skipIf(!ready)("iPhone accessibility", () => {
   }, T);
 });
 
-/// Seed nav so the accessory offers term.hut's first shell (its last session).
+/// Seed nav so the accessory offers conch's first shell (its last session).
 const LAST = { view: "session", id: "termhut/term:tab1", ref: "hutson@studio:0/termhut/term:tab1" };
 const seedAx = (bodyPx) => [
   ({ bodyPx, last }) => {
@@ -398,7 +398,7 @@ describe.skipIf(!ready)("spoken updates (accessibility H)", () => {
       const snap = await p.locator("body").ariaSnapshot();
       const order = [
         'heading "Now"', "slider", 'heading "Waiting on you, 2"',
-        "claude, term.hut, Waiting on you: Allow edit to src/lib.rs? 2 minutes ago.", 'heading "Working, 2"',
+        "claude, conch, Waiting on you: Allow edit to src/lib.rs? 2 minutes ago.", 'heading "Working, 2"',
         'button "Back to', 'tab "Now, 2 waiting"', 'tab "Projects"', 'tab "Settings"', 'tab "Search"',
       ];
       let at = -1;
@@ -427,7 +427,7 @@ describe.skipIf(!ready)("spoken updates (accessibility H)", () => {
       await cardsRead(ui);
       await sleep(600);
       expect(await said(ui)).toEqual([]);
-      // hut-server's claude asks (term.hut's screen already showed its question).
+      // hut-server's claude asks (conch's screen already showed its question).
       installWorld(ui.backend);
       await cardsRead(ui);
       await ui.page.waitForFunction(() => window.__said.length > 0, null, { timeout: 8000 });

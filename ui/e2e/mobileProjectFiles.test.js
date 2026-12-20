@@ -1,6 +1,6 @@
 // The iPhone's Files segment (design/iphone/project.html B; PJ2), driven on
 // harness.js's fake backend with `?mobile=1` at 390×844 on the mockups'
-// world (iphoneWorld.js FILES: term.hut/ui/src with themes 14 items and
+// world (iphoneWorld.js FILES: conch/ui/src with themes 14 items and
 // workers 3, then the files with their sizes and ages; the git letters from
 // CHANGES' status: keyRow.js and mobileNav.js modified).
 //
@@ -32,7 +32,7 @@ const route = async (ui) => (await navNow(ui)).route;
 const row = (path) => `.m-fl-row[data-path="${path}"]`;
 const typing = (ui) => ui.page.evaluate(() => !!document.activeElement?.matches?.("input, textarea, .xterm-helper-textarea"));
 
-/// Boot on term.hut's Files at `path`, the status service answering a poke
+/// Boot on conch's Files at `path`, the status service answering a poke
 /// with the world's snapshot.
 async function openFiles({ path = "ui/src", wait = ".m-fl .m-fl-row" } = {}) {
   let backend = null;
@@ -59,10 +59,10 @@ describe.skipIf(!ready)("the Files segment (project B)", () => {
       const p = ui.page;
       expect(await p.evaluate(() => document.body.dataset.mpj)).toBe("files");
       expect(await p.locator(".m-pj-body .m-pj-phbtn").count()).toBe(0); // no placeholder: the segment is here
-      expect(await texts(ui, ".m-fl-crumb")).toEqual(["term.hut", "ui", "src"]);
+      expect(await texts(ui, ".m-fl-crumb")).toEqual(["conch", "ui", "src"]);
       expect(await p.getAttribute(".m-fl-crumb.here", "aria-current")).toBe("page");
       expect(await p.getAttribute(".m-fl-crumbs", "aria-label")).toBe("Folder path");
-      expect(await p.$$eval(".m-fl-crumb", (els) => els.map((e) => e.getAttribute("aria-label")))).toEqual(["term.hut, up", "ui, up", "src"]);
+      expect(await p.$$eval(".m-fl-crumb", (els) => els.map((e) => e.getAttribute("aria-label")))).toEqual(["conch, up", "ui, up", "src"]);
       await p.waitForFunction(() => document.querySelector('.m-fl-row[data-path="ui/src/themes"] .m-fl-meta')?.textContent === "14 items");
       await p.waitForSelector(`${row("ui/src/keyRow.js")} .m-fl-gs`);
       expect(await p.$$eval(".m-fl-row", (els) => els.map((e) => [e.dataset.kind, e.querySelector(".m-fl-rt").textContent])))
@@ -99,14 +99,14 @@ describe.skipIf(!ready)("the Files segment (project B)", () => {
       expect(await route(ui)).toMatchObject({ view: "project", id: "termhut", seg: "files", path: "ui/src/themes" });
       await p.waitForSelector(row("ui/src/themes/nord.json"));
       expect(await p.locator(".m-fl-row").count()).toBe(14);
-      expect(await texts(ui, ".m-fl-crumb")).toEqual(["term.hut", "ui", "src", "themes"]);
+      expect(await texts(ui, ".m-fl-crumb")).toEqual(["conch", "ui", "src", "themes"]);
       // Two levels up in one tap.
       await p.click('.m-fl-crumb:text-is("ui")');
       await p.waitForFunction(() => document.querySelector(".m-fl-crumb.here")?.textContent === "ui");
       expect((await route(ui)).path).toBe("ui");
       await p.waitForSelector(row("ui/index.html"));
       // The root.
-      await p.click('.m-fl-crumb:text-is("term.hut")');
+      await p.click('.m-fl-crumb:text-is("conch")');
       await p.waitForFunction(() => document.querySelectorAll(".m-fl-crumb").length === 1);
       expect((await route(ui)).path).toBeUndefined();
       await p.waitForSelector(row("README.md"));
@@ -115,7 +115,7 @@ describe.skipIf(!ready)("the Files segment (project B)", () => {
       await p.waitForFunction(() => document.querySelector(".m-fl-crumb.here")?.textContent === "ui");
       await p.reload();
       await p.waitForSelector(".m-fl-row");
-      expect(await texts(ui, ".m-fl-crumb")).toEqual(["term.hut", "ui"]);
+      expect(await texts(ui, ".m-fl-crumb")).toEqual(["conch", "ui"]);
       // Back leaves the project (the mockup's note 3).
       await p.click(".m-nav .m-back");
       await p.waitForFunction(() => document.body.dataset.mview === "projects");
@@ -140,7 +140,7 @@ describe.skipIf(!ready)("the Files segment (project B)", () => {
       await p.click(".m-nav .m-back");
       await p.waitForFunction(() => document.body.dataset.mpj === "files");
       await p.waitForSelector(row("ui/src/keyRow.js"));
-      expect(await texts(ui, ".m-fl-crumb")).toEqual(["term.hut", "ui", "src"]);
+      expect(await texts(ui, ".m-fl-crumb")).toEqual(["conch", "ui", "src"]);
       // Once more: Back leaves the project.
       await p.click(".m-nav .m-back");
       await p.waitForFunction(() => document.body.dataset.mview === "projects");
@@ -154,7 +154,7 @@ describe.skipIf(!ready)("the Files segment (project B)", () => {
     const ui = await openFiles();
     try {
       const p = ui.page;
-      expect(await p.getAttribute(".m-fl-q", "aria-label")).toBe("Find a file in term.hut");
+      expect(await p.getAttribute(".m-fl-q", "aria-label")).toBe("Find a file in conch");
       await p.fill(".m-fl-q", "worker");
       await p.waitForSelector(row("ui/src/workers/lsp.worker.js"));
       expect(ui.backend.callsOf("fs_search").at(-1)).toMatchObject({ root: TERMHUT.path, query: "worker" });
@@ -196,7 +196,7 @@ describe.skipIf(!ready)("the Files segment (project B)", () => {
       expect(await p.getAttribute(".m-fl-lsp", "aria-label")).toBe("TypeScript language server, ready");
       expect(await p.locator(".m-fl-lsp .m-fl-dot.ok").count()).toBe(1);
       // A folder with nothing a server reads keeps the project's last one.
-      await p.click('.m-fl-crumb:text-is("term.hut")');
+      await p.click('.m-fl-crumb:text-is("conch")');
       await p.waitForSelector(row("README.md"));
       await p.waitForSelector(".m-fl-lsp:not([hidden])");
       expect(await p.getAttribute(".m-fl-lsp", "aria-label")).toBe("TypeScript language server, ready");

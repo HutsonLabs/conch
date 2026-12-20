@@ -29,7 +29,7 @@ const box = (ui, sel) => ui.page.locator(sel).first().boundingBox();
 /// Is the keyboard up (the caret in a terminal)?
 const typing = (ui) => ui.page.evaluate(() => !!document.activeElement?.matches?.(".xterm-helper-textarea"));
 
-/// Boot on Now with term.hut's first shell as the last session, and open it
+/// Boot on Now with conch's first shell as the last session, and open it
 /// from the accessory: pushed onto Projects under its project.
 async function openSession() {
   const last = { view: "session", id: "termhut/term:tab1", ref: REF("tab1") };
@@ -99,11 +99,11 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       expect(await p.isVisible(".m-ptabs")).toBe(false); // so does the old panel's tab strip
       ui.out(ptys(ui)[0], `\x1b]0;✳ Claude Code\x07${SCREENS.hut_sh_termhutwait.replace(/\n/g, "\r\n")}`);
       await p.waitForFunction(() => document.querySelector(".m-ses-state")?.textContent === "Waiting on you");
-      expect(await p.textContent(".m-ses-name")).toBe("claude · term.hut");
+      expect(await p.textContent(".m-ses-name")).toBe("claude · conch");
       expect(await p.getAttribute(".m-ses-state", "class")).toContain("waiting");
       expect(await p.locator(".m-ses-state .m-glyph.waiting").count()).toBe(1); // shape + word, not colour alone
-      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in term.hut, waiting on you");
-      expect(await p.getAttribute(".m-ses-back", "aria-label")).toBe("Back to term.hut");
+      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in conch, waiting on you");
+      expect(await p.getAttribute(".m-ses-back", "aria-label")).toBe("Back to conch");
       expect(await p.getAttribute(".m-ses-more", "aria-label")).toBe("Session menu");
       // The geometry: the top row 16 in under the status bar, 44pt circles
       // and capsule; the bar 21 in, 50 tall, the keyboard circle beside it.
@@ -132,15 +132,15 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
     try {
       const p = ui.page;
       await phoneInsets(p);
-      // Now's first waiting row: studio's claude in term.hut, waiting 2m
+      // Now's first waiting row: studio's claude in conch, waiting 2m
       // (another device's pane, attached here: its tab calls itself a shared shell).
       await p.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 4, null, { timeout: 15000 });
       await p.click('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1)');
       await p.waitForFunction(() => document.body.dataset.mview === "session");
       await p.waitForFunction(() => document.querySelector(".m-ses-state")?.textContent === "Waiting on you · 2m", null, { timeout: 8000 });
-      expect(await p.textContent(".m-ses-name")).toBe("claude · term.hut");
+      expect(await p.textContent(".m-ses-name")).toBe("claude · conch");
       expect(await p.locator(".m-ses-state .m-glyph.waiting").count()).toBe(1);
-      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in term.hut, waiting on you");
+      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in conch, waiting on you");
       expect(await typing(ui)).toBe(false);
       expect(ui.errors).toEqual([]);
     } finally {
@@ -171,7 +171,7 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       // Swipe right: the one before.
       await swipeBar(ui, "prev");
       await p.waitForFunction((ref) => JSON.parse(localStorage.getItem("hut.mobile.nav")).route.ref === ref, REF("tab2"));
-      expect(await p.textContent(".m-ses-name")).toBe("zsh · term.hut");
+      expect(await p.textContent(".m-ses-name")).toBe("zsh · conch");
       expect(await p.isVisible(".m-ses-state")).toBe(false); // a shell at its prompt says nothing
       expect(await p.textContent(".m-ses-peek")).toBe("claude"); // the next peeks in now
       expect(await p.getAttribute(".m-ses-peek", "data-dir")).toBe("next");
@@ -184,12 +184,12 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       const claims = ui.backend.callsOf("pty_resize").filter((r) => r.termId === a);
       expect(claims.length).toBeGreaterThan(before);
       expect(claims.at(-1).cols).not.toBe(140); // the phone's own width
-      expect(await p.textContent(".m-ses-name")).toBe("claude · term.hut");
+      expect(await p.textContent(".m-ses-name")).toBe("claude · conch");
       expect(await p.textContent(".m-ses-state")).toBe("Waiting on you");
       // Swiping never raised the keyboard.
       expect(await typing(ui)).toBe(false);
       // Back still goes to the project: a swipe replaces the session, it doesn't stack.
-      expect(await p.getAttribute(".m-ses-back", "aria-label")).toBe("Back to term.hut");
+      expect(await p.getAttribute(".m-ses-back", "aria-label")).toBe("Back to conch");
       await p.click(".m-ses-back");
       await p.waitForFunction(() => document.body.dataset.mview !== "session");
       expect((await navNow(ui)).route.view).toBe("project");
@@ -263,18 +263,18 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       await threeSessions(ui);
       await p.waitForFunction((ref) => JSON.parse(localStorage.getItem("hut.mobile.nav")).route.ref === ref, REF("tab3"));
       const slider = p.getByRole("slider", { name: "Sessions" });
-      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "3 of 3, claude · term.hut, working");
+      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "3 of 3, claude · conch, working");
       expect([await slider.getAttribute("aria-valuenow"), await slider.getAttribute("aria-valuemin"), await slider.getAttribute("aria-valuemax")]).toEqual(["3", "1", "3"]);
       // Swipe down (decrement): the one before; up (increment): the next.
       await slider.focus();
       await p.keyboard.press("ArrowDown");
-      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "2 of 3, zsh · term.hut");
+      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "2 of 3, zsh · conch");
       await p.getByRole("slider", { name: "Sessions" }).focus();
       await p.keyboard.press("ArrowDown");
-      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "1 of 3, claude · term.hut, waiting on you");
+      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "1 of 3, claude · conch, waiting on you");
       await p.getByRole("slider", { name: "Sessions" }).focus();
       await p.keyboard.press("ArrowUp");
-      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "2 of 3, zsh · term.hut");
+      await p.waitForFunction(() => document.querySelector(".m-ses-pages")?.getAttribute("aria-valuetext") === "2 of 3, zsh · conch");
       expect(await routeRef(ui)).toBe(REF("tab2"));
       // The rest of the bar's drawing is hidden from it: one element, one value.
       expect(await p.$$eval(".m-ses-pages > .m-ses-track > *", (els) => els.map((e) => e.getAttribute("aria-hidden")))).toEqual(["true", "true", "true"]);
@@ -296,8 +296,8 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       expect(await p.isVisible(".m-ses-top")).toBe(false);
       const mini = await box(ui, ".m-ses-mini");
       expect([mini.height, Math.round(mini.x + mini.width / 2)]).toEqual([30, 195]);
-      expect(await p.textContent(".m-ses-mini")).toBe("claude · term.hut");
-      expect(await p.getAttribute(".m-ses-mini", "aria-label")).toBe("claude in term.hut, waiting on you");
+      expect(await p.textContent(".m-ses-mini")).toBe("claude · conch");
+      expect(await p.getAttribute(".m-ses-mini", "aria-label")).toBe("claude in conch, waiting on you");
       await p.evaluate(async () => (await import("/src/mobileSession.js")).collapseTop("test", false));
       expect(await p.isVisible(".m-ses-top")).toBe(true);
       expect(await p.isVisible(".m-ses-mini")).toBe(false);

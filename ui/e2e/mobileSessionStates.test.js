@@ -31,7 +31,7 @@ const phase = (ui) => ui.page.evaluate(() => document.body.dataset.msst ?? "live
 const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
 const state = (ui, s) => ui.backend.emit("remote://state", { conn: STUDIO, ...s });
 
-/// Boot on Now with term.hut's first shell (studio) as the last session,
+/// Boot on Now with conch's first shell (studio) as the last session,
 /// and open it from the accessory; pi is up, so nothing else is down.
 async function openSession() {
   const last = { view: "session", id: "termhut/term:tab1", ref: REF("tab1") };

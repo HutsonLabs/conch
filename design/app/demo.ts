@@ -4,7 +4,7 @@
 // transport's WebSocket (ui/src/tauri.js: invoke and listen ride <base>/ws,
 // which routes.ts sends to its side server) the way src-tauri/src/web does.
 //
-// Files are this repo's, read-only: the local term.hut project lists and
+// Files are this repo's, read-only: the local conch project lists and
 // opens the working tree as it is on disk, and a save lands in memory, never
 // on disk. The servers, their projects, agents and git changes are the iPhone
 // mockups' world (ui/e2e/iphoneWorld.js, shared with the e2e suites): studio,
@@ -24,7 +24,7 @@ import { modsMenu, parseModCommand, playMods, type Pane, type Player } from "./m
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
-const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj demo@term.hut";
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj demo@conch";
 
 const WORLD = iphoneWorld();
 const W = WORLD.handlers();
@@ -267,7 +267,7 @@ const SCREENS: Record<string, string> = {
     "⏺ Task(Read the runner logs)", "  ⎿  Running…", "", "✶ Waiting on 3 subagents… (esc to interrupt)",
   ].join("\n"),
   hut_demo_sh_debsmoke: [
-    "⏺ Bash(scripts/smoke-deb.sh)", "  ⎿  Error: dpkg: dependency problems prevent configuration of term-hut",
+    "⏺ Bash(scripts/smoke-deb.sh)", "  ⎿  Error: dpkg: dependency problems prevent configuration of conch",
     "⏺ API Error: the run stopped after the failing step.", "", "> ",
   ].join("\n"),
 };
@@ -278,16 +278,16 @@ const localWindows = () => {
     clients: 0, command, title, cwd,
   });
   return [
-    w("hut_sh_cutrel", "term-hut", "claude", 20, "✳ Cut the 26.10.33 release", REPO),
-    w("hut_sh_backoff", "term-hut", "2.1.296", 2, "✶ Fix ssh reconnect backoff", REPO),
-    w("hut_sh_cargo", "term-hut", "cargo", 30, null, REPO),
-    w("hut_sh_notes", "term-hut", "claude", 240, "✳ Draft 26.10.33 notes", REPO),
+    w("hut_sh_cutrel", "conch", "claude", 20, "✳ Cut the 26.10.33 release", REPO),
+    w("hut_sh_backoff", "conch", "2.1.296", 2, "✶ Fix ssh reconnect backoff", REPO),
+    w("hut_sh_cargo", "conch", "cargo", 30, null, REPO),
+    w("hut_sh_notes", "conch", "claude", 240, "✳ Draft 26.10.33 notes", REPO),
     w("hut_sh_spacesci", "spaces", "claude", 3 * 3600, "✳ spaces ci", "/Users/hutson/code/spaces"),
   ];
 };
 // LIST_FORMAT rows (shellReconcile.parseWindows), scoped to install "demo".
 const REMOTE_WINDOWS: Record<string, string> = {
-  [STUDIO.host]: "@11\thut_demo_sh_flake01\tterm.hut\t0\tclaude\t/Users/hutson/code/term.hut",
+  [STUDIO.host]: "@11\thut_demo_sh_flake01\tconch\t0\tclaude\t/Users/hutson/code/conch",
   [BOX.host]: "@21\thut_demo_sh_debsmoke\thut-server\t0\tclaude\t/home/dev/code/hut-server",
 };
 
@@ -372,7 +372,7 @@ export function backend(ctx: Ctx) {
     const rows: any[] = localWindows();
     if (live)
       rows.push({
-        window: `@${LIVE_SESSION}`, session: LIVE_SESSION, project: "term-hut", dead: false, pid: 4100, activity: live.at,
+        window: `@${LIVE_SESSION}`, session: LIVE_SESSION, project: "conch", dead: false, pid: 4100, activity: live.at,
         clients: 0, command: "claude", title: live.title, cwd: REPO,
       });
     return rows;
@@ -403,7 +403,7 @@ export function backend(ctx: Ctx) {
     install_id: () => "demo",
     update_check: () => null,
     update_status: () => null,
-    cli_status: () => ({ installed: true, path: "/usr/local/bin/th" }),
+    cli_status: () => ({ installed: true, path: "/usr/local/bin/conch" }),
     claude_trust_status: () => ({ trusted: true }),
     os_reduce_transparency: () => false,
     gui_windows: () => [],
@@ -509,7 +509,7 @@ export function backend(ctx: Ctx) {
       const take = awaitingSplit;
       awaitingSplit = null;
       if (take) take(sh);
-      else setTimeout(() => out(sh, `\x1b[2mterm.hut demo shell · type help\x1b[0m\r\n${PROMPT(sh.cwd)}`), 80);
+      else setTimeout(() => out(sh, `\x1b[2mConch demo shell · type help\x1b[0m\r\n${PROMPT(sh.cwd)}`), 80);
       return sh.gen;
     },
     pty_write: ({ termId, data }) => {
@@ -568,7 +568,7 @@ export function backend(ctx: Ctx) {
 
     ports_list: () => [],
     ports_scan: () => [],
-    history_list: () => ({ entries: [], bytes: 0, cap: 256 * 1024 * 1024, days: 30, dir: "/Users/hutson/.term-hut/history" }),
+    history_list: () => ({ entries: [], bytes: 0, cap: 256 * 1024 * 1024, days: 30, dir: "/Users/hutson/.conch/history" }),
     lsp_status: () => [],
     lsp_workspace_langs: () => [],
   };

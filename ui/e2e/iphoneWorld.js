@@ -57,7 +57,7 @@ export const connOf = (name) => SERVERS.find((s) => s.name === name)?.conn ?? nu
 /// The projects per server (projects A, B), newest-used first per the anchors'
 /// `lastUsed`.
 export const PROJECTS = [
-  { id: "termhut", name: "term.hut", server: "studio", path: "/Users/hutson/code/term.hut", branch: "ios-now", upstream: "origin/ios-now", ahead: 2, behind: 1, lastUsed: 7 },
+  { id: "termhut", name: "conch", server: "studio", path: "/Users/hutson/code/conch", branch: "ios-now", upstream: "origin/ios-now", ahead: 2, behind: 1, lastUsed: 7 },
   { id: "hutdocs", name: "hut-docs", server: "studio", path: "/Users/hutson/code/hut-docs", branch: "main", upstream: "origin/main", ahead: 0, behind: 0, lastUsed: 3 },
   { id: "dotfiles", name: "dotfiles", server: "studio", path: "/Users/hutson/code/dotfiles", branch: "main", upstream: "origin/main", ahead: 0, behind: 0, lastUsed: 1 },
   { id: "hutserver", name: "hut-server", server: "box", path: "/home/dev/code/hut-server", branch: "fix/attach-resize", upstream: "origin/fix/attach-resize", ahead: 0, behind: 0, lastUsed: 6 },
@@ -102,19 +102,19 @@ const WHERE = {
 /// how its server reports it (WHERE), `pid` its holder's and `claudePid`
 /// the claude under it.
 export const AGENTS = [
-  { id: "termhut-wait", server: "studio", project: "term.hut", agent: "claude", state: "waiting", branch: "main", ago: "2m",
+  { id: "termhut-wait", server: "studio", project: "conch", agent: "claude", state: "waiting", branch: "main", ago: "2m",
     lastLine: "Allow edit to src/lib.rs?" },
   { id: "hutserver-wait", server: "box", project: "hut-server", agent: "claude", state: "waiting", branch: "fix/attach-resize", ago: "6m",
     lastLine: "Run cargo test -p hut-proto? (y/n)" },
   { id: "vtparse-work", server: "box", project: "vtparse", agent: "codex", state: "working", branch: "perf/table", ago: "12m",
     lastLine: "Rewriting Parser::advance as a table-driven state machine" },
-  { id: "termhut-work", server: "studio", project: "term.hut", agent: "claude", state: "working", branch: "ios-now", ago: "now",
+  { id: "termhut-work", server: "studio", project: "conch", agent: "claude", state: "working", branch: "ios-now", ago: "now",
     lastLine: "Reading ui/src/mobileNav.js" },
   { id: "hutserver-ended", server: "box", project: "hut-server", agent: "claude", state: "ended", branch: "wake-reconnect", ago: "25m",
     endedAt: "9:27", lastLine: "Opened PR #212: wake holders on SSH reconnect" },
   { id: "vtparse-done", server: "box", project: "vtparse", agent: "claude", state: "done", branch: "main", ago: "1h",
     lastLine: "All 48 tests pass. Benchmarks in BENCH.md: 2.3× faster on the vttest corpus" },
-  { id: "termhut-done", server: "studio", project: "term.hut", agent: "claude", state: "done", branch: "keyrow-dock", ago: "2h",
+  { id: "termhut-done", server: "studio", project: "conch", agent: "claude", state: "done", branch: "keyrow-dock", ago: "2h",
     lastLine: "Fixed: the key row no longer jumps when the keyboard docks" },
   { id: "sensors-wait", server: "pi", project: "sensors", agent: "claude", state: "waiting", branch: "mqtt-retry", ago: "25m",
     lastKnown: "9:12", lastLine: "Retry MQTT with backoff? (y/n)" },
@@ -129,26 +129,26 @@ export const AGENTS = [
   return { ...a, title: `${a.agent} · ${a.project}`, where, session, pid: 4100 + i, claudePid: 5100 + i };
 });
 
-/// Project A (Sessions) as drawn for term.hut: its own rows, which differ
+/// Project A (Sessions) as drawn for conch: its own rows, which differ
 /// from Now's (another moment of the same project).
 export const PROJECT_SESSIONS = {
-  project: "term.hut",
+  project: "conch",
   agents: [
     { agent: "claude", state: "waiting", branch: "ios-now", lastLine: "Allow edit to mobileNav.js?", ago: "2m" },
     { agent: "claude", state: "working", branch: "ios-projects", lastLine: "Writing project.html", ago: "now" },
     { agent: "codex", state: "done", branch: "keyrow-dock", lastLine: "Fixed sticky Ctrl; tests pass", ago: "40m" },
   ],
   shells: [
-    { name: "zsh ~/code/term.hut", cwd: "/Users/hutson/code/term.hut", state: "running", lastLine: "$ cargo watch -x test", ago: "14m" },
-    { name: "zsh ui/src", cwd: "/Users/hutson/code/term.hut/ui/src", state: "prompt", ago: "1h" },
+    { name: "zsh ~/code/conch", cwd: "/Users/hutson/code/conch", state: "running", lastLine: "$ cargo watch -x test", ago: "14m" },
+    { name: "zsh ui/src", cwd: "/Users/hutson/code/conch/ui/src", state: "prompt", ago: "1h" },
   ],
 };
 
 /// Project D: the branch sheet's worktrees and branches.
 export const BRANCHES = {
-  project: "term.hut",
+  project: "conch",
   worktrees: [
-    { branch: "ios-now", path: "~/code/term.hut", ahead: 2, behind: 1, current: true },
+    { branch: "ios-now", path: "~/code/conch", ahead: 2, behind: 1, current: true },
     { branch: "ios-projects", path: ".worktrees/ios-projects", note: "claude working" },
   ],
   branches: [
@@ -157,9 +157,9 @@ export const BRANCHES = {
   ],
 };
 
-/// Project C (Changes) for term.hut. Untracked is "U" (worktrees.rs v2_entry).
+/// Project C (Changes) for conch. Untracked is "U" (worktrees.rs v2_entry).
 export const CHANGES = {
-  project: "term.hut",
+  project: "conch",
   branch: "ios-now",
   upstream: "origin/ios-now",
   ahead: 2,
@@ -188,9 +188,9 @@ const file = (name, size = 2 * KB, ago = 3 * DAY, mark = null) => ({ name, isDir
 /// Project B (Files), and enough of every project to list and search: the
 /// directory → its entries, folders first as hut_core sorts them.
 export const FILES = {
-  "/Users/hutson/code/term.hut": [dir("design"), dir("docs"), dir("src-tauri"), dir("ui"), file("PRODUCT.md", 6 * KB), file("README.md", 4 * KB)],
-  "/Users/hutson/code/term.hut/ui": [dir("mobile"), dir("src"), dir("test"), file("index.html", 180 * KB, HOUR), file("mobile.css", 64 * KB, 30)],
-  "/Users/hutson/code/term.hut/ui/src": [
+  "/Users/hutson/code/conch": [dir("design"), dir("docs"), dir("src-tauri"), dir("ui"), file("PRODUCT.md", 6 * KB), file("README.md", 4 * KB)],
+  "/Users/hutson/code/conch/ui": [dir("mobile"), dir("src"), dir("test"), file("index.html", 180 * KB, HOUR), file("mobile.css", 64 * KB, 30)],
+  "/Users/hutson/code/conch/ui/src": [
     dir("themes"), dir("workers"),
     file("keyRow.js", 11 * KB, 40),
     file("mobileNav.js", 18 * KB, 2, "M"),
@@ -198,11 +198,11 @@ export const FILES = {
     file("mobileUi.js", 52 * KB, DAY + 3 * HOUR),
     file("mobileViewport.js", 4 * KB, 3 * DAY),
   ],
-  "/Users/hutson/code/term.hut/ui/src/themes": [
+  "/Users/hutson/code/conch/ui/src/themes": [
     "catppuccin-frappe", "catppuccin-latte", "catppuccin-macchiato", "catppuccin-mocha", "default", "dracula", "everforest",
     "gruvbox", "kanagawa", "nord", "one-dark", "rose-pine", "solarized-light", "tokyo-night",
   ].map((n) => file(`${n}.json`, 3 * KB, 9 * DAY)),
-  "/Users/hutson/code/term.hut/ui/src/workers": [file("grep.worker.js", 5 * KB), file("lsp.worker.js", 9 * KB), file("parse.worker.js", 7 * KB)],
+  "/Users/hutson/code/conch/ui/src/workers": [file("grep.worker.js", 5 * KB), file("lsp.worker.js", 9 * KB), file("parse.worker.js", 7 * KB)],
   "/Users/hutson/code/hut-docs": [dir("pages"), file("README.md")],
   "/Users/hutson/code/dotfiles": [file(".zshrc"), file("README.md")],
   "/home/dev/code/hut-server": [dir("crates"), dir("src"), file("Cargo.toml"), file("README.md")],
@@ -213,12 +213,12 @@ export const FILES = {
   "/home/hutson/sensors": [file("README.md")],
 };
 
-/// Review A–D: what the done term.hut agent on keyrow-dock changed.
+/// Review A–D: what the done conch agent on keyrow-dock changed.
 /// Line kinds: " " context, "-" removed, "+" added. A hunk without `lines`
 /// was drawn folded (its lines aren't in the mockup).
 export const REVIEW = {
   agent: "termhut-done",
-  project: "term.hut",
+  project: "conch",
   server: "studio",
   branch: "keyrow-dock",
   state: "done",
@@ -312,7 +312,7 @@ export function unifiedDiff(f) {
 
 const RULE = "─".repeat(62);
 
-/// Session A (claude in term.hut on studio, waiting on an edit) and states F
+/// Session A (claude in conch on studio, waiting on an edit) and states F
 /// (the ended hut-server session), the transcripts those mockups draw, for
 /// the suites that paint a session's terminal. Their words differ from Now's
 /// rows for the same agents (Now wins for the agents), so a pane's captured
@@ -391,7 +391,7 @@ export const SCREENS = {
 };
 
 /// The permission dialog a waiting pane is at, where the mockups name it
-/// (now A: term.hut's claude asking to edit src/lib.rs); others get the
+/// (now A: conch's claude asking to edit src/lib.rs); others get the
 /// plain one.
 const DIALOGS = {
   "termhut-wait": [" Edit file", " src/lib.rs", "   12 - pub mod attach;", "   12 + pub mod attach;", "   13 + pub mod claim;", "",
@@ -496,7 +496,7 @@ export function iphoneWorld({ states = {}, nowMs = null } = {}) {
     return [legacy ? `@${a.pid - 4090}` : `@h${a.pid}`, a.session, projectCol(p), legacy ? "1" : "0", a.agent, p.path].join("\t");
   };
   /// A plain shell beside the agents (project A's), which is no agent's.
-  const SHELL = { name: "hut_sh_termhutzsh", line: "@h4099\thut_sh_termhutzsh\tterm-hut\t0\tzsh\t/Users/hutson/code/term.hut" };
+  const SHELL = { name: "hut_sh_termhutzsh", line: "@h4099\thut_sh_termhutzsh\tconch\t0\tzsh\t/Users/hutson/code/conch" };
   /// The Claude session behind a claude agent, as hut_core::claude_state
   /// serializes ClaudeSession. Waiting, it says what for; busy, its call in
   /// flight; a background job, its own line for what it needs.
@@ -556,7 +556,7 @@ export function iphoneWorld({ states = {}, nowMs = null } = {}) {
       if (s && !up(s)) throw unreachable(s);
       const a = AGENTS.find((x) => x.session === session && x.server === s?.name);
       if (a) return screenOf(a);
-      if (session === SHELL.name && s?.name === "studio") return "~/code/term.hut ❯ ";
+      if (session === SHELL.name && s?.name === "studio") return "~/code/conch ❯ ";
       throw `${session} has no holder on ${conn?.host}`;
     },
     // The server's Claude Code, read by its hut-server (hut_core::claude_state):

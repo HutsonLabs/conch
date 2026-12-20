@@ -62,8 +62,8 @@ describe.skipIf(!ready)("the iPhone's Now tab", () => {
       expect(await texts(ui, ".m-now-sec:not(.m-now-down) h2")).toEqual(["Waiting on you", "Working"]);
       expect(await texts(ui, ".m-now-count")).toEqual(["2", "2"]);
       // Waiting newest first; studio's and box's.
-      expect(await rowsOf(ui, "waiting")).toEqual(["term.hut", "hut-server"]);
-      expect((await rowsOf(ui, "working")).sort()).toEqual(["term.hut", "vtparse"]);
+      expect(await rowsOf(ui, "waiting")).toEqual(["conch", "hut-server"]);
+      expect((await rowsOf(ui, "working")).sort()).toEqual(["conch", "vtparse"]);
       expect(await ui.page.locator('.m-now-row[data-state="ended"], .m-now-row[data-state="done"]').count()).toBe(0);
       // Nothing of pi's (the sensors agent waits there; homelab's errored).
       expect(await ui.page.locator('.m-now-row:has(.m-now-title:text-is("sensors"))').count()).toBe(0);
@@ -97,7 +97,7 @@ describe.skipIf(!ready)("the iPhone's Now tab", () => {
     try {
       const labels = await ui.page.$$eval(".m-now-row", (els) => els.map((e) => e.getAttribute("aria-label")));
       expect(labels[1]).toBe("claude, hut-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago.");
-      expect(labels[0]).toMatch(/^claude, term\.hut, Waiting on you: .+ 2 minutes ago\.$/);
+      expect(labels[0]).toMatch(/^claude, conch, Waiting on you: .+ 2 minutes ago\.$/);
       expect(labels.find((l) => l.startsWith("codex"))).toMatch(/^codex, vtparse, Working: Rewriting Parser advance as a table-driven state machine\./);
       expect(await ui.page.getAttribute(`${SEC("waiting")} .m-now-row:nth-child(2)`, "aria-description")).toBe("Branch fix/attach-resize. Server box.");
       // The section heads: "Waiting on you, 2. Heading."
@@ -108,7 +108,7 @@ describe.skipIf(!ready)("the iPhone's Now tab", () => {
       const snap = await ui.page.locator("#m-screen").ariaSnapshot();
       expect(snap).toMatch(/- heading "Now" \[level=1\]/);
       expect(snap.indexOf('slider "Servers"')).toBeLessThan(snap.indexOf('heading "Waiting on you, 2"'));
-      expect(snap.indexOf('heading "Waiting on you, 2"')).toBeLessThan(snap.indexOf('button "claude, term.hut, Waiting on you'));
+      expect(snap.indexOf('heading "Waiting on you, 2"')).toBeLessThan(snap.indexOf('button "claude, conch, Waiting on you'));
       expect(await ui.page.getAttribute(".m-nav .m-now-filter", "aria-label")).toBe("Filter by server");
       // No approve, stop or delete control anywhere on Now.
       const names = await ui.page.$$eval("#m-screen button, .m-nav button", (els) => els.map((e) => e.getAttribute("aria-label") ?? e.textContent));
@@ -314,8 +314,8 @@ describe.skipIf(!ready)("Now's states", () => {
       // The example is one picture for VoiceOver.
       expect(await ui.page.getAttribute(".m-now-tree", "role")).toBe("img");
       expect(await ui.page.getAttribute(".m-now-tree", "aria-label")).toBe(
-        "For example: the server studio has the project term.hut on branch main, with a claude session and a zsh terminal");
-      expect(await texts(ui, ".m-now-n b")).toEqual(["studio", "term.hut", "claude", "zsh"]);
+        "For example: the server studio has the project conch on branch main, with a claude session and a zsh terminal");
+      expect(await texts(ui, ".m-now-n b")).toEqual(["studio", "conch", "claude", "zsh"]);
       // The old welcome is gone; no list, no strip, no filter.
       expect(await ui.page.locator(".m-hero, .m-now-strip, .m-ltitle").count()).toBe(0);
       expect(await ui.page.locator(".m-nav .m-now-filter").count()).toBe(0);
@@ -330,7 +330,7 @@ describe.skipIf(!ready)("Now's states", () => {
       await assertTargets(ui.page, ".m-now-first");
       await assertNames(ui.page.locator("#m-screen"));
       await assertContrast(ui.page, [".m-now-first h1", ".m-now-say", ".m-now-say b", ".m-now-n b", ".m-now-n small", ".m-now-link", ".m-now-primary span"]);
-      // How term.hut connects: a sheet; signing in, then conch-server.
+      // How Conch connects: a sheet; signing in, then conch-server.
       await ui.page.click(".m-now-cta .m-now-link");
       await ui.page.waitForSelector(".m-sheet .m-now-help");
       expect((await texts(ui, ".m-sheet .m-now-help")).join(" ")).toMatch(/signs in .* conch-server/);

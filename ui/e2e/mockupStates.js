@@ -47,7 +47,7 @@ const SESSION = (project = "termhut", conn = "hutson@studio:0", tab = "term:tab1
   route: { view: "session", id: `${project}/${tab}`, ref: `${conn}/${project}/${tab}` },
 });
 // A review's target is the agent's card id (agentStore.js): the done
-// term.hut agent is a claude in a pane on studio (iphoneWorld.js), so its
+// conch agent is a claude in a pane on studio (iphoneWorld.js), so its
 // card is `<server key>|<holder>` (agentSessions.js sessionCards).
 export const REVIEW_TARGET = "hutson@studio:0|hut_sh_termhutdone";
 /// The id the review attributes its turns to: that pane's Claude session as
@@ -56,7 +56,7 @@ export const REVIEW_TARGET = "hutson@studio:0|hut_sh_termhutdone";
 export const REVIEW_AGENT_ID = "claude:termhut-done-session";
 const REVIEW = { tab: "projects", route: { view: "review", target: REVIEW_TARGET } };
 
-/// Review A, A′'s host: what the done term.hut agent on keyrow-dock changed,
+/// Review A, A′'s host: what the done conch agent on keyrow-dock changed,
 /// answered as the commands the review reads (git_review_base, git_log,
 /// git_show, git_file_diff, history_list) from iphoneWorld.js REVIEW — its
 /// three commits, their files' counts, its turns (turn 3 said REVIEW's
@@ -182,7 +182,7 @@ async function reviewLineMenu(args) {
 
 const enc = (str) => [...new TextEncoder().encode(str)];
 
-/// Session A: three sessions in term.hut — claude asking (the transcript of
+/// Session A: three sessions in conch — claude asking (the transcript of
 /// iphoneWorld.js SCREENS), zsh, claude working — with the first in front.
 async function sessionA({ ui, page, sleep }) {
   const { SCREENS } = await import("./iphoneWorld.js");
@@ -216,7 +216,7 @@ async function sessionC(ctx) {
   await ctx.sleep(400);
 }
 
-/// Projects: term.hut is the watched project, so the status service's
+/// Projects: conch is the watched project, so the status service's
 /// snapshot (its ↑/↓) is in; the agents' first read is in.
 async function projectsSteps({ ui, page, sleep }) {
   const p = ui.world.projects.find((x) => x.id === "termhut");
@@ -274,7 +274,7 @@ async function sessionD({ ui, page, sleep }) {
     "",
     "test result: ok. 41 passed; 0 failed; 0 ignored; finished in 0.84s",
     "",
-    "hutson@studio ~/code/term.hut main 2.1s",
+    "hutson@studio ~/code/conch main 2.1s",
   ].join("\r\n") + `\r\n${osc("A")}❯ ${osc("B")}git commit -am "hut-server: record the size claim before resizing"`);
   await sleep(300);
   await keyboardOn(page);
@@ -405,7 +405,7 @@ const claudePlan = [
 
 const PI_UP = { states: { pi: "connected" } };
 /// The D-pad on, with `store` kept on the device (mobileStore dpadSpot,
-/// dpadTucked), claude's `screen` in term.hut's first shell.
+/// dpadTucked), claude's `screen` in conch's first shell.
 const dpadOn = (screen, store = {}) => async ({ ui, page, sleep }) => {
   await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
   const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
@@ -480,7 +480,7 @@ async function sessionL({ ui, page, sleep }) {
   await sleep(400);
 }
 
-/// Project A: term.hut's Sessions — the world's agents there (the server's
+/// Project A: conch's Sessions — the world's agents there (the server's
 /// own desktop's panes: claude asking, claude working, claude done), then a
 /// shell running cargo watch and one at its prompt; the branch against its
 /// upstream and the changes from the world's status (iphoneWorld.js
@@ -501,7 +501,7 @@ async function projectA({ ui, page, sleep }) {
   await sleep(1200);
 }
 
-/// Project D: the branch sheet over term.hut's Sessions, at the medium
+/// Project D: the branch sheet over conch's Sessions, at the medium
 /// detent (PJ4). The world's working claude in .worktrees/ios-projects
 /// (claude_state's worktree, as BRANCHES draws it), and main tracking
 /// origin/main as git_branches says it.
@@ -650,7 +650,7 @@ async function statesB({ ui, page, sleep }) {
   await page.waitForSelector(".m-sst-stages", { timeout: 8000 }).catch(() => {});
 }
 
-/// States C: claude at work in term.hut, then studio's link drops.
+/// States C: claude at work in conch, then studio's link drops.
 async function statesC({ ui, page, sleep }) {
   await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
   const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
@@ -686,7 +686,7 @@ export const MOCKUP_STATES = {
   project: {
     _: { nav: PROJECT() },
     A: { steps: projectA },
-    // Files (PJ2): term.hut/ui/src (iphoneWorld.js FILES), the git letters
+    // Files (PJ2): conch/ui/src (iphoneWorld.js FILES), the git letters
     // from the world's status, the TypeScript server ready on studio.
     B: {
       nav: { tab: "projects", route: { view: "project", id: "termhut", seg: "files", path: "ui/src" } },
@@ -700,7 +700,7 @@ export const MOCKUP_STATES = {
         await sleep(1200);
       },
     },
-    // Changes (PJ3): term.hut's six changes on ios-now, ↑2 ↓1 — the status
+    // Changes (PJ3): conch's six changes on ios-now, ↑2 ↓1 — the status
     // service's event, which the header, the count and the segment read.
     C: {
       nav: PROJECT("changes"),
@@ -718,7 +718,7 @@ export const MOCKUP_STATES = {
   },
   session: {
     _: { nav: SESSION() },
-    // Reading: claude waiting on you in term.hut's first shell, a shell and
+    // Reading: claude waiting on you in conch's first shell, a shell and
     // a second claude after it; the bar on the first.
     A: { steps: sessionA },
     // Typing: claude at its input box, a reply in the compose line (Q5).
@@ -770,7 +770,7 @@ export const MOCKUP_STATES = {
   search: {
     _: { nav: { tab: "search" } },
     // Opened: the mockup's recent searches, and places opened from here
-    // (claude waiting in term.hut, keyRow.js, vtparse, a command).
+    // (claude waiting in conch, keyRow.js, vtparse, a command).
     A: { steps: searchA },
     // Typing "key": the field focused, standing on the keyboard.
     B: { steps: searchB },
@@ -818,7 +818,7 @@ export const MOCKUP_STATES = {
     // Opening claude on box: hut-server's shell, the connect at its
     // handshake (step 2 of 3), its SSH sign-in done 0.6 s before.
     B: { nav: SESSION("hutserver", "dev@box.tail3c1e.ts.net:0"), worldOpts: PI_UP, steps: statesB },
-    // claude at work in term.hut on studio, then the link drops.
+    // claude at work in conch on studio, then the link drops.
     C: { nav: SESSION(), worldOpts: PI_UP, steps: statesC },
     // The ended hut-server claude on box, opened from its project's Ended row.
     F: { nav: PROJECT_OF("hutserver"), worldOpts: PI_UP, steps: statesF },
@@ -829,7 +829,7 @@ export const MOCKUP_STATES = {
     A: { steps: nowSteps(196) },
     // The large content viewer (A11Y2): Now at AX3, scrolled as drawn and
     // nudged back up so the bar stands at full size (scrolling down
-    // minimizes it), term.hut's claude as the accessory, and Projects held,
+    // minimizes it), conch's claude as the accessory, and Projects held,
     // not lifted (mobileLcv.js). pi up: its toast would cover the bar.
     B: {
       nav: { tab: "now", last: { view: "session", id: "termhut/term:tab1", ref: "hutson@studio:0/termhut/term:tab1" } },

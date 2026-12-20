@@ -1,7 +1,7 @@
 // The iPhone's Review (ui/src/mobileReview.js over mobileReviewModel.js;
 // design/iphone/review.html A, A′, B, C, D; accessibility D), on the fake backend with the iPhone
 // world at 390×844 and the review's host scripted (mockupStates.js
-// scriptReview: the done term.hut agent's three commits, its turns, and a
+// scriptReview: the done conch agent's three commits, its turns, and a
 // file you saved in the editor while it ran). Pinned: the summary; the files
 // in their group with letter, turn, +/− and one VoiceOver sentence; the
 // commits as a filter; "Not this agent's" apart and not counted; a row and
@@ -42,7 +42,7 @@ const lines = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) =>
   [...e.children].map((c) => c.textContent.trim()).join(" ").replace(/ · /g, " · ")));
 const navNow = (ui) => ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")));
 
-/// Boot straight onto the review of the done term.hut agent, its host
+/// Boot straight onto the review of the done conch agent, its host
 /// scripted, with the mockup's insets.
 async function openReview(route = { view: "review", target: TARGET }) {
   const ui = await bootPhone(pw, {
@@ -74,7 +74,7 @@ describe.skipIf(!ready)("the iPhone's Review", () => {
     const ui = await openReview();
     try {
       expect(await ui.page.evaluate(() => document.body.dataset.mview)).toBe("review");
-      expect(await texts(ui, ".m-rv-ntitle > *")).toEqual(["Review", "claude · term.hut"]);
+      expect(await texts(ui, ".m-rv-ntitle > *")).toEqual(["Review", "claude · conch"]);
       expect(await ui.page.textContent(".m-rv-sum .m-state")).toBe("Done");
       expect(await ui.page.getAttribute(".m-rv-sum .m-state .m-glyph", "class")).toBe("m-glyph done");
       expect(await ui.page.textContent(".m-rv-sum h2")).toBe("Fixed: the key row no longer jumps when the keyboard docks");

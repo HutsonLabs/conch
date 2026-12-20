@@ -23,7 +23,7 @@ const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textCon
 const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
 
 
-/// Open studio's term.hut from the Projects tab — the project screen
+/// Open studio's conch from the Projects tab — the project screen
 /// (mobileProject.test.js) — and its first shell's row: the session screen,
 /// on its terminal. Resolves once the shell is up.
 async function openProject(ui) {
@@ -100,7 +100,7 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(ui.backend.applied).toContainEqual({ op: "setActive", id: "p1" });
       const [spawn] = ui.backend.callsOf("pty_spawn");
       expect(spawn.conn).toEqual(STUDIO);
-      await ui.page.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "Shell 1 · term.hut");
+      await ui.page.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "Shell 1 · conch");
       expect(await ui.page.isVisible(".m-ses-bar")).toBe(true);
       expect(await ui.page.isVisible(".m-ptabs")).toBe(false);
       expect(await ui.page.isVisible("#editor-pane")).toBe(false);
@@ -270,7 +270,7 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(await ui.page.$eval("#sidebar", (e) => getComputedStyle(e).borderTopLeftRadius)).toBe("38px");
       // Solid: drawers hold reading.
       expect(await ui.page.$eval("#sidebar", (e) => getComputedStyle(e).backdropFilter)).toBe("none");
-      expect(await ui.page.textContent(".m-dhead .m-dtitle")).toBe("term.hut");
+      expect(await ui.page.textContent(".m-dhead .m-dtitle")).toBe("conch");
       // The branch appears only in its capsule, which opens #branch-menu.
       expect((await ui.page.textContent(".m-dhead #status-git")).trim()).toBe("main");
       // Files / Changes, the dirty count on Changes.
@@ -656,7 +656,7 @@ describe.skipIf(!ready)("iPad", () => {
       for (const sel of ["#titlebar", "#sidebar", "#tree-tabs", "#status-server", "#status-path"]) {
         expect(await ui.page.isVisible(sel)).toBe(true);
       }
-      expect((await ui.page.textContent("#status-path-text")).trim()).toBe("term.hut");
+      expect((await ui.page.textContent("#status-path-text")).trim()).toBe("conch");
       // Full glass by default, over the page's own wall.
       expect(await ui.page.getAttribute("html", "data-glass")).toBe("frost");
       // The server crumb: the Mac's server menu, with no row for this machine.
@@ -791,7 +791,7 @@ describe.skipIf(!ready)("iPad", () => {
   }, T);
 
   test("the software keyboard brings the phone's key row: docked on it, a terminal's keys or a file's, the slider opens the editor; a hardware keyboard never sees it", async () => {
-    const readme = "# term.hut\n\nA terminal for agents.\n";
+    const readme = "# conch\n\nA terminal for agents.\n";
     const ui = await bootIpad(pw, {
       extra: (b) => b.on("fs_read_text", ({ withHash }) => (withHash ? { text: readme, hash: "h" } : readme)),
     });

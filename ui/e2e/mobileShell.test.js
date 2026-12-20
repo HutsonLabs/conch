@@ -25,7 +25,7 @@ const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textCon
 const box = (ui, sel) => ui.page.locator(sel).first().boundingBox();
 const view = (ui) => ui.page.evaluate(() => ({ tab: document.body.dataset.mtab, view: document.body.dataset.mview }));
 
-/// Open studio's term.hut from the Projects tab; resolves once its first
+/// Open studio's conch from the Projects tab; resolves once its first
 /// shell is up.
 async function openProject(ui, id = "p1") {
   ui.connect(STUDIO);
@@ -84,7 +84,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
     try {
       ui.connect(STUDIO);
       ui.connect(BOX);
-      // The fixture's two live agents (agents_list): term.hut on studio, api on build-box.
+      // The fixture's two live agents (agents_list): conch on studio, api on build-box.
       await ui.page.waitForFunction(() => document.querySelectorAll(".m-now-row").length === 2);
       expect(await ui.page.evaluate(() => document.documentElement.classList.contains("mobile"))).toBe(true);
       expect(await ui.page.isVisible("#titlebar")).toBe(false);
@@ -100,7 +100,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       ]);
       // The agents at work, under Working; the one that exited long ago isn't there.
       expect(await texts(ui, ".m-now-sec h2")).toEqual(["Working"]);
-      expect((await texts(ui, ".m-now-row .m-now-title")).sort()).toEqual(["api", "term.hut"]);
+      expect((await texts(ui, ".m-now-row .m-now-title")).sort()).toEqual(["api", "conch"]);
       // The tab bar: three tabs in a glass capsule, Search a circle beside
       // it; no field until Search, and with nowhere to return to, no
       // accessory.
@@ -133,14 +133,14 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
       expect(await ui.page.isVisible('.m-nav [aria-label="studio: server actions"]')).toBe(true);
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false); // Settings' pages hide the bar (settings B, note 1)
-      expect(await texts(ui, ".m-srow[data-project] .m-srow-title")).toEqual(["term.hut", "excali-rust"]);
+      expect(await texts(ui, ".m-srow[data-project] .m-srow-title")).toEqual(["conch", "excali-rust"]);
       await ui.page.click('.m-srow[data-project="p1"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to studio");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false); // pushed (Q2)
       // The project screen (mobileProject.test.js): ‹, the name as the large
       // title, ⋯.
-      expect(await ui.page.textContent(".m-pj-title")).toBe("term.hut");
+      expect(await ui.page.textContent(".m-pj-title")).toBe("conch");
       expect(await ui.page.isVisible(".m-pj-more")).toBe(true);
       expect(await ui.page.isVisible("#main")).toBe(false);
       // An edge swipe goes back to the server.
@@ -214,8 +214,8 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await ui.page.click(".m-nav .m-back");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Projects");
       await ui.page.waitForSelector(".m-tacc", { state: "visible" });
-      expect(await ui.page.textContent(".m-tacc b")).toMatch(/ · term\.hut$/);
-      expect(await ui.page.getAttribute(".m-tacc", "aria-label")).toMatch(/^Back to .+ in term\.hut/);
+      expect(await ui.page.textContent(".m-tacc b")).toMatch(/ · conch$/);
+      expect(await ui.page.getAttribute(".m-tacc", "aria-label")).toMatch(/^Back to .+ in conch/);
       // 8 above the bar, its width.
       const a = await box(ui, ".m-tacc");
       const bar = await box(ui, ".m-tabbar");
@@ -228,7 +228,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       expect(await view(ui)).toEqual({ tab: "projects", view: "session" }); // the session screen (mobileSession.test.js)
       expect(await ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")).route.view)).toBe("session");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
-      expect(await ui.page.getAttribute(".m-ses-back", "aria-label")).toBe("Back to term.hut");
+      expect(await ui.page.getAttribute(".m-ses-back", "aria-label")).toBe("Back to conch");
       await ui.page.click(".m-ses-back");
       await ui.page.click(".m-nav .m-back");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Projects");
@@ -265,12 +265,12 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       // project, its files by name from fs_search on its server, a command.
       await ui.page.fill(".m-sinput", "term");
       await ui.page.waitForSelector('.m-srow[data-kind="file"]');
-      expect(await texts(ui, '.m-srow[data-kind="project"] .m-srow-title')).toEqual(["term.hut"]);
+      expect(await texts(ui, '.m-srow[data-kind="project"] .m-srow-title')).toEqual(["conch"]);
       expect(await ui.page.textContent('.m-srow[data-kind="file"] mark')).toBe("term");
-      expect(ui.backend.callsOf("fs_search")).toContainEqual({ root: "/Users/hutson/code/term.hut", query: "term", conn: STUDIO });
-      expect(await texts(ui, '.m-srow[data-kind="command"] .m-srow-title')).toContain("New agent in term.hut");
+      expect(ui.backend.callsOf("fs_search")).toContainEqual({ root: "/Users/hutson/code/conch", query: "term", conn: STUDIO });
+      expect(await texts(ui, '.m-srow[data-kind="command"] .m-srow-title')).toContain("New agent in conch");
       await ui.page.click('.m-srow[data-kind="project"][data-key="p1"]');
-      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
+      expect((await ui.page.textContent("#status-path")).trim()).toBe("conch");
       expect((await view(ui)).tab).toBe("projects");
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Search");
       await ui.page.click(".m-nav .m-back"); // back where it came from: Search
@@ -423,7 +423,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       const after = await ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")));
       expect(after.route).toEqual(nav.last);
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
-      expect(await ui.page.getAttribute(".m-ses-back", "aria-label")).toBe("Back to term.hut");
+      expect(await ui.page.getAttribute(".m-ses-back", "aria-label")).toBe("Back to conch");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -527,7 +527,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       };
       const full = await check();
       // The accessory first: VoiceOver reads it, then the tabs (accessibility H).
-      expect(full).toEqual([expect.stringMatching(/^Back to .+ in term\.hut/), expect.stringMatching(/^Now/), "Projects", "Settings", "Search"]);
+      expect(full).toEqual([expect.stringMatching(/^Back to .+ in conch/), expect.stringMatching(/^Now/), "Projects", "Settings", "Search"]);
       await tallList(ui);
       await scrollTo(ui, 30);
       await scrollTo(ui, 352);

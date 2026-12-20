@@ -84,7 +84,7 @@ describe.skipIf(!ready)("⌘⌥Y file timeline", () => {
       expect(await ui.page.evaluate(() => document.querySelector(".lh-cmp-head").textContent))
         .toMatch(/^Compare agent turn 4 · \d\d:\d\d → current/);
       expect(await ui.page.evaluate(() => document.querySelector(".lh-usage").textContent))
-        .toMatch(/^retention 30 days · .* of 256 MB · ~\/\.term-hut\/history\/$/);
+        .toMatch(/^retention 30 days · .* of 256 MB · ~\/\.conch\/history\/$/);
       // Two hunks (line 3, line 18), word-shaded by diff.js.
       await ui.page.waitForSelector(".lh-diff .dhunk");
       expect(await ui.page.evaluate(() => document.querySelectorAll(".lh-diff .dhunk").length)).toBe(2);

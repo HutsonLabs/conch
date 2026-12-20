@@ -163,7 +163,7 @@ describe.skipIf(!ready)("the iPhone's Settings tab", () => {
       expect(await texts(ui, ".m-theme-name")).toEqual(["Catppuccin Latte", "Solarized Light", "One Light"]);
       expect(await ui.page.textContent('[data-row="allThemes"] .m-sval')).toMatch(/^[\d,]+ light$/);
       expect(await setting(ui, "theme")).toBe("default");
-      // Picking one makes term.hut light.
+      // Picking one makes conch light.
       await ui.page.click('.m-theme[data-theme="gogh:solarized-light"]');
       await ui.page.waitForFunction(() => document.documentElement.dataset.appearance === "light");
       expect(await setting(ui, "theme")).toBe("gogh:solarized-light");

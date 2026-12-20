@@ -70,11 +70,11 @@ export const FIRST_RUN = {
   ],
   tree: [
     { level: 0, icon: "server", name: "studio", sub: "a server · your Mac, a VM, a Pi" },
-    { level: 1, icon: "projects", name: "term.hut", sub: "a project", branch: "main" },
+    { level: 1, icon: "projects", name: "conch", sub: "a project", branch: "main" },
     { level: 2, icon: "sparkle", name: "claude", sub: "an agent" },
     { level: 2, icon: "terminal", name: "zsh", sub: "a terminal" },
   ],
-  label: "For example: the server studio has the project term.hut on branch main, with a claude session and a zsh terminal",
+  label: "For example: the server studio has the project conch on branch main, with a claude session and a zsh terminal",
   cta: "Add server",
   help: "How Conch connects",
 };
