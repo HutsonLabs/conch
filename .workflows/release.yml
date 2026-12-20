@@ -59,14 +59,15 @@
 # testflight.sh as $MARKETING. Empty (App Store Connect didn't answer) leaves
 # the field out and testflight.sh asks again.
 #
-# The container image: after the publish, the `image` job calls image.yml
-# as a reusable workflow (scripts/ci/image.sh: linux/amd64 + linux/arm64 from
-# the release's debs, <ID> and latest on this instance's registry, as
-# hutsonlabs/conch and hutsonlabs/term.hut, and on ghcr.io/hutsonlabs/conch
-# and ghcr.io/hutsonlabs/term.hut), so its jobs are this run's and no
-# personal token has to start another run (dispatching it took the
-# SPACES_TOKEN secret, which went stale: HTTP 401 on three releases). Nothing
-# runs on the tag v<ID>, so `kit release`'s
+# The container image: after the publish, the image_amd64, image_arm64 and
+# image jobs, image.yml's jobs carried here (scripts/ci/image.sh: linux/amd64
+# + linux/arm64 from the release's debs, <ID> and latest on this instance's
+# registry, as hutsonlabs/conch and hutsonlabs/term.hut, and on
+# ghcr.io/hutsonlabs/conch and ghcr.io/hutsonlabs/term.hut), so they are
+# this run's and no personal token has to start another run (dispatching
+# image.yml took the SPACES_TOKEN secret, which went stale: HTTP 401 on three
+# releases; calling it as a reusable workflow lost the version on spacer:
+# run 1485, see the jobs). Nothing runs on the tag v<ID>, so `kit release`'s
 # `kit spaces release-check` is told none is expected ([release] tag_run =
 # false: --no-tag-run) and waits for the Spaces release and registry
 # :latest == <ID>; this run, image included, is the one kit release waits on.
@@ -96,8 +97,8 @@
 #                        follows it). Unset:
 #                        publish-release.sh uses the mini's git credential
 #                        store (with a warning).
-#   REGISTRY_TOKEN, GHCR_TOKEN   image.yml's (see there), passed to its jobs
-#                        by the `image` job's secrets: inherit.
+#   REGISTRY_TOKEN, GHCR_TOKEN   image.yml's (see there), read by the image
+#                        jobs.
 # Spaces itself needs none: the job token writes this repo's commits, tags
 # and releases.
 #
@@ -396,17 +397,117 @@ jobs:
         run: scripts/publish-release.sh "$VERSION"
 
   # The container image, once the publish is live (the Dockerfile installs
-  # the debs from hutsonlabs.com/conch): image.yml's jobs, called as a
-  # reusable workflow, so they run in this run (on the linux runners, beside
-  # brew and testflight on the mac) with this repo's secrets (REGISTRY_TOKEN,
-  # GHCR_TOKEN), and no personal token has to start another run. Nothing runs on the
-  # tag: .devkit.toml's [release] tag_run = false tells release-check so.
-  image:
+  # the debs from hutsonlabs.com/conch): image.yml's three jobs, as ordinary
+  # jobs of this run (on the linux runners, beside brew and testflight on the
+  # mac) with this repo's secrets (REGISTRY_TOKEN, GHCR_TOKEN), so no personal
+  # token has to start another run. Not a reusable-workflow call: spacer reads
+  # a called job's `inputs` from the run's event (this dispatch's dry_run and
+  # marketing), not from the caller's `with:`, so image.yml called with
+  # version: ${{ needs.release.outputs.version }} got an empty version and
+  # fetched refs/tags/v (run 1485). Here VERSION is the release job's output,
+  # read through `needs` as brew and testflight read it. Keep these in step
+  # with image.yml (and finish-release.yml's). Nothing runs on the tag:
+  # .devkit.toml's [release] tag_run = false tells release-check so.
+  image_amd64:
     needs: [release, publish]
-    uses: ./.workflows/image.yml
-    with:
-      version: ${{ needs.release.outputs.version }}
-    secrets: inherit
+    runs-on: linux-amd64
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+      GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+      GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut' }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      # First, before anything fetches the tag: an empty ID fetched
+      # refs/tags/v (release run 1485).
+      - name: check the release ID
+        run: printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{6}\.[0-9]+\.[0-9]+' || { echo "::error::VERSION '$VERSION' is not a release ID (YYMMDD.HHMM.N); no tag v$VERSION to build the image from" >&2; exit 1; }
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ needs.release.outputs.version }}
+      # The spacer image is docker:27-dind (Alpine) plus bash, git and curl.
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: build and push linux/amd64
+        id: build
+        run: scripts/ci/image.sh build amd64
+
+  image_arm64:
+    needs: [release, publish]
+    runs-on: linux-arm64
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+      GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+      GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut' }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      # First, before anything fetches the tag: an empty ID fetched
+      # refs/tags/v (release run 1485).
+      - name: check the release ID
+        run: printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{6}\.[0-9]+\.[0-9]+' || { echo "::error::VERSION '$VERSION' is not a release ID (YYMMDD.HHMM.N); no tag v$VERSION to build the image from" >&2; exit 1; }
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ needs.release.outputs.version }}
+      # The spacer image is docker:27-dind (Alpine) plus bash, git and curl.
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: build and push linux/arm64
+        id: build
+        run: scripts/ci/image.sh build arm64
+
+  # Both arches as one image, tagged <ID> and latest everywhere; checks each
+  # :latest is this release, and links the Repos packages to this repo.
+  image:
+    needs: [release, image_amd64, image_arm64]
+    runs-on: linux-amd64
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+      GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+      GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut' }}
+    steps:
+      # First, before anything fetches the tag: an empty ID fetched
+      # refs/tags/v (release run 1485).
+      - name: check the release ID
+        run: printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{6}\.[0-9]+\.[0-9]+' || { echo "::error::VERSION '$VERSION' is not a release ID (YYMMDD.HHMM.N); no tag v$VERSION to build the image from" >&2; exit 1; }
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ needs.release.outputs.version }}
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: tag <ID> and latest (multi-arch)
+        env:
+          AMD64: ${{ needs.image_amd64.outputs.digest }}
+          ARM64: ${{ needs.image_arm64.outputs.digest }}
+        run: scripts/ci/image.sh merge "$AMD64" "$ARM64"
+      - name: link the packages to this repo
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: scripts/ci/image.sh link
 
   # The Homebrew cask hl-conch (hutsonlabs/tap), once the publish is live:
   # scripts/ci/brew-cask.sh runs devkit's `kit brew sync`, which waits for

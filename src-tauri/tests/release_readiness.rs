@@ -39,6 +39,9 @@
 //! - **Container image.** No Dockerfile gives `TARGETARCH` a default, which
 //!   would hide the platform's arch from BuildKit (the arm64 image got the
 //!   amd64 deb).
+//!   The release workflows build it in their own run as ordinary jobs (not a
+//!   reusable call of image.yml, whose inputs spacer drops), each checking
+//!   the release ID before it fetches the tag.
 //! - **Docs.** The README's "Remote development" section, and
 //!   docs/remote-server.md, which explains every remedy button the incident
 //!   message can show.
@@ -1836,45 +1839,69 @@ fn no_dockerfile_defaults_targetarch() {
     assert!(image.contains("${TARGETARCH:-$(dpkg --print-architecture)}"), "the image resolves the arch from the platform, else dpkg");
 }
 
+/// The `- name:` of each step of a job's text, in order.
+fn step_names(job: &str) -> Vec<String> {
+    job.lines().filter_map(|l| l.trim_start().strip_prefix("- name: ")).map(|n| n.trim().to_string()).collect()
+}
+
 /// The release builds its image in its own run: release.yml's (and
-/// finish-release.yml's) `image` job
-/// calls image.yml as a reusable workflow once the publish is live (the
-/// Dockerfile downloads the debs), handing on the repo's secrets
-/// (REGISTRY_TOKEN, GHCR_TOKEN), instead of dispatching it through the API
-/// with a personal token (a stale SPACES_TOKEN failed the image job of
-/// release runs 1453, 1471 and 1479; 1479's log shows the HTTP 401).
-/// image.yml takes the version both ways,
-/// and each of its jobs checks out the tag itself, since a called run's ref
-/// is main. With nothing on the tag, kit release's release-check is told
-/// none is expected.
+/// finish-release.yml's) image_amd64, image_arm64 and image jobs, once the
+/// publish is live (the Dockerfile downloads the debs), reading the repo's
+/// secrets (REGISTRY_TOKEN, GHCR_TOKEN), instead of dispatching image.yml
+/// through the API with a personal token (a stale SPACES_TOKEN failed the
+/// image job of release runs 1453, 1471 and 1479; 1479's log shows the HTTP
+/// 401). Not a reusable-workflow call of image.yml either: spacer reads a
+/// called job's `inputs` from the run's event, not the caller's `with:`, so
+/// release run 1485's called jobs got an empty version and fetched
+/// refs/tags/v. The jobs take the version from `needs.release` (release.yml)
+/// or the dispatch input (finish-release.yml), check it is a release ID before
+/// anything fetches the tag, and keep image.yml's steps. image.yml stays
+/// dispatchable with the version. With nothing on the tag, kit release's
+/// release-check is told none is expected.
 #[test]
 fn the_release_run_builds_the_image_itself() {
+    let image = read_doc(".workflows/image.yml");
+    let image_jobs = workflow_jobs(&image);
+    let image_job = |n: &str| image_jobs.iter().find(|(x, _, _)| x == n).unwrap_or_else(|| panic!("image.yml has a {n} job")).2.clone();
+
     // finish-release.yml finishes a release the same way.
-    for (wf, version) in [
-        (".workflows/release.yml", "version: ${{ needs.release.outputs.version }}"),
-        (".workflows/finish-release.yml", "version: ${{ inputs.version }}"),
-    ] {
+    for (wf, version) in [(".workflows/release.yml", "needs.release.outputs.version"), (".workflows/finish-release.yml", "inputs.version")] {
         let yml = read_doc(wf);
-        let jobs = workflow_jobs(&yml);
-        let (_, needs, text) = jobs.iter().find(|(n, _, _)| n == "image").unwrap_or_else(|| panic!("{wf} has an image job"));
-        assert!(needs.iter().any(|n| n == "publish"), "{wf}: image needs publish (the debs are live): {needs:?}");
-        for want in ["uses: ./.workflows/image.yml", version, "secrets: inherit"] {
-            assert!(text.contains(want), "{wf}'s image job has `{want}`:\n{text}");
-        }
-        assert!(!text.contains("runs-on:"), "{wf}: a caller job with runs-on would go to a runner as is:\n{text}");
         let code: String = yml.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
-        assert!(!code.contains("spaces-dispatch.sh image.yml"), "{wf} no longer dispatches image.yml");
+        assert!(!code.contains("uses: ./.workflows/"), "{wf} calls no reusable workflow (spacer drops its `with:` inputs)");
+        assert!(!code.contains("spaces-dispatch.sh image.yml"), "{wf} doesn't dispatch image.yml");
         assert!(!code.contains("secrets.SPACES_TOKEN"), "{wf} leans on no personal Spaces token");
+        let jobs = workflow_jobs(&yml);
+        let job = |n: &str| jobs.iter().find(|(x, _, _)| x == n).unwrap_or_else(|| panic!("{wf} has an {n} job")).clone();
+        for (name, theirs) in [("image_amd64", "amd64"), ("image_arm64", "arm64"), ("image", "publish")] {
+            let (_, needs, text) = job(name);
+            if name == "image" {
+                for n in ["image_amd64", "image_arm64"] {
+                    assert!(needs.iter().any(|x| x == n), "{wf}: image needs {n}: {needs:?}");
+                }
+            } else {
+                assert!(needs.iter().any(|n| n == "publish"), "{wf}: {name} needs publish (the debs are live): {needs:?}");
+            }
+            if version.starts_with("needs.release.") {
+                assert!(needs.iter().any(|n| n == "release"), "{wf}: {name} needs release, whose output it reads: {needs:?}");
+            }
+            for want in [format!("VERSION: ${{{{ {version} }}}}"), format!("ref: refs/tags/v${{{{ {version} }}}}")] {
+                assert!(text.contains(&want), "{wf}'s {name} has `{want}`:\n{text}");
+            }
+            assert!(!text.contains("uses: ./"), "{wf}'s {name} is an ordinary job:\n{text}");
+            assert_eq!(step_names(&text), step_names(&image_job(theirs)), "{wf}'s {name} keeps in step with image.yml's {theirs}");
+        }
+        for secret in ["REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}", "GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}"] {
+            assert!(job("image_amd64").2.contains(secret), "{wf}'s image jobs read {secret}");
+        }
     }
 
-    let image = read_doc(".workflows/image.yml");
     let on = image.split("\njobs:").next().unwrap();
-    for trigger in ["workflow_dispatch:", "workflow_call:"] {
-        let at = on.find(&format!("  {trigger}")).unwrap_or_else(|| panic!("image.yml is on {trigger}"));
-        let block = &on[at..];
-        assert!(block.contains("      version:") && block.contains("required: true"), "image.yml's {trigger} takes the version:\n{block}");
-    }
-    let image_jobs = workflow_jobs(&image);
+    let at = on.find("  workflow_dispatch:").expect("image.yml is on workflow_dispatch");
+    let block = &on[at..];
+    assert!(block.contains("      version:") && block.contains("required: true"), "image.yml's dispatch takes the version:\n{block}");
+    let on_code: String = on.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+    assert!(!on_code.contains("workflow_call"), "image.yml isn't a reusable workflow: spacer would hand its jobs the caller's event inputs");
     assert!(image_jobs.len() >= 3, "image.yml's jobs: {image_jobs:?}");
     for (name, _, text) in &image_jobs {
         assert!(text.contains("ref: refs/tags/v${{ inputs.version }}"), "image.yml's {name} checks out the tag:\n{text}");
@@ -1887,4 +1914,38 @@ fn the_release_run_builds_the_image_itself() {
     let rel = &devkit[devkit.find("\n[release]").expect("[release]")..];
     let rel = &rel[..rel[1..].find("\n[").map_or(rel.len(), |i| i + 1)];
     assert!(rel.lines().any(|l| l.trim() == "tag_run = false"), "[release] tag_run = false: no run on the tag is expected:\n{rel}");
+}
+
+/// Every image job checks VERSION is a release ID as its first step, before
+/// the checkout fetches refs/tags/v<VERSION>: release run 1485's empty
+/// version fetched refs/tags/v and failed with "couldn't find remote ref".
+/// The check fails loudly on an empty or malformed ID (under sh, as on the
+/// Alpine runners without bash, and bash) and passes a real one.
+#[test]
+fn every_image_job_checks_the_release_id_before_fetching_the_tag() {
+    let mut checks = Vec::new();
+    for wf in [".workflows/image.yml", ".workflows/release.yml", ".workflows/finish-release.yml"] {
+        let yml = read_doc(wf);
+        for (name, _, text) in workflow_jobs(&yml) {
+            if !text.contains("scripts/ci/image.sh") {
+                continue;
+            }
+            assert_eq!(step_names(&text).first().map(String::as_str), Some("check the release ID"), "{wf}'s {name} checks the ID first:\n{text}");
+            let at = text.find("- name: check the release ID").unwrap();
+            let run = text[at..].lines().find_map(|l| l.trim_start().strip_prefix("run: ")).expect("the check's run").to_string();
+            checks.push((format!("{wf}:{name}"), run));
+        }
+    }
+    assert_eq!(checks.len(), 9, "three image jobs in each of three workflows: {:?}", checks.iter().map(|c| &c.0).collect::<Vec<_>>());
+    for (at, run) in &checks {
+        for shell in ["sh", "bash"] {
+            for (version, ok) in [("261220.1914.241", true), ("", false), ("v261220.1914.241", false), ("261220.1914", false), ("1", false)] {
+                let out = Command::new(shell).args(["-e", "-c", run]).env("VERSION", version).output().unwrap();
+                assert_eq!(out.status.success(), ok, "{at} under {shell} with VERSION={version:?}:\n{}", describe(&out));
+                if !ok {
+                    assert!(text(&out.stderr).contains("::error::"), "{at} says why, as an annotation:\n{}", describe(&out));
+                }
+            }
+        }
+    }
 }

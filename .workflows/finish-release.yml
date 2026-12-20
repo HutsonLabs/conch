@@ -29,9 +29,9 @@
 # release.yml's release job asks it (scripts/ci/marketing.sh: the `marketing`
 # input, else App Store Connect's next), and goes into latest.json and the
 # release title (a tag whose publish-release.sh predates the field ignores
-# it) and to testflight.sh as $MARKETING. After the publish, the `image` job
-# calls image.yml as a reusable workflow, as release.yml's does: the
-# container image, built in this run (`kit spaces release-check <ID>
+# it) and to testflight.sh as $MARKETING. After the publish, the image_amd64,
+# image_arm64 and image jobs build the container image in this run, as
+# release.yml's do (`kit spaces release-check <ID>
 # --no-tag-run` then waits for registry :latest == <ID>).
 name: finish-release
 on:
@@ -141,14 +141,109 @@ jobs:
           MARKETING: ${{ steps.marketing.outputs.marketing }}
         run: scripts/publish-release.sh "$VERSION"
 
-  # The container image: image.yml's jobs in this run (each checks out the
-  # tag), as release.yml's image job.
-  image:
+  # The container image: image.yml's jobs as ordinary jobs of this run (each
+  # checks out the tag), as release.yml's image jobs (keep them in step; see
+  # there for why they aren't a call of image.yml).
+  image_amd64:
     needs: publish
-    uses: ./.workflows/image.yml
-    with:
-      version: ${{ inputs.version }}
-    secrets: inherit
+    runs-on: linux-amd64
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ inputs.version }}
+      REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+      GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+      GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut' }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      # First, before anything fetches the tag: an empty ID fetched
+      # refs/tags/v (release run 1485).
+      - name: check the release ID
+        run: printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{6}\.[0-9]+\.[0-9]+' || { echo "::error::VERSION '$VERSION' is not a release ID (YYMMDD.HHMM.N); no tag v$VERSION to build the image from" >&2; exit 1; }
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      # The spacer image is docker:27-dind (Alpine) plus bash, git and curl.
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: build and push linux/amd64
+        id: build
+        run: scripts/ci/image.sh build amd64
+
+  image_arm64:
+    needs: publish
+    runs-on: linux-arm64
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ inputs.version }}
+      REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+      GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+      GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut' }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      # First, before anything fetches the tag: an empty ID fetched
+      # refs/tags/v (release run 1485).
+      - name: check the release ID
+        run: printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{6}\.[0-9]+\.[0-9]+' || { echo "::error::VERSION '$VERSION' is not a release ID (YYMMDD.HHMM.N); no tag v$VERSION to build the image from" >&2; exit 1; }
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      # The spacer image is docker:27-dind (Alpine) plus bash, git and curl.
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: build and push linux/arm64
+        id: build
+        run: scripts/ci/image.sh build arm64
+
+  # Both arches as one image, tagged <ID> and latest everywhere; checks each
+  # :latest is this release, and links the Repos packages to this repo.
+  image:
+    needs: [image_amd64, image_arm64]
+    runs-on: linux-amd64
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+      REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+      GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+      GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/conch ghcr.io/hutsonlabs/term.hut' }}
+    steps:
+      # First, before anything fetches the tag: an empty ID fetched
+      # refs/tags/v (release run 1485).
+      - name: check the release ID
+        run: printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{6}\.[0-9]+\.[0-9]+' || { echo "::error::VERSION '$VERSION' is not a release ID (YYMMDD.HHMM.N); no tag v$VERSION to build the image from" >&2; exit 1; }
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: tag <ID> and latest (multi-arch)
+        env:
+          AMD64: ${{ needs.image_amd64.outputs.digest }}
+          ARM64: ${{ needs.image_arm64.outputs.digest }}
+        run: scripts/ci/image.sh merge "$AMD64" "$ARM64"
+      - name: link the packages to this repo
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: scripts/ci/image.sh link
 
   # main's scripts/ci/brew-cask.sh: it reads nothing from the tag's tree.
   brew:

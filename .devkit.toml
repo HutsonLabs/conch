@@ -37,8 +37,8 @@ pins = [
 # `kit release` from the main checkout cuts a full release on Spaces CI: after
 # `kit push`, run dispatches .workflows/release.yml with dry_run=false and
 # waits for it (version bump, dmg, Linux packages, publish, Homebrew,
-# TestFlight, and the container image: image.yml's jobs, called by its
-# `image` job). CI releases main's tip M as M's ID (YYMMDD.HHMM.N,
+# TestFlight, and the container image: image.yml's jobs, carried as its
+# image_amd64, image_arm64 and image jobs). CI releases main's tip M as M's ID (YYMMDD.HHMM.N,
 # scripts/version.sh) and pushes M's child `release <ID>` tagged v<ID>;
 # version reads that tag back from origin (scripts/ci/released-version.sh), so
 # it is what CI tagged, not a recomputation. Then `kit spaces release-check
