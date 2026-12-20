@@ -5,7 +5,9 @@
 //! Agents often open a command with a `cd` to the directory they are already in, which Claude
 //! Code's worktree isolation refuses when it can't resolve it from the text (`cd . && git log`,
 //! `cd "$PWD" && ...`); the guard drops that prefix. A run_in_background command is wrapped as
-//! `kit run -- '<cmd>'` unless it is a kit command already or starts a server. The rewrite carries
+//! `kit run -- '<cmd>'` unless it is a kit command already (`kit run …` included, behind any `cd`,
+//! `env` or `VAR=x` prefix) or starts a server; a known long quiet wait (spaces-dispatch.sh
+//! --wait, land-milestone.sh) gets `kit run --timeout 2h --idle 0`. The rewrite carries
 //! no permissionDecision: who approves the command is unchanged.
 
 use std::sync::LazyLock;
@@ -64,15 +66,37 @@ fn is_server(cmd: &str, cwd: &str) -> bool {
     simple_commands(cmd, here, None).iter().any(|(_, argv)| is_site(&argv.join(" ")))
 }
 
-/// `kit run -- 'cmd'` for a run_in_background command, or None (already kit, or a server).
+/// What comes before a command's own first word: `cd DIR &&` (or `;`) prefixes, `env`, and
+/// `NAME=value` assignments (a value bare, '...' or "..." with no `, \ or command substitution).
+static LEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"\A\s*(?:cd\s+(?:'[^']*'|"[^"`\\]*"|[^\s;&|<>()`'"\\])+\s*(?:&&|;)\s*)*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"`\\]*"|[^\s;&|<>()`'"\\])*\s+)*"#,
+    )
+    .unwrap()
+});
+
+/// True when cmd's first command is a kit command (`kit run …`, `kit release`), after any `cd`,
+/// `env` or `VAR=x` prefix: kit's own commands bound their own runs, and wrapping `kit run` again
+/// put a 5m idle limit around one that had turned it off.
+fn is_kit(cmd: &str) -> bool {
+    let rest = LEAD.find(cmd).map_or(cmd, |m| &cmd[m.end()..]);
+    rest.strip_prefix("kit").is_some_and(|r| r.starts_with([' ', '\t']))
+}
+
+/// Commands known to wait quietly for a long time (a Spaces run followed to its end polls
+/// silently for half an hour or more): wrapped with no idle limit and a 2h cap.
+static LONG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:\A|[\s/])(?:spaces-dispatch\.sh\s[^\n;&|]*--wait\b|land-milestone\.sh\b)").unwrap()
+});
+
+/// `kit run -- 'cmd'` for a run_in_background command (`kit run --timeout 2h --idle 0 -- 'cmd'`
+/// for a known long wait), or None (already kit, or a server).
 fn wrap_background(cmd: &str, cwd: &str) -> Option<String> {
-    if cmd.trim_matches(py::is_space).is_empty()
-        || cmd.trim_start_matches(py::is_space).starts_with("kit ")
-        || is_server(cmd, cwd)
-    {
+    if cmd.trim_matches(py::is_space).is_empty() || is_kit(cmd) || is_server(cmd, cwd) {
         return None;
     }
-    Some(format!("kit run -- {}", py::quote(cmd)))
+    let limits = if LONG.is_match(cmd) { "--timeout 2h --idle 0 " } else { "" };
+    Some(format!("kit run {limits}-- {}", py::quote(cmd)))
 }
 
 /// The hook output that rewrites a Bash command, or None.
@@ -104,15 +128,19 @@ pub fn rewrite(data: &Value) -> R<Option<Value>> {
     }
     if tool_input.get("run_in_background")?.is_some_and(Value::truthy) {
         if let Some(wrapped) = wrap_background(&cmd, &cwd) {
+            let limits = if wrapped.starts_with("kit run --") && !wrapped.starts_with("kit run -- ") {
+                "after 2h (a long wait: no idle limit)"
+            } else {
+                "after 5m without output, or after 20m"
+            };
             cmd = wrapped;
-            notes.push(
+            notes.push(format!(
                 "kit guard wrapped this background command in `kit run`: output goes to \
                  .scratch/runs/<name>.log, the run ends when the command exits (leftover children \
-                 are stopped), after 5m without output, or after 20m, and prints the log's tail. \
+                 are stopped), {limits}, and prints the log's tail. \
                  Pass `kit run --done RE` (stop once the work is done), `--fail RE`, `--ready RE` \
                  (leave a server running once it's up) or `--timeout 1h --idle 0` yourself."
-                    .into(),
-            );
+            ));
         }
     }
     if notes.is_empty() {
@@ -286,6 +314,57 @@ mod tests {
         assert!(bg("cd site && python3 -m http.server 8000", true, "/").is_none());
         assert!(bg("npx vite --port 3000", true, "/").is_none());
         assert!(bg("npx vite build", true, "/").is_some());
+    }
+
+    fn bg_cmd(cmd: &str) -> Option<String> {
+        bg(cmd, true, "/").map(|d| out(&Some(d)).get("updatedInput").unwrap().unwrap().get("command").unwrap().unwrap().as_str().unwrap().to_string())
+    }
+
+    /// A `kit run` the agent wrote itself (its own --timeout/--idle), behind `VAR=x`, `env` or a
+    /// `cd`, is not wrapped again: the guard's 5m idle limit killed a 35-minute `kit release`
+    /// (exit 124) that had asked for `--idle 0`.
+    #[test]
+    fn a_kit_command_behind_assignments_or_a_cd_is_not_wrapped_again() {
+        for cmd in [
+            "kit run --timeout 2h --idle 0 -- kit release",
+            "MARKETING=27.1 kit run --timeout 2h --idle 0 -- kit release",
+            "MARKETING=27.1 kit release",
+            "A=1 B='two words' C=\"x y\" kit run -- make",
+            "env KIT_NO_NOTIFY=1 kit release",
+            "X= kit run -- make",
+            "cd ../main && kit release",
+            "cd /tmp; A=1 kit run --idle 0 -- sleep 100",
+            "\n  kit run -- make",
+        ] {
+            assert_eq!(bg_cmd(cmd), None, "{cmd}");
+        }
+        for (cmd, want) in [
+            ("kitty --version", "kit run -- 'kitty --version'"),
+            ("A=1 make kit", "kit run -- 'A=1 make kit'"),
+            ("echo kit run", "kit run -- 'echo kit run'"),
+            ("A=$(kit secret get x) make", "kit run -- 'A=$(kit secret get x) make'"),
+            ("make && kit run -- x", "kit run -- 'make && kit run -- x'"),
+        ] {
+            assert_eq!(bg_cmd(cmd).as_deref(), Some(want), "{cmd}");
+        }
+    }
+
+    /// Known long, quiet waits get no idle limit and a 2h cap: a release run followed to its end
+    /// polls Spaces silently for half an hour.
+    #[test]
+    fn known_long_waits_get_no_idle_limit() {
+        for cmd in [
+            "scripts/spaces-dispatch.sh release.yml dry_run=false --wait",
+            "SPACES_REF=x bash scripts/spaces-dispatch.sh ui.yml --wait 2>&1",
+            "scripts/land-milestone.sh M05",
+        ] {
+            let got = bg_cmd(cmd).unwrap();
+            assert_eq!(got, format!("kit run --timeout 2h --idle 0 -- {}", py::quote(cmd)), "{cmd}");
+        }
+        let d = bg("scripts/spaces-dispatch.sh release.yml --wait", true, "/");
+        assert!(out(&d).get("additionalContext").unwrap().unwrap().as_str().unwrap().contains("after 2h (a long wait: no idle limit)"));
+        assert_eq!(bg_cmd("scripts/spaces-dispatch.sh ui.yml").as_deref(), Some("kit run -- 'scripts/spaces-dispatch.sh ui.yml'"));
+        assert_eq!(bg_cmd("scripts/spaces-dispatch.sh ui.yml; echo --wait").as_deref(), Some("kit run -- 'scripts/spaces-dispatch.sh ui.yml; echo --wait'"));
     }
 
     #[test]

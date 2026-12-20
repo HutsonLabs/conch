@@ -18,7 +18,10 @@
 //!   finish-release.yml the one job that writes latest.json needs every job
 //!   that uploads an asset. `scripts/spaces-dispatch.sh` (against a fake
 //!   Spaces API) retries an error object in place of the run list and names
-//!   a waited run's failed jobs.
+//!   a waited run's failed jobs and their ::error:: lines. No workflow job is
+//!   more than five `needs` deep (spacer leaves a deeper one blocked when a
+//!   job above it is skipped), and a release with nothing to release fails
+//!   its run saying so (scripts/ci/delta.sh).
 //! - **Release.** `scripts/release.sh` builds the server after the version
 //!   bump and before the app, and a failed server build stops the release
 //!   before anything is signed. Run in a scratch copy against stub tools
@@ -940,11 +943,205 @@ fn the_release_workflows_publish_latest_json_after_every_upload_job() {
     assert!(release.2.contains("HUT_NO_LATEST: 1"), "the mac job's publish sets HUT_NO_LATEST");
 }
 
+/// How many `needs` levels below a job with none each job is (a job with no
+/// needs is 0); panics on a need that names no job or on a cycle.
+fn needs_depths(wf: &str, jobs: &[(String, Vec<String>, String)]) -> Vec<(String, usize)> {
+    fn depth(wf: &str, jobs: &[(String, Vec<String>, String)], name: &str, seen: &mut Vec<String>) -> usize {
+        assert!(!seen.iter().any(|s| s == name), "{wf}: a needs cycle through {name}: {seen:?}");
+        let (_, needs, _) = jobs.iter().find(|(n, _, _)| n == name).unwrap_or_else(|| panic!("{wf}: a job needs {name}, which isn't a job"));
+        seen.push(name.to_string());
+        let d = needs.iter().filter(|n| !n.is_empty()).map(|n| 1 + depth(wf, jobs, n, seen)).max().unwrap_or(0);
+        seen.pop();
+        d
+    }
+    jobs.iter().map(|(n, _, _)| (n.clone(), depth(wf, jobs, n, &mut Vec::new()))).collect()
+}
+
+/// spacer (the Spaces runner) settles the dependents of a skipped or failed
+/// job only five `needs` levels deep per finished job: repos' runs.rs `emit`
+/// makes five passes, each deciding the blocked jobs whose needs were all done
+/// when the pass began. A job deeper than that stays `blocked` for good when
+/// a job above it is skipped and nothing else finishes: release run 1496
+/// (nothing to release) skipped delta -> release -> linux -> arch -> publish
+/// -> image_amd64 and left `image`, the sixth level, blocked, so the run never
+/// ended. So no job of any workflow is more than five levels deep; release.yml
+/// asks the delta question in the release job's first step, not in a job
+/// before it.
+#[test]
+fn no_workflow_job_is_more_than_five_needs_deep() {
+    // The graph run 1496 hung on is caught.
+    let old = "jobs:\n  delta:\n    runs-on: macos\n  release:\n    needs: delta\n  linux:\n    needs: release\n  arch:\n    needs: [release, linux]\n  publish:\n    needs: [release, linux, arch]\n  image_amd64:\n    needs: [release, publish]\n  image:\n    needs: [release, image_amd64]\n";
+    let deep = needs_depths("run 1496", &workflow_jobs(old));
+    assert_eq!(deep.iter().find(|(n, _)| n == "image").map(|d| d.1), Some(6), "{deep:?}");
+
+    let mut seen = 0;
+    for entry in fs::read_dir(repo_root().join(".workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("yml") {
+            continue;
+        }
+        let wf = path.display().to_string();
+        let jobs = workflow_jobs(&fs::read_to_string(&path).unwrap());
+        assert!(!jobs.is_empty(), "{wf} has jobs");
+        for (name, d) in needs_depths(&wf, &jobs) {
+            assert!(d <= 5, "{wf}: {name} is {d} needs deep; spacer leaves a job deeper than 5 blocked when one above it is skipped");
+        }
+        seen += 1;
+    }
+    assert!(seen >= 3, "read the workflows");
+
+    let release = read_doc(".workflows/release.yml");
+    let code: String = release.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+    assert!(!code.contains("needs.delta"), "release.yml has no delta job to read");
+    let jobs = workflow_jobs(&release);
+    assert!(!jobs.iter().any(|(n, _, _)| n == "delta"), "no delta job in front of release");
+    let job = |n: &str| jobs.iter().find(|(x, _, _)| x == n).unwrap_or_else(|| panic!("release.yml has a {n} job")).clone();
+    let (_, needs, text) = job("release");
+    assert!(needs.is_empty(), "release needs nothing: {needs:?}");
+    assert_eq!(step_names(&text).get(1).map(String::as_str), Some("commits since the last release tag"), "the delta step right after the checkout:\n{text}");
+    assert!(text.contains("id: delta\n        run: scripts/ci/delta.sh\n"), "the release job's delta step fails the run when nothing changed:\n{text}");
+    assert!(text.contains("LAST: ${{ steps.delta.outputs.last }}"), "commit-release.sh's LAST comes from the delta step:\n{text}");
+    assert!(job("preflight").2.contains("run: scripts/ci/delta.sh --check"), "a dry run says what a release would do");
+}
+
+/// scripts/ci/delta.sh in a scratch repo: at the last tag, the release job's
+/// step fails with "nothing to release since <ID>" as an ::error:: annotation
+/// (spaces-dispatch.sh hands it to `kit release`), and the dry run's --check
+/// says so without failing; a commit after the tag (or no tag at all) passes
+/// and hands commit-release.sh the tag as `last`.
+#[test]
+fn delta_fails_a_release_with_nothing_to_release() {
+    let s = Scratch::new("delta");
+    let (repo, home) = (s.path("repo"), s.path("home"));
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    git(&repo, &home, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a"), "1").unwrap();
+    git(&repo, &home, &["add", "a"]);
+    git(&repo, &home, &["commit", "-q", "-m", "first"]);
+    let run = |args: &[&str]| -> (Output, String) {
+        let gh_out = s.path("github_output");
+        let _ = fs::remove_file(&gh_out);
+        fs::write(&gh_out, "").unwrap();
+        let out = Command::new("bash")
+            .arg(repo_root().join("scripts/ci/delta.sh"))
+            .args(args)
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GITHUB_OUTPUT", &gh_out)
+            .output()
+            .unwrap();
+        (out, fs::read_to_string(&gh_out).unwrap())
+    };
+
+    let (out, gh) = run(&[]);
+    assert!(out.status.success(), "no tag: a first release builds\n{}", describe(&out));
+    assert_eq!(gh, "last=\n");
+
+    git(&repo, &home, &["tag", "v261220.2105.247"]);
+    let (out, _) = run(&[]);
+    assert!(!out.status.success(), "nothing since the tag fails the release job\n{}", describe(&out));
+    let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(said.contains("::error::nothing to release since 261220.2105.247"), "{}", describe(&out));
+    let (out, gh) = run(&["--check"]);
+    assert!(out.status.success(), "the dry run never fails on it\n{}", describe(&out));
+    assert!(text(&out.stdout).contains("nothing to release since 261220.2105.247"), "{}", describe(&out));
+    assert!(!text(&out.stdout).contains("::error::"), "{}", describe(&out));
+    assert_eq!(gh, "", "--check writes no outputs");
+
+    fs::write(repo.join("a"), "2").unwrap();
+    git(&repo, &home, &["commit", "-q", "-am", "second"]);
+    let (out, gh) = run(&[]);
+    assert!(out.status.success(), "{}", describe(&out));
+    assert!(text(&out.stdout).contains("1 commit(s) on main since v261220.2105.247"), "{}", describe(&out));
+    assert_eq!(gh, "last=v261220.2105.247\n");
+}
+
+/// scripts/ci/released-version.sh (kit release's [release] version) against a
+/// scratch origin where "CI" pushed `release <ID>` tagged v<ID> on top of
+/// main: it fetches origin itself, so a stale local origin/main (run 1494:
+/// the local origin/main didn't have CI's 6c95c545 yet) still finds the ID;
+/// and a checkout whose main and HEAD already moved onto the release commit
+/// gets that commit's ID rather than "no tagged release commit after <it>".
+/// With nothing released after BASE it fails, printing nothing.
+#[test]
+fn released_version_fetches_origin_and_takes_a_checkout_already_on_the_release() {
+    let s = Scratch::new("released-version");
+    let home = s.path("home");
+    fs::create_dir_all(&home).unwrap();
+    let (origin, local, ci) = (s.path("origin.git"), s.path("local"), s.path("ci"));
+    fs::create_dir_all(&local).unwrap();
+    git(&s.0, &home, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    git(&local, &home, &["init", "-q", "-b", "main"]);
+    for rel in ["scripts/version.sh", "scripts/ci/released-version.sh"] {
+        fs::create_dir_all(local.join(rel).parent().unwrap()).unwrap();
+        fs::copy(repo_root().join(rel), local.join(rel)).unwrap();
+    }
+    git(&local, &home, &["add", "-A"]);
+    git(&local, &home, &["commit", "-q", "-m", "feat: a"]);
+    git(&local, &home, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(&local, &home, &["push", "-q", "origin", "main"]);
+    git(&s.0, &home, &["clone", "-q", origin.to_str().unwrap(), ci.to_str().unwrap()]);
+
+    let run = |args: &[&str]| -> Output {
+        Command::new("bash")
+            .arg(local.join("scripts/ci/released-version.sh"))
+            .args(args)
+            .current_dir(&local)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    };
+    let rev = |dir: &Path, r: &str| -> String {
+        let out = Command::new("git").arg("-C").arg(dir).args(["rev-parse", r]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        text(&out.stdout).trim().to_string()
+    };
+
+    let out = run(&[]);
+    assert!(!out.status.success() && out.stdout.is_empty(), "nothing released yet\n{}", describe(&out));
+
+    // CI releases main's tip M as M's ID: `release <ID>` on top, tagged v<ID>.
+    let id = {
+        let out = Command::new("bash").arg(local.join("scripts/version.sh")).args(["-C", ci.to_str().unwrap()]).output().unwrap();
+        assert!(out.status.success(), "{}", describe(&out));
+        text(&out.stdout).trim().to_string()
+    };
+    git(&ci, &home, &["commit", "-q", "--allow-empty", "-m", &format!("release {id}")]);
+    git(&ci, &home, &["tag", &format!("v{id}")]);
+    git(&ci, &home, &["push", "-q", "origin", "main", &format!("v{id}")]);
+    assert_ne!(rev(&local, "refs/remotes/origin/main"), rev(&ci, "HEAD"), "local origin/main is stale");
+
+    let out = run(&[]);
+    assert!(out.status.success(), "{}", describe(&out));
+    assert_eq!(text(&out.stdout).trim(), id, "read back after its own fetch");
+    assert_eq!(rev(&local, "refs/remotes/origin/main"), rev(&ci, "HEAD"), "it fetched origin's main");
+
+    // The checkout already moved: main (BASE) and HEAD are the release commit.
+    git(&local, &home, &["merge", "-q", "--ff-only", "origin/main"]);
+    assert_eq!(rev(&local, "HEAD"), rev(&ci, "HEAD"));
+    let out = run(&[]);
+    assert!(out.status.success(), "BASE is the release commit\n{}", describe(&out));
+    assert_eq!(text(&out.stdout).trim(), id);
+
+    // A commit after the release that isn't one: nothing released after it.
+    git(&ci, &home, &["commit", "-q", "--allow-empty", "-m", "fix: b"]);
+    git(&ci, &home, &["push", "-q", "origin", "main"]);
+    git(&local, &home, &["fetch", "-q", "origin"]);
+    git(&local, &home, &["merge", "-q", "--ff-only", "origin/main"]);
+    let out = run(&[]);
+    assert!(!out.status.success() && out.stdout.is_empty(), "{}", describe(&out));
+    assert!(text(&out.stderr).contains("no tagged `release <ID>` commit on origin's main after"), "{}", describe(&out));
+}
+
 // --- spaces-dispatch.sh against a fake Spaces API --------------------------------
 
 /// A fake Spaces API for scripts/spaces-dispatch.sh: a stub `curl` that
 /// answers each endpoint (`runs` = the run list, `dispatch`, `run` = one run,
-/// `jobs` = a run's jobs) from `api/<key>.<n>` for its n-th call, else
+/// `jobs` = a run's jobs, `logs-<job id>` = a job's log) from `api/<key>.<n>` for its n-th call, else
 /// `api/<key>`, with the status in `<file>.code` (default 200), and counts
 /// the calls in `api/<key>.count`.
 struct FakeSpaces {
@@ -963,6 +1160,7 @@ for a in "$@"; do case "$a" in http*) url="$a" ;; esac; done
 case "$url" in
   */actions/runs\?limit=30) key=runs ;;
   */dispatches) key=dispatch ;;
+  */actions/jobs/*/logs) key="logs-$(basename "$(dirname "$url")")" ;;
   */actions/runs/*/jobs) key=jobs ;;
   */actions/runs/*) key=run ;;
   *) key=other ;;
@@ -1048,6 +1246,46 @@ fn spaces_dispatch_retries_an_error_object_and_names_the_failed_job() {
         describe(&out)
     );
     assert!(!stderr.contains("delta:") && !stderr.contains("preflight:"), "only failed jobs:\n{stderr}");
+}
+
+/// A release run with nothing to release fails in the release job's delta
+/// step; the waited dispatch prints that job's ::error:: line after naming
+/// it, so `kit release` says "nothing to release since <ID>" rather than only
+/// "release: failure". A job whose log can't be read is still named.
+#[test]
+fn spaces_dispatch_prints_why_a_failed_job_failed() {
+    let f = FakeSpaces::new("dispatch-why");
+    f.answer("runs.1", r#"[{"id": 30, "title": "release"}]"#);
+    f.answer("runs", r#"[{"id": 31, "title": "release"}, {"id": 30, "title": "release"}]"#);
+    f.answer("dispatch", "");
+    f.answer("run", r#"{"id": 31, "status": "failure"}"#);
+    f.answer(
+        "jobs",
+        r#"[{"id": 3385, "name": "preflight", "status": "skipped"},
+            {"id": 3386, "name": "release", "status": "failure"},
+            {"id": 3387, "name": "linux (amd64, linux-amd64)", "status": "skipped"},
+            {"id": 3390, "name": "other", "status": "failure"}]"#,
+    );
+    f.answer(
+        "logs-3386",
+        "2026-12-20T21:44:02.2277760Z Checked out 6c95c545\n\
+         2026-12-20T21:44:02.4587230Z ::error::nothing to release since 261220.2105.247: main has no commit after v261220.2105.247\n\
+         2026-12-20T21:44:02.5271660Z Job failed",
+    );
+    f.answer("logs-3390", "not found");
+    fs::write(f.s.path("api/logs-3390.code"), "404").unwrap();
+    let out = f.dispatch(&["release.yml", "dry_run=false", "--wait"]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{}", describe(&out));
+    assert!(stderr.contains("  release: failure (job 3386)"), "names the job:\n{stderr}");
+    assert!(
+        stderr.contains("release: nothing to release since 261220.2105.247: main has no commit after v261220.2105.247"),
+        "and why:\n{stderr}"
+    );
+    assert!(stderr.contains("  other: failure (job 3390)"), "{stderr}");
+    assert!(!stderr.contains("not found"), "no unreadable log in the output:\n{stderr}");
+    assert_eq!(f.count("logs-3386"), 1);
+    assert_eq!(f.count("logs-3385") + f.count("logs-3387"), 0, "skipped jobs' logs aren't read");
 }
 
 /// An API that keeps answering with an error object fails after

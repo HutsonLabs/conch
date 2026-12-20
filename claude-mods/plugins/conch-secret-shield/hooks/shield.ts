@@ -435,6 +435,65 @@ const FORMATS: readonly { kind: string; re: RegExp }[] = [
 const ASSIGNMENT =
   /^(\s*(?:export\s+)?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[A-Za-z0-9_]*\s*[=:]\s*)(["']?)([A-Za-z0-9_\-+/=.]{12,})\2\s*$/gim
 
+// The engine's credential finder ($.session.redact) writes this in place of a
+// value. After a `secret…:` label it masks whatever word comes next, so
+// `claude plugin test` printing "conch-secret-shield: 0 fail" came back as
+// "conch-secret-shield: [REDACTED] fail", and "secrets: inherit" lost its word.
+const ENGINE_MASK = '[REDACTED]'
+const SECRET_LABEL = /secret[\w-]*:\s*$/i
+const TOKEN_CHAR = /[A-Za-z0-9_\-+/=.]/
+
+// A value no credential looks like: a short count, port, year or exit code
+// (up to 7 digits), or one plain word (up to 10 letters, no digits, at most
+// a leading capital). Keys and tokens are long and mixed.
+export function harmless(value: string): boolean {
+  return /^\d{1,7}$/.test(value) || /^[A-Za-z][a-z]{0,9}$/.test(value)
+}
+
+// `masked` (the engine's redaction of `original`) with each [REDACTED] put
+// back where it hid a harmless word right after a `secret…:` label. Every
+// other mask stays, `NAME="…"` assignments included, and when the two texts
+// can't be lined up word for word the engine's text is kept whole.
+export function unmaskHarmless(original: string, masked: string): string {
+  const parts = masked.split(ENGINE_MASK)
+  const head = parts[0] ?? ''
+
+  if (parts.length === 1 || !original.startsWith(head)) {
+    return masked
+  }
+  let out = head
+  let pos = head.length
+
+  for (let i = 1; i < parts.length; i += 1) {
+    const next = parts[i] ?? ''
+    let end: number
+
+    if (i === parts.length - 1) {
+      end = original.length - next.length
+
+      if (!original.endsWith(next) || end <= pos) {
+        return masked
+      }
+    } else {
+      end = next === '' ? -1 : original.indexOf(next, pos + 1)
+
+      if (end === -1) {
+        return masked
+      }
+    }
+    const value = original.slice(pos, end)
+    const isWhole = !TOKEN_CHAR.test(original[end] ?? '')
+    const isLabelled = SECRET_LABEL.test(original.slice(Math.max(0, pos - 80), pos))
+    // The mod's own [redacted:<kind>] is already a mask: masking it again
+    // only counted one secret twice.
+    const isOurs = /^\[redacted(?::[a-z-]+)?\]$/.test(value)
+    out += (isOurs || (isWhole && isLabelled && harmless(value)) ? value : ENGINE_MASK) + next
+    pos = end + next.length
+  }
+
+  return out
+}
+
 export type Redaction = { text: string; kinds: string[] }
 
 export function redactKnown(text: string): Redaction {

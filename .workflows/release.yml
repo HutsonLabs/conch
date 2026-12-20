@@ -48,7 +48,9 @@
 # v<ID>, so a CI release is indistinguishable from a hand-cut one. The iOS
 # build's number is the ID too; its marketing version is App Store Connect's
 # next (27.1 all December 2026; scripts/testflight.sh).
-# No delta on main -> the whole run skips.
+# No delta on main -> the release job's first step fails with "nothing to
+# release since <ID>" and every job after it skips: a dispatch with nothing to
+# release is a failed run (`kit release` prints that line), not a green one.
 #
 # The marketing version (27.1) is asked once, in the release job
 # (scripts/ci/marketing.sh: the `marketing` input, else App Store Connect's
@@ -126,26 +128,17 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+# No job before `release`: spacer settles a skipped or failed job's dependents
+# only five levels deep per finished job (runs.rs emit, 5 passes), and
+# release -> linux -> arch -> publish -> image_amd64 -> image is already five.
+# A `delta` job in front made `image` the sixth, so a run with nothing to
+# release (run 1496) left it blocked and the run never ended. The release job
+# asks the delta question itself, as its first step (scripts/ci/delta.sh),
+# and fails the run with "nothing to release since <ID>".
+# release_readiness pins the depth.
 jobs:
-  # Has main moved since the last release tag?
-  delta:
-    runs-on: macos
-    outputs:
-      changed: ${{ steps.check.outputs.changed }}
-      last: ${{ steps.check.outputs.last }}
-    steps:
-      - name: checkout main
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-      - name: commits since the last release tag
-        id: check
-        run: scripts/ci/delta.sh
-
   # Prerequisites only (workflow_dispatch dry_run=true).
   preflight:
-    needs: delta
     if: github.event_name == 'workflow_dispatch' && inputs.dry_run
     runs-on: macos
     steps:
@@ -155,10 +148,7 @@ jobs:
           ref: main
           fetch-depth: 0
       - name: delta
-        env:
-          CHANGED: ${{ needs.delta.outputs.changed }}
-          LAST: ${{ needs.delta.outputs.last }}
-        run: scripts/ci/preflight.sh delta
+        run: scripts/ci/delta.sh --check
       - name: release .env
         env:
           RELEASE_ENV: ${{ secrets.CONCH_RELEASE_ENV || secrets.TERMHUT_RELEASE_ENV }}
@@ -199,8 +189,7 @@ jobs:
   # Spaces release the linux jobs add to). Each phase of scripts/release.sh is
   # its own step; they share the checkout and the cargo cache.
   release:
-    needs: delta
-    if: needs.delta.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     runs-on: macos
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -211,6 +200,12 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+      # Has main moved since the last release tag? Not: the step fails with
+      # "nothing to release since <ID>", which fails the run (`kit release`
+      # prints the line) and skips every job after this one.
+      - name: commits since the last release tag
+        id: delta
+        run: scripts/ci/delta.sh
       - name: cargo cache
         run: scripts/ci/cargo-cache.sh
       - name: release .env
@@ -252,7 +247,7 @@ jobs:
         run: scripts/ci/artifacts.sh --check mac "$VERSION"
       - name: commit, tag, push
         env:
-          LAST: ${{ needs.delta.outputs.last }}
+          LAST: ${{ steps.delta.outputs.last }}
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/ci/commit-release.sh
       # The dmg, updater tarball, conch-server and installers, to the GitHub

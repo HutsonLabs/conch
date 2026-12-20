@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { leakOf, redactKnown } from '../hooks/shield'
+import { harmless, leakOf, redactKnown, unmaskHarmless } from '../hooks/shield'
 
 const BAND = {
   plugin: 'conch-secret-shield',
@@ -83,7 +83,77 @@ test('known credential formats are masked, prose is not', () => {
   expect(redactKnown('nothing to see').kinds).toEqual([])
 })
 
-function machine(on: On) {
+// A stand-in for the engine's credential finder: the word after a
+// `secret…:` label, and a `NAME="…"` value, become [REDACTED].
+function engineRedact(text: string): string {
+  return text.replace(/(secret[\w-]*:\s*)([^\s,;]+)/gi, '$1[REDACTED]').replace(/([A-Z_]+=")([^"]+)"/g, '$1[REDACTED]"')
+}
+
+// Built at run time: a long mixed value, as a real client secret is.
+const LONG = ['Zx81', 'qPw0', 'mN3v', 'Lk72', 'rT5s'].join('')
+
+test("the engine's masks on a count or a word after secret…: are put back, real ones stay", () => {
+  const fine = [
+    'conch-secret-shield: 0 fail',
+    'conch-secret-shield: 12 pass\nconch-secret-shield: 0 fail',
+    'secrets: inherit',
+    'conch-secret-shield: the command check failed',
+    'Secret-Shield: Blocked',
+  ]
+
+  for (const text of fine) {
+    expect(unmaskHarmless(text, engineRedact(text)), text).toBe(text)
+  }
+  const kept: [string, string][] = [
+    [`client_secret: ${LONG}`, 'client_secret: [REDACTED]'],
+    [`client_secret: ${LONG} and conch-secret-shield: 0 fail`, 'client_secret: [REDACTED] and conch-secret-shield: 0 fail'],
+    ['secret: hunter2', 'secret: [REDACTED]'],
+    ['secret: 12345678', 'secret: [REDACTED]'],
+    ['secret: 0x1f', 'secret: [REDACTED]'],
+    ['PASSWORD="0"', 'PASSWORD="[REDACTED]"'],
+    ['DB_PASSWORD="changeme"', 'DB_PASSWORD="[REDACTED]"'],
+  ]
+
+  for (const [text, want] of kept) {
+    expect(unmaskHarmless(text, engineRedact(text)), text).toBe(want)
+  }
+  // Texts that can't be lined up keep the engine's masks whole.
+  expect(unmaskHarmless('secret: 0', 'something else [REDACTED]')).toBe('something else [REDACTED]')
+  expect(unmaskHarmless('a [REDACTED] b', 'a [REDACTED] b')).toBe('a [REDACTED] b')
+  // The mod's own masks aren't masked again.
+  expect(unmaskHarmless('API_KEY: [redacted:openai-key] x', 'API_KEY: [REDACTED] x')).toBe('API_KEY: [redacted:openai-key] x')
+  expect(harmless('0')).toBe(true)
+  expect(harmless('fail')).toBe(true)
+  expect(harmless(LONG)).toBe(false)
+  expect(harmless('hunter2')).toBe(false)
+})
+
+test('test output is not masked, a credential in it still is', async ($, on) => {
+  const toasts = machine(on, engineRedact)
+  const session = mock.session(on)
+  const append = (uuid: string, content: string) =>
+    $.session.append({
+      message: { type: 'user', role: 'user', content: [{ type: 'tool_result', tool_use_id: uuid, content }] },
+      door: 'tool-result',
+      origin: { kind: 'tool', tool: 'Bash' },
+      uuid,
+    } as never)
+
+  await append('u1', 'conch-secret-shield: 14 pass\nconch-secret-shield: 0 fail')
+  expect(JSON.stringify(session.appended().at(-1)?.message.content)).toContain('conch-secret-shield: 0 fail')
+  expect(toasts).toEqual([])
+
+  await append('u2', `client_secret: ${LONG}\nconch-secret-shield: 0 fail`)
+  const stored = JSON.stringify(session.appended().at(-1)?.message.content)
+  // The mod's own assignment mask, which the engine doesn't mask again.
+  expect(stored).toContain('client_secret: [redacted]')
+  expect(stored).toContain('conch-secret-shield: 0 fail')
+  expect(stored).not.toContain(LONG)
+  expect(toasts).toEqual(['secret shield: masked 1 secret in Bash output'])
+})
+
+// The engine's credential finder is `redact` (default: it masks nothing).
+function machine(on: On, redact: (text: string) => string = text => text) {
   mock.clock(on, { now: 1_000_000 })
   const toasts: string[] = []
   on('ui.toast', (_, e) => {
@@ -92,7 +162,7 @@ function machine(on: On) {
     return { value: undefined }
   })
   on('ui.log', () => ({ value: undefined }))
-  on('session.redact', (_, e) => ({ value: e.text }))
+  on('session.redact', (_, e) => ({ value: redact(e.text) }))
   on('tool.call', () => ({ result: { stdout: 'ran', stderr: '', interrupted: false } }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
 

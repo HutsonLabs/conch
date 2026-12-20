@@ -85,6 +85,24 @@ class BackgroundWrapTest(RewriteCase):
         self.assertIsNone(self.out("npm run dev"))
         self.assertIsNone(self.out("cd site && python3 -m http.server 8000"))
 
+    def test_a_kit_command_behind_assignments_or_a_cd_is_not_wrapped_again(self):
+        # The guard's 5m idle limit killed a 35-minute `kit release` that had asked for --idle 0.
+        for cmd in ("kit run --timeout 2h --idle 0 -- kit release",
+                    "MARKETING=27.1 kit run --timeout 2h --idle 0 -- kit release",
+                    "MARKETING=27.1 kit release", "env KIT_NO_NOTIFY=1 kit release",
+                    "cd ../main && kit release"):
+            self.assertIsNone(self.out(cmd), cmd)
+        self.assertEqual(self.out("A=1 make kit")["updatedInput"]["command"], "kit run -- 'A=1 make kit'")
+        self.assertEqual(self.out("kitty --version")["updatedInput"]["command"], "kit run -- 'kitty --version'")
+
+    def test_known_long_waits_get_no_idle_limit(self):
+        out = self.out("scripts/spaces-dispatch.sh release.yml dry_run=false --wait")
+        self.assertEqual(out["updatedInput"]["command"],
+                         "kit run --timeout 2h --idle 0 -- 'scripts/spaces-dispatch.sh release.yml dry_run=false --wait'")
+        self.assertIn("no idle limit", out["additionalContext"])
+        self.assertEqual(self.out("scripts/spaces-dispatch.sh ui.yml")["updatedInput"]["command"],
+                         "kit run -- 'scripts/spaces-dispatch.sh ui.yml'")
+
     def test_after_the_noop_cd_is_dropped(self):
         with tempfile.TemporaryDirectory() as d:
             d = os.path.realpath(d)

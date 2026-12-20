@@ -3,7 +3,7 @@
 # prerequisite of a release per call, so each is its own step and reports its
 # own status. Builds, signs and publishes nothing.
 #
-#   scripts/ci/preflight.sh delta         CHANGED, LAST: what a release would cover
+#   (what a release would cover: scripts/ci/delta.sh --check)
 #   scripts/ci/preflight.sh env           RELEASE_ENV: the release .env (scripts/ci/release-env.sh)
 #   scripts/ci/preflight.sh identity      the shared apple-signing keychain and its Developer ID identity
 #   scripts/ci/preflight.sh updater-key   term.hut-updater-key in the keychain (its name stays)
@@ -29,9 +29,6 @@ kit() {
 unlock() { kit sign unlock --quiet || err "kit sign unlock failed: the shared apple-signing keychain is locked"; }
 
 case "${1:-}" in
-  delta)
-    if [[ "${CHANGED:-}" == true ]]; then echo "main has moved since ${LAST:-<no tag>}: a release would build"
-    else echo "main has not moved since ${LAST:-<no tag>}: a release would skip"; fi ;;
   env)
     "$ROOT/scripts/ci/release-env.sh" --check ;;
   identity)

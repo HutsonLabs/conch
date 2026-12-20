@@ -21,7 +21,9 @@
 #
 # With --wait, a run that ends in anything but success is reported with its
 # id, its web URL and each job that didn't succeed (name, job id, result, log
-# URL), so `kit release` names the failing job. SPACES_POLL is the pause
+# URL), so `kit release` names the failing job, followed by the ::error:: lines
+# of each one's log (release.yml's "release: nothing to release since <ID>"
+# when main hasn't moved), so it says why. SPACES_POLL is the pause
 # between status reads (default 30 s).
 set -euo pipefail
 
@@ -142,6 +144,18 @@ if jobs="$(get_json "actions/runs/$run/jobs" \
   if [[ -n "$failed" ]]; then
     echo "failed jobs:" >&2
     printf '%s\n' "$failed" >&2
+    # What each failed job said: the ::error:: lines of its log (release.yml's
+    # "nothing to release since <ID>"), so the caller reads the reason here.
+    while IFS=$'\t' read -r id name; do
+      [[ -n "$id" ]] || continue
+      out="$(api GET "actions/jobs/$id/logs")"
+      [[ "${out##*$'\n'}" == 2* ]] || continue
+      while IFS= read -r line; do
+        echo "$name: ${line#::error::}" >&2
+      done < <(grep -o '::error::.*' <<<"${out%$'\n'*}" | head -5 || true)
+    done < <(jq -r '(if type == "array" then . else .jobs end)[]
+      | (.conclusion // .status // "") as $c | select($c != "success" and $c != "skipped" and .id != null)
+      | "\(.id)\t\(.name // "?")"' <<<"$jobs")
   else
     echo "no job of run $run reports a failure; see $url" >&2
   fi

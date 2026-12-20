@@ -3,7 +3,7 @@ import type { ApiContentBlock, EngineInterface, Register } from 'claude-code'
 
 import type { ShieldEntry } from '../types'
 import { BAND, INK, clip } from './look'
-import { denyText, leakOf, redactKnown } from './shield'
+import { denyText, leakOf, redactKnown, unmaskHarmless } from './shield'
 
 const PANE = 'secret-shield'
 const log = atom({ plugin: 'conch-secret-shield', key: 'log' } as const, [], { shape: 'log-1' })
@@ -17,7 +17,8 @@ async function mask($: Engine, text: string): Promise<{ text: string; kinds: str
   let out = known.text
 
   try {
-    const engine = await $.session.redact(out)
+    // Its false positives on a count or a word after `secret…:` put back.
+    const engine = unmaskHarmless(out, await $.session.redact(out))
 
     if (engine !== out) {
       known.kinds.push('credential')
