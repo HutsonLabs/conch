@@ -75,6 +75,7 @@ mod tests {
         for (rel, bytes) in files {
             assert_eq!(std::fs::read(root.join(rel)).unwrap(), *bytes, "{rel}");
             assert!(!rel.contains("node_modules"), "{rel}");
+            assert!(!rel.contains(".claude-plugin/types/"), "Claude Code's generated types stay out: {rel}");
         }
         let size: usize = files.iter().map(|(_, b)| b.len()).sum();
         assert!(size < 2 * 1024 * 1024, "the mods are small text: {size} bytes");

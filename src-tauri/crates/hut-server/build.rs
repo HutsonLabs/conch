@@ -12,6 +12,11 @@
 
 use std::path::{Path, PathBuf};
 
+fn ignores_itself(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(".gitignore"))
+        .is_ok_and(|t| t.lines().map(str::trim).any(|l| l == "*" || l == "/*" || l == "**"))
+}
+
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).flatten().collect();
     entries.sort_by_key(|e| e.file_name());
@@ -24,6 +29,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
         }
         let path = std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path());
         if path.is_dir() {
+            // A folder that ignores itself (a `.gitignore` of `*`) is
+            // generated, not the marketplace's: Claude Code writes ~1.3 MB of
+            // type declarations into `.claude-plugin/types/` of every plugin
+            // it loads with --plugin-dir.
+            if ignores_itself(&path) {
+                continue;
+            }
             walk(root, &e.path(), out);
         } else if path.is_file() {
             let rel = e.path().strip_prefix(root).unwrap().components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
