@@ -33,6 +33,18 @@ export function agentIdOf(stdout: string): string | undefined {
   return /^(\S+) · spawned/m.exec(stdout)?.[1]
 }
 
+// The agent's folder as Conch printed it (`~/.conch/agents/ag-7f3/`, under
+// ~/.term-hut on an older Conch), else where Conch keeps agents now.
+export function agentDirOf(stdout: string, id: string, home: string): string {
+  const printed = /^\S+ · spawned · .*· (\S+)\s*$/m.exec(stdout)?.[1]?.replace(/\/+$/, '')
+
+  if (printed?.startsWith('~/') === true) {
+    return `${home}${printed.slice(1)}`
+  }
+
+  return printed?.startsWith('/') === true ? printed : `${home}/.conch/agents/${id}`
+}
+
 // One stream-json line of the agent's out.ndjson as progress lines.
 export function progressOf(line: string): AgentLine[] {
   let row: Record<string, unknown>
@@ -261,7 +273,7 @@ export const register: Register = on => {
     const a: DetachedAgent = {
       id: agentId,
       label,
-      dir: `${h}/.conch/agents/${agentId}`,
+      dir: agentDirOf(ran?.stdout ?? '', agentId, h),
       ...(briefPath === undefined ? {} : { briefPath }),
       startedAt: t,
       isFollowing: false,
