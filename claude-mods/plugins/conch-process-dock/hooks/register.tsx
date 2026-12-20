@@ -1,0 +1,409 @@
+import { atom, read, update } from 'claude-code'
+import type { Child, EngineInterface, Register, Timer } from 'claude-code'
+
+import type { DockProc } from '../types'
+import { DEFAULT_READY, feed, safeRegex, takeover, uniqueName, urlOf } from './dock'
+
+const PANE = 'process-dock'
+const KEEP_LINES = 400
+
+const procs = atom({ plugin: 'conch-process-dock', key: 'procs' } as const, [], { shape: 'procs-1' })
+const logs = atom({ plugin: 'conch-process-dock', key: 'logs' } as const, {})
+const selected = atom({ plugin: 'conch-process-dock', key: 'selected' } as const, null)
+
+type Engine = EngineInterface
+
+// What only this load holds: the open child of each name and its lines.
+type Running = { token: Child; lines: string[]; carry: string; isStopping: boolean }
+const running = new Map<string, Running>()
+let flushTimer: Timer | undefined
+
+async function setProc($: Engine, name: string, change: (p: DockProc) => DockProc): Promise<void> {
+  await update($, procs, list => list.map(p => (p.name === name ? change(p) : p)))
+}
+
+// Log lines reach the state (and the pane) at most a few times a second.
+function scheduleFlush($: Engine): void {
+  flushTimer ??= $.clock.after(400, () => {
+    flushTimer = undefined
+    const snapshot: Record<string, string[]> = {}
+
+    for (const [name, r] of running) {
+      snapshot[name] = r.lines.slice(-KEEP_LINES)
+    }
+    void update($, logs, was => ({ ...was, ...snapshot }))
+  })
+}
+
+async function pump($: Engine, name: string, r: Running, ready: RegExp | undefined): Promise<void> {
+  for (;;) {
+    let piece
+
+    try {
+      piece = await $.process.read({ token: r.token })
+    } catch {
+      piece = { exit: { code: null, signal: null } }
+    }
+
+    if ('exit' in piece) {
+      if (r.carry !== '') {
+        r.lines.push(r.carry)
+      }
+      running.delete(name)
+      const code = piece.exit.code
+      await setProc($, name, p => ({ ...p, status: r.isStopping ? 'stopped' : 'exited', exitCode: code, lineCount: r.lines.length }))
+      await update($, logs, was => ({ ...was, [name]: r.lines.slice(-KEEP_LINES) }))
+
+      if (!r.isStopping) {
+        $.ui.toast(`dock: ${name} exited${code === null ? '' : ` (${code})`}`)
+      }
+
+      return
+    }
+    const text = 'text' in piece ? piece.text : ''
+    const fed = feed(r.carry, text)
+    r.carry = fed.carry
+
+    if (fed.lines.length === 0) {
+      continue
+    }
+    r.lines.push(...fed.lines)
+
+    if (r.lines.length > KEEP_LINES * 2) {
+      r.lines.splice(0, r.lines.length - KEEP_LINES)
+    }
+    const url = fed.lines.map(urlOf).find(u => u !== undefined)
+    const isReady = ready !== undefined && fed.lines.some(line => ready.test(line))
+    const t = await $.clock.now()
+    await setProc($, name, p => ({
+      ...p,
+      lineCount: p.lineCount + fed.lines.length,
+      ...(p.url === undefined && url !== undefined ? { url } : {}),
+      ...(p.status === 'starting' && isReady ? { status: 'ready' as const, readyAt: t } : {}),
+    }))
+    scheduleFlush($)
+  }
+}
+
+export type StartSpec = { name: string; command: string; cwd?: string; ready?: string }
+
+async function start($: Engine, spec: StartSpec): Promise<DockProc> {
+  await stop($, spec.name)
+  const cwd = spec.cwd ?? (await $.session.cwd())
+  const readySource = spec.ready ?? DEFAULT_READY
+  const proc: DockProc = {
+    name: spec.name,
+    command: spec.command,
+    cwd,
+    status: 'starting',
+    ready: readySource,
+    startedAt: await $.clock.now(),
+    lineCount: 0,
+  }
+  // Unbuffered where a runtime allows it, so ready lines arrive as printed.
+  const env = { PYTHONUNBUFFERED: '1', NO_COLOR: '1' }
+  const opened = await $.process.open({ argv: ['/bin/sh', '-c', spec.command], cwd, env })
+  const r: Running = { token: opened.token, lines: [], carry: '', isStopping: false }
+  running.set(spec.name, r)
+  await update($, procs, list => [...list.filter(p => p.name !== spec.name), proc])
+  await update($, logs, was => ({ ...was, [spec.name]: [] }))
+  void pump($, spec.name, r, safeRegex(readySource))
+
+  return proc
+}
+
+async function stop($: Engine, name: string): Promise<boolean> {
+  const r = running.get(name)
+
+  if (r === undefined) {
+    return false
+  }
+  r.isStopping = true
+
+  try {
+    await $.process.signal({ token: r.token, signal: 'SIGTERM', to: 'group' })
+  } catch {
+    // Gone already.
+  }
+  // Give it a few seconds, then make sure.
+  for (let i = 0; i < 30 && running.has(name); i += 1) {
+    await $.clock.sleep(100)
+  }
+
+  if (running.has(name)) {
+    try {
+      await $.process.signal({ token: r.token, signal: 'SIGKILL', to: 'group' })
+      await $.process.close({ token: r.token })
+    } catch {
+      // Gone already.
+    }
+    running.delete(name)
+    await setProc($, name, p => ({ ...p, status: 'stopped' }))
+  }
+
+  return true
+}
+
+async function restart($: Engine, name: string): Promise<DockProc | undefined> {
+  const p = (await read($, procs)).find(x => x.name === name)
+
+  return p === undefined ? undefined : start($, { name: p.name, command: p.command, cwd: p.cwd, ready: p.ready })
+}
+
+function tail(lines: readonly string[], n: number): string {
+  return lines.slice(-n).join('\n')
+}
+
+function describe(p: DockProc): string {
+  const where = p.url === undefined ? '' : ` at ${p.url}`
+
+  return p.status === 'exited' ? `${p.name} exited (${p.exitCode ?? 'signal'})` : `${p.name} is ${p.status}${where}`
+}
+
+// Waits until the log matches or the time is up; the matching line, if any.
+async function waitFor($: Engine, name: string, pattern: RegExp, timeoutMs: number): Promise<string | undefined> {
+  const until = (await $.clock.now()) + timeoutMs
+
+  for (;;) {
+    const lines = running.get(name)?.lines ?? (await read($, logs))[name] ?? []
+    const hit = lines.find(line => pattern.test(line))
+
+    if (hit !== undefined) {
+      return hit
+    }
+
+    if (!running.has(name) || (await $.clock.now()) >= until) {
+      return undefined
+    }
+    await $.clock.sleep(250)
+  }
+}
+
+// A plugin tool's result is the text the model reads.
+function answer(text: string) {
+  return { result: text }
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await $.command.register({ name: 'dock', description: 'Open the process dock: managed processes and their logs' })
+    const named = { name: { type: 'string', description: 'The process name (as dock_start or the Bash takeover named it)' } }
+    await $.tool.register({
+      name: 'dock_start',
+      title: 'Dock: start',
+      description:
+        'Start a long-running process (dev server, watcher) that the Conch process dock manages: its log is kept, ready detection runs, and the person can restart or stop it. Prefer this over `cmd &` or run_in_background for servers.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'A short name, e.g. "dev"' },
+          command: { type: 'string', description: 'The shell command to run' },
+          cwd: { type: 'string', description: 'Working directory (default: the session\'s)' },
+          ready: { type: 'string', description: 'A regex (case-insensitive) on a log line that means it is ready' },
+        },
+        required: ['command'],
+      },
+      isDeferred: false,
+      runsCode: true,
+    })
+    await $.tool.register({
+      name: 'dock_wait',
+      title: 'Dock: wait',
+      description: 'Wait until a docked process logs a line matching a regex (default: its ready pattern), or the timeout passes.',
+      inputSchema: {
+        type: 'object',
+        properties: { ...named, pattern: { type: 'string' }, timeout_sec: { type: 'number', description: 'Default 30' } },
+        required: ['name'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'dock_log',
+      title: 'Dock: log',
+      description: 'The last lines of a docked process\'s log, with its status. Without a name, lists the docked processes.',
+      inputSchema: { type: 'object', properties: { ...named, lines: { type: 'number', description: 'Default 50' } } },
+      isDeferred: false,
+      isReadOnly: true,
+    })
+    await $.tool.register({
+      name: 'dock_stop',
+      title: 'Dock: stop',
+      description: 'Stop a docked process (SIGTERM to its group, then SIGKILL).',
+      inputSchema: { type: 'object', properties: named, required: ['name'] },
+      isDeferred: false,
+    })
+
+    return started
+  })
+
+  // A Bash call that backgrounds a server runs as a docked process instead,
+  // after the permission check has allowed it.
+  on('tool.run', { tool: 'Bash' }, async ($, e, next) => {
+    const plan = takeover(e.command, e.run_in_background === true)
+
+    if (plan === undefined) {
+      return next(e)
+    }
+    const names = (await read($, procs)).filter(p => p.status === 'starting' || p.status === 'ready').map(p => p.name)
+    const name = uniqueName(plan.name, names)
+    const proc = await start($, { name, command: plan.command })
+    // A moment for the first lines, so the model reads how it started.
+    await waitFor($, name, safeRegex(proc.ready) ?? /$^/, 8000)
+    const now = (await read($, procs)).find(p => p.name === name) ?? proc
+    const lines = running.get(name)?.lines ?? []
+
+    return {
+      result: {
+        stdout:
+          `conch-process-dock: started as the managed process "${name}" (${describe(now)}), not a shell job; ` +
+          `its log is kept by the dock. Use dock_log / dock_wait / dock_stop with name "${name}".` +
+          (lines.length === 0 ? '' : `\n--- first output ---\n${tail(lines, 15)}`),
+        stderr: '',
+        interrupted: false,
+      },
+    }
+  }).catch(($, e, next) => next(e))
+
+  on('tool.run', { tool: 'mcp__conch-process-dock__dock_start' }, async ($, e) => {
+    const input = e as unknown as Record<string, unknown>
+    const command = str(input.command)
+
+    if (command === undefined) {
+      return { deny: 'dock_start needs a command' }
+    }
+    const want = str(input.name) ?? takeover(`${command} &`, true)?.name ?? 'proc'
+    const ready = str(input.ready)
+
+    if (ready !== undefined && safeRegex(ready) === undefined) {
+      return { deny: `dock_start: "${ready}" is not a valid regex` }
+    }
+    const cwd = str(input.cwd)
+    const proc = await start($, { name: want, command, ...(cwd === undefined ? {} : { cwd }), ...(ready === undefined ? {} : { ready }) })
+    await waitFor($, want, safeRegex(proc.ready) ?? /$^/, 5000)
+    const now = (await read($, procs)).find(p => p.name === want) ?? proc
+
+    return answer(`${describe(now)}\n${tail(running.get(want)?.lines ?? [], 20)}`)
+  })
+
+  on('tool.run', { tool: 'mcp__conch-process-dock__dock_wait' }, async ($, e) => {
+    const input = e as unknown as Record<string, unknown>
+    const name = str(input.name) ?? ''
+    const p = (await read($, procs)).find(x => x.name === name)
+
+    if (p === undefined) {
+      return { deny: `dock_wait: no docked process named "${name}"` }
+    }
+    const pattern = safeRegex(str(input.pattern) ?? p.ready)
+
+    if (pattern === undefined) {
+      return { deny: 'dock_wait: the pattern is not a valid regex' }
+    }
+    const seconds = typeof input.timeout_sec === 'number' ? Math.min(600, Math.max(1, input.timeout_sec)) : 30
+    const hit = await waitFor($, name, pattern, seconds * 1000)
+    const now = (await read($, procs)).find(x => x.name === name) ?? p
+
+    return answer(
+      hit === undefined
+        ? `No match in ${seconds}s (${describe(now)}). Last lines:\n${tail(running.get(name)?.lines ?? (await read($, logs))[name] ?? [], 15)}`
+        : `Matched: ${hit}\n(${describe(now)})`,
+    )
+  })
+
+  on('tool.run', { tool: 'mcp__conch-process-dock__dock_log' }, async ($, e) => {
+    const input = e as unknown as Record<string, unknown>
+    const name = str(input.name)
+    const list = await read($, procs)
+
+    if (name === undefined) {
+      return answer(list.length === 0 ? 'No docked processes.' : list.map(p => `${describe(p)} · ${p.command}`).join('\n'))
+    }
+    const p = list.find(x => x.name === name)
+
+    if (p === undefined) {
+      return { deny: `dock_log: no docked process named "${name}"` }
+    }
+    const n = typeof input.lines === 'number' ? Math.min(400, Math.max(1, input.lines)) : 50
+    const lines = running.get(name)?.lines ?? (await read($, logs))[name] ?? []
+
+    return answer(`${describe(p)} · ${p.command}\n${tail(lines, n)}`)
+  })
+
+  on('tool.run', { tool: 'mcp__conch-process-dock__dock_stop' }, async ($, e) => {
+    const name = str((e as unknown as Record<string, unknown>).name) ?? ''
+
+    return answer((await stop($, name)) ? `Stopped ${name}.` : `${name} was not running.`)
+  })
+
+  on('command.run', { command: 'dock' }, async $ => {
+    const opened = await $.ui.open({ id: PANE, title: 'Process dock' })
+    const list = await read($, procs)
+
+    return { text: opened.isPlaced ? 'Process dock opened.' : `Process dock: ${list.map(describe).join('; ') || 'nothing docked'}.` }
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const list = (await read($, procs)).filter(p => p.status !== 'stopped')
+
+    if (list.length === 0 || e.props.hasSurvey) {
+      return next(e)
+    }
+    const { Box, Button, Text } = $.ui.resolve(e)
+
+    return (
+      <Box flexDirection="column">
+        {list.slice(-3).map(p => (
+          <Box gap="sm">
+            <Button key={`open-${p.name}`} plain onPress={() => update($, selected, () => p.name).then(() => $.ui.open({ id: PANE, title: 'Process dock' }))}>
+              <Text color={p.status === 'ready' ? 'success' : p.status === 'exited' ? 'error' : 'warning'}>{p.status === 'ready' ? '●' : p.status === 'exited' ? '✗' : '◌'}</Text>
+              {` ${p.name} `}
+              <Text dimColor>{p.status === 'ready' && p.url !== undefined ? p.url : p.status === 'exited' ? `exited ${p.exitCode ?? ''}` : p.status}</Text>
+            </Button>
+            <Button key={`restart-${p.name}`} label="Restart" onPress={() => restart($, p.name)} />
+            {p.status !== 'exited' && <Button key={`stop-${p.name}`} label="Stop" onPress={() => stop($, p.name)} />}
+          </Box>
+        ))}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const list = await read($, procs)
+    const all = await read($, logs)
+    const pick = (await read($, selected)) ?? list.at(-1)?.name ?? null
+    const p = list.find(x => x.name === pick)
+    const rows = Math.max(3, (e.viewport?.rows ?? 24) - 4 - list.length)
+
+    if (list.length === 0) {
+      return <Text dimColor>Nothing docked. A backgrounded dev server (`npm run dev &`) or dock_start lands here.</Text>
+    }
+
+    return (
+      <Box flexDirection="column">
+        {list.map(x => (
+          <Box gap="sm">
+            <Button key={`pick-${x.name}`} plain onPress={() => update($, selected, () => x.name)}>
+              <Text color={x.status === 'ready' ? 'success' : x.status === 'exited' ? 'error' : x.status === 'stopped' ? 'inactive' : 'warning'}>
+                {x.name === pick ? '▸' : ' '} {x.name}
+              </Text>
+              <Text dimColor>{` ${x.status}${x.url === undefined ? '' : ` ${x.url}`}`}</Text>
+            </Button>
+            <Button key={`pane-restart-${x.name}`} label="Restart" onPress={() => restart($, x.name)} />
+            {(x.status === 'starting' || x.status === 'ready') && <Button key={`pane-stop-${x.name}`} label="Stop" onPress={() => stop($, x.name)} />}
+          </Box>
+        ))}
+        {p !== undefined && <Text dimColor>{`$ ${p.command}`}</Text>}
+        <Box mono flexDirection="column">
+          {(all[pick ?? ''] ?? []).slice(-rows).map(line => (
+            <Text wrap="truncate">{line === '' ? ' ' : line}</Text>
+          ))}
+        </Box>
+      </Box>
+    )
+  })
+}

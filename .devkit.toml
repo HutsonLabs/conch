@@ -62,3 +62,17 @@ mounts = { "/app" = "ui" }
 routes = "design/routes.ts"
 host = "0.0.0.0"
 port = 4747
+
+# The Claude Code mods' Conch CLI helper: one source, a copy in each mod that
+# drives Conch (a plugin may import only its own files).
+[[copy]]
+from = "claude-mods/shared/conch.ts"
+to = "claude-mods/plugins/conch-status-bridge/hooks/conch.ts"
+
+[[copy]]
+from = "claude-mods/shared/conch.ts"
+to = "claude-mods/plugins/conch-pane-mentions/hooks/conch.ts"
+
+[[copy]]
+from = "claude-mods/shared/conch.ts"
+to = "claude-mods/plugins/conch-detach/hooks/conch.ts"

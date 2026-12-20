@@ -1,0 +1,65 @@
+{
+  "name": "conch",
+  "owner": {
+    "name": "Conch"
+  },
+  "metadata": {
+    "description": "The Claude Code mods Conch ships: hooks modules that connect a Claude Code session to the Conch terminal"
+  },
+  "plugins": [
+    {
+      "name": "conch-status-bridge",
+      "source": "./plugins/conch-status-bridge",
+      "description": "Tells Conch what this pane's Claude is doing (working, blocked on a permission or a question, done, error) and shows it in a status band",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-pane-mentions",
+      "source": "./plugins/conch-pane-mentions",
+      "description": "@pane:<name> attaches another Conch pane's screen to your prompt, with autocomplete, chips above the prompt and a live preview pane",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-process-dock",
+      "source": "./plugins/conch-process-dock",
+      "description": "Turns a backgrounded dev server (`cmd &`, run_in_background) into a managed process: its live log in a pane, ready detection, Restart / Stop, and dock_* tools for the model",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-collision-guard",
+      "source": "./plugins/conch-collision-guard",
+      "description": "Pauses an edit to a file another Claude session changed in the last 30 minutes, with the other session's change to look at first",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-cache-keeper",
+      "source": "./plugins/conch-cache-keeper",
+      "description": "A meter band above the prompt: context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, with a toast before it goes cold",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-touch-map",
+      "source": "./plugins/conch-touch-map",
+      "description": "A live pane of every file this session read, edited or created, and an R · E · C count above the prompt",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-secret-shield",
+      "source": "./plugins/conch-secret-shield",
+      "description": "Denies shell commands that would print a secret into the transcript, and masks credentials in tool output",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-detach",
+      "source": "./plugins/conch-detach",
+      "description": "/detach hands this conversation to a detached Conch agent (conch agent run --resume) that keeps working after you quit, with Open / Follow and a pane that follows it",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-kit-guard",
+      "source": "./plugins/conch-kit-guard",
+      "description": "kit's guard in-process: no git writes in a jj repo (with the jj command to use), and a session banner of kit machines and secret names",
+      "version": "0.1.0"
+    }
+  ]
+}

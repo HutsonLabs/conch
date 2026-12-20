@@ -1,0 +1,7 @@
+{
+  "name": "conch-collision-guard",
+  "version": "0.1.0",
+  "description": "Pauses an edit to a file another Claude session changed in the last 30 minutes, with the other session's change to look at first",
+  "author": { "name": "Conch" },
+  "types": "./types/index.d.ts"
+}

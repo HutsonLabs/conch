@@ -1,0 +1,7 @@
+{
+  "name": "conch-pane-mentions",
+  "version": "0.1.0",
+  "description": "@pane:<name> attaches another Conch pane's screen to your prompt, with autocomplete, chips above the prompt and a live preview pane",
+  "author": { "name": "Conch" },
+  "types": "./types/index.d.ts"
+}

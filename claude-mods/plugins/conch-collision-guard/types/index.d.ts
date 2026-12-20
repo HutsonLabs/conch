@@ -1,0 +1,28 @@
+// One edit in the shared journal (~/.conch/mods/edits.jsonl), one per line.
+export type CollisionEdit = {
+  path: string
+  session: string
+  title: string
+  // When, in milliseconds since the epoch.
+  at: number
+  tool: string
+  // What changed, cut short: the edit's old and new text, or the write's size.
+  summary: string
+}
+
+export type CollisionPending = {
+  path: string
+  tool: string
+  other: CollisionEdit
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'conch-collision-guard': {
+      pending: CollisionPending | null
+      // The other session's change the pane shows.
+      shown: CollisionEdit | null
+      title: string
+    }
+  }
+}

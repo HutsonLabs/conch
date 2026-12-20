@@ -1,0 +1,56 @@
+[
+  {
+    "name": "conch-status-bridge",
+    "title": "Status bridge",
+    "description": "Tells Conch what this pane's Claude is doing (working, blocked on a permission or a question, done, error) and shows it in a status band",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-pane-mentions",
+    "title": "@pane mentions",
+    "description": "@pane:<name> attaches another Conch pane's screen to your prompt, with autocomplete, chips above the prompt and a live preview pane",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-process-dock",
+    "title": "Process dock",
+    "description": "Turns a backgrounded dev server (`cmd &`, run_in_background) into a managed process: its live log in a pane, ready detection, Restart / Stop, and dock_* tools for the model",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-collision-guard",
+    "title": "Collision guard",
+    "description": "Pauses an edit to a file another Claude session changed in the last 30 minutes, with the other session's change to look at first",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-cache-keeper",
+    "title": "Cache keeper",
+    "description": "A meter band above the prompt: context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, with a toast before it goes cold",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-touch-map",
+    "title": "Touch map",
+    "description": "A live pane of every file this session read, edited or created, and an R · E · C count above the prompt",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-secret-shield",
+    "title": "Secret shield",
+    "description": "Denies shell commands that would print a secret into the transcript, and masks credentials in tool output",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-detach",
+    "title": "/detach",
+    "description": "/detach hands this conversation to a detached Conch agent (conch agent run --resume) that keeps working after you quit, with Open / Follow and a pane that follows it",
+    "defaultEnabled": true
+  },
+  {
+    "name": "conch-kit-guard",
+    "title": "kit guard",
+    "description": "kit's guard in-process: no git writes in a jj repo (with the jj command to use), and a session banner of kit machines and secret names",
+    "defaultEnabled": true
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "name": "conch-status-bridge",
+  "version": "0.1.0",
+  "description": "Tells Conch what this pane's Claude is doing (working, blocked on a permission or a question, done, error) and shows it in a status band",
+  "author": { "name": "Conch" },
+  "types": "./types/index.d.ts"
+}

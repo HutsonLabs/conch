@@ -1,0 +1,7 @@
+{
+  "name": "conch-secret-shield",
+  "version": "0.1.0",
+  "description": "Denies shell commands that would print a secret into the transcript, and masks credentials in tool output",
+  "author": { "name": "Conch" },
+  "types": "./types/index.d.ts"
+}
