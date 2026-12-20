@@ -77,11 +77,20 @@ impl Drop for Holders {
 /// `hut-server th <args>` in `home`, as pane `caller` (none: no HUT_PANE).
 fn th(home: &Home, caller: Option<&str>, args: &[&str]) -> Command {
     let mut cmd = home.command();
-    cmd.arg("th").args(args).env_remove("HUT_PANE");
+    cmd.arg("th").args(args);
+    no_pane_env(&mut cmd);
     if let Some(p) = caller {
         cmd.env("HUT_PANE", p);
     }
     cmd
+}
+
+/// Every variable the pane CLI takes its pane from, unset: the test runner
+/// may itself be in a Conch pane.
+fn no_pane_env(cmd: &mut Command) {
+    for v in ["HUT_PANE", "CONCH_PANE_ID", "TERMHUT_PANE_ID", "TERM_HUT_PANE_ID"] {
+        cmd.env_remove(v);
+    }
 }
 
 fn run(mut cmd: Command) -> Output {
@@ -335,7 +344,8 @@ fn th_link(home: &Home) -> PathBuf {
 /// `~/.conch/bin/th <args>` in `home`, as pane `caller`.
 fn linked_th(home: &Home, caller: Option<&str>, args: &[&str]) -> Command {
     let mut cmd = home.command_of(&th_link(home));
-    cmd.args(args).env_remove("HUT_PANE");
+    cmd.args(args);
+    no_pane_env(&mut cmd);
     if let Some(p) = caller {
         cmd.env("HUT_PANE", p);
     }
@@ -451,7 +461,7 @@ fn ctl_th_help_lists_only_the_pane_verbs() {
         let o = run(cmd);
         assert!(o.status.success(), "{}", stderr(&o));
         let help = stdout(&o);
-        for verb in ["split", "send", "read", "wait", "api"] {
+        for verb in ["split", "send", "read", "wait", "status", "panes", "api"] {
             assert!(help.contains(&format!("  {verb} ")), "{verb} missing:\n{help}");
         }
         for app in ["web", "sessions", "install-cli", "remote", "agent", "hold", "proxy", "attach", "run"] {
@@ -529,4 +539,106 @@ fn ctl_api_describe_shows_a_method_or_refuses_an_unknown_one() {
     let o = run(th(&home, None, &["api", "describe", "no_such_thing"]));
     assert_eq!(o.status.code(), Some(ctl::EXIT_USAGE));
     assert!(stderr(&o).contains("no_such_thing"), "{}", stderr(&o));
+}
+
+// --- `conch status` and `conch panes` (pane.status, pane.list) ---------------
+
+/// CALLER's program status records, as its holder keeps them.
+fn status_of(h: &Holders, pane: &str) -> Vec<hut_proto::program_status::StatusRecord> {
+    h.0.lookup(pane).ok().flatten().map(|r| r.status).unwrap_or_default()
+}
+
+#[test]
+fn ctl_status_sets_and_clears_the_panes_program_status() {
+    use hut_proto::program_status::{Kind, State};
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec sleep 30");
+    // A title with a newline and a bell: one line, the bell dropped.
+    let o = run(th(
+        &home,
+        Some(CALLER),
+        &["status", "blocked", "--kind", "permission", "--title", "Claude\nCode\u{7}", "--msg", "Allow Bash: cargo test?"],
+    ));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let recs = status_of(&h, CALLER);
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    assert_eq!((recs[0].state, recs[0].kind), (State::Blocked, Some(Kind::Permission)));
+    assert_eq!(recs[0].title.as_deref(), Some("Claude Code"));
+    assert_eq!(recs[0].msg.as_deref(), Some("Allow Bash: cargo test?"));
+
+    // Through the daemon too, and `clear` clears it.
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    let o = run(th(&home, Some(CALLER), &["status", "working", "--title", "Claude"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(status_of(&h, CALLER).last().map(|r| r.state), Some(State::Working));
+    let o = run(th(&home, Some(CALLER), &["status", "clear"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(status_of(&h, CALLER).is_empty(), "{:?}", status_of(&h, CALLER));
+}
+
+#[test]
+fn ctl_status_refuses_what_osc_7501_cant_say() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec sleep 30");
+    let long = "x".repeat(300);
+    for args in [
+        vec!["status", "working", "--kind", "permission"],
+        vec!["status", "working", "--title", long.as_str()],
+        vec!["status", "sleeping"],
+    ] {
+        let o = run(th(&home, Some(CALLER), &args));
+        assert_eq!(o.status.code(), Some(ctl::EXIT_USAGE), "{args:?}: {}", stderr(&o));
+    }
+    assert!(status_of(&h, CALLER).is_empty(), "nothing was written");
+    let o = run(th(&home, None, &["status", "done"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_USAGE), "{}", stderr(&o));
+    assert!(stderr(&o).contains("CONCH_PANE_ID"), "{}", stderr(&o));
+    let o = run(th(&home, Some("hut_sh_nobody"), &["status", "done"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_NOT_FOUND), "{}", stderr(&o));
+}
+
+/// In the app's panes the shell has the app's pane key (`CONCH_PANE_ID`,
+/// `sh_…`), not the holder's id: the verbs map it to the holder whose id
+/// ends in it.
+#[test]
+fn ctl_status_finds_the_holder_by_the_apps_pane_key() {
+    use hut_proto::program_status::State;
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec sleep 30");
+    for var in ["CONCH_PANE_ID", "TERMHUT_PANE_ID", "TERM_HUT_PANE_ID"] {
+        let mut cmd = th(&home, None, &["status", "done", "--title", var]);
+        cmd.env(var, "sh_caller1");
+        let o = run(cmd);
+        assert!(o.status.success(), "{var}: {}", stderr(&o));
+        let recs = status_of(&h, CALLER);
+        assert_eq!(recs.last().map(|r| (r.state, r.title.clone())), Some((State::Done, Some(var.to_string()))), "{var}");
+    }
+}
+
+#[test]
+fn ctl_panes_lists_every_holder() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec sleep 30");
+    h.spawn(&home, "hut_sh_other1", "exec sleep 30");
+    let o = run(th(&home, None, &["status", "working", "--title", "Claude", "--pane", CALLER]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = run(th(&home, None, &["panes", "--json"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    let rows = v.as_array().unwrap();
+    let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+    assert!(ids.contains(&CALLER) && ids.contains(&"hut_sh_other1"), "{v}");
+    let caller = rows.iter().find(|r| r["id"] == CALLER).unwrap();
+    assert_eq!(caller["title"], "Claude", "the status title: {caller}");
+    for r in rows {
+        for k in ["title", "cwd", "command"] {
+            assert!(r[k].is_string(), "{k} in {r}");
+        }
+    }
+    let table = stdout(&run(th(&home, None, &["panes"])));
+    assert!(table.starts_with("ID ") && table.contains(CALLER) && table.contains("hut_sh_other1"), "{table}");
 }

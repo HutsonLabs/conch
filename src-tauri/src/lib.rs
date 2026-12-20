@@ -25,6 +25,8 @@ mod applog;
 mod app_icon;
 mod assets;
 mod claude;
+// Settings › Claude mods, and the launch sync that registers them.
+pub mod claude_mods;
 mod cli;
 mod complete;
 mod crash;
@@ -2941,6 +2943,10 @@ pub fn run() {
             holders::move_app_dir();
             #[cfg(desktop)]
             cli::ensure_cli_symlink();
+            // Conch's Claude Code mods: copied to ~/.conch/claude-mods and
+            // registered with Claude Code, in the background (claude_mods.rs).
+            #[cfg(desktop)]
+            claude_mods::spawn_sync();
             // An update leaves the previous version's idle, detached
             // holders behind; stop them once the windows have reattached.
             #[cfg(desktop)]
@@ -3072,6 +3078,10 @@ pub fn run() {
             kit::kit_status,
             #[cfg(desktop)]
             kit::kit_jj_adopt,
+            #[cfg(desktop)]
+            claude_mods::claude_mods_list,
+            #[cfg(desktop)]
+            claude_mods::claude_mods_set,
             pty_spawn,
             pty_write,
             pty_resize,

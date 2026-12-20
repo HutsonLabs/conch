@@ -100,13 +100,16 @@ pub fn foreground(shell_pid: u32) -> Option<String> {
 
 /// The terminal `shell_pid` is in (its controlling terminal, the pane's
 /// PTY): where a write shows as the pane's own output, as a program in it
-/// printing (`conch status`'s OSC 7501). None where the OS won't say.
+/// printing (`conch status`'s OSC 7501). Only while `shell_pid` is still
+/// `holder_pid`'s child: a shell that exited (a lingering holder) and a pid
+/// since reused by some other process's are no pane's, and their terminal
+/// is never written. None where the OS won't say.
 #[cfg(target_os = "macos")]
-pub fn tty_of(shell_pid: u32) -> Option<PathBuf> {
+pub fn tty_of(shell_pid: u32, holder_pid: u32) -> Option<PathBuf> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let got = unsafe { libc::proc_pidinfo(shell_pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    if got != size || info.e_tdev == u32::MAX || info.e_tdev == 0 {
+    if got != size || info.pbi_ppid != holder_pid || info.e_tdev == u32::MAX || info.e_tdev == 0 {
         return None;
     }
     // devname answers from a static buffer.
@@ -124,7 +127,14 @@ pub fn tty_of(shell_pid: u32) -> Option<PathBuf> {
 /// line's `tty_nr` (the 7th field, the 5th after the parenthesised name)
 /// for a Unix 98 pty (majors 136–143).
 #[cfg(not(target_os = "macos"))]
-pub fn tty_of(shell_pid: u32) -> Option<PathBuf> {
+pub fn tty_of(shell_pid: u32, holder_pid: u32) -> Option<PathBuf> {
+    let stat = std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?;
+    let after = &stat[stat.rfind(')')? + 1..];
+    // After the name: state, ppid, pgrp, session, tty_nr.
+    let ppid: u32 = after.split_whitespace().nth(1)?.parse().ok()?;
+    if ppid != holder_pid {
+        return None;
+    }
     for fd in 0..3 {
         if let Ok(p) = std::fs::read_link(format!("/proc/{shell_pid}/fd/{fd}")) {
             let s = p.to_string_lossy();
@@ -133,8 +143,6 @@ pub fn tty_of(shell_pid: u32) -> Option<PathBuf> {
             }
         }
     }
-    let stat = std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?;
-    let after = &stat[stat.rfind(')')? + 1..];
     let tty: u64 = after.split_whitespace().nth(4)?.parse().ok()?;
     let major = (tty >> 8) & 0xfff;
     let minor = (tty & 0xff) | ((tty >> 12) & 0xfff00);

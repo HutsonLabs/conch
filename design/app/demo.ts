@@ -321,13 +321,15 @@ export function backend(ctx: Ctx) {
   // Installed in Claude Code: the ones a first install turned on, and any
   // turned on since (turning one off disables it, installed still).
   const installed = new Set(MODS.filter((m) => m.defaultEnabled).map((m) => m.id));
+  // A switch since the demo started: running sessions would need /reload-plugins.
+  let reload = false;
   const offIds = () => new Set(MODS.filter((m) => !modOn.get(m.id)).map((m) => m.id));
   const isOn = (n: number) => !!modOn.get(MODS[n - 1]?.id);
   const modsState = () => ({
     claude: { installed: true, path: "/usr/local/bin/claude", version: "2.1.353" },
     dir: "/Users/hutson/.conch/claude-mods",
     bundled: true,
-    reload: true,
+    reload,
     mods: MODS.map((m) => ({
       name: m.id, title: m.name, description: m.line, defaultEnabled: m.defaultEnabled,
       enabled: !!modOn.get(m.id), installed: installed.has(m.id),
@@ -396,6 +398,7 @@ export function backend(ctx: Ctx) {
     claude_mods_set: ({ name, enabled }) => {
       if (!modOn.has(name)) throw `no mod ${name}`;
       modOn.set(name, !!enabled);
+      reload = true;
       if (enabled) installed.add(name);
       return modsState();
     },

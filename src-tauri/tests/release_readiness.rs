@@ -996,7 +996,7 @@ fn linux_packages_are_conch_and_replace_term_hut() {
     for want in [
         "local deb=\"Conch_${VERSION}_${arch}.deb\" rpm=\"Conch-${VERSION}-1.${rpm_arch}.rpm\"",
         "for f in \"conch_${VERSION}_${a}.deb\" \"conch-${VERSION}-1.${rpm_arch}.rpm\"; do",
-        "usr/lib/conch/kit usr/bin/conch usr/bin/term-hut",
+        "usr/lib/conch/kit usr/lib/conch/claude-mods/.claude-plugin/marketplace.json usr/bin/conch usr/bin/term-hut",
     ] {
         assert!(build.contains(want), "build-linux.sh: {want}");
     }
@@ -1004,6 +1004,60 @@ fn linux_packages_are_conch_and_replace_term_hut() {
     for want in ["pkgname=conch-bin", "replaces=('term-hut-bin')", "conflicts=('term-hut' 'term-hut-bin')"] {
         assert!(pkgbuild.contains(want), "PKGBUILD: {want}");
     }
+}
+
+/// Every package carries the Claude Code mods (claude-mods/, the `conch`
+/// plugin marketplace) where the app copies them from
+/// (src/claude_mods.rs): the Mac bundle at Contents/Resources/claude-mods
+/// (tauri.macos.conf.json, merged with release.sh's own `files`), the deb
+/// and rpm at /usr/lib/conch/claude-mods (build-linux.sh, which checks both
+/// packages for the marketplace), the Arch package by repackaging the deb
+/// (build-arch.sh lists it with bsdtar), the Flatpak at
+/// /app/lib/conch/claude-mods. And the checkout has the marketplace to
+/// ship: a release without it fails here, never a dev build.
+#[test]
+fn every_package_ships_the_claude_mods() {
+    const MARKETPLACE: &str = "claude-mods/.claude-plugin/marketplace.json";
+    let mods = repo_root().join("claude-mods");
+    let market: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo_root().join(MARKETPLACE)).unwrap_or_else(|e| panic!("{MARKETPLACE}: {e} — the release has no Claude mods to ship")),
+    )
+    .unwrap_or_else(|e| panic!("{MARKETPLACE}: {e}"));
+    assert_eq!(market["name"], "conch", "the marketplace is conch: {market}");
+    let catalog: Vec<serde_json::Value> =
+        serde_json::from_str(&fs::read_to_string(mods.join("catalog.json")).expect("claude-mods/catalog.json")).expect("catalog.json");
+    assert!(!catalog.is_empty(), "catalog.json lists the mods");
+    for m in &catalog {
+        let name = m["name"].as_str().unwrap_or_else(|| panic!("a catalog entry without a name: {m}"));
+        assert!(mods.join("plugins").join(name).is_dir(), "claude-mods/plugins/{name}");
+        for k in ["title", "description"] {
+            assert!(m[k].is_string(), "{name}'s {k}");
+        }
+        assert!(m["defaultEnabled"].is_boolean(), "{name}'s defaultEnabled");
+    }
+
+    let mac: serde_json::Value = serde_json::from_str(&read_doc("src-tauri/tauri.macos.conf.json")).unwrap();
+    assert_eq!(mac["bundle"]["macOS"]["files"]["Resources/claude-mods"], "../claude-mods", "tauri.macos.conf.json: {mac}");
+    assert!(repo_root().join("src-tauri").join("../claude-mods").join(".claude-plugin/marketplace.json").is_file());
+    // release.sh's --config names other files; a merge patch keeps both.
+    let release = fs::read_to_string(script("release.sh")).unwrap();
+    assert!(release.contains(r#"\"files\":{\"Helpers/hold\":"#), "release.sh still passes its files as an object to merge");
+
+    let build = fs::read_to_string(script("build-linux.sh")).unwrap();
+    for want in [
+        r#"\"/usr/lib/conch/claude-mods\":\"../claude-mods\""#,
+        "for f in usr/lib/conch/kit usr/lib/conch/claude-mods/.claude-plugin/marketplace.json usr/bin/conch usr/bin/term-hut; do",
+        "[ -f /build/claude-mods/.claude-plugin/marketplace.json ] ||",
+    ] {
+        assert!(build.contains(want), "build-linux.sh: {want}");
+    }
+    let arch = fs::read_to_string(script("build-arch.sh")).unwrap();
+    assert!(
+        arch.contains("usr/lib/conch/claude-mods/.claude-plugin/marketplace.json") && arch.contains("bsdtar -tf /out/conch-bin-$V-1-$ARCH.pkg.tar.zst"),
+        "build-arch.sh lists the Arch package for the mods"
+    );
+    let flatpak = read_doc("flatpak/com.hutsonlabs.termhut.yml");
+    assert!(flatpak.contains("cp -R usr/lib/conch/claude-mods /app/lib/conch/claude-mods"), "the Flatpak installs the mods");
 }
 
 #[test]

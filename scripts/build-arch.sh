@@ -81,6 +81,11 @@ trap 'rm -rf "$OUT"' EXIT
     chown -R builder $S /pkgdest
     su builder -c "AUR_DEBS=$S/debs AUR_ARCHES=$ARCH PKGDEST=/pkgdest $S/scripts/aur-publish.sh $V"
     cp /pkgdest/conch-bin-$V-1-$ARCH.pkg.tar.zst /out/
+    # The package carries what the deb did: kit and the Claude Code mods
+    # (src-tauri/src/claude_mods.rs copies them from /usr/lib/conch/claude-mods).
+    for f in usr/lib/conch/kit usr/lib/conch/claude-mods/.claude-plugin/marketplace.json usr/bin/conch; do
+      bsdtar -tf /out/conch-bin-$V-1-$ARCH.pkg.tar.zst | grep -qx "$f" || { echo "the Arch package has no /$f"; exit 1; }
+    done
     # bun, pinned, from the npm registry (as build-linux.sh gets it), for the
     # tauri CLI signer: the same minisign signature the bundler gives a deb.
     curl -fsSL --retry 3 "https://registry.npmjs.org/@oven/$BUN_PKG/-/$BUN_PKG-$BUN_VERSION.tgz" | tar -xzf - -C /tmp

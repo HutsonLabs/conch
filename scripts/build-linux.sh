@@ -117,8 +117,12 @@ COMMON='
   # /usr/lib/conch/kit, where the app looks for it (src/kit.rs); the
   # Arch package and the Flatpak repackage the deb, so they carry it too.
   # Built with the size-tuned `kit` profile (Cargo.toml).
+  # The Claude Code mods (claude-mods/, the conch plugin marketplace) ship at
+  # /usr/lib/conch/claude-mods, where the app copies them from
+  # (src/claude_mods.rs); the Arch package and the Flatpak carry them too.
+  [ -f /build/claude-mods/.claude-plugin/marketplace.json ] || { echo "no claude-mods/ marketplace to ship"; exit 1; }
   kit_conf() { # <built kit>
-    F="{\"/usr/lib/conch/kit\":\"$1\"}"
+    F="{\"/usr/lib/conch/kit\":\"$1\",\"/usr/lib/conch/claude-mods\":\"../claude-mods\"}"
     echo "{\"bundle\":{\"linux\":{\"deb\":{\"files\":$F},\"rpm\":{\"files\":$F}}}}"
   }
   if [ -n "$TARGET" ]; then
@@ -135,12 +139,12 @@ COMMON='
     bun x @tauri-apps/cli build --bundles deb,rpm --config "$(kit_conf /target/kit/kit)"
     B=/target/release/bundle
   fi
-  # The packages must carry kit, the binary under its name and its old one,
+  # The packages must carry kit, the Claude mods, the binary under its name and its old one,
   # and replace the package by its old name. The mode of kit is not checked:
   # src/kit.rs runs a copy of one that lost its exec bit, but a package
   # without it has no kit. tauri writes deb entries without a leading ./
   # (usr/lib/...); accept both.
-  for f in usr/lib/conch/kit usr/bin/conch usr/bin/term-hut; do
+  for f in usr/lib/conch/kit usr/lib/conch/claude-mods/.claude-plugin/marketplace.json usr/bin/conch usr/bin/term-hut; do
     dpkg-deb -c $B/deb/*.deb | grep -qE " (\./)?$f( |$)" || { echo "the deb has no /$f"; exit 1; }
     rpm -qlp $B/rpm/*.rpm 2>/dev/null | grep -qx "/$f" || { echo "the rpm has no /$f"; exit 1; }
   done

@@ -1098,6 +1098,74 @@ test("the quick terminal ships off, and the Terminal pane records its hotkey", (
   });
 });
 
+// ---- Claude mods -----------------------------------------------------------------
+// Settings › Claude mods: the backend's state (claude_mods_list), a switch per
+// mod that goes through claude_mods_set, and the reload note.
+
+const modsState = (enabled = {}, extra = {}) => ({
+  claude: { installed: true, path: "/usr/local/bin/claude", version: "2.1.353" },
+  dir: "/Users/u/.conch/claude-mods",
+  bundled: true,
+  reload: false,
+  mods: [
+    { name: "conch-status-bridge", title: "Status bridge", description: "drives the tab", defaultEnabled: true,
+      enabled: enabled["conch-status-bridge"] ?? true, installed: true },
+    { name: "conch-kit-guard", title: "kit-in-a-mod", description: "kit's guard", defaultEnabled: false,
+      enabled: enabled["conch-kit-guard"] ?? false, installed: false },
+  ],
+  error: null,
+  ...extra,
+});
+
+test("Claude mods lists each mod with its switch, and a switch goes through claude_mods_set", async () => {
+  const sets = [];
+  replies.claude_mods_list = () => modsState();
+  replies.claude_mods_set = (a) => {
+    sets.push(a);
+    return modsState({ [a.name]: a.enabled }, { reload: true });
+  };
+  await withModalAsync("claudeMods", async () => {
+    expect(invokes).toContain("claude_mods_list");
+    await settle();
+    const pane = openPane();
+    const rows = pane.querySelectorAll(".settings-row").filter((r) => r.dataset.key?.startsWith("claudeMods."));
+    expect(rows.map((r) => r.querySelector(".settings-label").textContent)).toEqual(["Status bridge", "kit-in-a-mod"]);
+    expect(rows.map((r) => r.querySelector(".settings-hint").textContent)).toEqual(["drives the tab", "kit's guard"]);
+    const switches = rows.map((r) => r.querySelector("input"));
+    expect(switches.map((s) => s.checked)).toEqual([true, false]);
+    expect(pane.textContent).toContain("Claude Code 2.1.353");
+    expect(pane.textContent).toContain("Running Claude sessions pick this up after /reload-plugins or a restart.");
+
+    switches[1].checked = true;
+    fire(switches[1], "change");
+    await settle();
+    expect(sets).toEqual([{ name: "conch-kit-guard", enabled: true }]);
+    const after = openPane().querySelectorAll("input").filter((i) => i.id === "set-claudeMods-conch-kit-guard");
+    expect(after[0].checked).toBe(true);
+    expect(openPane().querySelector(".settings-mods-changed")).not.toBe(null);
+  });
+});
+
+test("Claude mods says so, and switches nothing, when Claude Code isn't installed", async () => {
+  replies.claude_mods_list = () => modsState({}, { claude: { installed: false, path: null, version: null } });
+  await withModalAsync("claudeMods", async () => {
+    await settle();
+    const pane = openPane();
+    expect(pane.textContent).toContain("Claude Code isn't installed");
+    const switches = pane.querySelectorAll("input").filter((i) => i.id.startsWith("set-claudeMods-"));
+    expect(switches.length).toBe(2);
+    expect(switches.every((s) => s.disabled && !s.checked)).toBe(true);
+    expect(pane.querySelector(".settings-mods-note").hidden).toBe(true);
+  });
+});
+
+test("search finds Claude mods", () => {
+  withModal("appearance", () => {
+    type("claude mods");
+    expect(shownTabs().map((t) => t.id)).toContain("set-tab-claudeMods");
+  });
+});
+
 // ---- The phone's settings ----------------------------------------------------------
 // The iPhone app shows only what works there: no rows about this machine, no
 // global hotkey, nothing that runs a local CLI.

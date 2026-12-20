@@ -324,7 +324,13 @@ impl Ctl {
                 Some("auth") => Some(Kind::Auth),
                 Some(k) => return Err(usage(format!("no kind {k:?}: permission, question or auth"))),
             };
-            let one_line = |t: &Option<String>| t.as_ref().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+            // One line, no control characters: the title and message are
+            // base64 on the wire (nothing in them can end the sequence or
+            // start another), and parse_report refuses a control character
+            // in either, so they are dropped here rather than refused.
+            let one_line = |t: &Option<String>| {
+                t.as_ref().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect::<String>())
+            };
             let rec = StatusRecord { id: None, state, kind, progress: None, app: None, title: one_line(&a.title), msg: one_line(&a.msg) };
             let body = report_body(&rec);
             if !matches!(parse_report(&body), Some(Report::Set(_))) {
@@ -337,7 +343,7 @@ impl Ctl {
             .lookup(&a.pane)
             .map_err(|e| failed(format!("pane {}'s holder: {e}", a.pane)))?
             .ok_or_else(|| CtlError::new(EXIT_NOT_FOUND, format!("no holder for pane {}", a.pane)))?;
-        let tty = holders::tty_of(rec.shell_pid)
+        let tty = holders::tty_of(rec.shell_pid, rec.pid)
             .ok_or_else(|| CtlError::new(EXIT_HOLDER_GONE, format!("pane {}'s terminal: its shell has none", a.pane)))?;
         let before = rec.status;
         write_tty(&tty, &sequence(&body)).map_err(|e| failed(format!("pane {}'s terminal {}: {e}", a.pane, tty.display())))?;

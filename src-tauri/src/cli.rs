@@ -169,6 +169,10 @@ struct AgentRunOpts {
     /// Reasoning effort override.
     #[arg(long)]
     effort: Option<String>,
+    /// Resume this Claude Code session (`claude --resume <id>`): the agent
+    /// picks up its conversation, the prompt its next turn.
+    #[arg(long, value_name = "SESSION_ID")]
+    resume: Option<String>,
 }
 
 #[derive(Args)]
@@ -697,6 +701,7 @@ fn agent_run_at(
         permission_mode: opts.permission_mode.clone(),
         model: opts.model.clone(),
         effort: opts.effort.clone(),
+        resume: opts.resume.clone(),
         label: opts.label.clone(),
         claude_bin: claude_bin.into(),
         started_by: started_by.into(),
@@ -2979,6 +2984,26 @@ mod tests {
         assert_eq!(o.prompt.as_deref(), Some("rotate the fixtures"));
         assert_eq!(o.model.as_deref(), Some("opus"));
         assert_eq!(o.effort.as_deref(), Some("high"));
+        assert!(o.resume.is_none());
+    }
+
+    #[test]
+    fn agent_run_resumes_a_session() {
+        let o = parsed_run(&[
+            "th", "agent", "run",
+            "--resume", "0f3c9a2e-5b1d-4e8a-9c7f-2a6b8d4e1f00",
+            "--prompt", "carry on with the migration",
+        ]);
+        assert_eq!(o.resume.as_deref(), Some("0f3c9a2e-5b1d-4e8a-9c7f-2a6b8d4e1f00"));
+        assert_eq!(o.prompt.as_deref(), Some("carry on with the migration"));
+        // A resumed session still needs its next turn: no prompt, no parse.
+        assert!(Cli::try_parse_from(["th", "agent", "run", "--resume", "s1"]).is_err());
+        assert!(Cli::try_parse_from(["th", "agent", "run", "--prompt", "p", "--resume"]).is_err(), "--resume takes an id");
+        let help = match Cli::try_parse_from(["th", "agent", "run", "--help"]) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("--help parsed"),
+        };
+        assert!(help.contains("--resume <SESSION_ID>"), "{help}");
     }
 
     #[test]
@@ -3053,6 +3078,44 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
+    /// `--resume` reaches claude's argv as `--resume <id>`: the stub prints
+    /// its arguments before echoing its stdin.
+    #[test]
+    fn agent_run_passes_resume_to_claude() {
+        let home = agent_temp_home("resume");
+        let opts = AgentRunOpts {
+            cwd: Some("/".into()),
+            prompt: Some("carry on".into()),
+            prompt_file: None,
+            label: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
+            resume: Some("sess-42".into()),
+        };
+        let stub = home.join("claude-argv-stub");
+        std::fs::write(&stub, "#!/bin/sh\nprintf 'ARGV %s\\n' \"$*\"\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (id, pid) =
+            agent_run_at(&opts, &home, &stub.to_string_lossy(), "cron", home_runner(&home)).expect("spawn");
+        let out = home.join(".conch/agents").join(&id).join("out.ndjson");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut seen = String::new();
+        while std::time::Instant::now() < deadline {
+            seen = std::fs::read_to_string(&out).unwrap_or_default();
+            if seen.lines().count() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(&home);
+        let argv = seen.lines().next().unwrap_or_default();
+        assert!(argv.starts_with("ARGV ") && argv.contains(" --resume sess-42"), "{seen}");
+        assert!(seen.contains("carry on"), "the prompt is the resumed session's next turn: {seen}");
+    }
+
     #[test]
     fn agent_run_spawns_detached_and_delivers_the_prompt() {
         // End to end under a scratch HOME, with a stub standing in for
@@ -3068,6 +3131,7 @@ mod tests {
             permission_mode: Some("acceptEdits".into()),
             model: None,
             effort: None,
+            resume: None,
         };
         let stub = stub_claude(&home);
         let (id, pid) =
@@ -3122,6 +3186,7 @@ mod tests {
             permission_mode: None,
             model: None,
             effort: None,
+            resume: None,
         };
         let stub = stub_claude(&home);
         let (id, pid) =
@@ -3139,6 +3204,7 @@ mod tests {
             permission_mode: None,
             model: None,
             effort: None,
+            resume: None,
         };
         let err = agent_run_at(&missing, &home, "/bin/cat", "user", |_| {
             panic!("nothing may spawn when the prompt file is unreadable")
@@ -3188,6 +3254,7 @@ mod tests {
             permission_mode: None,
             model: None,
             effort: None,
+            resume: None,
         };
         let err = agent_run_at(&opts, &home, "/bin/cat", "user", |_| {
             panic!("nothing may spawn into a cwd that does not exist")

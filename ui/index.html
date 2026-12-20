@@ -1805,6 +1805,11 @@
       .settings-row { display: flex; align-items: center; gap: 0.75rem; min-height: 2.5rem;
         padding: 0.4375rem 0.75rem; }
       .settings-row + .settings-row { border-top: 1px solid var(--border); }
+      /* Settings › Claude mods: Claude Code's line, a row per mod, the note. */
+      .settings-mods-list > .settings-row, .settings-mods-note { border-top: 1px solid var(--border); }
+      .settings-mods-note[hidden] { display: none; }
+      .settings-mods-note .settings-hint { white-space: normal; }
+      .settings-mods-note .settings-mods-changed { color: var(--accent); }
       /* A deep-linked row: lit, so the eye lands on it without the pane reflowing. */
       .settings-hit { background: var(--accent-sel); }
       .settings-text { flex: 1; min-width: 0; }

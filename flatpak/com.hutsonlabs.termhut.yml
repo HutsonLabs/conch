@@ -102,6 +102,10 @@ modules:
       # a copy of it from ~/.conch/bin (src-tauri/src/kit.rs). A deb from
       # before kit shipped has none.
       - for d in conch term-hut; do if [ -f usr/lib/$d/kit ]; then install -Dm755 usr/lib/$d/kit /app/lib/conch/kit; break; fi; done
+      # The Claude Code mods (Settings › Claude mods): /app/lib/conch/claude-mods,
+      # which the app copies to ~/.conch/claude-mods for the host's claude
+      # (src-tauri/src/claude_mods.rs). A deb from before they shipped has none.
+      - if [ -d usr/lib/conch/claude-mods ]; then mkdir -p /app/lib/conch && cp -R usr/lib/conch/claude-mods /app/lib/conch/claude-mods; fi
       - install -Dm644 com.hutsonlabs.termhut.desktop
           /app/share/applications/com.hutsonlabs.termhut.desktop
       - install -Dm644 com.hutsonlabs.termhut.metainfo.xml

@@ -147,6 +147,9 @@ the project in Conch the next morning (on that machine, or another one over
 ssh) and ⌘⇧Y reviews what it changed like any other agent's, because it *is*
 any other agent, with its meta recording that cron started it and when.
 
+`--resume <session-id>` picks up an earlier Claude Code session instead of
+starting a new one (`claude --resume <id>`): the prompt is its next turn.
+
 Unattended runs want `--permission-mode acceptEdits` so no permission prompt
 stalls them overnight — there is nobody attached to answer one. An agent that
 stalls anyway stays blocked until its process is ended (its pid is in the

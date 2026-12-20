@@ -55,6 +55,7 @@ import { appIconStyle } from "./appIconSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
 import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
+import { claudeLine, footer as modsFooter, modRows } from "./claudeMods.js";
 
 /// Why matching Claude Code does nothing on this machine, or null.
 function claudeSkinProblem() {
@@ -70,7 +71,8 @@ function claudeSkinProblem() {
 // so neither the DEFAULTS check nor Reset applies to them.
 // kit's switch is one too: what it shows is installed.json, and turning it
 // runs an install, so a Reset can't simply put the setting back.
-const UNSTORED = ["cli", "updates", "kit", "kitVersion"];
+// So is the Claude mods list: each switch is Claude Code's own setting.
+const UNSTORED = ["cli", "updates", "kit", "kitVersion", "claudeMods"];
 
 // The font menus: the families the app ships first, then every installed one
 // (src-tauri/src/fonts.rs font_families). Only the bundled two are certain, so
@@ -158,6 +160,12 @@ const ICONS = {
     "M9.615 20h-2.615a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8",
     "M14 19l2 2l4 -4",
     "M9 8h4m-4 4h2",
+  ]),
+  // Tabler "puzzle": a Claude Code plugin, fitted in.
+  claudeMods: stroked([
+    "M4 7h3a1 1 0 0 0 1 -1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1" +
+      "a2 2 0 0 1 0 4h-1a1 1 0 0 0 -1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-1a2 2 0 0 0 -4 0v1" +
+      "a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h1a2 2 0 0 0 0 -4h-1a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1",
   ]),
   // Tabler "microscope".
   experiments: stroked([
@@ -527,6 +535,27 @@ export const SECTIONS = [
     ],
   }),
   section({
+    // Conch's Claude Code mods (claude-mods/, src-tauri/src/claude_mods.rs):
+    // a plugin marketplace the app ships and registers with Claude Code at
+    // launch; each switch installs, enables or disables one through
+    // `claude plugin`. Desktop only: it acts on this machine's Claude Code.
+    id: "claudeMods",
+    title: "Claude mods",
+    icon: ICONS.claudeMods,
+    desktop: true,
+    blurb:
+      "Plugins for Claude Code that Conch ships: they let a Claude session drive its tab and " +
+      "notch, see other panes, run processes in a dock, and guard what it touches. Each is a " +
+      "Claude Code plugin from the conch marketplace, on for every session on this machine.",
+    groups: [
+      { title: "Mods", fields: [
+        { key: "claudeMods", type: "claudeMods", label: "Claude Code", desktop: true,
+          hint: "Conch's Claude Code plugins: status bridge, @pane mentions, process dock, collision " +
+            "guard, cache keeper, touch map, secret shield, /detach and kit's guard." },
+      ] },
+    ],
+  }),
+  section({
     id: "notifications",
     title: "Notifications",
     icon: ICONS.notifications,
@@ -649,6 +678,7 @@ const SYNONYMS = {
   editorTabSize: "tab spaces",
   topbarCrumbs: "location path breadcrumbs",
   sidebarTabs: "files git sessions switcher tree changes agents",
+  claudeMods: "claude mods plugins marketplace hooks reload-plugins",
 };
 // Every theme the picker can show: Default, then Gogh's once the catalog
 // has landed (it starts loading when the modal opens; a search typed before
@@ -973,6 +1003,7 @@ class SettingsModal {
       : f.type === "updates" ? this.updatesRow(f)
       : f.type === "kit" ? this.kitRow(f)
       : f.type === "kitVersion" ? this.kitVersionRow(f)
+      : f.type === "claudeMods" ? this.claudeModsRow(f)
       : f.type === "themes" ? this.themesRow(f, query)
       : f.type === "toggles" ? this.togglesRow(f)
       : f.type === "appIcons" ? this.appIconsRow(f)
@@ -1448,6 +1479,76 @@ class SettingsModal {
         this.kitVersionPaint?.(st.info);
       });
     return row;
+  }
+
+  /// Settings › Claude mods (claudeMods.js, the states; claude_mods.rs runs
+  /// them): Claude Code's line, then a switch per mod, then the reload note.
+  /// Each switch goes through `claude plugin`, and what it shows is what
+  /// Claude Code answers back, not a stored setting.
+  claudeModsRow(f) {
+    const box = div("settings-mods");
+    const { row: head, hint: headHint } = this.frame(f);
+    headHint.hidden = false;
+    box.appendChild(head);
+    const list = div("settings-mods-list");
+    const note = div("settings-row settings-mods-note");
+    const noteText = div("settings-hint");
+    note.appendChild(noteText);
+    box.append(list, note);
+    const st = { state: null, busy: null };
+    const paint = () => {
+      const line = claudeLine(st.state);
+      headHint.textContent = st.state?.error ? `${line.text} — ${st.state.error}` : line.text;
+      headHint.className = "settings-hint" + (line.tone || st.state?.error ? " settings-warn" : "");
+      head.title = st.state?.claude?.path ?? "";
+      list.replaceChildren();
+      for (const r of modRows(st.state, st.busy)) {
+        const row = div("settings-row");
+        row.dataset.key = `claudeMods.${r.name}`;
+        const text = div("settings-text");
+        const lineEl = div("settings-labelline");
+        const label = el("label", "settings-label", r.title);
+        lineEl.append(label);
+        const hint = div("settings-hint", r.description);
+        hint.title = r.description;
+        text.append(lineEl, hint);
+        const wrap = div("settings-check");
+        const input = el("input", "settings-switch");
+        input.type = "checkbox";
+        input.setAttribute("role", "switch");
+        input.id = `set-claudeMods-${r.name}`;
+        input.checked = r.checked;
+        input.disabled = r.disabled;
+        label.htmlFor = input.id;
+        input.addEventListener("change", () => toggle(r.name, input.checked));
+        wrap.appendChild(input);
+        row.append(text, wrap);
+        list.appendChild(row);
+      }
+      const foot = modsFooter(st.state);
+      note.hidden = !foot;
+      noteText.textContent = foot?.text ?? "";
+      noteText.className = "settings-hint" + (foot?.tone ? " settings-mods-changed" : "");
+    };
+    const toggle = async (name, enabled) => {
+      st.busy = { name, enabled };
+      paint();
+      try {
+        st.state = await invoke("claude_mods_set", { name, enabled });
+      } catch (e) {
+        st.state = { ...(st.state ?? {}), error: String(e) };
+      }
+      st.busy = null;
+      paint();
+    };
+    paint();
+    invoke("claude_mods_list")
+      .then((s) => { st.state = s; })
+      .catch((e) => {
+        st.state = { claude: { installed: false }, mods: [], error: String(e) };
+      })
+      .finally(paint);
+    return box;
   }
 
   /// kit's version, under its switch: which kit this build runs.

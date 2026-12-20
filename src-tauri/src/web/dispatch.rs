@@ -433,6 +433,10 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "kit_set_enabled" => j(crate::kit::set_enabled_now(arg(&a, "on")?)?),
         "kit_status" => j(crate::kit::status_now(&arg::<String>(&a, "path")?)?),
         "kit_jj_adopt" => j(crate::kit::adopt_now(&arg::<String>(&a, "path")?)?),
+        // Settings › Claude mods (claude_mods.rs): the daemon's machine's
+        // Claude Code, for the same reason.
+        "claude_mods_list" => j(crate::claude_mods::list_now()),
+        "claude_mods_set" => j(crate::claude_mods::set_now(&arg::<String>(&a, "name")?, arg(&a, "enabled")?)),
         "session_info" => j(crate::session_info(app.state(), arg(&a, "termId")?)?),
         // Listings are keyed by client for the stale-token check, like
         // watches: this browser's listing generations never collide with the

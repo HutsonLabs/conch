@@ -72,7 +72,7 @@ test("claude_mods_list / claude_mods_set: the nine with their defaults, toggled 
   expect(st.claude).toEqual({ installed: true, path: "/usr/local/bin/claude", version: "2.1.353" });
   expect(st.error).toBeNull();
   expect(st.bundled).toBe(true);
-  expect(st.reload).toBe(true);
+  expect(st.reload).toBe(false); // nothing switched yet
   expect(typeof st.dir).toBe("string");
   expect(st.mods.map((m) => m.name)).toEqual(NAMES);
   for (const m of st.mods) {
@@ -83,6 +83,7 @@ test("claude_mods_list / claude_mods_set: the nine with their defaults, toggled 
   expect(st.mods.find((m) => m.name === "conch-kit-guard").enabled).toBe(false);
   const off = await demo.invoke("claude_mods_set", { name: "conch-secret-shield", enabled: false });
   expect(off.mods.find((m) => m.name === "conch-secret-shield")).toMatchObject({ enabled: false, installed: true });
+  expect(off.reload).toBe(true);
   const on = await demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: true });
   expect(on.mods.find((m) => m.name === "conch-kit-guard")).toMatchObject({ enabled: true, installed: true });
   expect((await demo.invoke("claude_mods_list", {})).mods.find((m) => m.name === "conch-secret-shield").enabled).toBe(false);
