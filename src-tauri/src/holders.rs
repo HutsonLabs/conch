@@ -1483,7 +1483,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path();
         let cur = env!("CARGO_PKG_VERSION");
-        for name in ["hold", "hold-1.0.0", "hold-1.0.1", "hut-tap", "hold-999.0.0", &format!("hold-{cur}")] {
+        // Newer than this build whatever its version (release versions are
+        // dated, `261220.1605.231`, so no fixed literal stays newer).
+        let (major, rest) = cur.split_once('.').unwrap();
+        let newer = format!("hold-{}.{rest}", major.parse::<u64>().unwrap() + 1);
+        for name in ["hold", "hold-1.0.0", "hold-1.0.1", "hut-tap", &newer, &format!("hold-{cur}")] {
             std::fs::write(bin.join(name), b"x").unwrap();
         }
         let mut gone = prune_hold_bins(bin).unwrap();
@@ -1492,7 +1496,7 @@ mod tests {
         let mut left: Vec<String> =
             std::fs::read_dir(bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        let mut want = vec!["hold".to_string(), "hut-tap".into(), "hold-999.0.0".into(), format!("hold-{cur}")];
+        let mut want = vec!["hold".to_string(), "hut-tap".into(), newer.clone(), format!("hold-{cur}")];
         want.sort();
         assert_eq!(left, want);
     }

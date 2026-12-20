@@ -38,6 +38,12 @@ fn scan(home: &Path, runtime: &Path) -> LiveHolders {
     LiveHolders::parse(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// A version newer than `v`: its first component plus one.
+fn newer_than(v: &str) -> String {
+    let (major, rest) = v.split_once('.').unwrap_or((v, "0.0"));
+    format!("{}.{rest}", major.parse::<u64>().expect("a numeric version") + 1)
+}
+
 #[test]
 fn a_holder_outlives_the_prune_of_the_binary_it_runs_from() {
     let tmp = tempfile::Builder::new().prefix("hp").tempdir_in("/tmp").unwrap();
@@ -64,13 +70,22 @@ fn a_holder_outlives_the_prune_of_the_binary_it_runs_from() {
         linger: Some(Duration::from_millis(100)),
         shell_integration: false,
     };
+    // The scan also reads the fixed `/tmp/hut-<uid>/.holders`, where this
+    // machine's own holders of this version may run: count those first so
+    // only the test's holder satisfies the check below.
+    let count = |live: &LiveHolders| live.by_version.get(version).copied().unwrap_or(0);
+    let before = count(&scan(&tmp.path().join("home"), tmp.path()));
     let held = Held(spawn_with(&old, &dir, &opts).expect("holder starts"));
     assert_eq!(held.0.version, version);
 
     let live = scan(&tmp.path().join("home"), tmp.path());
     assert!(live.by_version.get(version).is_some_and(|n| *n >= 1), "the holder wasn't found: {live:?}");
+    assert!(count(&live) > before, "only holders other than the test's were found: {live:?}");
 
-    let current = "99.0.1";
+    // Newer than this build, whatever its version (release versions are
+    // dated, `261220.1605.231`, so no fixed literal stays newer).
+    let current = newer_than(version);
+    let current = current.as_str();
     let installed = vec![name(current), name(version)];
     let gone = prune_unused(&installed, "hut-server-stable-", current);
     assert_eq!(gone, vec![name(version)]);
