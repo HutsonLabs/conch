@@ -12,15 +12,15 @@
 // the tests pin. Every call that names a server (`conn`) is answered from it.
 // The shell is scripted (a handful of read-only commands), not a real one:
 // the page may be open on another device on the LAN. Its `claude mod <n>`
-// plays a Claude Code mod's scene (mods.ts), which also drives the app's
-// chrome the way the mod would: a split opens a real panel beside the pane,
-// a touched file shows in the Files sidebar, a detached agent joins the
-// agents list, and the scene shows in the Sessions view.
+// plays a Claude Code mod's scene (mods.ts): all of it drawn inside Claude
+// Code's TUI in this one pane, with the light touches a mod gives the app's
+// chrome (the tab's title, progress and marks, program status, the tint) and
+// a detached agent in the agents list; the scene shows in the Sessions view.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
-import { modsMenu, parseModCommand, playMods, type Pane, type Player } from "./mods.ts";
+import { modsMenu, parseModCommand, playMods, type Player } from "./mods.ts";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
@@ -227,9 +227,6 @@ type Shell = {
   cols: number; rows: number;
   /// A mods scene playing in the pane (mods.ts): it takes the keys until it ends.
   player?: Player | null;
-  /// The shell whose scene opened this one beside it: while that scene
-  /// plays, keys typed here (the new panel has the focus) go to it.
-  owner?: Shell | null;
 };
 
 /* ---- agent sessions: the sidebar's Sessions view ----
@@ -315,13 +312,6 @@ export function backend(ctx: Ctx) {
   let live: { title: string | null; screen: string; at: number } | null = null;
   // Detached agents a scene started (/detach), for agents_list.
   const detached: unknown[] = [];
-  // The panel a scene opened beside its pane, reused while it's open; and
-  // the scene waiting for the next pty_spawn to be that panel.
-  let sibling: Shell | null = null;
-  let awaitingSplit: ((sh: Shell) => void) | null = null;
-  let ideCall = 0;
-  const paneOf = (sh: Shell): Pane => ({ write: (s) => shells.has(sh.id) && out(sh, s) });
-
   function play(sh: Shell, from: number, auto: boolean) {
     const io = {
       cols: () => sh.cols,
@@ -329,31 +319,6 @@ export function backend(ctx: Ctx) {
       write: (s: string) => out(sh, s),
       delay,
       status: (records: unknown[]) => ctx.emit(`pty://status/${sh.id}`, { gen: sh.gen, records }),
-      split: () => {
-        if (sibling && shells.has(sibling.id)) {
-          sibling.owner = sh;
-          return Promise.resolve(paneOf(sibling));
-        }
-        return new Promise<Pane | null>((resolve) => {
-          const take = (s: Shell) => {
-            sibling = s;
-            s.owner = sh;
-            // Its xterm is up before the first bytes.
-            setTimeout(() => resolve(paneOf(s)), 150 * speed);
-          };
-          awaitingSplit = take;
-          // ⌘⇧T's: a new shell in a panel to the right (keys.js "new-panel").
-          ctx.emit("menu://action", { id: "new-panel" });
-          setTimeout(() => {
-            if (awaitingSplit !== take) return;
-            awaitingSplit = null;
-            resolve(null);
-          }, 4000 * Math.max(speed, 0.01));
-        });
-      },
-      // The IDE bridge's openFile (ui/src/ide.js): the Files sidebar opens on it.
-      reveal: (rel: string) =>
-        ctx.emit("ide://tool_call", { id: `demo-${++ideCall}`, name: "openFile", args: { filePath: join(REPO, rel) } }),
       detach: (row: unknown) => detached.push(row),
       live: (title: string | null, screen: string | null) => {
         live = screen == null ? null : { title, screen, at: Math.floor(Date.now() / 1000) };
@@ -427,8 +392,6 @@ export function backend(ctx: Ctx) {
     resolve_local_dir: ({ path }) => path,
     ssh_realpath: ({ path }) => path,
     agents_list: (a) => (!a.conn ? [{ id: "ag0", live: true, meta: { cwd: REPO } }, ...detached] : W.agents_list(a)),
-    // ide.js answers the scenes' openFile here; nothing waits on it.
-    ide_tool_result: () => null,
     // The agents read (ui/src/agentStore.js) on a server, the world's: every
     // holder there, each pane's screen, and its Claude Code — so the phone
     // (/app/?mobile=1) shows the mockups' agents. (REMOTE_WINDOWS' legacy
@@ -505,11 +468,7 @@ export function backend(ctx: Ctx) {
     pty_spawn: ({ termId, cwd, cols, rows }) => {
       const sh: Shell = { id: termId, cwd: cwd || REPO, line: "", gen: ++gen, seq: 0, cols: cols || 100, rows: rows || 30 };
       shells.set(termId, sh);
-      // The panel a scene asked for: the scene writes what runs in it.
-      const take = awaitingSplit;
-      awaitingSplit = null;
-      if (take) take(sh);
-      else setTimeout(() => out(sh, `\x1b[2mConch demo shell · type help\x1b[0m\r\n${PROMPT(sh.cwd)}`), 80);
+      setTimeout(() => out(sh, `\x1b[2mConch demo shell · type help\x1b[0m\r\n${PROMPT(sh.cwd)}`), 80);
       return sh.gen;
     },
     pty_write: ({ termId, data }) => {
@@ -517,7 +476,7 @@ export function backend(ctx: Ctx) {
       if (!sh) return null;
       const text = typeof data === "string" ? data : new TextDecoder().decode(new Uint8Array(data ?? []));
       for (const ch of text) {
-        const player = sh.player ?? sh.owner?.player;
+        const player = sh.player;
         if (player) {
           player.key(ch);
         } else if (ch === "\r") {

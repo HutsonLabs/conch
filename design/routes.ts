@@ -157,7 +157,7 @@ kbd{font:12px "SF Mono",Menlo,monospace;padding:1px 5px;border:1px solid hsl(237
 <h1>Conch mockups</h1>
 <h2>The app, clickable</h2>
 <p>The real <code>ui/</code> from this working tree, on a demo backend: this repo's files (read-only; saves stay in memory), made-up servers and agents, a scripted shell. To comment on anything, press <kbd>C</kbd> or the Comment pill (top centre, or in the toolbar over the iPhone and iPad), then click it.</p>
-<p><b>Claude Code mods:</b> in the desktop app's terminal pane, type <code>claude mods</code> for ten proposed mods (plugins of TypeScript hooks), then <code>claude mod 1</code>…<code>10</code> or <code>claude mod all</code> to play them. Each draws its band, pane, status entry or toast in a Claude Code session and drives the app for real: the tab's title, progress and marks, a panel opened beside, files shown in Files, an agent in Sessions. <a href="/claude-customization.html" style="color:hsl(267,84%,81%)">What Claude Code lets you customize</a>.</p>
+<p><b>Claude Code mods:</b> in the desktop app's terminal pane, type <code>claude mods</code> for ten proposed mods (plugins of TypeScript hooks), then <code>claude mod 1</code>…<code>10</code> or <code>claude mod all</code> to play them. Each stays inside Claude Code's TUI in the one terminal: the mod's pane beside the conversation (below it in a narrow pane) and its own treatment above the prompt — a status band, chips, buttons, a meter, a toast, a breadcrumb, a banner. The app gets only the light touches: the tab's title, progress and marks, program status, the tint, an agent in Sessions. <a href="/claude-customization.html" style="color:hsl(267,84%,81%)">What Claude Code lets you customize</a>.</p>
 <div class="grid">
 ${apps}
 </div>

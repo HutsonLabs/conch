@@ -1,27 +1,25 @@
 // The design site's Claude Code mods (design/app/mods.ts), played in the
-// demo shell (design/app/demo.ts) at speed 0: each scene draws, sends the
-// escape sequences Conch reads, drives the app's events where the mod would,
-// and gives the shell back.
+// demo shell (design/app/demo.ts) at speed 0: each scene stays inside Claude
+// Code's TUI in the one pane (a mod pane beside the conversation, a treatment
+// above the prompt), sends the escape sequences Conch reads, and gives the
+// shell back. No scene opens a second Conch pane or panel.
 import { test, expect } from "bun:test";
 import { backend } from "../../design/app/demo.ts";
-import { MODS, modsMenu, parseModCommand } from "../../design/app/mods.ts";
+import { MODS, modsMenu, parseModCommand, plain as plainOf } from "../../design/app/mods.ts";
 import { readScreen } from "../src/agentSessions.js";
 
 const dec = new TextDecoder();
 
-/// A demo backend with one shell (t1), a UI that opens the panel a scene
-/// asks for (t2), and everything it emitted.
+/// A demo backend with one shell (t1) and everything it emitted.
 function world() {
   const events = [];
-  const text = { t1: "", t2: "" };
-  let demo;
-  demo = backend({
+  const text = { t1: "" };
+  const demo = backend({
     speed: 0,
     emit: (event, payload) => {
       events.push({ event, payload });
       const m = /^pty:\/\/output\/(t\d)$/.exec(event);
-      if (m) text[m[1]] += dec.decode(new Uint8Array(payload.bytes));
-      if (event === "menu://action" && payload.id === "new-panel") demo.invoke("pty_spawn", { termId: "t2", cwd: null, cols: 60, rows: 24 });
+      if (m) text[m[1]] = (text[m[1]] ?? "") + dec.decode(new Uint8Array(payload.bytes));
     },
   });
   demo.invoke("pty_spawn", { termId: "t1", cwd: null, cols: 100, rows: 30 });
@@ -55,8 +53,22 @@ test("claude mods lists all ten; help names it", async () => {
   expect(parseModCommand("ls")).toBeNull();
 });
 
+/// The mod pane's frame in a screen: its title bar (`╭─ ◫ title … ✕ ─╮`),
+/// beside the conversation or across the width, and its bottom border.
+const paneTitle = (screen) => /╭─ ◫ ([^─]+?) +─*( ✕ )?─╮/.exec(screen)?.[1] ?? null;
+/// The prompt box: the last ╭…╮ spanning the width, and the rows above it.
+function abovePrompt(screen) {
+  const lines = screen.split("\n");
+  let i = lines.length - 1;
+  while (i >= 0 && !/^╭─+╮$/.test(lines[i])) i--;
+  const rows = [];
+  for (let j = i - 1; j >= 0 && lines[j].trim(); j--) rows.unshift(lines[j]);
+  return rows;
+}
+
 /// Plays mod n, waits for it to hold on its last frame, checks the Sessions
-/// card and the frame's width, quits, and returns what happened.
+/// card, the pane, what's above the prompt and the frame's width (100 cols,
+/// then 64), quits, and returns what happened.
 async function play(n) {
   const w = world();
   await w.until(() => w.text.t1.includes("❯"), "the first prompt");
@@ -66,18 +78,43 @@ async function play(n) {
   const card = sessions.find((s) => s.session === "hut_sh_mods");
   expect(card).toBeTruthy();
   const screen = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
-  for (const line of screen.split("\n")) expect([...line].length).toBeLessThanOrEqual(100);
-  // A narrower pane redraws to fit.
+  const lines = screen.split("\n");
+  for (const line of lines) expect([...line].length).toBeLessThanOrEqual(100);
+  expect(lines.length).toBeLessThanOrEqual(30);
+  // At 100 columns the mod's pane is a bordered column beside the conversation.
+  expect(paneTitle(screen)).toBeTruthy();
+  const side = lines.filter((l) => /│\s*$/.test(l) && [...l].length > 64);
+  expect(side.length).toBeGreaterThan(5);
+  const above = abovePrompt(screen);
+  expect(above.length).toBeGreaterThan(0);
+  // A narrower pane redraws to fit: the pane waits below the conversation as
+  // a one-line strip.
   await w.demo.invoke("pty_resize", { termId: "t1", cols: 64, rows: 20 });
   const narrow = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
   for (const line of narrow.split("\n")) expect([...line].length).toBeLessThanOrEqual(64);
+  expect(narrow.split("\n").length).toBeLessThanOrEqual(20);
+  expect(narrow).toContain("▸ ◫");
+  expect(narrow).toMatch(/^╭─+╮$/m);
+  // Taller but still narrow: the pane is boxed across the width.
+  await w.demo.invoke("pty_resize", { termId: "t1", cols: 64, rows: 34 });
+  const stacked = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
+  for (const line of stacked.split("\n")) expect([...line].length).toBeLessThanOrEqual(64);
+  expect(/^╭─ ◫ /m.test(stacked)).toBe(true);
+  await w.demo.invoke("pty_resize", { termId: "t1", cols: 100, rows: 30 });
+  // Nothing outside the one pane: no panel, no second shell, no Files reveal.
+  expect(w.events.some((e) => e.event === "menu://action")).toBe(false);
+  expect(w.events.some((e) => e.event === "ide://tool_call")).toBe(false);
+  expect(Object.keys(w.text)).toEqual(["t1"]);
+  // The tab's chrome: a title and program status, at least.
+  expect(w.text.t1).toMatch(/\x1b\]0;[^\x07]+\x07/);
+  expect(w.text.t1).toContain("\x1b]7501;state=");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
   expect(w.text.t1).toContain("\x1b[?1049h");
   expect(w.text.t1).toContain("\x1b[?1049l");
   expect((await w.demo.invoke("pane_sessions", {})).some((s) => s.session === "hut_sh_mods")).toBe(false);
   const status = w.events.filter((e) => e.event === "pty://status/t1").map((e) => e.payload.records);
-  return { ...w, screen, card, status, ide: w.events.filter((e) => e.event === "ide://tool_call").map((e) => e.payload.args.filePath) };
+  return { ...w, screen, narrow, card, status, above: above.join("\n"), pane: paneTitle(screen) };
 }
 
 test("1 status bridge: OSC 7501 working → blocked (permission) → done, with the tab's progress and marks", async () => {
@@ -96,6 +133,10 @@ test("1 status bridge: OSC 7501 working → blocked (permission) → done, with 
   expect(r.status.at(-1)[0].state).toBe("done");
   expect(r.card.title).toBe("✳ Fix the flaky minimap test");
   expect(readScreen(r.screen).working).toBe(false);
+  expect(r.pane).toBe("Turn timeline");
+  expect(r.screen).toContain("blocked · permission");
+  expect(r.above).toMatch(/▌✓ done · 12\/12 pass +Conch: tab ✳/);
+  expect(r.text.t1).toMatch(/▌[^\n]*working/);
 });
 
 test("1's permission prompt reads as an ask in the Sessions view while it's up", async () => {
@@ -107,83 +148,123 @@ test("1's permission prompt reads as an ask in the Sessions view while it's up",
   expect(readScreen(screen).ask?.tool).toBe("Bash");
 });
 
-test("2 @pane mentions: a tests panel opens beside, the mention attaches it, the panel goes green", async () => {
+test("2 @pane mentions: no split — the mentioned pane is previewed in the mod's pane; autocomplete, then a chip, above the prompt", async () => {
   const r = await play(2);
-  expect(r.events.some((e) => e.event === "menu://action" && e.payload.id === "new-panel")).toBe(true);
-  expect(r.text.t2).toContain("1 fail");
-  expect(r.text.t2).toContain("12 pass");
   expect(r.text.t1).toContain("@pane:tests");
+  expect(r.text.t1).toContain("@pane:nas");
   expect(r.text.t1).toContain("⧉ pane:tests");
-  expect(r.ide.some((p) => p.endsWith("/ui/src/minimap.js"))).toBe(true);
+  expect(r.text.t1).toContain("attached on send");
+  // The preview went from failing to green, live.
+  expect(r.text.t1).toContain("Received:");
+  expect(r.pane).toBe("pane:tests · attached");
+  expect(r.screen).toContain("12 pass");
+  expect(r.above).toContain("⧉ pane:tests");
 });
 
-test("3 sibling-pane runner: `bun run dev &` becomes conch split, the panel runs it, conch_wait matches", async () => {
+test("3 process dock: `bun run dev &` becomes a managed process, its log in the pane, ready detected, Restart / Stop above", async () => {
   const r = await play(3);
+  expect(MODS[2].name).toBe("Process dock");
   expect(r.text.t1).toContain("bun run dev &");
-  expect(r.text.t1).toContain("conch split -- bun run dev");
-  expect(r.text.t1).toContain("conch_wait");
-  expect(r.text.t2).toContain("ready on :5173");
+  expect(r.text.t1).toContain("dock start dev -- bun run dev");
+  expect(r.text.t1).toContain("dock_wait");
+  expect(r.text.t1).toContain("dev starting…");
+  expect(r.text.t1).not.toContain("conch split");
+  expect(r.pane).toBe("dev · bun run dev");
+  expect(r.screen).toContain("ready in 2318 ms");
+  expect(r.screen).toContain("✓ ready");
+  expect(r.above).toContain("● dev :5173 ready");
+  expect(r.above).toContain("[ Restart ]");
+  expect(r.above).toContain("[ Stop ]");
 });
 
-test("4 collision guard: the edit is paused with Allow / Deny / Show diff, then denied", async () => {
+test("4 collision guard: their diff in the pane, an amber band with Allow / Deny / Show diff, then denied", async () => {
   const r = await play(4);
-  expect(r.text.t1).toContain("edited this 6m ago");
-  expect(r.text.t1).toContain("Show diff");
+  expect(r.text.t1).toContain("was edited by");
+  expect(plainOf(r.text.t1)).toContain("[ Allow ] [ Deny ] [ Show diff ]");
+  expect(r.text.t1).toContain("\x1b[48;5;94m");
   expect(r.text.t1).toContain("Denied by conch-collision");
   expect(r.text.t1).toMatch(/\x1b\]7501;state=blocked:[^\x07]*:kind=question/);
+  expect(r.pane).toBe("Their diff · terminals.js");
+  expect(r.screen).toContain("+ const FIRST_RETRY_MS = 250;");
+  expect(r.screen).toContain("opened by [ Show diff ]");
+  expect(r.above).toContain("sent to 'Fix ssh reconnect backoff'");
 });
 
-test("5 cache keeper: the band counts down and the tab's progress is the context's fill", async () => {
+test("5 cache keeper: the band counts down, the pane breaks the usage down, the tab's progress is the context's fill", async () => {
   const r = await play(5);
   expect(r.text.t1).toContain("142k/200k");
   expect(r.text.t1).toContain("cache warm");
+  expect(r.text.t1).toContain("cache cooling");
+  expect(r.text.t1).toContain("re-warmed");
   expect(r.text.t1).toContain("\x1b]9;4;1;71\x07");
   expect(r.text.t1).toContain("\x1b]9;4;1;76\x07");
-  expect(r.text.t1).toContain("re-warmed before expiry");
+  expect(r.text.t1).toContain("\x1b]9;Cache keeper re-warmed");
   expect(r.text.t1).toContain("3:42");
+  expect(r.pane).toBe("Usage");
+  expect(r.screen).toContain("messages");
+  expect(r.screen).toContain("resets 2:14");
+  expect(r.above).toMatch(/ctx .* 152k\/200k .* 5h .* wk .*♨ cache warm 4:\d\d/);
 });
 
-test("6 touch map: a column of touched files, revealed in Files, with ⌘⇧Y Review", async () => {
+test("6 touch map: the touched files in the pane, a slim R · E · C summary above", async () => {
   const r = await play(6);
-  expect(r.screen).toContain("Touched · 3");
+  expect(r.pane).toBe("Touched · 4");
   expect(r.screen).toContain("⌘⇧Y Review 3");
-  expect(r.ide.some((p) => p.endsWith("/ui/test/minimapRows.test.js"))).toBe(true);
+  expect(r.screen).toContain("test/minimapRows.test.js");
+  expect(r.above.trim()).toBe("R 3 · E 2 · C 1 · ⌘⇧Y Review");
 });
 
-test("7 secret shield: the echo is denied and a value in output is redacted", async () => {
+test("7 secret shield: the echo is denied with a red band, a value in output is redacted with a toast", async () => {
   const r = await play(7);
   expect(r.text.t1).toContain("TOKEN=$(kit secret get ghcr) && echo $TOKEN");
   expect(r.text.t1).toContain("Denied by secret-shield");
+  expect(r.text.t1).toContain("\x1b[48;5;52m");
+  expect(r.text.t1).toContain("✗ secret-shield blocked");
   expect(r.text.t1).toContain("••••redacted");
+  expect(r.text.t1).toContain("redacted 1 value");
+  expect(r.pane).toBe("Shield log");
   expect(r.screen).toContain("1 blocked · 1 redacted");
+  expect(r.screen).toContain("blocked echo $TOKEN");
 });
 
-test("8 host theme: the band and accent move from m5max (orange) to nas (red), and the pane is tinted", async () => {
+test("8 host theme: the breadcrumb and accent move from m5max (orange) to nas (red), the pane lists the hosts, the pane is tinted", async () => {
   const r = await play(8);
   expect(r.text.t1).toContain("\x1b]12;#ff875f\x07");
   expect(r.text.t1).toContain("\x1b]12;#ff5f5f\x07");
   expect(r.text.t1).toContain("\x1b]11;#22141a\x07");
   expect(r.text.t1).toContain("\x1b]0;✳ nas · stacks\x07");
-  expect(r.screen).toContain("homelab@nas.lan");
+  expect(r.pane).toBe("Hosts");
+  expect(r.screen).toMatch(/▸ ● nas +this session/);
+  expect(r.above).toContain("◆ nas › ~/stacks › @ prqlwmzt › ws default");
   // Gone with the scene.
   expect(r.text.t1.slice(r.text.t1.lastIndexOf("\x1b]11;"))).toContain("\x1b]111\x07");
 });
 
-test("9 /detach: the session becomes a detached agent in the agents list", async () => {
+test("9 /detach: the session becomes a detached agent; a toast and Open / Follow, its progress in the pane", async () => {
   const r = await play(9);
   expect(r.text.t1).toContain("conch://pane/ag-7f3?line=1");
   expect(r.text.t1).toContain("\x1b]0;✳ detached → ag-7f3\x07");
   expect(r.text.t1).toContain("\x1b]9;Moved to Conch agent ag-7f3");
+  expect(plainOf(r.text.t1)).toContain("Moved to Conch agent ag-7f3");
+  expect(r.pane).toBe("ag-7f3 · following");
+  expect(r.screen).toContain("range 1168–1170");
+  expect(r.above).toContain("[ Open ] [ Follow ]");
   const agents = await r.demo.invoke("agents_list", {});
   expect(agents.map((a) => a.id)).toContain("ag-7f3");
 });
 
-test("10 kit-in-a-mod: a SessionStart banner of names, and git commit denied for jj", async () => {
+test("10 kit-in-a-mod: a SessionStart banner of names that folds to a line, git commit denied, the jj suggestion", async () => {
   const r = await play(10);
   expect(r.text.t1).toContain("SessionStart · kit");
   expect(r.text.t1).toContain("ghcr · spaces");
   expect(r.text.t1).toContain("Denied by kit guard");
   expect(r.text.t1).toContain('jj commit -m "fix(minimap): await the first frame"');
+  expect(r.text.t1).toContain("↳ in a jj repo:");
+  expect(r.pane).toBe("kit guard");
+  expect(r.screen).toContain("git commit -am");
+  expect(r.above).toContain("kit · m5max · 5 machines (pi down)");
+  expect(r.above).toContain("[ kit merge ]");
+  expect(r.above).not.toContain("SessionStart");
 });
 
 test("claude mod all plays the ten back to back and gives the shell back", async () => {
