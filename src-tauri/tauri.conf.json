@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Conch",
-  "version": "261220.1914.241",
+  "version": "261220.2105.247",
   "identifier": "com.hutsonlabs.termhut",
   "build": {
     "frontendDist": "frontend"
