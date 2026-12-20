@@ -172,6 +172,28 @@ pub fn current_branch(path: &Path) -> Option<String> {
     git(path, &["branch", "--show-current"]).filter(|b| !b.is_empty())
 }
 
+/// Whether the checkout at `top` is on `branch`: git's HEAD attached to it, or, in a jj-colocated
+/// checkout (`.jj` at `top`), HEAD detached at `branch`'s commit. jj detaches HEAD at `@-` on
+/// every export, so its working copy as a change on top of the branch (`jj new main`, how the
+/// main checkout is kept) reads that way; only `kit merge` attaches it again. Whether that change
+/// is empty is the dirty check's to say (`git status` compares the files with `@-`).
+pub fn on_branch(top: &Path, branch: &str) -> bool {
+    match current_branch(top) {
+        Some(b) => b == branch,
+        None => {
+            super::jj::is_adopted(top) && rev(top, "HEAD").is_some_and(|h| Some(h) == rev(top, &format!("refs/heads/{branch}")))
+        }
+    }
+}
+
+/// The commit a detached HEAD is at; None when HEAD is on a branch (or unborn).
+pub fn detached_at(top: &Path) -> Option<String> {
+    if current_branch(top).is_some() {
+        return None;
+    }
+    rev(top, "HEAD")
+}
+
 /// Whether `path` is under one of the main checkout's [`WORKTREE_DIRS`].
 pub fn is_agent_worktree(root: &Path, path: &Path) -> bool {
     WORKTREE_DIRS.iter().any(|d| path.starts_with(root.join(d)))
@@ -223,9 +245,133 @@ pub fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Temp repos for tests: a git repo on `main`, and the same made jj-colocated, by jj when it is
+/// installed or as jj lays it out (a `.jj` dir, HEAD detached at `@-`) when it isn't.
+#[cfg(test)]
+pub(crate) mod testrepo {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use crate::core::sys::TempDir;
+
+    /// git in `dir` with no user or system config; stdout, trimmed. Panics if git fails.
+    pub fn git(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .args(["-c", "user.name=kit test", "-c", "user.email=kit@test.invalid", "-c", "advice.detachedHead=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// Write `file` and commit it on the current HEAD (git); the new commit.
+    pub fn commit(dir: &Path, file: &str, text: &str, msg: &str) -> String {
+        std::fs::write(dir.join(file), text).unwrap();
+        git(dir, &["add", file]);
+        git(dir, &["commit", "-q", "-m", msg]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// jj in `dir` with only the test's identity for config; stdout, trimmed. None when jj isn't
+    /// installed. Panics if jj fails.
+    pub fn jj(dir: &Path, args: &[&str]) -> Option<String> {
+        let bin = crate::core::jj::binary()?;
+        let cfg = dir.parent().unwrap_or(dir).join("jj-test-config.toml");
+        std::fs::write(&cfg, "user.name = \"kit test\"\nuser.email = \"kit@test.invalid\"\n").unwrap();
+        let o = Command::new(bin)
+            .args(["--no-pager", "--color=never"])
+            .args(args)
+            .current_dir(dir)
+            .env("JJ_CONFIG", &cfg)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "jj {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+
+    /// `<tmp>/repo`, a git repo on `main` with one commit.
+    pub fn repo(prefix: &str) -> (TempDir, PathBuf) {
+        let t = TempDir::new(prefix).unwrap();
+        let root = std::fs::canonicalize(&t.0).unwrap().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        commit(&root, "f", "a\n", "initial");
+        (t, root)
+    }
+
+    /// Make `root` jj-colocated with the working copy on top of `main` and git's HEAD detached at
+    /// it, as jj leaves the main checkout: by jj (`real`, false when jj isn't installed), else as jj lays it out (a
+    /// `.jj` dir, HEAD detached at main). Whether jj did it.
+    pub fn colocate(root: &Path, real: bool) -> bool {
+        if real && jj(root, &["git", "init", "--colocate"]).is_some() {
+            // Right after init jj leaves HEAD on main; once @ has been anywhere else, its exports
+            // detach HEAD for good, also back on top of main (the main checkout's usual state).
+            jj(root, &["new"]);
+            jj(root, &["new", "main"]);
+            return true;
+        }
+        std::fs::create_dir_all(root.join(".jj")).unwrap();
+        std::fs::write(root.join(".jj/.gitignore"), "/*\n").unwrap();
+        git(root, &["checkout", "-q", "--detach", "main"]);
+        false
+    }
+
+    /// Move the working copy past main: a described change on top of it, then an empty `@` (jj),
+    /// or a commit on a detached HEAD (the simulated layout).
+    pub fn move_past_main(root: &Path, real: bool) {
+        std::fs::write(root.join("g"), "side\n").unwrap();
+        if real {
+            jj(root, &["commit", "-m", "side work"]);
+        } else {
+            commit(root, "g", "side\n", "side work");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plain git: on main only with HEAD attached to it.
+    #[test]
+    fn on_branch_in_git_needs_head_on_the_branch() {
+        let (_t, root) = testrepo::repo("kit-repo-");
+        assert!(on_branch(&root, "main") && !on_branch(&root, "other"));
+        assert_eq!(detached_at(&root), None);
+        testrepo::git(&root, &["checkout", "-q", "--detach", "main"]);
+        assert!(!on_branch(&root, "main"), "a detached HEAD outside jj isn't main, even at main's commit");
+        assert!(detached_at(&root).is_some());
+    }
+
+    /// jj-colocated (by jj, and simulated): HEAD detached at main's commit (`@` on top of main) is
+    /// on main, and an empty `@` is clean; edits in `@` are dirty; detached past main isn't main.
+    #[test]
+    fn on_branch_in_jj_takes_head_detached_at_the_branch() {
+        for real in [true, false] {
+            let (_t, root) = testrepo::repo("kit-repo-jj-");
+            if testrepo::colocate(&root, real) != real {
+                continue; // no jj installed: the simulated pass covers it
+            }
+            assert_eq!(current_branch(&root), None, "jj detaches HEAD (real jj: {real})");
+            assert!(on_branch(&root, "main"), "real jj: {real}");
+            assert!(!on_branch(&root, "other"));
+            assert!(!is_dirty(&root), "an empty @ is clean (real jj: {real})");
+            std::fs::write(root.join("f"), "edited\n").unwrap();
+            if real {
+                testrepo::jj(&root, &["status"]);
+            }
+            assert!(is_dirty(&root), "edits in @ are dirty (real jj: {real})");
+            assert!(on_branch(&root, "main"), "still on top of main (real jj: {real})");
+            std::fs::write(root.join("f"), "a\n").unwrap();
+            testrepo::move_past_main(&root, real);
+            assert!(detached_at(&root).is_some());
+            assert!(!on_branch(&root, "main"), "HEAD detached past main isn't main (real jj: {real})");
+        }
+    }
 
     #[test]
     fn python_path_spelling() {

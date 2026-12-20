@@ -90,8 +90,14 @@ fn relation(root: &Path, local: &str, theirs: &str) -> &'static str {
     }
 }
 
-fn holder_of(root: &Path, branch: &str) -> Option<Worktree> {
-    worktrees(root).into_iter().find(|w| w.branch.as_deref() == Some(branch) && w.path.is_dir())
+/// The checkout that has `branch` out: the worktree on it, or the jj-colocated main checkout whose
+/// working copy is on top of it (git's HEAD detached at it: [`repo::on_branch`]) when jj is here to
+/// move it (without jj, fast-forwarding there with git would move only the detached HEAD).
+fn holder_of(root: &Path, branch: &str) -> Option<PathBuf> {
+    worktrees(root).into_iter().find(|w| w.branch.as_deref() == Some(branch) && w.path.is_dir()).map(|w| w.path).or_else(|| {
+        let jj_on = jj::is_adopted(root) && jj::binary().is_some() && repo::detached_at(root).is_some();
+        (jj_on && repo::on_branch(root, branch)).then(|| root.to_path_buf())
+    })
 }
 
 /// Move local `target` to `to` (a fast-forward). Err: why not.
@@ -99,7 +105,7 @@ fn fast_forward(root: &Path, target: &str, to: &str, dry_run: bool) -> Result<()
     let new = rev(root, to).unwrap_or_default();
     let old = rev(root, &format!("refs/heads/{target}")).unwrap_or_default();
     if let Some(h) = holder_of(root, target) {
-        let p = &h.path;
+        let p = &h;
         if git(p, &["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty()) {
             return Err(format!(
                 "{} has uncommitted changes to tracked files, so {target} was not fast-forwarded to {}; commit or set them aside, then rerun",
@@ -1068,6 +1074,27 @@ mod tests {
         assert_eq!(tidy.unmerged, ["worktree-bad"]);
         assert!(done.is_empty());
         assert_eq!(left, ["worktree-bad (↑2; landing failed, left as it was: kit merge: conflict in f)"]);
+    }
+
+    /// kit push fast-forwarding main in a jj main checkout whose HEAD jj detached (its `@` on top of
+    /// main): jj moves main and takes `@` along, rather than a bare update-ref leaving `@` behind.
+    #[test]
+    fn fast_forward_takes_a_detached_jj_main_checkout_along() {
+        use crate::core::repo::testrepo;
+        let (_t, root) = testrepo::repo("kit-tidy-jj-");
+        if !testrepo::colocate(&root, true) {
+            return; // no jj installed
+        }
+        assert!(repo::detached_at(&root).is_some(), "jj detached HEAD");
+        assert_eq!(holder_of(&root, "main").as_deref(), Some(root.as_path()));
+        assert_eq!(holder_of(&root, "other"), None);
+        let next = testrepo::git(&root, &["commit-tree", "main^{tree}", "-p", "main", "-m", "from origin"]);
+        testrepo::git(&root, &["update-ref", "refs/remotes/origin/main", &next]);
+        fast_forward(&root, "main", "refs/remotes/origin/main", false).unwrap();
+        assert_eq!(rev(&root, "refs/heads/main").as_deref(), Some(next.as_str()));
+        assert_eq!(rev(&root, "HEAD").as_deref(), Some(next.as_str()), "the working copy is on top of the new main");
+        assert!(repo::on_branch(&root, "main"));
+        assert!(!is_dirty(&root));
     }
 
     #[test]

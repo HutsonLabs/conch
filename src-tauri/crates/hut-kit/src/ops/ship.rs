@@ -14,7 +14,8 @@ use crate::core::config::{load_manifest, load_toml};
 use crate::core::integration::integration;
 use crate::core::notify::notify;
 use crate::core::pyjson::{loads, Py};
-use crate::core::repo::{root_of, toplevel};
+use crate::core::jj;
+use crate::core::repo::{detached_at, on_branch, rev, root_of, toplevel};
 use crate::core::run::{git, git_out};
 use crate::core::sys::{code_of, eprintln as err, kit_command, run_capture, sh, TempDir, text};
 use crate::help::ArgError;
@@ -803,6 +804,46 @@ fn kit_status(args: &[&str], cwd: &Path, quiet: bool) -> i32 {
     }
 }
 
+/// Why the main checkout at `root` isn't on the integration branch `want`, if it isn't. On it:
+/// git's HEAD attached to `want`, or, jj-colocated, detached at `want`'s commit (jj's working
+/// copy a change on top of it: [`on_branch`]).
+fn off_integration(root: &Path, want: &str) -> Option<String> {
+    if on_branch(root, want) {
+        return None;
+    }
+    if jj::is_adopted(root) {
+        if let Some(at) = detached_at(root) {
+            let tip = rev(root, &format!("refs/heads/{want}"));
+            return Some(format!(
+                "{}'s jj working copy is on top of {}, not of the integration branch {want} ({}); releases are cut from {want}: `kit merge` your work into it, then `jj new {want}` there",
+                root.display(),
+                &at[..at.len().min(12)],
+                tip.map_or_else(|| "no such branch".to_string(), |t| format!("at {}", &t[..t.len().min(12)]))
+            ));
+        }
+    }
+    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    Some(format!(
+        "{} is on {}, not the integration branch {want}; releases are cut from {want} (`kit merge` your work into it first)",
+        root.display(),
+        branch.unwrap_or_else(|| "None".into())
+    ))
+}
+
+/// Why the main checkout's tree isn't clean, if it isn't (`git status --porcelain`: in a jj
+/// checkout that compares the files with `@-`, so an empty `@` is clean and edits in `@` aren't).
+fn unclean(root: &Path, want: &str) -> Option<String> {
+    let dirty = git(root, &["status", "--porcelain"]).filter(|d| !d.is_empty())?;
+    Some(if jj::is_adopted(root) {
+        format!(
+            "the tree isn't clean: jj's working-copy change (@) in {} isn't empty, and a release is cut from {want} itself; land those edits with `kit merge` (or set them aside with `jj new {want}`) first:\n{dirty}",
+            root.display()
+        )
+    } else {
+        format!("the tree isn't clean; commit (or `kit merge`) first:\n{dirty}")
+    })
+}
+
 pub fn cmd_release(argv: &[String]) -> Outcome {
     let (flags, version, _) = match parse("kit release", argv, &["--dry-run", "--no-devices"], true, false) {
         Ok(p) => p,
@@ -825,13 +866,8 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         ));
     }
     let want = integration(&root);
-    let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    if branch.as_deref() != Some(want.as_str()) {
-        return refuse(&format!(
-            "{} is on {}, not the integration branch {want}; releases are cut from {want} (`kit merge` your work into it first)",
-            root.display(),
-            branch.unwrap_or_else(|| "None".into())
-        ));
+    if let Some(why) = off_integration(&root, &want) {
+        return refuse(&why);
     }
     let cfg = match load_manifest(&root) {
         Ok(c) => c.unwrap_or_else(Py::obj),
@@ -871,10 +907,8 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
             source,
         } => (run, version, spaces, devices, tag, tag_run, wait, source),
     };
-    if let Some(dirty) = git(&root, &["status", "--porcelain"]).filter(|d| !d.is_empty()) {
-        return refuse(&format!(
-            "the tree isn't clean; commit (or `kit merge`) first:\n{dirty}"
-        ));
+    if let Some(why) = unclean(&root, &want) {
+        return refuse(&why);
     }
     let mut version = version.filter(|v| !v.is_empty());
     let run = fill(&run_cmd, version.as_deref());
@@ -1232,6 +1266,56 @@ mod tests {
             ]),
             "a ✓ b ✗ (why)"
         );
+    }
+
+    /// Plain git: a release needs HEAD on main, so a detached HEAD refuses, as before.
+    #[test]
+    fn release_from_git_needs_head_on_main() {
+        use crate::core::repo::testrepo;
+        let (_t, root) = testrepo::repo("kit-ship-git-");
+        assert_eq!(off_integration(&root, "main"), None);
+        assert_eq!(unclean(&root, "main"), None);
+        let why = off_integration(&root, "dev").unwrap();
+        assert_eq!(why, format!("{} is on main, not the integration branch dev; releases are cut from dev (`kit merge` your work into it first)", root.display()));
+        testrepo::git(&root, &["checkout", "-q", "--detach", "main"]);
+        assert!(off_integration(&root, "main").unwrap().contains(" is on HEAD, not the integration branch main"));
+        testrepo::git(&root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("f"), "edited\n").unwrap();
+        assert_eq!(unclean(&root, "main").unwrap(), "the tree isn't clean; commit (or `kit merge`) first:\nM f");
+    }
+
+    /// jj-colocated (by jj, and simulated): the working copy on top of main releases (HEAD detached
+    /// at main, @ empty); edits in @ refuse as unclean; @ on top of anything else refuses by name.
+    #[test]
+    fn release_from_jj_takes_the_working_copy_on_main() {
+        use crate::core::repo::testrepo;
+        for real in [true, false] {
+            let (_t, root) = testrepo::repo("kit-ship-jj-");
+            if testrepo::colocate(&root, real) != real {
+                continue; // no jj installed: the simulated pass covers it
+            }
+            assert_eq!(off_integration(&root, "main"), None, "real jj: {real}");
+            assert_eq!(unclean(&root, "main"), None, "an empty @ is clean (real jj: {real})");
+            std::fs::write(root.join("f"), "edited\n").unwrap();
+            let why = unclean(&root, "main").unwrap();
+            assert!(why.starts_with("the tree isn't clean: jj's working-copy change (@) in "), "{why}");
+            assert!(why.ends_with("\nM f"), "{why}");
+            assert_eq!(off_integration(&root, "main"), None, "edits don't move @ off main (real jj: {real})");
+            std::fs::write(root.join("f"), "a\n").unwrap();
+            testrepo::move_past_main(&root, real);
+            let at = testrepo::git(&root, &["rev-parse", "HEAD"]);
+            let main = testrepo::git(&root, &["rev-parse", "main"]);
+            assert_eq!(
+                off_integration(&root, "main").unwrap(),
+                format!(
+                    "{}'s jj working copy is on top of {}, not of the integration branch main (at {}); releases are cut from main: `kit merge` your work into it, then `jj new main` there",
+                    root.display(),
+                    &at[..12],
+                    &main[..12]
+                ),
+                "real jj: {real}"
+            );
+        }
     }
 
     #[test]

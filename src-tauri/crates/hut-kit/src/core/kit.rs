@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::config::load;
 use super::integration::integration;
-use super::repo::{common_state, current_branch, MANIFEST};
+use super::repo::{common_state, on_branch, MANIFEST};
 use super::run::{git, Cmd};
 use super::state::home;
 
@@ -93,11 +93,11 @@ pub fn spawn_verify(root: &Path) -> bool {
 }
 
 /// Main's sha if it moved since kit last saw it (and records it), else None. Only when the main
-/// checkout is on the integration branch.
+/// checkout is on the integration branch ([`on_branch`]: in a jj checkout, `@` on top of it).
 pub fn main_moved(root: &Path) -> Option<String> {
     let branch = integration(root);
     let sha = git(root, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")]).filter(|s| !s.is_empty())?;
-    if current_branch(root).as_deref() != Some(branch.as_str()) {
+    if !on_branch(root, &branch) {
         return None;
     }
     let seen = common_state(root).join("main.seen");
@@ -186,5 +186,18 @@ mod tests {
         assert!(main_moved(&d).is_some(), "master is the integration branch here, and it is new to kit");
         assert!(main_moved(&d).is_none(), "seen now");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A jj main checkout (HEAD detached at main, `@` on top of it) follows main too; a plain git
+    /// checkout with HEAD detached doesn't.
+    #[test]
+    fn main_moved_follows_main_under_jj() {
+        use crate::core::repo::testrepo;
+        let (_t, root) = testrepo::repo("kit-main-moved-jj-");
+        testrepo::git(&root, &["checkout", "-q", "--detach", "main"]);
+        assert!(main_moved(&root).is_none(), "plain git, detached: not on main");
+        testrepo::colocate(&root, false);
+        assert!(main_moved(&root).is_some(), "jj's @ on top of main is on main");
+        assert!(main_moved(&root).is_none(), "seen now");
     }
 }

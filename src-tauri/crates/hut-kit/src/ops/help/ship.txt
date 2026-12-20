@@ -3,7 +3,8 @@ kit release / deploy: cut a release and put builds on devices, in one command ea
     kit release [--dry-run] [--no-devices] [--version V]
     kit deploy [--dry-run] [TARGET...]
 
-kit release, from the main checkout on the integration branch with a clean tree:
+kit release, from the main checkout on the integration branch with a clean tree (in a jj repo:
+the working copy an empty change on top of it, git's HEAD attached or detached at its tip):
   1. `kit push`, so origin's integration branch is local's
   2. the repo's release step ([release] run), with KIT_RELEASE_VERSION set and {version} filled in
      when --version is given
