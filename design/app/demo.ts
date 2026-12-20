@@ -11,11 +11,16 @@
 // box and pi (pi unreachable), so /view/phone shows what the mockups draw and
 // the tests pin. Every call that names a server (`conn`) is answered from it.
 // The shell is scripted (a handful of read-only commands), not a real one:
-// the page may be open on another device on the LAN.
+// the page may be open on another device on the LAN. Its `claude mod <n>`
+// plays a Claude Code mod's scene (mods.ts), which also drives the app's
+// chrome the way the mod would: a split opens a real panel beside the pane,
+// a touched file shows in the Files sidebar, a detached agent joins the
+// agents list, and the scene shows in the Sessions view.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
+import { modsMenu, parseModCommand, playMods, type Pane, type Player } from "./mods.ts";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
@@ -206,15 +211,26 @@ function runCommand(line: string, cwd: string): string {
       return `git ${sub}: not in this demo (try status, log, branch, diff)\r\n`;
     }
     case "claude":
+      if (args[0] === "mods") return modsMenu();
+      if (args[0] === "mod") return "usage: claude mod <1-10> | claude mod all (claude mods lists them)\r\n";
       return CLAUDE;
     case "help":
-      return "A demo shell. Try: ls, cat <file>, git status|log|branch|diff, claude, pwd, clear.\r\n";
+      return "A demo shell. Try: ls, cat <file>, git status|log|branch|diff, claude, pwd, clear.\r\n" +
+        "Claude Code mods for Conch: claude mods lists ten, claude mod <n> plays one, claude mod all plays them all.\r\n";
     default:
       return `${cmd}: not in this demo shell (type help)\r\n`;
   }
 }
 
-type Shell = { id: string; cwd: string; line: string; gen: number; seq: number };
+type Shell = {
+  id: string; cwd: string; line: string; gen: number; seq: number;
+  cols: number; rows: number;
+  /// A mods scene playing in the pane (mods.ts): it takes the keys until it ends.
+  player?: Player | null;
+  /// The shell whose scene opened this one beside it: while that scene
+  /// plays, keys typed here (the new panel has the focus) go to it.
+  owner?: Shell | null;
+};
 
 /* ---- agent sessions: the sidebar's Sessions view ----
    Made-up tmux windows running agents (the cast of the approved mockup,
@@ -277,7 +293,11 @@ const REMOTE_WINDOWS: Record<string, string> = {
 
 /* ---- the backend ---- */
 
-type Ctx = { emit: (event: string, payload: unknown) => void };
+/// `speed` scales the mods scenes' waits (0: no waiting, for tests).
+type Ctx = { emit: (event: string, payload: unknown) => void; speed?: number };
+
+// The mods scene's card in the Sessions view, as a window of this Mac's.
+const LIVE_SESSION = "hut_sh_mods";
 
 export function backend(ctx: Ctx) {
   const shells = new Map<string, Shell>();
@@ -288,6 +308,77 @@ export function backend(ctx: Ctx) {
     sh.seq += bytes.length;
   };
 
+  /* -- what the mods scenes reach (mods.ts ModIO) -- */
+  const speed = ctx.speed ?? 1;
+  const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms * speed));
+  // The scene's screen, for pane_sessions / pane_capture.
+  let live: { title: string | null; screen: string; at: number } | null = null;
+  // Detached agents a scene started (/detach), for agents_list.
+  const detached: unknown[] = [];
+  // The panel a scene opened beside its pane, reused while it's open; and
+  // the scene waiting for the next pty_spawn to be that panel.
+  let sibling: Shell | null = null;
+  let awaitingSplit: ((sh: Shell) => void) | null = null;
+  let ideCall = 0;
+  const paneOf = (sh: Shell): Pane => ({ write: (s) => shells.has(sh.id) && out(sh, s) });
+
+  function play(sh: Shell, from: number, auto: boolean) {
+    const io = {
+      cols: () => sh.cols,
+      rows: () => sh.rows,
+      write: (s: string) => out(sh, s),
+      delay,
+      status: (records: unknown[]) => ctx.emit(`pty://status/${sh.id}`, { gen: sh.gen, records }),
+      split: () => {
+        if (sibling && shells.has(sibling.id)) {
+          sibling.owner = sh;
+          return Promise.resolve(paneOf(sibling));
+        }
+        return new Promise<Pane | null>((resolve) => {
+          const take = (s: Shell) => {
+            sibling = s;
+            s.owner = sh;
+            // Its xterm is up before the first bytes.
+            setTimeout(() => resolve(paneOf(s)), 150 * speed);
+          };
+          awaitingSplit = take;
+          // ⌘⇧T's: a new shell in a panel to the right (keys.js "new-panel").
+          ctx.emit("menu://action", { id: "new-panel" });
+          setTimeout(() => {
+            if (awaitingSplit !== take) return;
+            awaitingSplit = null;
+            resolve(null);
+          }, 4000 * Math.max(speed, 0.01));
+        });
+      },
+      // The IDE bridge's openFile (ui/src/ide.js): the Files sidebar opens on it.
+      reveal: (rel: string) =>
+        ctx.emit("ide://tool_call", { id: `demo-${++ideCall}`, name: "openFile", args: { filePath: join(REPO, rel) } }),
+      detach: (row: unknown) => detached.push(row),
+      live: (title: string | null, screen: string | null) => {
+        live = screen == null ? null : { title, screen, at: Math.floor(Date.now() / 1000) };
+      },
+    };
+    const player = playMods(io, from, auto);
+    sh.player = player;
+    player.done
+      .catch((e) => console.error("demo: mods scene failed", e))
+      .finally(() => {
+        sh.player = null;
+        out(sh, `${OSC("D;0")}${PROMPT(sh.cwd)}`);
+      });
+  }
+  const sessions = () => {
+    const rows: any[] = localWindows();
+    if (live)
+      rows.push({
+        window: `@${LIVE_SESSION}`, session: LIVE_SESSION, project: "term-hut", dead: false, pid: 4100, activity: live.at,
+        clients: 0, command: "claude", title: live.title, cwd: REPO,
+      });
+    return rows;
+  };
+  const capture = ({ session }: { session: string }) => (session === LIVE_SESSION ? live?.screen ?? "" : SCREENS[session] ?? "");
+
   const H: Record<string, (a: any) => unknown> = {
     font_faces: () => [],
     font_families: () => [],
@@ -295,13 +386,13 @@ export function backend(ctx: Ctx) {
     tmux_probe_remote: ({ conn }) => ({ available: conn?.host in REMOTE_WINDOWS, install_hint: "", socket: "hut" }),
     tmux_list: () => "",
     tmux_list_remote: ({ conn }) => REMOTE_WINDOWS[conn?.host] ?? "",
-    tmux_sessions: () => localWindows(),
-    tmux_capture: ({ session }) => SCREENS[session] ?? "",
+    tmux_sessions: () => sessions(),
+    tmux_capture: capture,
     tmux_capture_remote: ({ session }) => SCREENS[session] ?? "",
     // The same, as the app asks today (holders, shellPersist.js).
-    pane_sessions: () => localWindows(),
+    pane_sessions: () => sessions(),
     pane_list: () => "",
-    pane_capture: ({ session }) => SCREENS[session] ?? "",
+    pane_capture: capture,
     pane_kill: () => null,
     pane_kill_remote: () => null,
     tmux_kill: () => null,
@@ -335,7 +426,9 @@ export function backend(ctx: Ctx) {
     ssh_config_hosts: () => WORLD.servers.map((s) => s.conn.host),
     resolve_local_dir: ({ path }) => path,
     ssh_realpath: ({ path }) => path,
-    agents_list: (a) => (!a.conn ? [{ id: "ag0", live: true, meta: { cwd: REPO } }] : W.agents_list(a)),
+    agents_list: (a) => (!a.conn ? [{ id: "ag0", live: true, meta: { cwd: REPO } }, ...detached] : W.agents_list(a)),
+    // ide.js answers the scenes' openFile here; nothing waits on it.
+    ide_tool_result: () => null,
     // The agents read (ui/src/agentStore.js) on a server, the world's: every
     // holder there, each pane's screen, and its Claude Code — so the phone
     // (/app/?mobile=1) shows the mockups' agents. (REMOTE_WINDOWS' legacy
@@ -409,10 +502,14 @@ export function backend(ctx: Ctx) {
       return { matches, capped: out.length >= 500 };
     },
 
-    pty_spawn: ({ termId, cwd }) => {
-      const sh: Shell = { id: termId, cwd: cwd || REPO, line: "", gen: ++gen, seq: 0 };
+    pty_spawn: ({ termId, cwd, cols, rows }) => {
+      const sh: Shell = { id: termId, cwd: cwd || REPO, line: "", gen: ++gen, seq: 0, cols: cols || 100, rows: rows || 30 };
       shells.set(termId, sh);
-      setTimeout(() => out(sh, `\x1b[2mterm.hut demo shell · type help\x1b[0m\r\n${PROMPT(sh.cwd)}`), 80);
+      // The panel a scene asked for: the scene writes what runs in it.
+      const take = awaitingSplit;
+      awaitingSplit = null;
+      if (take) take(sh);
+      else setTimeout(() => out(sh, `\x1b[2mterm.hut demo shell · type help\x1b[0m\r\n${PROMPT(sh.cwd)}`), 80);
       return sh.gen;
     },
     pty_write: ({ termId, data }) => {
@@ -420,10 +517,19 @@ export function backend(ctx: Ctx) {
       if (!sh) return null;
       const text = typeof data === "string" ? data : new TextDecoder().decode(new Uint8Array(data ?? []));
       for (const ch of text) {
-        if (ch === "\r") {
-          const res = runCommand(sh.line, sh.cwd);
-          out(sh, `\r\n${OSC("C")}${res}${OSC("D;0")}${PROMPT(sh.cwd)}`);
+        const player = sh.player ?? sh.owner?.player;
+        if (player) {
+          player.key(ch);
+        } else if (ch === "\r") {
+          const line = sh.line;
           sh.line = "";
+          const mod = parseModCommand(line);
+          if (mod && mod !== "usage") {
+            out(sh, `\r\n${OSC("C")}`);
+            play(sh, mod.from, mod.auto);
+            continue;
+          }
+          out(sh, `\r\n${OSC("C")}${runCommand(line, sh.cwd)}${OSC("D;0")}${PROMPT(sh.cwd)}`);
         } else if (ch === "\x7f") {
           if (sh.line) {
             sh.line = sh.line.slice(0, -1);
@@ -441,8 +547,16 @@ export function backend(ctx: Ctx) {
       }
       return null;
     },
-    pty_resize: () => null,
+    pty_resize: ({ termId, cols, rows }) => {
+      const sh = shells.get(termId);
+      if (!sh || !cols || !rows) return null;
+      sh.cols = cols;
+      sh.rows = rows;
+      sh.player?.redraw();
+      return null;
+    },
     pty_kill: ({ termId }) => {
+      shells.get(termId)?.player?.key("\x03");
       shells.delete(termId);
       return null;
     },
