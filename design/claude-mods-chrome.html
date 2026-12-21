@@ -6,24 +6,29 @@
 <title>Conch — Claude mods in the app's chrome</title>
 <!--
   Where Conch's Claude Code mods (claude-mods/) could live instead of the
-  terminal. Today every mod draws inside Claude Code's TUI: a `$.ui.status`
-  entry under the prompt that the engine prefixes with "⚠ <plugin>:", bands
-  above the prompt, and panes ($.ui.open) docked beside the transcript.
+  terminal: one clickable stand-in of the app, solid (Settings › Transparency
+  at 0: no glass, no alpha), with the mods' pieces added to it.
 
-  A. The three status entries (kit guard, secret shield, status bridge) as
-     icons in Conch's top bar, each opening a glass .title-menu dropdown; and
-     A2, one "Claude" capsule merging the three.
-  B. Four options for a right-hand collapsible glass sidebar holding the rest
-     (Turn timeline, Usage meters, Process dock, Touched files, guards).
-  C. How it would work with what exists today, and what is new.
+  Today every mod draws inside Claude Code's TUI: a `$.ui.status` entry under
+  the prompt that the engine prefixes with "⚠ <plugin>:", bands above the
+  prompt, and panes docked beside the transcript. Here:
+    - kit guard, secret shield and Claude status are icons in a well at the
+      top bar's right end, each opening an opaque .title-menu;
+    - the rest (Turn, Usage, Processes, Touched, Guards) are cards in a right
+      sidebar the bar's last button (or ⌥⌘I) opens and closes;
+    - all of it appears only when the focused pane's host has Claude Code
+      (this Mac, or a server running conch-server); on a host without it the
+      window is exactly today's.
 
-  Tokens are Default's, copied from ui/index.html (:root palette, the glass
-  tokens, the top bar's wells, .crumb, .title-menu, the bell's menu, the
-  kit dot); the stand-in window is fake, the data made up. Everything is
-  static markup built by the script at the bottom; the toggles work.
+  The window copies /app/ (the real ui/ on design/app/demo.ts's backend) in
+  its solid look, measured from its DOM: html[data-glass="solid"]'s opaque
+  --bg / --bg-alt, the wells' --well-* recipe flattened onto --bg-alt, the
+  file tree's icons as the app renders them. The demo-only switches are in
+  the tray under the window; the notes under that say how it would work.
 -->
 <style>
   :root {
+    /* Default's palette (ui/index.html :root), opaque throughout. */
     --ctp-red: hsl(0, 60%, 68%); --ctp-peach: hsl(21, 63%, 68%); --ctp-yellow: hsl(45, 65%, 68%);
     --ctp-green: hsl(120, 35%, 65%); --ctp-teal: hsl(175, 40%, 60%); --ctp-blue: hsl(215, 65%, 70%);
     --ctp-mauve: hsl(265, 45%, 72%); --ctp-lavender: hsl(215, 75%, 78%);
@@ -31,919 +36,1009 @@
     --ctp-overlay2: hsl(0, 0%, 56%); --ctp-overlay1: hsl(0, 0%, 48%); --ctp-overlay0: hsl(0, 0%, 40%);
     --ctp-surface2: hsl(0, 0%, 31%); --ctp-surface1: hsl(0, 0%, 24%); --ctp-surface0: hsl(0, 0%, 18%);
     --ctp-base: hsl(0, 0%, 12%); --ctp-mantle: hsl(0, 0%, 10%); --ctp-crust: hsl(0, 0%, 8%);
-    --bg: var(--ctp-base); --bg-alt: var(--ctp-mantle); --surface: var(--ctp-surface0);
-    --border: var(--ctp-surface1); --border-strong: var(--ctp-overlay0);
+    --vscode-ctp-text: var(--ctp-text); --vscode-ctp-overlay1: var(--ctp-overlay1);
+    --vscode-ctp-peach: var(--ctp-peach); --vscode-ctp-blue: var(--ctp-blue); --vscode-ctp-green: var(--ctp-green);
+    --vscode-ctp-yellow: var(--ctp-yellow); --vscode-ctp-red: var(--ctp-red); --vscode-ctp-teal: var(--ctp-teal);
+    --vscode-ctp-mauve: var(--ctp-mauve); --vscode-ctp-lavender: var(--ctp-lavender); --vscode-ctp-sky: hsl(175, 50%, 70%);
+    --vscode-ctp-sapphire: hsl(197, 48%, 65%); --vscode-ctp-pink: hsl(315, 45%, 75%); --vscode-ctp-maroon: hsl(0, 70%, 75%);
+    --vscode-ctp-flamingo: hsl(2, 54%, 75%); --vscode-ctp-rosewater: hsl(15, 40%, 85%);
+    --ansi-1: #de7c7c; --ansi-2: #87c587; --ansi-3: #e2c878; --ansi-4: #81aae4; --ansi-5: #dca3ce;
+    --ansi-6: #70c2bb; --ansi-8: #666666; --ansi-12: #9dc0f1;
+
+    --bg: var(--ctp-base);            /* #1f1f1f — panels, cards */
+    --bg-alt: var(--ctp-mantle);      /* #1a1a1a — the sheet: sidebar, bar, menus */
+    --bg-alt-2: var(--ctp-crust);
+    --surface: var(--ctp-surface0);   /* #2e2e2e — the front tab, buttons */
+    --border: var(--ctp-surface1);
+    --border-strong: var(--ctp-overlay0);
     --text: var(--ctp-text); --text-alt: var(--ctp-subtext1); --subtext: var(--ctp-subtext1);
     --accent: #b297d8;
-    --green: var(--ctp-green); --red: var(--ctp-red); --yellow: var(--ctp-yellow);
-    --blue: var(--ctp-blue); --teal: var(--ctp-teal);
-    /* glass, as ui/index.html's :root */
-    --glass-tint: hsla(0, 0%, 11%, 0.48);
-    --glass-rim: hsla(0, 0%, 100%, 0.13);
-    --glass-edge: hsla(0, 0%, 100%, 0.07);
-    --glass-shade: hsl(0, 0%, 2%);
-    --wall-a: hsla(265, 45%, 62%, 0.42); --wall-b: hsla(215, 65%, 52%, 0.3); --wall-c: hsla(0, 60%, 60%, 0.22);
-    --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-mix, 100%), var(--bg-alt));
-    --glass-filter: blur(1.75rem) saturate(170%);
-    --glass-filter-menu: blur(1.875rem) saturate(180%);
-    --glass-menu-bg: color-mix(in srgb, var(--bg) 70%, transparent);
-    --glass-ring: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge);
-    --glass-menu-shadow: var(--glass-ring), 0 1.125rem 3.125rem color-mix(in srgb, var(--glass-shade) 45%, transparent);
-    /* the top bar's recessed wells */
-    --well-r: 0.625rem; --well-door-r: 0.4375rem;
-    --well-bg: color-mix(in srgb, var(--glass-shade) 60%, transparent);
-    --well-edge: rgba(0, 0, 0, 0.3); --well-inner: rgba(0, 0, 0, 0.55); --well-lip: rgba(255, 255, 255, 0.06);
-    --well-shadow: inset 0 0 0 1px var(--well-edge), inset 0 1px 1.5px var(--well-inner),
-      inset 0 -1px 0 var(--well-lip), 0 1px 0 var(--well-lip);
+    --green: var(--ctp-green); --red: var(--ctp-red); --yellow: var(--ctp-yellow); --peach: var(--ctp-peach);
+    --claude: #d97757;
+
+    /* The glass recipe's alphas, flattened onto the surface each sits on
+       (measured off /app/ at Transparency 0). */
+    --edge: #2d2d2d;          /* --glass-edge on --bg: a card's hairline */
+    --edge-alt: #2a2a2a;      /* --glass-edge on --bg-alt: .anchor-sep, a menu's ring */
+    --rim: #303030;           /* the panel's softened rim on --bg */
+    --rim-alt: #383838;       /* --glass-rim on --bg-alt: the window's top line, a menu's top */
+    --hover: #262626;         /* --text at 6% on --bg-alt: a tree row */
+    --hover-bg: #2a2a2a;      /* the same on --bg: a card row */
+    --accent-sel: #403949;    /* --accent-sel (25%) on --bg-alt: a menu row */
+    --accent-soft: #343039;   /* --accent at 14% on --bg */
+    --focus-ring: #4b4257;    /* --accent at 32% on --bg-alt: the focused panel */
+    --red-soft: #2f2425;  --yellow-soft: #2b2923; --green-soft: #232b23;
+
+    /* The top bar's wells (.tb-cap), solid: --well-bg on --bg-alt, its
+       edges and lip as their opaque colours. */
+    --well-r: 10px; --well-door-r: 7px;
+    --well: #0d0d0d; --well-hover: #202020;
+    --well-shadow: inset 0 0 0 1px #090909, inset 0 1px 1.5px #050505, inset 0 -1px 0 #1c1c1c, 0 1px 0 #282828;
+    --thumb: #454545;
+    --thumb-shadow: inset 0 1px 0 #5b5b5b, 0 1px 2px #050505, 0 0 0 0.5px #070707;
+    --menu-shadow: inset 0 1px 0 var(--rim-alt), inset 0 0 0 1px var(--edge-alt), 0 18px 50px #060606;
     --sb-ease: cubic-bezier(0.32, 0.72, 0, 1);
+
     --font-mono: "Maple Mono NF", "SF Mono", Menlo, monospace;
     --font-ui: "Oak Sans", -apple-system, BlinkMacSystemFont, sans-serif;
     color-scheme: dark;
   }
-  html, body { margin: 0; background: hsl(0, 0%, 6%); color: var(--text); font: 13px/1.5 var(--font-ui); -webkit-font-smoothing: antialiased; }
-  main { max-width: 1320px; margin: 0 auto; padding: 28px 24px 80px; }
-  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.01em; }
-  h2 { font-size: 15px; margin: 40px 0 6px; letter-spacing: -0.005em; }
-  .lede, .sect-lede { color: var(--subtext); margin: 0 0 22px; max-width: 78ch; }
-  .sect-lede { margin-bottom: 16px; }
-  figure { margin: 0 0 30px; }
-  figcaption { font-size: 12px; color: var(--subtext); margin: 8px 2px 0; max-width: 110ch; }
-  figcaption b { color: var(--text); font-weight: 600; }
-  code, .mono { font-family: var(--font-mono); font-size: 0.92em; }
-  .how { max-width: 82ch; color: var(--text-alt); }
-  .how p { margin: 0 0 10px; }
-  .how ul { margin: 0 0 12px; padding-left: 18px; }
-  .how li { margin: 0 0 8px; }
-  .how b { color: var(--text); }
-  .how code { color: var(--ctp-lavender); }
-  .fix { color: var(--yellow); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #0e0e0e; color: var(--text); font: 13px/1.45 var(--font-ui); }
+  button { font: inherit; color: inherit; }
+  .page-head { display: flex; align-items: baseline; gap: 14px; padding: 14px 20px 10px; }
+  .page-head h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.005em; }
+  .page-head p { margin: 0; color: var(--ctp-overlay2); font-size: 12px; }
 
-  /* figure controls (the A1 state switches) */
-  .ctl { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 2px 0; font-size: 11px; color: var(--subtext); }
-  .ctl .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--well-bg); box-shadow: var(--well-shadow); margin-left: 6px; }
-  .ctl button { border: 0; background: transparent; color: var(--subtext); font: 11px var(--font-ui); padding: 2px 8px; border-radius: 6px; cursor: pointer; }
-  .ctl button[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
-
-  .ic { width: 15px; height: 15px; display: block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-  .ic.s { width: 14px; height: 14px; }
-  .ic.xs { width: 11px; height: 11px; }
-
-  /* ---- the stand-in window ---- */
-  .win { position: relative; height: 560px; border-radius: 12px; overflow: hidden; isolation: isolate;
-    border: 1px solid hsla(0, 0%, 100%, 0.08); background: var(--bg-alt); font-size: 13px;
-    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
-    --lsbw: 264px; --rsbw: 0px; --rail: 0px; --tbh: 52px; --gap: 8px; }
-  .win.short { height: 470px; }
-  .win::before { content: ""; position: absolute; inset: -80px; z-index: -2;
-    background: radial-gradient(40% 55% at 12% 18%, var(--wall-a), transparent 70%),
-      radial-gradient(45% 60% at 88% 30%, var(--wall-b), transparent 70%),
-      radial-gradient(40% 50% at 55% 100%, var(--wall-c), transparent 70%), var(--bg-alt);
-    filter: blur(28px) saturate(170%); }
-  .win::after { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--glass-bg); }
-
-  /* top bar */
-  .tb { position: absolute; z-index: 6; top: 0; left: 0; right: 0; height: var(--tbh);
-    display: flex; align-items: center; gap: 6px; padding: 0 12px 0 calc(var(--lsbw) + var(--gap)); box-sizing: border-box; }
-  .lights { position: absolute; left: 18px; top: 20px; display: flex; gap: 8px; }
+  /* ================= the stand-in window ================= */
+  .win { position: relative; margin: 0 20px; height: max(660px, calc(100vh - 178px)); overflow: hidden;
+    border-radius: 12px; background: var(--bg-alt); font-size: 16px; line-height: normal;
+    box-shadow: 0 0 0 1px #000, inset 0 1px 0 var(--rim-alt), 0 24px 60px #050505;
+    --sbw: 264px; --rsbw: 324px; --main-x: 268px; user-select: none; }
+  .win svg { display: block; }
+  .lights { position: absolute; z-index: 9; left: 20px; top: 20px; display: flex; gap: 8px; }
   .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
   .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
-  .tb-cap { display: flex; align-items: center; flex: none; height: 32px; padding: 0 3px; gap: 1px;
-    border-radius: var(--well-r); background: var(--well-bg); box-shadow: var(--well-shadow); }
-  .lead { position: absolute; top: 10px; left: calc(var(--lsbw) - 96px); }
-  .tb-sp { flex: 1; }
-  .tb-btn { position: relative; width: 30px; height: 26px; border: 0; padding: 0; display: grid; place-items: center;
-    border-radius: var(--well-door-r); background: transparent; color: var(--subtext); cursor: pointer; }
-  .tb-btn:hover, .tb-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
-  .tb-btn[aria-pressed="true"] { color: var(--accent); }
+
+  .tb-cap { display: flex; align-items: center; flex: none; height: 32px; padding: 0 3px;
+    border-radius: var(--well-r); background: var(--well); box-shadow: var(--well-shadow); }
+  .door { position: relative; flex: none; width: 26px; height: 26px; padding: 0; border: 0; display: grid; place-items: center;
+    border-radius: var(--well-door-r); background: none; color: var(--ctp-overlay2); cursor: pointer;
+    transition: background 0.15s, color 0.15s; }
+  .door:hover, .door[aria-expanded="true"] { background: var(--well-hover); color: var(--text); }
+  .door svg { width: 15px; height: 15px; }
+
+  /* #sb-lead: toggle, bell, settings — the open sidebar's top-right */
+  .sb-lead { position: absolute; z-index: 8; top: 10px; left: calc(var(--sbw) - 90px); gap: 2px; padding: 0 2px;
+    transition: left 0.34s var(--sb-ease); }
+  .sb-lead .door.files svg { width: 17px; height: 17px; }
+  .win[data-files="off"] .sb-lead { left: 83px; }
+
+  /* #titlebar */
+  .tb { position: absolute; z-index: 6; top: 0; left: var(--main-x); right: 0; height: 52px;
+    display: flex; align-items: center; gap: 8px; padding-right: 20px; transition: left 0.34s var(--sb-ease); }
+  .win[data-files="off"] .tb { left: 175px; }
+  .tb-sp { flex: 1; align-self: stretch; }
+  .crumbs { flex: 0 1 auto; min-width: 0; }
   .crumb { flex: none; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 0;
-    border-radius: var(--well-door-r); background: transparent; color: var(--subtext); font: 12.5px var(--font-ui); white-space: nowrap; cursor: pointer; }
-  .crumb:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
-  .crumb.back > * { opacity: 0.5; }
-  .crumb-sep { color: var(--ctp-overlay0); font-size: 11px; margin: 0 2px; opacity: 0.5; }
-  .crumb-ic { width: 14px; height: 14px; }
-  .kit-dot { width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--subtext); }
-  .kit-dot.green { background: var(--green); border-color: var(--green); }
-  .crumb.kit { padding: 0 6px; }
+    border-radius: var(--well-door-r); background: none; color: var(--subtext); font: 12.5px var(--font-ui);
+    white-space: nowrap; cursor: pointer; }
+  .crumb:hover, .crumb[aria-expanded="true"] { background: var(--well-hover); color: var(--text); }
+  /* the crumbs before the last step back (the app: opacity 0.5 over the well; here the same tone, solid) */
+  .crumb.back:not(:hover):not([aria-expanded="true"]) > * { filter: brightness(0.53); }
+  .crumb svg { width: 14px; height: 14px; flex: none; }
+  .crumb-sep { flex: none; color: #3a3a3a; font-size: 11px; margin: 0 4px; pointer-events: none; }
+  .crumb.git { padding: 0 4px 0 10px; }
+  .crumb.git .br { font: 12px var(--font-mono); }
+  .crumb.stats { padding: 0 10px 0 4px; font: 12px var(--font-mono); color: var(--ctp-overlay1); }
+  .srv-mark { position: relative; display: inline-flex; flex: none; color: var(--subtext); }
+  .srv-badge { position: absolute; right: -3px; bottom: -3px; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green); box-shadow: 0 0 0 2px var(--srv-ring, var(--well)); }
+  .pin-cap { padding: 0 2px; }
+  .pin-cap .door svg { width: 16px; height: 16px; }
 
-  /* mod icons: badge as the bell's #notify-badge, tone dot as the kit dot */
-  .badge { position: absolute; top: -2px; right: -2px; min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box;
-    border-radius: 99px; background: var(--accent); color: var(--bg); font: 600 9px/14px var(--font-ui); text-align: center; pointer-events: none; }
+  /* the mods' well: kit guard, shield, Claude | the right sidebar's toggle */
+  .mods-cap { gap: 2px; padding: 0 2px; }
+  .mods-cap .claude-door { width: 36px; }
+  .mods-cap .sep { width: 1px; height: 14px; margin: 0 3px; background: #262626; flex: none; }
+  .mods-cap .rsb-toggle svg { width: 17px; height: 17px; transform: scaleX(-1); }
+  .mods-cap .rsb-toggle[aria-pressed="true"] { color: var(--text); }
+  .claude-mark { display: block; font-size: 0.9375rem; line-height: 0; }
+  .claude-mark svg { display: block; }
+  /* The state beside a mod's icon: a dot at its lower right, ringed in the
+     well's colour so it reads cut out of the glyph (as .srv-badge). */
+  .tone { position: absolute; right: 3px; bottom: 4px; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box;
+    border: 1px solid var(--ctp-overlay1); background: var(--well); box-shadow: 0 0 0 2px var(--well); pointer-events: none; }
+  .door:hover .tone, .door[aria-expanded="true"] .tone { box-shadow: 0 0 0 2px var(--well-hover); }
+  .claude-door .tone { right: 2px; bottom: 3px; }
+  [data-tone="on"] > .tone, [data-tone="done"] > .tone { background: var(--green); border-color: var(--green); }
+  [data-tone="deny"] > .tone, [data-tone="error"] > .tone { background: var(--red); border-color: var(--red); }
+  [data-tone="blocked"] > .tone { background: var(--yellow); border-color: var(--yellow); }
+  [data-tone="working"] > .tone { border-color: var(--peach); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { background: var(--peach); } }
+  .badge { position: absolute; top: -2px; right: -2px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 99px;
+    background: var(--accent); color: var(--bg); font: 600 9px/14px var(--font-ui); text-align: center; pointer-events: none; }
   .badge.err { background: var(--red); }
-  .badge.warn { background: var(--yellow); }
-  .badge.dim { background: var(--ctp-surface2); color: var(--text); }
-  .tdot { position: absolute; right: 4px; bottom: 3px; width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box;
-    border: 1px solid var(--subtext); background: var(--bg-alt); pointer-events: none; }
-  [data-tone="on"] > .tdot, [data-tone="done"] > .tdot { background: var(--green); border-color: var(--green); }
-  [data-tone="idle"] > .tdot { border-color: var(--ctp-overlay1); }
-  [data-tone="idle"] > .ic { opacity: 0.6; }
-  [data-tone="blocked"] > .tdot { background: var(--yellow); border-color: var(--yellow); }
-  [data-tone="error"] > .tdot { background: var(--red); border-color: var(--red); }
-  [data-tone="working"] > .tdot { border-color: var(--ctp-peach); animation: kit-pulse 1.2s ease-in-out infinite; }
-  @keyframes kit-pulse { 50% { background: var(--ctp-peach); } }
-  @media (prefers-reduced-motion: reduce) { [data-tone="working"] > .tdot, .sdot.working, .tl-row.run .tl-dot { animation: none; background: var(--ctp-peach); } }
 
-  /* A2: one capsule */
-  .cap-btn { height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 9px 0 8px; border: 0; border-radius: var(--well-door-r);
-    background: transparent; color: var(--text-alt); font: 12.5px var(--font-ui); cursor: pointer; }
-  .cap-btn:hover, .cap-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
-  .cap-btn .dots { display: flex; gap: 3px; margin-left: 2px; }
-  .cap-btn .dots i { width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--ctp-overlay1); }
-  .cap-btn .dots i.on, .cap-btn .dots i.done { background: var(--green); border-color: var(--green); }
-  .cap-btn .dots i.masked { background: var(--accent); border-color: var(--accent); }
-  .cap-btn .dots i.blocked { background: var(--yellow); border-color: var(--yellow); }
-  .cap-btn .dots i.err, .cap-btn .dots i.error { background: var(--red); border-color: var(--red); }
-  .cap-btn .dots i.working { border-color: var(--ctp-peach); animation: kit-pulse 1.2s ease-in-out infinite; }
+  /* ---- left sidebar (#sidebar), solid ---- */
+  .lsb { position: absolute; z-index: 2; left: 0; top: 0; bottom: 0; width: var(--sbw); transition: translate 0.34s var(--sb-ease); }
+  .win[data-files="off"] .lsb { translate: calc(-1 * var(--sbw)) 0; }
+  .tree-tabs { position: absolute; left: 12px; top: 50px; width: 248px; height: 32px; padding: 3px; display: grid;
+    grid-template-columns: repeat(3, 1fr); border-radius: var(--well-r); background: var(--well); box-shadow: var(--well-shadow); }
+  .tree-tabs::before { content: ""; position: absolute; top: 3px; left: 3px; width: calc((100% - 6px) / 3); height: 26px;
+    border-radius: 7px; background: var(--thumb); box-shadow: var(--thumb-shadow); }
+  .tree-tabs button { position: relative; height: 26px; border: 0; padding: 0; background: none; display: flex; align-items: center;
+    justify-content: center; gap: 6px; color: var(--ctp-subtext0); font: 500 12px var(--font-ui); border-radius: 7px; cursor: pointer; }
+  .tree-tabs button.active { color: var(--text); }
+  .tree-tabs svg { width: 14px; height: 14px; }
+  .seg-count { height: 16px; padding: 0 5px; border-radius: 99px; font: 700 10px/16px var(--font-mono); }
+  .seg-count.y { background: #3c3625; color: #e2c878; }
+  .seg-count.ask { background: #383142; color: var(--text); }
+  .seg-count.idle { background: #292929; color: var(--subtext); margin-left: 2px; }
+  .sb-foot { position: absolute; left: 0; top: 90px; width: 264px; height: 36px; padding: 4px 4px 4px 14px; display: flex; gap: 4px; }
+  .tree-filter { width: 188px; height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 9px; color: var(--ctp-overlay1);
+    border-radius: var(--well-r); background: var(--well); box-shadow: var(--well-shadow); font-size: 12px; }
+  .tree-filter svg { width: 13px; height: 13px; }
+  .foot-tools { height: 28px; gap: 2px; padding: 0 2px; }
+  .foot-tools .door { width: 24px; height: 24px; }
+  .foot-tools .door svg { width: 16px; height: 16px; }
+  .tree { position: absolute; left: 0; top: 126px; bottom: 0; width: 264px; padding: 0 4px 8px 8px; overflow: hidden; }
+  .tree-item { display: flex; align-items: center; height: 26px; padding: 0 8px; gap: 6px; border-radius: 8px; font-size: 13px;
+    color: var(--text); white-space: nowrap; cursor: default; }
+  .tree-item:hover { background: var(--hover); }
+  .tree-item.leaf { padding-left: 26px; }
+  .tchev { width: 12px; height: 12px; color: var(--ctp-overlay1); flex: none; }
+  .tchev svg, .ficon svg { width: 100%; height: 100%; }
+  .ficon { width: 14px; height: 14px; flex: none; display: flex; }
+  .fname { overflow: hidden; text-overflow: ellipsis; }
+  .gdot { flex: none; margin-left: auto; width: 5px; height: 5px; border-radius: 50%; background: #e2c878; }
+  .gstat { flex: none; margin-left: auto; font: 10px var(--font-mono); color: #e2c878; }
 
-  /* left sidebar: Project files */
-  .lsb { position: absolute; z-index: 2; left: 0; top: 0; bottom: 0; width: var(--lsbw); box-sizing: border-box;
-    padding: calc(var(--tbh) + 2px) 8px 8px 8px; display: flex; flex-direction: column; gap: 6px;
-    background: linear-gradient(var(--glass-edge), var(--glass-edge)) right bottom / 1px calc(100% - var(--tbh) + 1px) no-repeat;
-    box-shadow: inset 0 1px 0 var(--glass-rim); }
-  .views { display: flex; gap: 2px; padding: 3px; border-radius: var(--well-r); background: var(--well-bg); box-shadow: var(--well-shadow); }
-  .views span { flex: 1; text-align: center; padding: 2px 0; border-radius: var(--well-door-r); color: var(--subtext); font-size: 11.5px; }
-  .views span.on { background: color-mix(in srgb, var(--text) 13%, transparent); color: var(--text); }
-  .tree { display: flex; flex-direction: column; font-size: 12.5px; color: var(--text-alt); }
-  .tree div { display: flex; align-items: center; gap: 5px; height: 23px; border-radius: 6px; padding-right: 6px; white-space: nowrap; }
-  .tree div .ic { color: var(--subtext); }
-  .tree div.sel { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); }
-  .tree .chev { width: 10px; height: 10px; color: var(--ctp-overlay1) !important; }
-  .tree .m { margin-left: auto; font: 10.5px var(--font-mono); color: var(--yellow); }
+  /* ---- the panels (#panes .panel), solid ---- */
+  .panes { position: absolute; z-index: 1; top: 50px; left: var(--main-x); right: 0; bottom: 0; display: flex; gap: 8px;
+    transition: right 0.34s var(--sb-ease), left 0.34s var(--sb-ease); }
+  .win[data-files="off"] .panes { left: 0; }
+  .win[data-rsb="open"] .panes { right: var(--rsbw); }
+  .panel { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg);
+    border-radius: 12px 0 0 0; box-shadow: inset 0 1px 0 var(--rim), inset 1px 1px 0 var(--edge); }
+  .win[data-files="off"] .panes[data-count="1"] .panel { border-radius: 0; box-shadow: inset 0 1px 0 var(--rim); }
+  .win[data-rsb="open"] .panes[data-count="1"] .panel { border-radius: 12px 12px 0 0;
+    box-shadow: inset 0 1px 0 var(--rim), inset 1px 1px 0 var(--edge), inset -1px 0 0 var(--edge); }
+  .win[data-rsb="open"][data-files="off"] .panes[data-count="1"] .panel { border-radius: 0 12px 0 0;
+    box-shadow: inset 0 1px 0 var(--rim), inset -1px 0 0 var(--edge); }
+  /* Several panels keep their gaps on every side, each a whole card. */
+  .panes[data-count="2"] { bottom: 8px; right: 8px; }
+  .win[data-rsb="open"] .panes[data-count="2"] { right: var(--rsbw); }
+  .win[data-files="off"] .panes[data-count="2"] { left: 8px; }
+  .panes[data-count="2"] .panel { border-radius: 12px; box-shadow: inset 0 0 0 1px var(--edge), 0 6px 24px #121212; outline-offset: -1px; }
+  .panes[data-count="2"] .panel.focus { outline: 1px solid var(--focus-ring); }
+  .panel.flash { animation: flash 0.9s ease; }
+  @keyframes flash { 0%, 60% { outline: 2px solid var(--accent); outline-offset: -2px; } }
+  .ph { flex: none; height: 34px; display: flex; align-items: center; gap: 2px; padding: 8px 20px 0 8px; }
+  /* sidebar closed, one panel: flush to the window, its tabs and text on the lights' x (panels.js --chrome-x) */
+  .win[data-files="off"] .panes[data-count="1"] .ph { padding-left: 20px; }
+  .win[data-files="off"] .panes[data-count="1"] .term { padding-left: 20px; }
+  .panel-num { display: none; flex: none; width: 17px; height: 17px; margin-right: 4px; border-radius: 5px; align-items: center; justify-content: center;
+    font: 700 10px var(--font-mono); color: var(--subtext); background: #2c2c2c; }
+  .panes[data-count="2"] .panel-num { display: flex; }
+  .panel.focus .panel-num { color: var(--accent); background: var(--accent-soft); }
+  .ptab { flex: none; width: 176px; height: 26px; margin-right: 2px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px;
+    border-radius: 12px; background: var(--surface); color: var(--text); font-size: 12px; cursor: default; }
+  .panes[data-count="2"] .panel:not(.focus) .ptab { color: var(--ctp-subtext0); }
+  .ptab .tab-ic { flex: none; width: 13px; height: 13px; display: flex; align-items: center; margin-right: 1px; }
+  .ptab .tab-ic svg { width: 100%; height: auto; max-height: 100%; }
+  .ptab .tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ptab .tab-gstat { flex: none; min-width: 8px; }
+  .ptab .tab-x { flex: none; width: 12px; height: 12px; padding: 1px; border: 0; background: none; color: #878787; border-radius: 4px; }
+  .pane-btn { flex: none; width: 19px; height: 19px; padding: 2px; border: 0; background: none; color: var(--ctp-overlay2); border-radius: 6px; cursor: pointer; }
+  .pane-btn:hover { background: var(--hover-bg); color: var(--text); }
+  .pane-btn svg { width: 15px; height: 15px; }
+  /* the terminal: xterm at 13px Maple Mono, 10px in from the panel's sides */
+  .term { flex: 1; min-height: 0; margin-top: 8px; padding: 0 10px 16px; display: flex; flex-direction: column; overflow: hidden;
+    font: 13px/19.5px var(--font-mono); color: var(--text); white-space: pre; }
+  .term .grow { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+  .term.top .grow { justify-content: flex-start; }
+  .term .l { flex: none; min-height: 19.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .term .l.nw { white-space: pre; overflow: hidden; }
+  .t-dim { color: var(--ctp-overlay1); } .t-sub { color: var(--ctp-subtext0); } .t-b { font-weight: 700; }
+  .t-blue { color: var(--ansi-12); } .t-mag { color: var(--ansi-5); } .t-green { color: var(--ansi-2); } .t-red { color: var(--ansi-1); }
+  .t-yel { color: var(--ansi-3); } .t-cl { color: var(--claude); } .t-dir { color: var(--ansi-12); font-weight: 700; }
+  .t-user { color: var(--ctp-subtext0); background: #2a2a2a; }
+  .caret { display: inline-block; width: 8px; height: 17px; vertical-align: -3px; background: var(--text); }
+  .cc-prompt { margin-top: 6px; border-top: 1px solid #5a5a5a; border-bottom: 1px solid #5a5a5a; padding: 0 1ch; }
+  .cc-ask { margin-top: 6px; border: 1px solid var(--claude); border-radius: 6px; padding: 2px 1ch 4px; white-space: pre-wrap; }
 
-  /* panels */
-  .panes { position: absolute; z-index: 1; top: var(--tbh); left: calc(var(--lsbw) + var(--gap)); bottom: var(--gap);
-    right: calc(var(--rail) + var(--rsbw) + var(--gap)); display: flex; gap: var(--gap); transition: right 0.34s var(--sb-ease); }
-  .win[data-right="closed"] .panes { right: calc(var(--rail) + var(--gap)); }
-  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
-    background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: var(--glass-ring); cursor: default; }
-  .pane.focus { box-shadow: var(--glass-ring), 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-  .ptab { flex: none; height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 11.5px; color: var(--subtext);
-    border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
-  .ptab b { color: var(--text-alt); font-weight: 500; }
-  .term { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 8px 14px 10px;
-    font: 11.5px/1.55 var(--font-mono); color: var(--text-alt); overflow: hidden; }
-  .term pre { margin: 0; font: inherit; white-space: pre-wrap; }
-  .cc-box { color: var(--accent); }
-  .cc-u { color: var(--ctp-subtext0); }
-  .cc-b { color: var(--text); }
-  .cc-g { color: var(--green); }
-  .cc-dim { color: var(--ctp-overlay1); }
-  .cc-prompt { margin-top: 8px; border-top: 1px solid var(--ctp-overlay0); border-bottom: 1px solid var(--ctp-overlay0); padding: 2px 0; color: var(--text); }
-  .caret { display: inline-block; width: 0.6em; height: 1.1em; vertical-align: -0.2em; background: var(--text-alt); }
-  .cc-mod { color: var(--yellow); }
-  .cc-band { margin-top: 6px; padding: 1px 6px; color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
-  .cc-band.m { color: var(--ctp-subtext0); background: color-mix(in srgb, var(--text) 6%, transparent); }
+  /* ---- the right sidebar: cards ---- */
+  .rsb { position: absolute; z-index: 3; top: 50px; right: 0; bottom: 0; width: var(--rsbw); padding: 0 12px 0 8px;
+    display: flex; flex-direction: column; transition: translate 0.34s var(--sb-ease), visibility 0s linear 0.34s; }
+  .win:not([data-rsb="open"]) .rsb { translate: var(--rsbw) 0; visibility: hidden; }
+  .win[data-rsb="open"] .rsb { transition: translate 0.34s var(--sb-ease), visibility 0s; }
+  .rsb-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px;
+    scrollbar-width: thin; scrollbar-color: #3a3a3a var(--bg-alt); }
+  .rsb-foot { flex: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px; border-top: 1px solid var(--edge-alt);
+    color: var(--ctp-overlay1); font-size: 10.5px; white-space: nowrap; overflow: hidden; }
+  .sync-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+  .sync-dot.updating { background: var(--bg-alt); border: 1px solid var(--peach); animation: pulse 1.2s ease-in-out infinite; }
+  .sync-dot.stale { background: var(--yellow); }
+  .rsb-foot b { font-weight: 500; color: var(--ctp-subtext0); }
+  .rsb-foot code { font: 10px var(--font-mono); color: var(--ctp-subtext0); }
 
-  /* ---- dropdowns: .title-menu, inside the window ---- */
-  .title-menu { position: absolute; z-index: 30; top: 46px; right: 12px; width: 20rem; max-height: 470px; overflow-y: auto;
-    padding: 0; border-radius: 0.875rem; background: var(--glass-menu-bg);
-    -webkit-backdrop-filter: var(--glass-filter-menu); backdrop-filter: var(--glass-filter-menu);
-    box-shadow: var(--glass-menu-shadow);
-    visibility: hidden; opacity: 0; transform: translateY(-0.25rem) scale(0.98); transform-origin: top right; pointer-events: none;
-    transition: opacity 0.14s, transform 0.14s, visibility 0s linear 0.14s; }
-  .title-menu.open { visibility: visible; opacity: 1; transform: none; pointer-events: auto; transition: opacity 0.14s, transform 0.14s, visibility 0s; }
-  .m-head { display: flex; align-items: center; gap: 6px; padding: 8px 8px 6px 12px; }
-  .m-title { flex: 1; font: 600 12px var(--font-ui); color: var(--text); display: flex; align-items: center; gap: 7px; }
-  .m-title .ic { color: var(--subtext); }
-  .m-hbtn { border: 0; background: transparent; cursor: pointer; color: var(--subtext); font: 11px var(--font-ui); border-radius: 6px; height: 24px; padding: 0 7px; }
-  .m-hbtn:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
-  .m-body { padding: 0 12px 10px; display: flex; flex-direction: column; gap: 10px; }
-  .m-sec + .m-sec { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
-  .m-foot { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 10px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
-  .m-link { border: 0; background: transparent; color: var(--accent); font: 11.5px var(--font-ui); cursor: pointer; padding: 2px 4px; border-radius: 5px; display: inline-flex; align-items: center; gap: 4px; }
-  .m-link:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-  .m-label { font-size: 10.5px; font-weight: 600; color: var(--subtext); letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: -4px; }
-  .m-state { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 9px; background: color-mix(in srgb, var(--text) 5%, transparent); }
-  .m-state-t { font-weight: 600; font-size: 12.5px; color: var(--text); }
-  .m-sub { font-size: 11px; color: var(--subtext); }
-  .sdot { flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--subtext); }
-  .sdot.on, .sdot.done, .sdot.ready { background: var(--green); border-color: var(--green); }
-  .sdot.idle { border-color: var(--ctp-overlay1); }
+  /* the session switcher (two Claude panes): the tree tabs' well and thumb */
+  .sess { position: relative; flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 32px; padding: 3px; margin-bottom: 8px;
+    border-radius: var(--well-r); background: var(--well); box-shadow: var(--well-shadow); }
+  .sess::before { content: ""; position: absolute; top: 3px; left: 3px; width: calc((100% - 6px) / 2); height: 26px; border-radius: 7px;
+    background: var(--thumb); box-shadow: var(--thumb-shadow); transition: translate 0.25s var(--sb-ease); }
+  .sess[data-i="1"]::before { translate: 100% 0; }
+  .sess button { position: relative; min-width: 0; height: 26px; border: 0; padding: 0 8px; background: none; border-radius: 7px; cursor: pointer;
+    display: flex; align-items: center; gap: 6px; color: var(--ctp-subtext0); font: 500 12px var(--font-ui); }
+  .sess button[aria-selected="true"] { color: var(--text); }
+  .sess .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess .pn { flex: none; font: 700 10px var(--font-mono); color: var(--ctp-overlay1); }
+  .sess button[aria-selected="true"] .pn { color: var(--accent); }
+  .sdot { flex: none; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--ctp-overlay1); }
+  .sdot.done { background: var(--green); border-color: var(--green); }
   .sdot.blocked { background: var(--yellow); border-color: var(--yellow); }
   .sdot.error { background: var(--red); border-color: var(--red); }
-  .sdot.working { border-color: var(--ctp-peach); animation: kit-pulse 1.2s ease-in-out infinite; }
-  .kv { display: grid; grid-template-columns: 74px 1fr; gap: 4px 10px; margin: 0; font-size: 11.5px; }
-  .kv dt { color: var(--subtext); }
-  .kv dd { margin: 0; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dim { color: var(--subtext); }
-  .cid b { color: var(--accent); font-weight: 600; }
-  .deny { border-radius: 9px; padding: 8px 10px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--border); display: flex; flex-direction: column; gap: 4px; }
-  .deny .was { font: 11px var(--font-mono); color: var(--subtext); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--red) 70%, transparent); }
-  .deny .jj { font: 11px var(--font-mono); color: var(--green); }
-  .row-btns { display: flex; gap: 6px; margin-top: 4px; align-items: center; }
-  .btn { border: 1px solid var(--border); background: transparent; color: var(--text-alt); border-radius: 6px; padding: 2px 10px; font: 11px/1.5 var(--font-ui); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
-  .btn:hover { border-color: var(--border-strong); color: var(--text); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
-  .btn.sm { padding: 1px 7px; font-size: 10.5px; }
-  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .tile { border-radius: 9px; padding: 7px 10px; background: color-mix(in srgb, var(--text) 5%, transparent); }
-  .tile .n { font: 600 20px/1.2 var(--font-ui); color: var(--text); font-variant-numeric: tabular-nums; }
-  .tile .l { font-size: 11px; color: var(--subtext); }
-  .tile.bad { background: color-mix(in srgb, var(--red) 13%, transparent); }
-  .tile.bad .n { color: var(--red); }
-  .events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .events li { display: grid; grid-template-columns: 40px 1fr; gap: 8px; padding: 5px 0; font-size: 11.5px; border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
-  .events li:first-child { border-top: 0; }
-  .events .ev { min-width: 0; }
-  .events .t { font: 10.5px/1.7 var(--font-mono); color: var(--subtext); }
-  .events .ev b { font-weight: 600; color: var(--text); }
-  .events .ev small { display: block; color: var(--subtext); font: 10.5px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tag { font: 10.5px var(--font-mono); padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--ctp-mauve); }
-  .tag.red { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red); }
-  .big { display: flex; align-items: baseline; gap: 8px; font: 600 17px var(--font-ui); color: var(--text); }
-  .big .sdot { width: 10px; height: 10px; align-self: center; margin: 0; }
-  .big .dim { font-weight: 400; font-variant-numeric: tabular-nums; }
-  .msg { font-size: 11.5px; color: var(--text-alt); margin-top: -4px; }
-  .msg.warn { color: var(--yellow); }
-  .msg.err { color: var(--red); }
+  .sdot.working { border-color: var(--peach); animation: pulse 1.2s ease-in-out infinite; }
+  .sess-one { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 4px; margin-bottom: 8px; font-size: 12px; }
+  .sess-one .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .sess-one .where { flex: none; color: var(--ctp-overlay1); font-size: 11px; }
 
-  /* ---- right sidebar ---- */
-  .rsb { position: absolute; z-index: 2; top: 0; bottom: 0; right: var(--rail); width: var(--rsbw); box-sizing: border-box;
-    padding-top: var(--tbh); display: flex; flex-direction: column;
-    background: linear-gradient(var(--glass-edge), var(--glass-edge)) left bottom / 1px calc(100% - var(--tbh) + 1px) no-repeat;
-    transition: transform 0.34s var(--sb-ease), opacity 0.24s ease, visibility 0s; }
-  .win[data-right="closed"] .rsb { transform: translateX(calc(100% + var(--rail))); opacity: 0; visibility: hidden; pointer-events: none;
-    transition: transform 0.34s var(--sb-ease), opacity 0.24s ease, visibility 0s linear 0.34s; }
-  .win.has-rail[data-right="closed"] .rsb { transform: translateX(30%); }
-  .rsb-head { flex: none; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 14px; }
-  .rsb-title { flex: 1; font: 600 12px var(--font-ui); color: var(--text); display: flex; align-items: center; gap: 7px; min-width: 0; }
-  .rsb-title .dim { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rsb-x { border: 0; background: transparent; color: var(--subtext); width: 26px; height: 24px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; }
-  .rsb-x:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
-  .rsb-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 10px 9px; display: flex; flex-direction: column; gap: 2px; }
-  .sec { border-radius: 9px; }
-  .sec-h { width: 100%; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent;
-    color: var(--text); font: 600 12px var(--font-ui); cursor: pointer; text-align: left; }
-  .sec-h:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
-  .sec-h .chev { width: 10px; height: 10px; color: var(--ctp-overlay1); transition: transform 0.15s; transform: rotate(90deg); }
-  .sec[data-open="false"] .sec-h .chev { transform: none; }
-  .sec-h .ic:not(.chev) { color: var(--subtext); }
-  .sec-h .sum { margin-left: auto; font: 400 10.5px var(--font-mono); color: var(--subtext); display: flex; align-items: center; gap: 5px; }
-  .sec-b { padding: 2px 6px 10px 22px; display: flex; flex-direction: column; gap: 6px; }
-  .sec[data-open="false"] .sec-b { display: none; }
+  .card { flex: none; border-radius: 12px; background: var(--bg); box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--edge); overflow: hidden; }
+  .card.flash { animation: flash 0.9s ease; }
+  .card-h { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 8px 0 6px; }
+  .fold { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 4px; border: 0; background: none;
+    border-radius: 7px; cursor: pointer; color: var(--text); font: 600 12px var(--font-ui); text-align: left; }
+  .fold:hover { background: var(--hover-bg); }
+  .fold .chev { width: 12px; height: 12px; color: var(--ctp-overlay1); transition: rotate 0.15s; rotate: 90deg; }
+  .card.folded .fold .chev { rotate: 0deg; }
+  .fold .ct { margin-left: 2px; }
+  .fold .sum { margin-left: auto; font: 400 11px var(--font-ui); color: var(--ctp-overlay1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .count { flex: none; height: 16px; padding: 0 5px; border-radius: 99px; font: 700 10px/16px var(--font-mono); background: #2c2c2c; color: var(--subtext); }
+  .count.y { background: #3d3727; color: #e2c878; }
+  .count.r { background: #3b2a2a; color: var(--red); }
+  .card-b { padding: 0 10px 10px; }
+  .card.folded .card-b { display: none; }
+  .hbtn { flex: none; height: 22px; width: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ctp-overlay2); display: grid; place-items: center; cursor: pointer; }
+  .hbtn:hover { background: var(--hover-bg); color: var(--text); }
+  .hbtn svg { width: 14px; height: 14px; }
 
-  .tl { display: flex; flex-direction: column; }
-  .tl-row { display: grid; grid-template-columns: 8px 42px 1fr auto; gap: 7px; align-items: center; height: 21px; font-size: 11.5px; }
-  .tl-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ctp-overlay1); justify-self: center; }
-  .tl-row.run .tl-dot { width: 7px; height: 7px; box-sizing: border-box; border: 1px solid var(--ctp-peach); background: transparent; animation: kit-pulse 1.2s ease-in-out infinite; }
-  .tl-row.err .tl-dot { background: var(--red); }
-  .tl-tool { color: var(--text); font-weight: 500; }
-  .tl-arg { font: 10.5px var(--font-mono); color: var(--subtext); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tl-d { font: 10.5px var(--font-mono); color: var(--subtext); font-variant-numeric: tabular-nums; }
-  .tl-row.run .tl-d { color: var(--ctp-peach); }
-  .tl-meta { font-size: 10.5px; color: var(--subtext); }
-  .tl-turn { font-size: 10.5px; color: var(--subtext); margin-top: 6px; display: flex; justify-content: space-between; }
+  .btn { height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--surface); color: var(--text-alt); font: 11px var(--font-ui);
+    cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+  .btn:hover { color: var(--text); background: #383838; }
+  .btn.primary { background: var(--accent); color: var(--bg); font-weight: 600; }
+  .btn.primary:hover { background: #c0a8e0; color: var(--bg); }
+  .btn.ok { color: var(--green); }
+  .btn svg { width: 12px; height: 12px; }
 
-  .meter { display: grid; grid-template-columns: 56px 1fr 72px; gap: 8px; align-items: center; font-size: 11px; color: var(--subtext); }
-  .meter .tr { height: 4px; border-radius: 2px; background: var(--surface); overflow: hidden; }
-  .meter .fl { height: 100%; border-radius: 2px; background: var(--accent); }
-  .meter .fl.hi { background: var(--yellow); }
-  .meter .v { font: 10.5px var(--font-mono); color: var(--text-alt); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .cache { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--subtext); margin-top: 2px; }
-  .cache b { font: 500 11px var(--font-mono); color: var(--teal); font-variant-numeric: tabular-nums; }
-  .cache.cold b { color: var(--yellow); }
+  /* Turn */
+  .tl { list-style: none; margin: 0; padding: 0; position: relative; }
+  .tl li { position: relative; display: flex; align-items: center; gap: 8px; height: 24px; padding-left: 16px; font-size: 11.5px; color: var(--text-alt); }
+  .tl li::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--edge); }
+  .tl li:first-child::before { top: 12px; } .tl li:last-child::before { bottom: 12px; }
+  .tl .d { position: absolute; left: 0; top: 8.5px; width: 7px; height: 7px; border-radius: 50%; background: var(--ctp-overlay0); box-shadow: 0 0 0 2px var(--bg); }
+  .tl .ok .d { background: var(--ctp-surface2); }
+  .tl .run .d { background: var(--bg); border: 1px solid var(--peach); animation: pulse 1.2s ease-in-out infinite; }
+  .tl .ask .d { background: var(--yellow); } .tl .err .d { background: var(--red); } .tl .fin .d { background: var(--green); }
+  .tl .tool { flex: none; font-weight: 600; color: var(--text); }
+  .tl .arg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--ctp-subtext0); }
+  .tl .dur { flex: none; font: 10.5px var(--font-mono); color: var(--ctp-overlay1); }
+  .tl .run .dur { color: var(--peach); } .tl .ask .dur { color: var(--yellow); } .tl .err .dur { color: var(--red); } .tl .fin .dur { color: var(--green); }
+  .tl .fin .tool, .tl .err .tool, .tl .ask .tool { color: var(--text); }
+  .tl li.prompt { height: auto; padding-top: 2px; padding-bottom: 6px; color: var(--ctp-subtext0); font-size: 11px; white-space: normal; }
+  .tl li.prompt .d { top: 6px; background: var(--accent); }
 
-  .proc { display: grid; grid-template-columns: 8px 1fr auto; gap: 4px 8px; align-items: center; padding: 7px 8px; border-radius: 8px; background: color-mix(in srgb, var(--text) 5%, transparent); font-size: 11.5px; }
-  .proc .sdot { margin: 0; }
-  .proc .nm { color: var(--text); font-weight: 500; }
-  .proc .nm span { font: 10.5px var(--font-mono); color: var(--subtext); font-weight: 400; margin-left: 4px; }
-  .proc .st { font: 10.5px var(--font-mono); color: var(--green); }
-  .proc .meta { grid-column: 2 / -1; font: 10.5px var(--font-mono); color: var(--subtext); display: flex; justify-content: space-between; align-items: center; }
+  /* Usage */
+  .meter { margin-top: 8px; }
+  .meter:first-child { margin-top: 0; }
+  .meter .row { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--text-alt); }
+  .meter .row b { font-weight: 600; color: var(--text); }
+  .meter .row .v { margin-left: auto; font: 11px var(--font-mono); color: var(--ctp-subtext0); }
+  .bar { position: relative; height: 4px; margin-top: 5px; border-radius: 2px; background: #2c2c2c; overflow: hidden; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--green); transition: width 0.4s; }
+  .bar i.w { background: var(--yellow); } .bar i.h { background: var(--red); } .bar i.c { background: var(--ctp-teal); transition: width 1s linear; }
+  .meter .note { margin-top: 3px; font-size: 10.5px; color: var(--ctp-overlay1); }
 
-  .files { display: flex; flex-direction: column; }
-  .file { display: grid; grid-template-columns: 16px 1fr auto; gap: 7px; align-items: center; height: 21px; font-size: 11.5px; }
-  .file .p { font: 11px var(--font-mono); color: var(--text-alt); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-  .file .ago { font: 10px var(--font-mono); color: var(--ctp-overlay1); }
-  .rb { font: 600 9.5px/15px var(--font-mono); width: 15px; text-align: center; border-radius: 4px; }
-  .rb.R { color: var(--blue); background: color-mix(in srgb, var(--blue) 15%, transparent); }
-  .rb.E { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 15%, transparent); }
-  .rb.C { color: var(--green); background: color-mix(in srgb, var(--green) 15%, transparent); }
-  .rec { font: 10.5px var(--font-mono); color: var(--subtext); }
-  .rec .R { color: var(--blue); } .rec .E { color: var(--yellow); } .rec .C { color: var(--green); }
+  /* Processes */
+  .proc { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--edge); }
+  .proc:first-child { border-top: 0; padding-top: 2px; }
+  .proc .info { flex: 1; min-width: 0; }
+  .proc .cmd { font: 11.5px var(--font-mono); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .proc .meta { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--ctp-overlay1); margin-top: 1px; white-space: nowrap; }
+  .proc .meta .st { color: var(--green); } .proc[data-st="stopped"] .meta .st { color: var(--ctp-overlay1); }
+  .proc[data-st="restarting"] .meta .st { color: var(--yellow); } .proc[data-st="exited"] .meta .st { color: var(--red); }
+  .proc .acts { flex: none; display: flex; gap: 4px; }
 
-  .card { border-radius: 9px; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px;
-    background: color-mix(in srgb, var(--text) 5%, transparent); box-shadow: inset 0 0 0 1px var(--border); }
-  .card.amber { background: color-mix(in srgb, var(--yellow) 10%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yellow) 38%, transparent); }
-  .card-t { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
-  .card.amber .card-t .ic { color: var(--yellow); }
-  .card-s { color: var(--text-alt); }
-  .card .mono { color: var(--text); }
-  .card .deny div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .diffmini { font: 10.5px/1.45 var(--font-mono); padding: 4px 6px; border-radius: 6px; background: var(--bg); margin-top: 3px; }
-  .diffmini .a { color: var(--green); } .diffmini .d { color: var(--red); }
+  /* Touched */
+  .touch { display: flex; align-items: center; gap: 8px; height: 22px; font-size: 11px; }
+  .rec { flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 700 9.5px var(--font-mono); }
+  .rec.R { background: #2c2c2c; color: var(--ctp-subtext0); } .rec.E { background: #3d3727; color: #e2c878; } .rec.C { background: #283428; color: var(--green); }
+  .touch .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; font: 11px var(--font-mono); color: var(--text-alt); }
+  .touch .p bdi { direction: ltr; } .touch .p b { font-weight: 400; color: var(--text); }
+  .touch .ago { flex: none; font: 10.5px var(--font-mono); color: var(--ctp-overlay1); }
+  .chips { display: flex; gap: 4px; margin-bottom: 6px; }
+  .chip { height: 20px; padding: 0 7px; border: 0; border-radius: 99px; background: #2a2a2a; color: var(--ctp-subtext0); font: 10.5px var(--font-ui); cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 
-  /* option 2: the rail */
-  .rail { position: absolute; z-index: 3; top: var(--tbh); right: 0; bottom: var(--gap); width: 40px;
-    display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 2px;
-    background: linear-gradient(var(--glass-edge), var(--glass-edge)) left top / 1px 100% no-repeat; }
-  .win.has-rail .rail::before { content: ""; position: absolute; left: 0; top: calc(-1 * var(--tbh)); height: var(--tbh); width: 1px; }
-  .rail .tb-btn { width: 30px; height: 30px; }
-  .rail .tb-btn.on { background: color-mix(in srgb, var(--text) 11%, transparent); color: var(--text); }
-  .rail .tb-btn.on::before { content: ""; position: absolute; left: -5px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--accent); }
-  .rail hr { width: 18px; border: 0; border-top: 1px solid var(--border); margin: 3px 0; }
-  .rail .tdot { right: 3px; bottom: 4px; }
+  /* Guards */
+  .guard { padding: 8px 9px 9px 10px; border-radius: 8px; border-left: 3px solid var(--yellow); background: var(--yellow-soft); font-size: 11px; line-height: 1.45; color: var(--text-alt); }
+  .guard + .guard { margin-top: 8px; }
+  .guard.deny { border-left-color: var(--red); background: var(--red-soft); }
+  .guard.done { border-left-color: var(--ctp-surface2); background: #242424; }
+  .guard.done.allow { border-left-color: var(--green); background: var(--green-soft); }
+  .guard .gh { display: flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; font-size: 11.5px; }
+  .guard .gh .who { margin-left: auto; font-weight: 400; font-size: 10.5px; color: var(--ctp-overlay1); }
+  .guard p { margin: 3px 0 0; }
+  .guard code, .mm code { font: 10.5px var(--font-mono); color: var(--text); }
+  .was, .guard .was { text-decoration: line-through; text-decoration-color: var(--red); color: var(--ctp-subtext0); }
+  .cmd-box { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 4px 4px 4px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--edge); }
+  .cmd-box code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ctp-green); }
+  .guard .acts { display: flex; gap: 6px; margin-top: 7px; }
+  .empty { padding: 4px 2px 2px; font-size: 11px; color: var(--ctp-overlay1); }
 
-  /* option 3: the feed */
-  .pin-meters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 2px 10px 8px 14px; }
-  .pm { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--subtext); }
-  .pm .tr { height: 3px; border-radius: 2px; background: var(--surface); overflow: hidden; }
-  .pm .fl { height: 100%; background: var(--accent); border-radius: 2px; }
-  .pm .fl.hi { background: var(--yellow); }
-  .pm b { font: 500 10.5px var(--font-mono); color: var(--text-alt); font-variant-numeric: tabular-nums; }
-  .pm.c b { color: var(--teal); }
-  .chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 8px 14px; }
-  .chip { border: 0; border-radius: 99px; padding: 1px 9px; font: 11px/18px var(--font-ui); color: var(--subtext); cursor: pointer;
-    background: color-mix(in srgb, var(--text) 6%, transparent); }
-  .chip:hover { color: var(--text); }
-  .chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
-  .chip .n { font: 10px var(--font-mono); margin-left: 3px; color: var(--ctp-overlay2); }
-  .pinned { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px 9px; }
-  .feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .feed li { display: grid; grid-template-columns: 36px 16px 1fr; gap: 6px; align-items: start; padding: 4px 4px; font-size: 11.5px; border-radius: 6px; }
-  .feed li[hidden] { display: none; }
-  .feed li:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
-  .feed .t { font: 10px/18px var(--font-mono); color: var(--ctp-overlay1); }
-  .feed .ic { margin-top: 2px; color: var(--subtext); width: 13px; height: 13px; }
-  .feed .x { color: var(--text-alt); min-width: 0; }
-  .feed .x b { color: var(--text); font-weight: 500; }
-  .feed .x .mono { color: var(--subtext); font-size: 10.5px; }
-  .feed .k-shield .ic { color: var(--ctp-mauve); }
-  .feed .k-proc .ic { color: var(--green); }
-  .feed .k-guard .ic { color: var(--yellow); }
-  .feed-day { font-size: 10px; color: var(--ctp-overlay1); padding: 6px 4px 2px; text-transform: uppercase; letter-spacing: 0.05em; }
+  /* ---- menus: .title-menu, solid ---- */
+  .menu { position: absolute; z-index: 30; width: 320px; max-height: calc(100% - 60px); overflow-y: auto; padding: 6px; border-radius: 14px;
+    background: var(--bg-alt); box-shadow: var(--menu-shadow); font-size: 12px;
+    visibility: hidden; transform: translateY(-4px) scale(0.98); transform-origin: top right; pointer-events: none;
+    transition: transform 0.14s, visibility 0s linear 0.14s; }
+  .menu.left { transform-origin: top left; }
+  .menu.open { visibility: visible; transform: none; pointer-events: auto; transition: transform 0.14s, visibility 0s; }
+  .mh { display: flex; align-items: center; gap: 8px; padding: 6px 6px 4px 8px; }
+  .mh .ttl { font-weight: 600; font-size: 12.5px; color: var(--text); }
+  .mh .ic { width: 16px; height: 16px; color: var(--text-alt); flex: none; }
+  .mh .claude-mark { font-size: 1rem; }
+  .pill { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11px;
+    background: #262626; color: var(--text-alt); white-space: nowrap; }
+  .pill.on, .pill.done { background: var(--green-soft); color: var(--green); }
+  .pill.deny, .pill.error { background: #352728; color: var(--red); }
+  .pill.blocked { background: #353123; color: var(--yellow); }
+  .pill.working { background: #372b25; color: var(--peach); }
+  .pill .sdot { width: 6px; height: 6px; }
+  .msub { padding: 0 8px 6px; font-size: 11px; color: var(--ctp-overlay2); }
+  .kv { display: grid; grid-template-columns: 88px 1fr; gap: 5px 10px; margin: 0; padding: 4px 8px 8px; font-size: 11.5px; }
+  .kv dt { color: var(--ctp-overlay1); }
+  .kv dd { margin: 0; color: var(--text-alt); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kv .mono { font: 11px var(--font-mono); }
+  .kv .chg b { color: var(--accent); font-weight: 700; } .kv .chg span { color: var(--ctp-overlay1); }
+  .msep { height: 1px; background: var(--edge-alt); margin: 5px 4px; }
+  .mm { margin: 2px 2px 4px; padding: 8px 9px; border-radius: 8px; border-left: 3px solid var(--red); background: #241e1f; font-size: 11px; color: var(--text-alt); line-height: 1.45; }
+  .mm.quiet { border-left-color: var(--ctp-surface2); background: #212121; }
+  .mm .gh { display: flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; font-size: 11.5px; }
+  .mm .gh .who { margin-left: auto; font-weight: 400; font-size: 10.5px; color: var(--ctp-overlay1); }
+  .mm .cmd-box { background: var(--bg-alt); }
+  .mitem { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none;
+    color: var(--subtext); font: 12.5px var(--font-ui); text-align: left; cursor: pointer; white-space: nowrap; }
+  .mitem:hover, .mitem:focus-visible { background: var(--accent-sel); color: var(--text); outline: none; }
+  .mitem svg { width: 14px; height: 14px; flex: none; }
+  .mitem .k { margin-left: auto; font-size: 11px; color: var(--ctp-overlay1); }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 2px 2px 6px; }
+  .tile { padding: 8px 10px; border-radius: 9px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--edge); }
+  .tile .n { font: 600 20px/1.1 var(--font-ui); color: var(--text); }
+  .tile .n.r { color: var(--red); } .tile .n.a { color: var(--accent); }
+  .tile .lb { font-size: 11px; color: var(--ctp-overlay2); }
+  .mgroup { padding: 6px 8px 3px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--ctp-overlay1); }
+  .ev { position: relative; padding: 5px 8px 5px 16px; border-radius: 8px; font-size: 11px; color: var(--text-alt); line-height: 1.4; }
+  .ev::before { content: ""; position: absolute; left: 6px; top: 7px; bottom: 7px; width: 3px; border-radius: 99px; background: var(--accent); }
+  .ev.blk::before { background: var(--red); }
+  .ev:hover { background: #222; }
+  .ev .meta { font-size: 10px; color: var(--ctp-overlay1); }
+  .ev code { font: 10.5px var(--font-mono); color: var(--text); }
+  .mfoot { display: flex; align-items: center; gap: 6px; margin: 4px -6px -6px; padding: 7px 14px 8px; border-top: 1px solid var(--edge-alt);
+    font-size: 10.5px; color: var(--ctp-overlay1); }
+  .mfoot code { font: 10px var(--font-mono); color: var(--ctp-subtext0); }
+  .mbar { height: 4px; border-radius: 2px; background: #2c2c2c; overflow: hidden; margin-top: 5px; }
+  .mbar i { display: block; height: 100%; background: var(--green); }
+  /* the location menu (#server-menu) */
+  .loc-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none;
+    color: var(--subtext); font: 12.5px var(--font-ui); text-align: left; cursor: pointer; white-space: nowrap; }
+  .loc-row:hover { background: var(--accent-sel); color: var(--text); }
+  .loc-row .chk { flex: none; width: 12px; color: var(--accent); }
+  .loc-row .nm { font-weight: 600; }
+  .loc-row[aria-checked="true"] .nm { color: var(--accent); }
+  .loc-row .det { flex: 1; min-width: 0; color: var(--ctp-overlay1); font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
+  .loc-row .srv-mark svg, .loc-row .loc-mark svg { width: 13px; height: 13px; }
+  .loc-row .srv-badge { --srv-ring: var(--bg-alt); }
+  .loc-row:hover .srv-badge { --srv-ring: var(--accent-sel); }
+  .loc-row .cc { flex: none; display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--ctp-overlay1); }
+  .loc-row .cc .claude-mark { font-size: 0.625rem; }
 
-  /* option 4: the session switcher */
-  .switch { display: flex; flex-direction: column; gap: 2px; margin: 0 8px 6px 9px; padding: 3px; border-radius: var(--well-r); background: var(--well-bg); box-shadow: var(--well-shadow); }
-  .sw { display: grid; grid-template-columns: 8px 1fr auto; gap: 8px; align-items: center; border: 0; padding: 4px 8px; border-radius: var(--well-door-r);
-    background: transparent; color: var(--subtext); font: 11.5px var(--font-ui); text-align: left; cursor: pointer; }
-  .sw .sdot { margin: 0; }
-  .sw .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sw .pn { font: 10px var(--font-mono); color: var(--ctp-overlay1); }
-  .sw:hover { color: var(--text); }
-  .sw[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
-  .follow { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--subtext); padding: 0 14px 6px; }
-  .follow .ic { width: 12px; height: 12px; }
+  .toast { position: absolute; z-index: 40; left: 50%; bottom: 18px; translate: -50% 0; padding: 7px 12px; border-radius: 9px; background: var(--surface);
+    box-shadow: inset 0 1px 0 #3f3f3f, 0 8px 24px #070707; font-size: 12px; color: var(--text); visibility: hidden; pointer-events: none; }
+  .toast.show { visibility: visible; }
 
-  .toast { position: absolute; z-index: 40; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 4px 12px; border-radius: 99px;
-    background: var(--glass-menu-bg); -webkit-backdrop-filter: var(--glass-filter-menu); backdrop-filter: var(--glass-filter-menu);
-    box-shadow: var(--glass-menu-shadow); font-size: 11.5px; color: var(--text); opacity: 0; transition: opacity 0.2s; pointer-events: none; }
-  .toast.on { opacity: 1; }
+  /* ================= outside the window ================= */
+  .tray { margin: 12px 20px 0; padding: 10px 14px 12px; border-radius: 12px; background: #161616; box-shadow: inset 0 0 0 1px #262626; }
+  .tray h2 { margin: 0 0 8px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--ctp-overlay2); }
+  .ctls { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; font-size: 11.5px; color: var(--ctp-overlay2); }
+  .ctl { display: flex; align-items: center; gap: 8px; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--well); box-shadow: var(--well-shadow); }
+  .seg button { border: 0; background: none; color: var(--ctp-subtext0); font: 11.5px var(--font-ui); height: 24px; padding: 0 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  .seg button:hover { color: var(--text); }
+  .seg button[aria-pressed="true"] { background: var(--thumb); box-shadow: var(--thumb-shadow); color: var(--text); }
+  .seg button:disabled { color: #4a4a4a; cursor: default; }
+  .hostline { margin-top: 8px; font-size: 11.5px; color: var(--ctp-subtext0); }
+  .hostline b { color: var(--text); font-weight: 600; }
+  .kbd { font: 10.5px var(--font-mono); padding: 1px 5px; border-radius: 4px; background: #262626; color: var(--text-alt); }
+  .notes { max-width: 92ch; margin: 22px 20px 60px; color: var(--text-alt); font-size: 12.5px; line-height: 1.55; }
+  .notes h2 { font-size: 13px; color: var(--text); margin: 0 0 8px; }
+  .notes ul { margin: 0; padding-left: 18px; }
+  .notes li { margin: 0 0 8px; }
+  .notes b { color: var(--text); }
+  .notes code { font: 11.5px var(--font-mono); color: var(--ctp-lavender); }
+  .notes .gap { color: var(--yellow); }
+  /* ?fit: the window alone at the viewport's size, for comparing with /app/ */
+  body.fit .page-head, body.fit .tray, body.fit .notes { display: none; }
+  body.fit .win { margin: 0; height: 100vh; border-radius: 0; box-shadow: inset 0 1px 0 var(--rim-alt); }
+  @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<main>
+<header class="page-head">
   <h1>Claude mods in Conch's chrome</h1>
-  <p class="lede">Conch's nine Claude Code mods draw everything inside Claude Code's terminal UI: one
-    <code>$.ui.status</code> row each under the prompt, which the engine prefixes with <code>⚠ plugin:</code> and a mod
-    can't restyle, bands above the prompt, and panes docked beside the transcript. Inside a Conch pane they could hand
-    all of that to the app instead. The three status rows become icons in the top bar, each with its own glass dropdown
-    (A), and everything else goes in a collapsible sidebar on the right, shown here in four layouts (B). Outside Conch
-    nothing changes. Click the icons, toggles and section headers: they work.</p>
+  <p>The app, solid, with the mods moved out of Claude Code's terminal: everything in the window is live. Demo switches are under it.</p>
+</header>
 
-  <figure>
-    <div data-win="today"></div>
-    <figcaption><b>Today.</b> The same session as it looks now: the meter, status and touch bands above the prompt and
-      the three <code>⚠ conch-…:</code> status rows under it, styled by the engine and not by Conch. The panes
-      (Turn timeline, Touched files, Usage, Process dock, kit guard, shield log, collision diff, pane preview, detach
-      follow) take columns from the transcript as well.</figcaption>
-  </figure>
-
-  <h2>A. Status entries as top-bar icons</h2>
-  <p class="sect-lede">The three icons sit in their own well at the titlebar's right end. The bell and settings stay in
-    the lead group at the file sidebar's top-right, where the app keeps them (<code>#sb-lead</code>). Each icon shows a
-    tone and opens a <code>.title-menu</code>, built like the bell's menu with a head row.</p>
-  <figure>
-    <div data-win="a1"></div>
-    <div class="ctl" data-for="a1">
-      <span>kit guard<span class="seg" data-key="kit"><button data-v="on">on</button><button data-v="idle">idle</button></span></span>
-      <span>shield<span class="seg" data-key="shield"><button data-v="masked">masked</button><button data-v="blocked">blocked</button></span></span>
-      <span>Claude<span class="seg" data-key="claude"><button data-v="working">working</button><button data-v="blocked">blocked</button><button data-v="done">done</button><button data-v="error">error</button></span></span>
-    </div>
-    <figcaption><b>Option A1: three icons, three dropdowns.</b> kit guard (a shield with a branch: a green dot when on, grey and
-      hollow when the repo has no <code>.jj</code>), secret shield (a lock: the badge counts masks and turns red once
-      something was blocked), Claude (a spark: peach and pulsing while working, yellow when blocked on you, green when
-      done, red on error). The Claude menu is open; click another icon to switch, and use the switches above to change
-      states.</figcaption>
-  </figure>
-
-  <figure>
-    <div data-win="a2"></div>
-    <figcaption><b>Option A2: one "Claude" capsule.</b> The three merge into one capsule whose three dots carry the
-      tones (status, shield, kit guard). Its dropdown stacks a section per mod, each trimmed to its state line and one
-      action. This takes less room in the top bar but needs one more click to see why a dot turned red.</figcaption>
-  </figure>
-
-  <h2>B. A right sidebar for the rest</h2>
-  <p class="sect-lede">Glass like the file sidebar, with the hairline on its left, 300px wide. It collapses from the
-    toggle at the titlebar's right end (<span class="mono">⌥⌘I</span>), the same way the file sidebar collapses from
-    its toggle. Panes a mod opens unasked stop taking terminal columns; the sidebar shows them instead.</p>
-
-  <figure>
-    <div data-win="o1"></div>
-    <figcaption><b>Option 1: Inspector stack.</b> One collapsible section per mod, in a fixed order: Turn (live status and
-      the turn's tool rows with durations), Usage (context, 5-hour and weekly bars, the prompt-cache countdown), Processes
-      (the dock's dev server with Restart / Stop), Touched (R/E/C badges and the session's counts) and Guards (collision
-      guard's pending edit, in amber). Click a header to fold its section.</figcaption>
-  </figure>
-  <figure>
-    <div data-win="o1c" class="short"></div>
-    <figcaption><b>Option 1, collapsed.</b> The panes take the full width. The top-bar icons still carry the status, and
-      the toggle (pressed while the sidebar is open) brings it back.</figcaption>
-  </figure>
-
-  <figure>
-    <div data-win="o2"></div>
-    <figcaption><b>Option 2: Icon rail + panel.</b> A 40px rail at the right edge, always visible, with one icon per mod and its
-      badge or tone. A click slides out that mod's panel (Turn timeline shown), and clicking the lit icon again folds the
-      panel back to the rail. The rail's badges do the job of the terminal's bands: 1 edit waiting, 17 files, the dev
-      server up.</figcaption>
-  </figure>
-  <figure>
-    <div data-win="o2c" class="short"></div>
-    <figcaption><b>Option 2, collapsed: rail only.</b> Costs 40px. The amber badge on Guards is the only thing asking for
-      attention.</figcaption>
-  </figure>
-
-  <figure>
-    <div data-win="o3"></div>
-    <figcaption><b>Option 3: Activity feed.</b> One chronological feed of every mod's events (tool rows, masks, denies, files
-      touched, a process going ready) under filter chips. The usage meters are pinned in a slim header. Anything waiting on you
-      is pinned above the feed as a card: collision guard's Allow / Deny, and kit guard's last deny with its jj command to
-      Use. The chips filter.</figcaption>
-  </figure>
-
-  <figure>
-    <div data-win="o4"></div>
-    <figcaption><b>Option 4: Per-pane attach.</b> The sidebar follows the focused terminal pane. With two Claude panes open, a
-      switcher at its head lists both sessions with their status dots, and either one (or a click in a pane) moves focus
-      and the sidebar with it. Any of options 1–3 could take this switcher. The content shown is option 1's sections,
-      trimmed.</figcaption>
-  </figure>
-
-  <h2>C. How it would work</h2>
-  <div class="how">
-    <p>Most of the plumbing exists. What's missing is a structured channel for the sidebar and a way for its buttons
-      to talk back to a mod.</p>
-    <ul>
-      <li><b>Detection.</b> A mod already knows it runs in a Conch pane: <code>claude-mods/shared/conch.ts</code>'s
-        <code>envPane</code> reads the environment's pane id, and <code>conchPane</code> checks it against
-        <code>conch panes --json</code>'s <code>here</code>. In Conch, a mod would stop calling <code>$.ui.status</code>,
-        skip its <code>AbovePrompt</code> bands and not open panes unasked. A pane the person asks for by command still
-        opens. Outside Conch nothing changes.</li>
-      <li><b>Top-bar icons.</b> OSC 7501 program-status records already flow to the app per pane
-        (<code>src-tauri/crates/hut-proto/src/program_status.rs</code>, the holder → <code>pty://status/&lt;term&gt;</code> →
-        <code>ui/src/programStatus.js</code>). A terminal keeps one record per <code>id</code> (up to 64), each with
-        <code>state</code> (idle / working / done / blocked / error), <code>kind</code>, <code>app</code>, <code>title</code> and
-        <code>msg</code> (≤ 2048 bytes). That is enough for an icon, a tone and a short detail, one record per mod id.
-        <span class="fix">Two gaps today.</span> <code>conch status</code> (hut-server's <code>ctl.rs</code>, called from
-        <code>conchStatus</code> in <code>conch.ts</code>) takes no <code>--id</code> or <code>--app</code>, so every report
-        lands in the pane's one anonymous record. And only <code>conch-status-bridge</code> reports at all. Per-mod records
-        need that flag added, plus a rule keeping <code>conch-*</code> ids out of the notch's program cards, which today show
-        every record (<code>ui/src/notchModel.js</code> <code>programCards</code>). Ids nest by <code>/</code> and a record
-        takes its <code>app</code> from the nearest parent that has one, so <code>claude/kit-guard</code>,
-        <code>claude/shield</code> and <code>claude/status</code> could hang under the status bridge's record. kit guard's "on" and the shield's counts would be <code>idle</code> records
-        whose <code>msg</code> carries the detail, <code>error</code> after a deny.</li>
-      <li><b>Sidebar.</b> This needs richer, structured data than 7501 carries (timeline rows, meters, file lists). The
-        proposal is a new verb, <code>conch mod put &lt;mod&gt; --json</code>, that sends a per-pane JSON snapshot which the
-        app renders with its own components. conch-server is on every host, like <code>conch status</code> and
-        <code>conch agent run</code>, so remote panes work too. The alternative is a watched file per mod and pane under
-        <code>~/.conch/mods/</code>, where collision guard already keeps <code>edits.jsonl</code>. A file is simpler but local
-        only, unless the host's daemon relays it.</li>
-      <li><b>Buttons talk back.</b> Allow / Deny, Restart / Stop and Use all need a path from the app to the mod. One way: a
-        <code>conch mod</code> event the mod reads, either by polling <code>conch mod events &lt;mod&gt;</code> from a hook
-        or by watching a reply file the daemon writes. Collision guard's Allow / Deny is the hard case, because the edit waits
-        on the answer. <b>This is the open design question.</b></li>
-      <li><b>Terminal fallback.</b> Someone who keeps the terminal view can have a mod draw one combined, styled row
-        through a <code>ui.render</code> hook on the <code>StatusLine</code> component instead of three engine-prefixed
-        <code>⚠</code> rows. Today the mods hook only <code>AbovePrompt</code> and <code>Pane</code>.</li>
-    </ul>
+<div class="win" id="win" data-files="on" data-rsb="open">
+  <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="tb-cap sb-lead">
+    <button class="door files" data-act="files" title="Hide sidebar (⌘B)" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3h2c3.771 0 5.657 0 6.828 1.172S21 7.229 21 11v2c0 3.771 0 5.657-1.172 6.828S16.771 21 13 21h-2c-3.771 0-5.657 0-6.828-1.172S3 16.771 3 13v-2c0-3.771 0-5.657 1.172-6.828S7.229 3 11 3M8.005 16.005v-8"/></svg></button>
+    <button class="door" title="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3H4a4 4 0 0 0 2-3v-3a7 7 0 0 1 4-6"/><path d="M9 17v1a3 3 0 0 0 6 0v-1"/></svg></button>
+    <button class="door" title="Settings (⌘,)"><svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M3 10.54v2.92c0 1.708 0 2.563.414 3.262c.415.7 1.167 1.115 2.672 1.945l3 1.654c1.425.786 2.137 1.179 2.914 1.179s1.49-.393 2.914-1.178l3-1.655c1.505-.83 2.257-1.245 2.672-1.945c.414-.699.414-1.554.414-3.263v-2.918c0-1.71 0-2.564-.414-3.263c-.415-.7-1.167-1.115-2.672-1.945l-3-1.655C13.49 2.893 12.777 2.5 12 2.5s-1.49.393-2.914 1.178l-3 1.655c-1.505.83-2.257 1.245-2.672 1.945C3 7.977 3 8.832 3 10.54Z"/><circle cx="12" cy="12" r="3"/></g></svg></button>
   </div>
-</main>
+  <header class="tb" id="tb"></header>
+  <aside class="lsb" id="lsb"></aside>
+  <main class="panes" id="panes"></main>
+  <aside class="rsb" id="rsb" aria-label="Claude mods"></aside>
+  <div class="menu left" id="menu-host" role="menu"></div>
+  <div class="menu" id="menu-kit" role="menu"></div>
+  <div class="menu" id="menu-shield" role="menu"></div>
+  <div class="menu" id="menu-claude" role="menu"></div>
+  <div class="toast" id="toast" role="status"></div>
+</div>
+
+<section class="tray" aria-label="Mockup controls">
+  <h2>Mockup controls</h2>
+  <div class="ctls" id="ctls"></div>
+  <div class="hostline" id="hostline"></div>
+</section>
+
+<section class="notes">
+  <h2>How it would work</h2>
+  <ul>
+    <li><b>Only where Claude Code is.</b> The well of mod icons, the right sidebar and its toggle (and <span class="kbd">⌥⌘I</span>) exist only
+      while the focused pane's host has Claude Code. On a host without it they are not rendered at all, and the window is today's.
+      Detection is per host and already answered by one command, <code>claude_mods_list</code>, whose <code>claude.installed</code>
+      comes from <code>hut_core::claude_cli::find_claude</code> (the host's login PATH, then the usual install paths). The app asks it for
+      this Mac (<code>src-tauri/src/claude_mods.rs</code>); for a remote host conch-server answers it
+      (<code>src-tauri/crates/hut-server/src/handlers.rs</code> with that host's context from
+      <code>src-tauri/crates/hut-server/src/claude_mods.rs</code>, behind the <code>agents</code> capability in
+      <code>src-tauri/crates/hut-proto/src/caps.rs</code>). Settings › Claude mods already reads it per host (<code>ui/src/claudeMods.js</code> <code>modHosts</code>).</li>
+    <li><b>conch-server keeps each host's mods current.</b> Its binary carries the marketplace (<code>src-tauri/crates/hut-server/build.rs</code>
+      embeds <code>claude-mods/</code>), and the daemon runs <code>hut_core::claude_mods::sync</code> at start: it copies the bundle to
+      <code>~/.conch/claude-mods</code> when this build is newer than the last copy, registers and refreshes the <code>conch</code> marketplace
+      with that host's <code>claude</code>, and installs each default-on mod once (a mod the user turned off stays off). On this Mac the app is
+      the sync's owner; where both run on one machine a lock file makes them take turns. A copy sets <code>reload</code>: running sessions
+      pick it up after <code>/reload-plugins</code>, which is the footer's "stale" state.</li>
+    <li><b>Icons: OSC 7501 records.</b> Program-status records already reach the app per pane
+      (<code>src-tauri/crates/hut-proto/src/program_status.rs</code> → <code>ui/src/programStatus.js</code>): one record per <code>id</code>
+      with <code>state</code> (idle / working / done / blocked / error), <code>title</code> and <code>msg</code>, enough for an icon, its dot and
+      the menu's first lines. <span class="gap">Gap:</span> <code>conch status</code> (<code>src-tauri/crates/hut-server/src/ctl.rs</code>
+      <code>StatusArgs</code>) takes a pane, state, kind, title and msg but no <code>--id</code>, so every report lands in the pane's one
+      record; a record per mod needs that flag (e.g. <code>claude/kit-guard</code>, <code>claude/shield</code>, <code>claude/status</code>).</li>
+    <li><b>The notch.</b> <code>ui/src/notchModel.js</code> <code>programCards</code> shows every record, so it would have to filter the mods'
+      records out, or each mod would also become a notch card.</li>
+    <li><b>Cards: a new verb.</b> Timeline rows, meters, process and file lists are more than 7501 carries. Proposed:
+      <code>conch mod put &lt;mod&gt; --json</code>, a per-pane snapshot sent through the pane's host (conch-server on a remote one, as
+      <code>conch status</code> is), which the app draws with its own components. In Conch a mod would then stop calling
+      <code>$.ui.status</code> and skip its bands, so the "⚠ conch-…:" rows under the prompt go away.</li>
+    <li><b>Buttons talking back is the open question.</b> Allow / Deny, Restart / Stop and Use need a path from the app to the mod: a
+      <code>conch mod</code> event the mod's hook polls, or a reply file the host's daemon writes. Collision guard's Allow / Deny is the hard
+      case, since the edit waits on the answer.</li>
+  </ul>
+</section>
 
 <script>
-  // Static markup only: this is a mockup page and every string is ours.
-  const P = {
-    server: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
-    folder: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/>',
-    file: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
-    branch: '<circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="7.5" r="2"/><path d="M6 7.5v9M18 9.5c0 4.5-7 3.5-11 7.5"/>',
-    kit: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6z"/><circle cx="10" cy="9" r="1.3"/><circle cx="10" cy="15.5" r="1.3"/><circle cx="14.5" cy="11" r="1.3"/><path d="M10 10.3v3.9M14.5 12.3c0 1.7-2.4 1.9-3.6 2.4"/>',
-    lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2"/>',
-    spark: '<path d="M12 3v5M12 16v5M3 12h5M16 12h5M5.6 5.6l3.2 3.2M15.2 15.2l3.2 3.2M5.6 18.4l3.2-3.2M15.2 8.8l3.2-3.2"/>',
-    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
-    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4L18 18M6 18l1.6-1.6M16.4 7.6L18 6"/>',
-    sbl: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9 4.5v15"/>',
-    sbr: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M15 4.5v15"/>',
-    chev: '<path d="M9 6l6 6-6 6"/>',
-    turn: '<path d="M4 6.5h9M4 12h16M4 17.5h6"/><circle cx="17" cy="6.5" r="1.5"/>',
-    gauge: '<path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 16l3.5-5"/>',
-    proc: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10l3 2-3 2M12.5 15H16"/>',
-    files: '<path d="M8 3.5h6l4.5 4.5v12.5H8z"/><path d="M14 3.5V8h4.5"/><path d="M5.5 7v14H15"/>',
-    guard: '<path d="M4 8.5h13l-3-3M20 15.5H7l3 3"/>',
-    copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/>',
-    open: '<path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
-    jump: '<path d="M5 12h12M13 7l5 5-5 5"/>',
-    restart: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4"/>',
-    stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
-    warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.2v.1"/>',
-    pin: '<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>',
-    detach: '<rect x="3" y="7" width="13" height="13" rx="2"/><path d="M12 3h9v9M21 3l-8 8"/>',
-  };
-  const ic = (n, c = "") => `<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
-
-  /* ---- data ---- */
-  const S1 = {
-    id: "s1", pane: "claude · shield", title: "Fix shield masking test output", turn: 7, started: "12:42",
-    tools: [
-      ["Read", "hooks/shield.ts", "0.2s"], ["Grep", "unmaskHarmless", "0.1s"], ["Read", "shield.test.ts", "0.2s"],
-      ["Edit", "hooks/shield.ts", "0.4s"], ["Edit", "shield.test.ts", "0.3s"], ["Bash", "bun test claude-mods", "12.4s"],
-    ],
-    usage: { ctx: 38, h5: 62, h5r: "2h 14m", wk: 27, wkr: "Fri" },
-    touched: [["E", "claude-mods/plugins/conch-secret-shield/hooks/shield.ts", "1m"], ["E", "claude-mods/plugins/conch-secret-shield/hooks/shield.test.ts", "2m"],
-      ["C", "claude-mods/plugins/conch-secret-shield/hooks/fixtures/unmask.txt", "3m"], ["R", "claude-mods/shared/conch.ts", "4m"],
-      ["R", "claude-mods/README.md", "5m"], ["E", "claude-mods/plugins/conch-secret-shield/README.md", "6m"], ["R", "claude-mods/shared/look.ts", "6m"]],
-    rec: [12, 4, 1],
-  };
-  const S2 = {
-    id: "s2", pane: "claude · release", title: "kit release notes", turn: 3, started: "12:47",
-    tools: [["Bash", "kit main", "0.3s"], ["Read", "kit/src/release.rs", "0.2s"], ["Edit", "kit/src/repo.rs", "0.5s"], ["Bash", "kit verify", "running"]],
-    usage: { ctx: 71, h5: 62, h5r: "2h 14m", wk: 27, wkr: "Fri" },
-    touched: [["E", "kit/src/repo.rs", "now"], ["R", "kit/src/release.rs", "1m"], ["R", "kit/src/jj.rs", "1m"], ["R", "ui/src/titlebar.js", "2m"]],
-    rec: [5, 1, 0],
+  // A mockup: every string below is ours, so the views are built as markup.
+  const CLAUDE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1.6em" height="1em" viewBox="0 0 256 161"><path d="M0 0h256v161H0z" fill="none" /><path fill="#d97757" d="M223.979 63.79H256v33.087h-32v32.299h-15.861v31.157H192v-31.157h-15.861v31.157H160v-31.157H96v31.157H79.872v-31.157H64v31.157H47.861v-31.157H32v-32.31H0V63.8h32V.333h191.979zM64 63.79h15.872V33.42H64zm112.107 0H192V33.42h-15.893z" /></svg>';
+  const claudeMark = () => `<span class="claude-mark" aria-hidden="true">${CLAUDE_SVG}</span>`;
+  const sv = (body, extra = "") => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${body}</svg>`;
+  const I = {
+    kit: sv('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>', 'stroke-width="1.8"'),
+    shield: sv('<path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1-8.5 15a12 12 0 0 1-8.5-15a12 12 0 0 0 8.5-3"/><path d="M12 11m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0M12 12v2.5"/>', 'stroke-width="1.8"'),
+    layout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3h2c3.771 0 5.657 0 6.828 1.172S21 7.229 21 11v2c0 3.771 0 5.657-1.172 6.828S16.771 21 13 21h-2c-3.771 0-5.657 0-6.828-1.172S3 16.771 3 13v-2c0-3.771 0-5.657 1.172-6.828S7.229 3 11 3M8.005 16.005v-8"/></svg>',
+    pinUp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15s-4.42-6-6-6s-6 6-6 6"/></svg>',
+    laptop: sv('<path d="M3 19h18M5 7a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/>'),
+    server: sv('<path d="M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm0 8a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm4-7v.01M7 16v.01M11 8h6m-6 8h6"/>'),
+    folderGit: '<svg viewBox="0 0 16 16"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="var(--vscode-ctp-text)" d="M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1"/><path stroke="var(--vscode-ctp-peach)" d="M10.5 10.5 10.5 13.5M9.75 8.75 8 7M12.75 11.75 11.25 10.25M10.5 15.5C11.0522847 15.5 11.5 15.0522847 11.5 14.5 11.5 13.9477153 11.0522847 13.5 10.5 13.5 9.94771525 13.5 9.5 13.9477153 9.5 14.5 9.5 15.0522847 9.94771525 15.5 10.5 15.5ZM10.5 10.5C11.0522847 10.5 11.5 10.0522847 11.5 9.5 11.5 8.94771525 11.0522847 8.5 10.5 8.5 9.94771525 8.5 9.5 8.94771525 9.5 9.5 9.5 10.0522847 9.94771525 10.5 10.5 10.5ZM13.5 13.5C14.0522847 13.5 14.5 13.0522847 14.5 12.5 14.5 11.9477153 14.0522847 11.5 13.5 11.5 12.9477153 11.5 12.5 11.9477153 12.5 12.5 12.5 13.0522847 12.9477153 13.5 13.5 13.5Z"/></g></svg>',
+    branch: '<svg viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1"/></svg>',
+    chev: sv('<path d="M9 6l6 6l-6 6"/>', 'stroke-width="2.4"'),
+    shell: '<svg viewBox="13 11 42 42" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20,20 34,32 20,44"/><line x1="38" y1="43.5" x2="48" y2="43.5"/></svg>',
+    x: sv('<path d="M18 6l-12 12"/><path d="M6 6l12 12"/>', 'stroke-width="2.4"'),
+    plus: sv('<path d="M12 5l0 14"/><path d="M5 12l14 0"/>'),
+    filesSeg: '<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M6.86 1.25h.127c.351 0 .577 0 .798.02a4.75 4.75 0 0 1 2.474.98h6.299c.409 0 .687 0 .931.032a3.75 3.75 0 0 1 3.248 3.427a3 3 0 0 1 .77.503q.15.133.281.28c.529.588.754 1.303.86 2.144c.102.812.102 1.838.102 3.111v2.31c0 1.837 0 3.293-.153 4.432c-.158 1.172-.49 2.121-1.238 2.87c-.749.748-1.698 1.08-2.87 1.238c-1.14.153-2.595.153-4.433.153H9.944c-1.838 0-3.294 0-4.433-.153c-1.172-.158-2.121-.49-2.87-1.238c-.748-.749-1.08-1.698-1.238-2.87c-.153-1.14-.153-2.595-.153-4.433V6.86c0-.797 0-1.303.082-1.74A4.75 4.75 0 0 1 5.12 1.331c.438-.082.944-.082 1.74-.082m12.287 4.078a2.25 2.25 0 0 0-1.853-1.559c-.134-.017-.306-.019-.794-.019h-4.689c.643.64.935.906 1.266 1.09q.328.182.689.286c.413.117.866.124 2.062.124h.425c1.162 0 2.119 0 2.894.078M6.95 2.75c-.917 0-1.271.003-1.553.056a3.250 3.250 0 0 0-2.59 2.591c-.054.282-.057.636-.057 1.553V14c0 1.907.002 3.262.14 4.29c.135 1.005.389 1.585.812 2.008s1.003.677 2.009.812c1.028.138 2.382.14 4.289.14h4c1.907 0 3.262-.002 4.29-.14c1.005-.135 1.585-.389 2.008-.812s.677-1.003.812-2.009c.138-1.027.14-2.382.14-4.289v-2.202c0-1.336-.001-2.267-.09-2.975c-.087-.689-.246-1.060-.487-1.328a2 2 0 0 0-.168-.168c-.268-.241-.64-.4-1.328-.487c-.707-.089-1.639-.09-2.975-.09h-.484c-1.048 0-1.724 0-2.363-.182c-.35-.1-.689-.24-1.008-.417c-.58-.324-1.058-.801-1.8-1.543l-.077-.078l-.55-.55a8 8 0 0 0-.503-.482a3.250 3.250 0 0 0-1.771-.734a8 8 0 0 0-.696-.014m5.3 7.25a.75.75 0 0 1 .75-.75h5a.75.75 0 0 1 0 1.5h-5a.75.75 0 0 1-.75-.75" clip-rule="evenodd"/></svg>',
+    gitSeg: sv('<path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 8l0 8"/><path d="M9 18h6a2 2 0 0 0 2 -2v-5"/><path d="M14 14l3 -3l3 3"/>'),
+    botSeg: sv('<path d="M13 7h-2c-2.809 0-4.213 0-5.222.674a4 4 0 0 0-1.104 1.104C4 9.787 4 11.19 4 14s0 4.213.674 5.222a4 4 0 0 0 1.104 1.104C6.787 21 8.19 21 11 21h2c2.809 0 4.213 0 5.222-.674a4 4 0 0 0 1.104-1.104C20 18.213 20 16.81 20 14s0-4.213-.674-5.222a4 4 0 0 0-1.104-1.104C17.213 7 15.810 7 13 7m-9 7H2m8 3h4m8-3h-2m-5-3v2m-6-2v2m3-6c0-1.886 0-2.828-.586-3.414S9.886 3 8 3"/>'),
+    filter: sv('<path d="M4 6h16M7 12h10M10 18h4"/>', 'stroke-width="2.2"'),
+    dots: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
+    copy: sv('<path d="M8 10a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2z"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
+    use: sv('<path d="M5 12h14M13 6l6 6l-6 6"/>'),
+    jump: sv('<path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 10l3 2l-3 2M13 15h3"/>'),
+    timeline: sv('<path d="M5 4v16M5 7h.01M5 12h.01M5 17h.01M9 7h10M9 12h7M9 17h9"/>'),
+    restart: sv('<path d="M19.95 11a8 8 0 1 0-.5 4m.5 5v-5h-5"/>'),
+    stop: sv('<path d="M6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1z"/>'),
+    play: sv('<path d="M7 4v16l13-8z"/>'),
+    settings: sv('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h11M19 18h1"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
   };
 
-  /* ---- the window's parts ---- */
-  function tree() {
-    // depth, dir?, name, open dir, extra class, git mark
-    const rows = [
-      [0, 1, "conch", 1], [1, 1, "claude-mods", 0, "", "M"], [1, 1, "design", 1], [2, 1, "app"], [2, 1, "plans"],
-      [2, 0, "claude-customization.html"], [2, 0, "claude-mods-chrome.html", 0, "sel"], [2, 0, "pull-guard.html"], [2, 0, "routes.ts"],
-      [1, 1, "docs"], [1, 1, "kit"], [1, 1, "src-tauri"], [1, 1, "ui"], [1, 0, "PRODUCT.md"], [1, 0, "README.md"],
-    ];
-    return rows.map(([d, dir, n, open, sel, m]) => `<div class="${sel || ""}" style="padding-left:${6 + d * 13}px">${
-      dir ? `<svg class="ic chev" viewBox="0 0 24 24"${open ? ' style="transform:rotate(90deg)"' : ""}>${P.chev}</svg>` : '<span style="width:10px"></span>'}${
-      ic(dir ? "folder" : "file", "s")}<span>${n}</span>${m ? `<span class="m">${m}</span>` : ""}</div>`).join("");
-  }
+  /* ---- the file trees, as /app/ renders them (its catppuccin icons) ---- */
+  const TREE = [{"name":".github","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><path stroke=\"var(--vscode-ctp-overlay1)\" d=\"M 10,14.906671 C 8.4999999,15.406671 8.75,14.25 8,14 m 5,1.5 V 14.437702 C 13,13.991331 12.7625,13.767822 12.5,13.5 13.725,13.366089 15,12.920041 15,10.866734 14.999467,10.333305 14.795489,9.9019333 14.43125,9.5192558 c 0.170829,-0.463348 0.155102,-0.9768257 -0.04375,-1.428387 0,0 -0.48125,-0.1339112 -1.53125,0.5802822 -0.889333,-0.2363142 -1.823167,-0.2363142 -2.7125,0 C 9.09375,7.9569576 8.6125,8.0908688 8.6125,8.0908688 8.413648,8.5424301 8.3979207,9.0559078 8.56875,9.5192558 8.2045106,9.9019333 8.0005327,10.333305 8,10.866734 8,12.920041 9.275,13.366089 10.5,13.5 10.2375,13.767822 9.95625,14.080605 10,14.437702 V 15.5\"><\/path><\/g><\/svg><\/span><span class=\"fname\">.github<\/span>"},{"name":".workflows","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v.5m-7 7H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1\"><\/path><path stroke=\"var(--vscode-ctp-blue)\" d=\"M15.5 9.25v-.58L12 7.5 8.5 8.67v2.62c0 2.12 1.2 3.64 3.5 4.21m2.5-3a1 1 0 100-2 1 1 0 000 2m1 3a1 1 0 10-2 0\"><\/path><\/g><\/svg><\/span><span class=\"fname\">.workflows<\/span>"},{"name":"claude-mods","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-text)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1\"><\/path><\/svg><\/span><span class=\"fname\">claude-mods<\/span>"},{"name":"design","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><path stroke=\"var(--vscode-ctp-blue)\" d=\"M8.5,15.5001867 L8.5,13.9445689 C8.5,13.0854248 9.19647384,12.388951 10.0556179,12.388951 C10.9147619,12.388951 11.6112357,13.0854248 11.6112357,13.9445689 C11.6112357,14.8037129 10.9147619,15.5001867 10.0556179,15.5001867 L8.5,15.5001867 M15.5,8.5 C13.2388128,8.80927352 11.3283953,10.3316251 10.522135,12.466704 M15.5,8.5 C15.1907265,10.7611872 13.6683749,12.6716047 11.533296,13.477865 M11.455543,10.833333 C12.2112249,11.1821153 12.8178842,11.7887746 13.1666666,12.5444566\"><\/path><\/g><\/svg><\/span><span class=\"fname\">design<\/span>"},{"name":"docker","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><g stroke=\"var(--vscode-ctp-blue)\"><path d=\"m 8.5,11.5 h 5 L 13.75,11 c -0.151299,-0.554645 -0.464664,-0.945198 -0.25,-1.5 0.469981,0.2967216 0.650865,0.937471 1,1 0.357028,-0.04442 1,-1 1,0 0,0 0,1.5 -1,1.5 C 14,14 12.75,14.500026 11,14.500026 8.25,14.500026 8.5,11.5 8.5,11.5 Z\"><\/path><path d=\"m 9.5,11.5 v -2 h 2 v 1 1\"><\/path><\/g><\/g><\/svg><\/span><span class=\"fname\">docker<\/span>"},{"name":"docs","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><path stroke=\"var(--vscode-ctp-blue)\" d=\"m 8.5,14.5 v -5 c 0,-0.5522847 0.4477153,-1 1,-1 h 6 v 6 m -6,-1 h 6 v 0 2 h -6 c -0.5522847,0 -1,-0.447715 -1,-1 0,-0.552285 0.4477153,-1 1,-1 z\"><\/path><\/g><\/svg><\/span><span class=\"fname\">docs<\/span>"},{"name":"flatpak","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-text)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M4.5 4.5H12c.8 0 1.5.7 1.5 1.5v.5m-7.5 7H2c-.8 0-1.5-.7-1.5-1.5V3.5c0-.6.4-1 1-1h5c.6 0 1 .4 1 1v1\"><\/path><path fill=\"none\" stroke=\"var(--vscode-ctp-overlay1)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M 8.833333,8.6161099 C 8.096953,8.6161099 7.5,9.2130636 7.5,9.9494432 c 0,0.7363778 0.596953,1.3333318 1.333333,1.3333318 0.73638,0 1.333333,-0.596954 1.333333,-1.3333318 0,-0.7363796 -0.596953,-1.3333333 -1.333333,-1.3333333 m 5.333333,0 c -0.73638,0 -1.333333,0.5969537 -1.333333,1.3333333 0,0.7363778 0.596953,1.3333318 1.333333,1.3333318 0.73638,0 1.333334,-0.596954 1.333334,-1.3333318 0,-0.7363796 -0.596954,-1.3333333 -1.333334,-1.3333333\"><\/path><path fill=\"none\" stroke=\"var(--vscode-ctp-yellow)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"m 9.157796,13.716494 2.392457,1.783519 2.392456,-1.783519 -2.392456,-1.783519 z\"><\/path><\/svg><\/span><span class=\"fname\">flatpak<\/span>"},{"name":"kit","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-text)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1\"><\/path><\/svg><\/span><span class=\"fname\">kit<\/span>"},{"name":"packaging","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><path stroke=\"var(--vscode-ctp-peach)\" d=\"m 12,15.336741 v -3.91837 L 8.5,9.2142872 M 12,11.418371 15.5,9.2142872 M 12,7.5 15.5,9.2142872 V 13.622454 L 12,15.500007 8.5,13.622454 V 9.2142872 Z\"><\/path><\/g><\/svg><\/span><span class=\"fname\">packaging<\/span>"},{"name":"scripts","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><path stroke=\"var(--vscode-ctp-mauve)\" d=\"M8.5,13.5 C8.5,12.5572948 8.5,11.4739615 8.5,9.75 C8.5,9 9,8.5 9.75,8.5 L13.5,8.5 C13.5,9.38888889 13.5,10.0555556 13.5,10.5 C13.5,11.3333333 13.5,12.5833333 13.5,14.25 C13.5,15 13,15.5 12.25,15.5 L8.5,15.5 C7.94771525,15.5 7.5,15.0522847 7.5,14.5 C7.5,13.9477153 7.94771525,13.5 8.5,13.5 L11.5,13.5 C10.9477153,13.5 10.5,13.9477153 10.5,14.5 C10.5,15.0522847 10.9477153,15.5 11.5,15.5 M13.5,10.5 L14.5,10.5 C15.0522847,10.5 15.5,10.0522847 15.5,9.5 C15.5,8.94771525 15.0522847,8.5 14.5,8.5 L13.5,8.5\"><\/path><\/g><\/svg><\/span><span class=\"fname\">scripts<\/span>"},{"name":"src-tauri","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><path stroke=\"var(--vscode-ctp-yellow)\" d=\"M11.11,9.81163539 C11.5908037,8.87585735 12.6387615,8.3801442 13.6653703,8.60287421 C14.6919474,8.82560304 15.4413924,9.71123815 15.4928588,10.7624564 C15.5443406,11.8136347 14.8850712,12.7685047 13.885237,13.090897\"><\/path><path fill=\"var(--vscode-ctp-sky)\" d=\"M 12.5,13 A 0.5,0.5 0 0 1 12,13.5 0.5,0.5 0 0 1 11.5,13 0.5,0.5 0 0 1 12,12.5 0.5,0.5 0 0 1 12.5,13 Z\"><\/path><path stroke=\"var(--vscode-ctp-sky)\" d=\"M13.881417,14.2428302 C13.4000813,15.1705036 12.3602097,15.6624197 11.3394982,15.4452968 C10.3187757,15.2281672 9.56803819,14.3553378 9.50436211,13.3117139 C9.44067842,12.2680847 10.0797117,11.3101088 11.0664401,10.97\"><\/path><path fill=\"var(--vscode-ctp-yellow)\" d=\"M 13.5,11 A 0.5,0.5 0 0 1 13,11.5 0.5,0.5 0 0 1 12.5,11 0.5,0.5 0 0 1 13,10.5 0.5,0.5 0 0 1 13.5,11 Z\"><\/path><\/g><\/svg><\/span><span class=\"fname\">src-tauri<\/span>"},{"name":"ui","dir":1,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-text)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M 4.5,4.5 H 12 c 0.828427,0 1.5,0.6715729 1.5,1.5 V 6.5 M 6,13.5 H 2 C 1.1715729,13.5 0.5,12.828427 0.5,12 V 3.5 c 0,-0.5522847 0.44771525,-1 1,-1 h 5 c 0.5522847,0 1,0.4477153 1,1 v 1\"><\/path><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2.4\" transform=\"matrix(.41667 0 0 .4167 6.75 6.747)\"><path stroke=\"var(--vscode-ctp-rosewater)\" d=\"M 12,21 A 9,9 0 0 1 12,3 c 4.97,0 9,3.582 9,8 0,1.06 -0.474,2.078 -1.318,2.828 C 18.838,14.578 17.693,15 16.5,15 H 14 A 2,2 0 0 0 13,18.75 1.3,1.3 0 0 1 12,21\"><\/path><path stroke=\"var(--vscode-ctp-red)\" d=\"m 7.5,10.5 c 0,1.333333 2,1.333333 2,0 0,-1.3333328 -2,-1.3333328 -2,0\"><\/path><path stroke=\"var(--vscode-ctp-green)\" d=\"m 11.5,7.5 c 0,1.3333328 2,1.3333328 2,0 0,-1.3333328 -2,-1.3333328 -2,0\"><\/path><path stroke=\"var(--vscode-ctp-blue)\" d=\"m 15.5,10.5 c 0,1.333333 2,1.333333 2,0 0,-1.3333328 -2,-1.3333328 -2,0\"><\/path><\/g><\/svg><\/span><span class=\"fname\">ui<\/span><span class=\"gdot\"><\/span>"},{"name":".devkit.toml","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-maroon)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M3.5 1.5h-2v13h2m9-13h2v13h-2m-8-11h7v3h-2v6h-3v-6h-2z\"><\/path><\/svg><\/span><span class=\"fname\">.devkit.toml<\/span>"},{"name":".gitattributes","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M8.5 10.5a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m0-6a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m3 3a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m-4-2v4m-1-6-1-1m4 4-1-1\"><\/path><path stroke=\"var(--vscode-ctp-peach)\" d=\"m9.06 1.06 5.88 5.88a1.5 1.5 0 010 2.12l-5.88 5.88a1.5 1.5 0 01-2.12 0L1.06 9.06a1.5 1.5 0 010-2.12l5.88-5.88a1.5 1.5 0 012.12 0\"><\/path><\/g><\/svg><\/span><span class=\"fname\">.gitattributes<\/span>"},{"name":".gitignore","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-text)\" d=\"M8.5 10.5a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m0-6a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m3 3a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1m-4-2v4m-1-6-1-1m4 4-1-1\"><\/path><path stroke=\"var(--vscode-ctp-peach)\" d=\"m9.06 1.06 5.88 5.88a1.5 1.5 0 010 2.12l-5.88 5.88a1.5 1.5 0 01-2.12 0L1.06 9.06a1.5 1.5 0 010-2.12l5.88-5.88a1.5 1.5 0 012.12 0\"><\/path><\/g><\/svg><\/span><span class=\"fname\">.gitignore<\/span>"},{"name":"bunfig.toml","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke=\"var(--vscode-ctp-rosewater)\" d=\"M.5 8.51c0 5.25 5.5 6 7.5 6s7.5-.75 7.5-6c0-4-4.5-6-7.5-7-3 1-7.5 3-7.5 7z\"><\/path><path stroke=\"var(--vscode-ctp-maroon)\" d=\"M6.5 10.51h3c-.33.67-.83 1-1.5 1s-1.17-.33-1.5-1\"><\/path><path stroke=\"var(--vscode-ctp-text)\" d=\"M5 8.51a.5.5 0 100-1 .5.5 0 000 1zm6 0a.5.5 0 100-1 .5.5 0 000 1z\"><\/path><\/g><\/svg><\/span><span class=\"fname\">bunfig.toml<\/span>"},{"name":"LICENSE","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-peach)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M4.5 13.5h7M8.01 1v12.06M1.5 3.5h3l1.5-1h4l1.5 1h3M.5 10 3 4.48 5.5 10C4 11 2 11 .5 10m10 0L13 4.48 15.5 10c-1.5 1-3.5 1-5 0\"><\/path><\/svg><\/span><span class=\"fname\">LICENSE<\/span>"},{"name":"PRODUCT.md","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-sapphire)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"m9.25 8.25 2.25 2.25 2.25-2.25M3.5 11V5.5l2.04 3 1.96-3V11m4-.5V5M1.65 2.5h12.7c.59 0 1.15.49 1.15 1v9c0 .51-.56 1-1.15 1H1.65c-.59 0-1.15-.49-1.15-1V3.58c0-.5.56-1.08 1.15-1.08\"><\/path><\/svg><\/span><span class=\"fname\">PRODUCT.md<\/span>"},{"name":"README.md","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><g fill=\"none\" stroke=\"var(--vscode-ctp-teal)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 14.5a6.5 6.5 0 100-13 6.5 6.5 0 000 13\"><\/path><path d=\"M7 7.5h2v5H7Zm2-3a1 1 0 01-1 1 1 1 0 01-1-1 1 1 0 011-1 1 1 0 011 1\"><\/path><\/g><\/svg><\/span><span class=\"fname\">README.md<\/span><span class=\"gstat m\">M<\/span>"},{"name":"rust-toolchain.toml","dir":0,"html":"<span class=\"ficon\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"var(--vscode-ctp-overlay1)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M11.5 13.5a1 1 0 100-2 1 1 0 000 2m1.75-4 1.75 3-1.75 3h-3.5L8 12.5l1.75-3z\"><\/path><g fill=\"none\" stroke=\"var(--vscode-ctp-peach)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.252\" transform=\"matrix(.79989 0 0 .79796 .1 -.697)\"><path d=\"m 15.5,9.5 q -7.5,4.005 -15,0 l 1,-1 -1,-2 2,-0.5 V 4.5 h 2 l 0.5,-2 1.5,1 1.5,-2 1.5,2 1.5,-1 0.5,2 h 2 V 6 l 2,0.5 -1,2 z\"><\/path><path d=\"m 6.5,7.5 c 0,0.5522847 -0.4477153,1 -1,1 -0.5522847,0 -1,-0.4477153 -1,-1 0,-0.5522847 0.4477153,-1 1,-1 0.5522847,0 1,0.4477153 1,1 m 5,0 c 0,0.5522847 -0.447715,1 -1,1 -0.5522847,0 -1,-0.4477153 -1,-1 0,-0.5522847 0.4477153,-1 1,-1 0.552285,0 1,0.4477153 1,1 M 4,11.02 C 3.33,11.39 2.5,12 2.5,13.25 c 0,1.25 1.22,1.22 2,1.25 v -2 M 12,11 c 0.1675,0.0925 0.345,0.20125 0.517031,0.331875\"><\/path><\/g><\/svg><\/span><span class=\"fname\">rust-toolchain.toml<\/span>"}];
+  const NAS_TREE = [["compose", 1], ["scripts", 1], ["snapshots", 1], [".gitignore", 0], ["README.md", 0, "M"], ["LICENSE", 0]];
 
-  function session(withMods) {
-    return `<pre><span class="cc-box">╭──────────────────────────────────────╮
-│ ✻ Welcome to Claude Code             │
-│   cwd: ~/code/conch                  │
-╰──────────────────────────────────────╯</span>
-
-<span class="cc-u">&gt; the shield masks "0 fail" in claude plugin test output — fix it</span>
-
-<span class="cc-b">●</span> Read(claude-mods/plugins/conch-secret-shield/hooks/shield.ts)
-  ⎿  Read 212 lines
-<span class="cc-b">●</span> Update(claude-mods/plugins/conch-secret-shield/hooks/shield.ts)
-  ⎿  Updated with 41 additions and 3 removals
-<span class="cc-b">●</span> Bash(bun test claude-mods)
-  ⎿  <span class="cc-g">214 pass</span> · 0 fail
-<span class="cc-b">●</span> unmaskHarmless now restores a mask only where the engine hid a plain
-  word or a short number after a label; the test line comes back whole
-  and a real client secret stays masked.</pre>${withMods ? `
-<div class="cc-band">▌ ✓ done · Bash · 4m 12s · turn 7</div><div class="cc-band m">ctx 38% ▕████░░░░░░▏ 5h 62% · wk 27% · cache 3:41 · R 12 · E 4 · C 1</div>` : ""}
-<div class="cc-prompt">&gt; <span class="caret"></span></div>
-<pre><span class="cc-dim">  ? for shortcuts</span>${withMods ? `
-<span class="cc-mod">  ⚠ conch-kit-guard: ⛭ kit guard idle (no .jj)
-  ⚠ conch-secret-shield: ◈ shield · 0 blocked · 2 masked
-  ⚠ conch-status-bridge: conch ✓ done</span>` : ""}</pre>`;
-  }
-  function session2() {
-    return `<pre><span class="cc-u">&gt; kit release refuses a jj main checkout — find why</span>
-
-<span class="cc-b">●</span> Bash(kit main)
-  ⎿  main
-<span class="cc-b">●</span> Read(kit/src/release.rs)
-  ⎿  Read 388 lines
-<span class="cc-b">●</span> Update(kit/src/repo.rs)
-  ⎿  Updated with 22 additions
-<span style="color:var(--ctp-peach)">●</span> Bash(kit verify)
-  ⎿  Running… (38s)</pre>
-<div class="cc-prompt">&gt; <span class="caret"></span></div>
-<pre><span class="cc-dim">  esc to interrupt</span></pre>`;
-  }
-
-  function pane(title, body, opts = {}) {
-    return `<div class="pane${opts.focus ? " focus" : ""}" ${opts.sess ? `data-act="focus" data-sess="${opts.sess}"` : ""}>
-      <div class="ptab">${ic("proc", "xs")}<b>${title}</b><span>~/code/conch</span></div>
-      <div class="term">${body}</div></div>`;
-  }
-
-  function modBtns(st) {
-    const sb = st.shield === "blocked";
-    return `<div class="tb-cap mods">
-      <button class="tb-btn" data-act="mod" data-mod="kit" data-tone="${st.kit}" title="kit guard — ${st.kit === "on" ? "on" : "idle (no .jj)"}">${ic("kit")}<span class="tdot"></span></button>
-      <button class="tb-btn" data-act="mod" data-mod="shield" title="Secret shield — ${sb ? "1 blocked · " : ""}2 masked">${ic("lock")}<span class="badge${sb ? " err" : ""}">2</span></button>
-      <button class="tb-btn" data-act="mod" data-mod="claude" data-tone="${st.claude}" title="Claude — ${st.claude}">${ic("spark")}<span class="tdot"></span></button>
-    </div>`;
-  }
-  function capsule(st) {
-    return `<div class="tb-cap mods"><button class="cap-btn" data-act="mod" data-mod="all" title="Claude mods">${ic("spark")}<span>Claude</span>
-      <span class="dots"><i class="${st.claude}"></i><i class="${st.shield === "blocked" ? "err" : "masked"}"></i><i class="${st.kit}"></i></span></button></div>`;
-  }
-
-  function titlebar(cfg, st) {
-    return `<div class="tb">
-      <div class="lights"><i></i><i></i><i></i></div>
-      <div class="tb-cap lead"><button class="tb-btn" aria-pressed="true" title="Project files">${ic("sbl")}</button><button class="tb-btn" title="Notifications">${ic("bell")}</button><button class="tb-btn" title="Settings">${ic("gear")}</button></div>
-      <div class="tb-cap">
-        <button class="crumb back">${ic("server", "crumb-ic")}<span>mac-studio</span></button><span class="crumb-sep">›</span>
-        <button class="crumb back">${ic("folder", "crumb-ic")}<span>~/code/conch</span></button><span class="crumb-sep">›</span>
-        <button class="crumb">${ic("branch", "crumb-ic")}<span>main</span></button>
-        <button class="crumb kit" title="kit verify: passed 12:38"><span class="kit-dot green"></span></button>
-      </div>
-      <div class="tb-sp"></div>
-      ${cfg.noMods ? "" : cfg.a2 ? capsule(st) : modBtns(st)}
-      ${cfg.right ? `<div class="tb-cap"><button class="tb-btn" data-act="rsb" aria-pressed="${!cfg.closed}" title="Mod sidebar (⌥⌘I)">${ic("sbr")}</button></div>` : ""}
-    </div>`;
-  }
-
-  function lsb() {
-    return `<aside class="lsb"><div class="views"><span class="on">Files</span><span>Git</span><span>Sessions</span></div><div class="tree">${tree()}</div></aside>`;
-  }
-
-  /* ---- dropdowns ---- */
-  const CLAUDE = {
-    working: { t: "Working", d: "1m 03s", tl: "Current tool", tool: "Edit · hooks/shield.ts", msg: "" },
-    blocked: { t: "Blocked", d: "waiting 0m 48s", tl: "Waiting on", tool: "Bash · bun test claude-mods", msg: '<div class="msg warn">Allow Bash: bun test claude-mods?</div>' },
-    done: { t: "Done", d: "4m 12s", tl: "Last tool", tool: "Bash · bun test claude-mods <span class=dim>12.4s</span>", msg: '<div class="msg">214 pass · 0 fail — unmaskHarmless lands</div>' },
-    error: { t: "Error", d: "2m 30s", tl: "Last tool", tool: "Bash · bun test claude-mods", msg: '<div class="msg err">API error 529 · overloaded</div>' },
+  /* ---- the demo world ---- */
+  const VERSION = "261220.2222";
+  const HOSTS = {
+    local: { label: "This Mac", remote: false, claude: true, detail: "", project: "conch", path: "~/code/conch", prompt: "~/c/conch",
+      line: "<b>This Mac</b>: Claude Code found · 9 mods, kept current by the app" },
+    mini: { label: "mini", remote: true, claude: true, detail: "hutson@mini", project: "conch", path: "mini:~/code/conch", prompt: "mini ~/c/conch",
+      line: "<b>mini (remote)</b>: Claude Code found · mods kept current by conch-server" },
+    nas: { label: "nas", remote: true, claude: false, detail: "admin@nas.local", project: "homelab", path: "nas:~/homelab", prompt: "nas ~/homelab",
+      line: "<b>nas (remote)</b>: no Claude Code — no mod icons, no sidebar, no toggle" },
   };
-  function claudeBody(st, compact) {
-    const c = CLAUDE[st.claude];
-    return `<div class="big"><span class="sdot ${st.claude}"></span>${c.t}<span class="dim">· ${c.d}</span></div>${c.msg}
-      <dl class="kv"><dt>${c.tl}</dt><dd>${c.tool}</dd>${compact ? "" : `<dt>Turns</dt><dd>7 <span class="dim">this session</span></dd>`}
-      <dt>Session</dt><dd>${S1.title}</dd>${compact ? "" : `<dt>Pane</dt><dd class="mono">claude · shield</dd>`}</dl>
-      <div class="row-btns"><button class="btn primary" data-act="toast" data-msg="Focused pane “claude · shield”">${ic("jump", "xs")}Jump to pane</button><button class="btn" data-act="toast" data-msg="Turn timeline opens in the mod sidebar">Open timeline</button></div>`;
-  }
-  function kitBody(st, compact) {
-    const on = st.kit === "on";
-    const state = `<div class="m-state"><span class="sdot ${st.kit}"></span><div><div class="m-state-t">${on ? "On — git writes blocked" : "Idle — this repo has no .jj"}</div>
-      <div class="m-sub">${on ? "jj repo, colocated with git · writes go through jj" : "git runs as usual; the guard wakes once kit jj adopt adds .jj"}</div></div></div>`;
-    if (compact) return state + (on ? `<div class="deny"><div class="was">git commit -am "design: mods chrome"</div><div class="jj">jj commit -m "design: mods chrome"</div>
-      <div class="row-btns"><button class="btn sm primary" data-act="toast" data-msg="Put into the prompt">Use</button><button class="btn sm" data-act="toast" data-msg="Copied">Copy</button></div></div>` : "");
-    return state + `<dl class="kv"><dt>Repo</dt><dd class="mono">conch <span class="dim">~/code/conch</span></dd>
-      <dt>Change</dt><dd class="mono">${on ? '<span class="cid"><b>qz</b>vlwmtk</span> <span class="dim">design: claude mods chrome</span>' : '<span class="dim">—</span>'}</dd>
-      <dt>Machines</dt><dd>3 kit machines <span class="dim">mac-studio, hut-a, nas</span></dd></dl>
-      <div class="m-label">Last deny${on ? " · 12:41" : ""}</div>
-      ${on ? `<div class="deny"><div class="was">git commit -am "design: mods chrome"</div><div class="jj">jj commit -m "design: mods chrome"</div>
-      <div class="row-btns"><button class="btn sm primary" data-act="toast" data-msg="Put into the prompt">Use</button><button class="btn sm" data-act="toast" data-msg="Copied">${ic("copy", "xs")}Copy</button></div></div>`
-      : '<div class="m-sub">None this session.</div>'}`;
-  }
-  function shieldBody(st, compact) {
-    const b = st.shield === "blocked";
-    const ev = [
-      ...(b ? [["12:46", "Read .env", "denied", "red", "a dotenv file: secrets would land in the transcript"]] : []),
-      ["12:44", "Bash", "masked github-token", "", "gh auth status --show-token"],
-      ["12:20", "Read docker/compose.yml", "masked postgres-url", "", "line 14 · DATABASE_URL"],
-    ];
-    const tiles = `<div class="tiles"><div class="tile${b ? " bad" : ""}"><div class="n">${b ? 1 : 0}</div><div class="l">blocked</div></div><div class="tile"><div class="n">2</div><div class="l">masked</div></div></div>`;
-    if (compact) return tiles;
-    return tiles + `<div class="m-label">Recent</div><ul class="events">${ev.map(([t, tool, k, red, sub]) =>
-      `<li><span class="t">${t}</span><span class="ev"><b>${tool}</b> · <span class="tag ${red}">${k}</span><small>${sub}</small></span></li>`).join("")}</ul>`;
-  }
-  function menuHtml(which, st) {
-    if (which === "all") return `<div class="title-menu" data-menu="all">
-      <div class="m-head"><span class="m-title">${ic("spark", "s")}Claude</span><button class="m-hbtn" data-act="toast" data-msg="Mod sidebar opens">Sidebar ⌥⌘I</button></div>
-      <div class="m-body">${claudeBody(st, true)}</div>
-      <div class="m-sec"><div class="m-head"><span class="m-title">${ic("lock", "s")}Secret shield</span><button class="m-hbtn" data-act="toast" data-msg="Shield log opens">Log</button></div><div class="m-body">${shieldBody(st, true)}</div></div>
-      <div class="m-sec"><div class="m-head"><span class="m-title">${ic("kit", "s")}kit guard</span><button class="m-hbtn" data-act="toast" data-msg="kit guard opens">Open</button></div><div class="m-body">${kitBody(st, true)}</div></div>
-    </div>`;
-    const T = { kit: ["kit", "kit guard", kitBody, "Open kit guard"], shield: ["lock", "Secret shield", shieldBody, "Open shield log"], claude: ["spark", "Claude", claudeBody, ""] }[which];
-    const head = which === "claude" ? `<button class="m-hbtn" data-act="toast" data-msg="Status set aside until something new">Clear</button>` : "";
-    return `<div class="title-menu" data-menu="${which}"><div class="m-head"><span class="m-title">${ic(T[0], "s")}${T[1]}</span>${head}</div>
-      <div class="m-body">${T[2](st, false)}</div>${T[3] ? `<div class="m-foot"><button class="m-link" data-act="toast" data-msg="${T[3].replace("Open ", "")} opens in the mod sidebar">${T[3]} ${ic("open", "xs")}</button></div>` : ""}</div>`;
-  }
+  const mkSession = (o) => Object.assign({ procs: null, guard: "pending", deny: true, used: null, prompt: "" }, o);
+  const S = [
+    mkSession({ n: 1, title: "Fix shield masking test output", state: "working", secs: 231, total: 252, turn: 7, turns: 31, id: "3f9c2a1e",
+      ask: "the shield masks \"0 fail\" in claude plugin test output — fix it",
+      tools: [["Read", "claude-mods/plugins/conch-secret-shield/hooks/shield.ts", "0.2s", "Read 212 lines"],
+        ["Grep", "unmaskHarmless", "0.1s", "Found 3 matches"],
+        ["Update", "claude-mods/plugins/conch-secret-shield/hooks/shield.ts", "0.4s", "Updated with 41 additions and 3 removals"],
+        ["Update", "claude-mods/plugins/conch-secret-shield/hooks/shield.test.ts", "0.3s", "Updated with 28 additions"],
+        ["Bash", "bun test claude-mods", "12.4s", "<span class=t-green>214 pass</span> · 0 fail"]],
+      next: ["Bash", "claude plugin test conch-secret-shield"],
+      done: "unmaskHarmless now puts back a mask only where the engine hid a plain word or a short number after a label; the test line comes back whole and a real client secret stays masked.",
+      usage: { ctx: 62, ctxk: "124k", h5: 41, h5r: "2h 14m", wk: 27, wkr: "Fri" },
+      touched: [["E", "claude-mods/plugins/conch-secret-shield/hooks/", "shield.ts", "1m"], ["E", "claude-mods/plugins/conch-secret-shield/hooks/", "shield.test.ts", "2m"],
+        ["C", "claude-mods/plugins/conch-secret-shield/hooks/fixtures/", "unmask.txt", "3m"], ["R", "claude-mods/shared/", "conch.ts", "4m"],
+        ["R", "claude-mods/", "README.md", "5m"], ["R", "claude-mods/shared/", "look.ts", "6m"]] }),
+    mkSession({ n: 2, title: "kit release on a jj checkout", state: "done", secs: 74, total: 98, turn: 4, turns: 12, id: "a81d07c4",
+      ask: "kit release refuses a jj main checkout — find why",
+      tools: [["Bash", "kit main", "0.3s", "main"], ["Read", "kit/src/release.rs", "0.2s", "Read 388 lines"],
+        ["Update", "kit/src/repo.rs", "0.5s", "Updated with 22 additions"], ["Bash", "cargo test -p kit repo::", "38s", "<span class=t-green>test result: ok</span>. 41 passed"]],
+      next: ["Bash", "kit verify"],
+      done: "on_branch now counts a HEAD detached at refs/heads/main as on it in a .jj checkout; release takes a jj main checkout.",
+      usage: { ctx: 71, ctxk: "142k", h5: 41, h5r: "2h 14m", wk: 27, wkr: "Fri" }, guard: null,
+      touched: [["E", "kit/src/", "repo.rs", "now"], ["R", "kit/src/", "release.rs", "1m"], ["R", "kit/src/", "jj.rs", "1m"], ["R", "ui/src/", "titlebar.js", "2m"]] }),
+  ];
+  const PROCS = () => [
+    { id: "dev", cmd: "bun run dev", port: ":5173", pid: 48211, st: "running", up: 754 },
+    { id: "watch", cmd: "cargo watch -x 'test -p kit'", port: "", pid: 48390, st: "running", up: 312 },
+    { id: "trace", cmd: "kit trace", port: ":4747", pid: 47102, st: "exited", up: 0, code: 1 },
+  ];
+  S.forEach((s) => (s.procs = PROCS()));
 
-  /* ---- sidebar content ---- */
-  const sec = (key, icon, title, sum, body, open = true) =>
-    `<div class="sec" data-open="${open}"><button class="sec-h" data-act="sec" aria-expanded="${open}">${ic("chev", "chev")}${ic(icon, "s")}${title}<span class="sum">${sum}</span></button><div class="sec-b">${body}</div></div>`;
-
-  function turnBody(s, running) {
-    const rows = s.tools.map(([t, a, d], i) => {
-      const run = running && i === s.tools.length - 1;
-      return `<div class="tl-row${run ? " run" : ""}"><span class="tl-dot"></span><span class="tl-tool">${t}</span><span class="tl-arg">${a}</span><span class="tl-d">${run ? (d === "running" ? "38s" : "4.1s") : d}</span></div>`;
-    }).join("");
-    return `<div class="tl">${rows}</div><div class="tl-turn"><span>Turn ${s.turn} · started ${s.started}</span><span>${s.tools.length} tools</span></div>`;
-  }
-  const meter = (l, p, v) => `<div class="meter" title="${l} ${p}%"><span>${l}</span><span class="tr"><span class="fl${p >= 70 ? " hi" : ""}" style="width:${p}%;display:block"></span></span><span class="v">${v}</span></div>`;
-  function usageBody(s) {
-    return meter("Context", s.usage.ctx, `${s.usage.ctx}%`) + meter("5-hour", s.usage.h5, `${s.usage.h5}% · ${s.usage.h5r}`) + meter("Weekly", s.usage.wk, `${s.usage.wk}% · ${s.usage.wkr}`)
-      + `<div class="cache">${ic("gauge", "xs")}<span>cache</span><b class="cache-cd" data-s="221">warm · 3:41</b></div>`;
-  }
-  const procBody = () => `<div class="proc"><span class="sdot ready"></span><span class="nm">dev<span>bun run dev</span></span><span class="st">ready</span>
-    <div class="meta"><span>:5173 · pid 48211 · up 14m</span></div><div class="meta"><span class="row-btns" style="margin:2px 0 0"><button class="btn sm" data-act="toast" data-msg="dev restarting">${ic("restart", "xs")}Restart</button><button class="btn sm" data-act="toast" data-msg="dev stopped">${ic("stop", "xs")}Stop</button></span></div></div>`;
-  function touchedBody(s, n = 7) {
-    return `<div class="files">${s.touched.slice(0, n).map(([k, p, a]) => `<div class="file" title="${p}"><span class="rb ${k}">${k}</span><span class="p">&lrm;${p}&lrm;</span><span class="ago">${a}</span></div>`).join("")}</div>`;
-  }
-  const rec = (s) => `<span class="rec"><span class="R">R</span> ${s.rec[0]} · <span class="E">E</span> ${s.rec[1]} · <span class="C">C</span> ${s.rec[2]}</span>`;
-  const guardCard = () => `<div class="card amber"><div class="card-t">${ic("warn", "s")}Edit waits on you</div>
-    <div class="card-s"><span class="mono">ui/src/titlebar.js</span> changed 6 min ago in “kit release notes”</div>
-    <div class="diffmini"><span class="d">-  const lead = 5.375;</span><br><span class="a">+  const lead = leadWidth(row);</span></div>
-    <div class="row-btns"><button class="btn sm primary" data-act="toast" data-msg="Edit allowed">Allow</button><button class="btn sm" data-act="toast" data-msg="Edit denied">Deny</button><button class="m-link" data-act="toast" data-msg="Diff opens">View diff</button></div></div>`;
-  const kitCard = () => `<div class="card"><div class="card-t">${ic("kit", "s")}git write denied · 12:41</div>
-    <div class="deny" style="padding:5px 8px"><div class="was">git commit -am "design: mods chrome"</div><div class="jj">jj commit -m "design: mods chrome"</div></div>
-    <div class="row-btns"><button class="btn sm primary" data-act="toast" data-msg="Put into the prompt">Use</button><button class="btn sm" data-act="toast" data-msg="Copied">Copy</button><button class="m-link" data-act="toast" data-msg="Dismissed">Dismiss</button></div></div>`;
-
-  function inspector(s, running, trim) {
-    return sec("turn", "turn", "Turn", `<span class="sdot ${running ? "working" : "done"}" style="margin:0"></span>${running ? "working · 0:38" : "done · 4m 12s"}`, turnBody(s, running))
-      + sec("usage", "gauge", "Usage", `ctx ${s.usage.ctx}%`, usageBody(s))
-      + (trim ? "" : sec("proc", "proc", "Processes", "1 up", procBody()))
-      + sec("touched", "files", "Touched", rec(s), touchedBody(s, trim ? 4 : 7))
-      + (trim ? "" : sec("guards", "guard", "Guards", '<span class="badge warn" style="position:static">1</span>', guardCard()));
-  }
-
-  function rsbHead(title, sub) {
-    return `<div class="rsb-head"><span class="rsb-title">${title}<span class="dim">${sub}</span></span><button class="rsb-x" data-act="rsb" title="Hide mod sidebar (⌥⌘I)">${ic("sbr", "s")}</button></div>`;
-  }
-
-  const PANELS = {
-    turn: () => rsbHead("Turn timeline", "claude · shield") + `<div class="rsb-scroll">
-      ${sec("t7", "turn", "Turn 7", '<span class="sdot working" style="margin:0"></span>working · 0:38', turnBody(S1, true))}
-      ${sec("t6", "turn", "Turn 6", "4m 12s · 9 tools", turnBody({ ...S1, turn: 6, started: "12:31", tools: S1.tools.slice(0, 4) }, false), false)}
-      ${sec("t5", "turn", "Turn 5", "1m 50s · 3 tools", turnBody({ ...S1, turn: 5, started: "12:24", tools: [["Read", "README.md", "0.1s"], ["Grep", "redact", "0.2s"], ["Bash", "claude plugin test", "1m 31s"]] }, false), false)}
-      ${sec("t4", "turn", "Turn 4", "38s · 2 tools", turnBody({ ...S1, turn: 4, started: "12:19", tools: [["Read", "shield.ts", "0.2s"], ["Read", "look.ts", "0.1s"]] }, false), false)}</div>`,
-    usage: () => rsbHead("Usage", "") + `<div class="rsb-scroll"><div class="sec-b" style="padding-left:6px">${usageBody(S1)}</div></div>`,
-    proc: () => rsbHead("Process dock", "1 up") + `<div class="rsb-scroll"><div class="sec-b" style="padding-left:6px">${procBody()}</div></div>`,
-    touched: () => rsbHead("Touched files", "") + `<div class="rsb-scroll"><div class="sec-b" style="padding-left:6px">${rec(S1)}${touchedBody(S1)}</div></div>`,
-    guards: () => rsbHead("Collision guard", "1 waiting") + `<div class="rsb-scroll"><div class="sec-b" style="padding-left:6px">${guardCard()}</div></div>`,
-    detach: () => rsbHead("Detach", "") + `<div class="rsb-scroll"><div class="sec-b" style="padding-left:6px"><div class="m-sub">No detached agent. <span class="mono">/detach</span> hands this conversation to one; its output follows here.</div></div></div>`,
+  const st = {
+    host: "local", panes: 1, focus: 0, rsb: true, files: true, sync: "current", kit: "on", shield: "masked",
+    menu: null, folded: new Set(), touchFilter: "all", cache: 252,
   };
-  function rail(active) {
-    const b = (k, icon, title, extra) => `<button class="tb-btn${k === active ? " on" : ""}" data-act="rail" data-panel="${k}" title="${title}">${ic(icon)}${extra || ""}</button>`;
-    return `<div class="rail">
-      ${b("turn", "turn", "Turn timeline", '<span class="tdot" style="border-color:var(--ctp-peach);animation:kit-pulse 1.2s ease-in-out infinite"></span>')}
-      ${b("usage", "gauge", "Usage — ctx 38%")}
-      ${b("proc", "proc", "Process dock — dev ready", '<span class="tdot" style="background:var(--green);border-color:var(--green)"></span>')}
-      ${b("touched", "files", "Touched — R 12 · E 4 · C 1", '<span class="badge dim">17</span>')}
-      ${b("guards", "guard", "Collision guard — 1 waiting", '<span class="badge warn">1</span>')}
-      <hr>${b("detach", "detach", "Detach")}
-      <div style="flex:1"></div>
-      <button class="tb-btn" data-act="rsb" title="Toggle panel (⌥⌘I)">${ic("sbr")}</button>
-    </div>`;
+  const sess = () => S[st.focus];
+  const host = () => HOSTS[st.host];
+  const hasClaude = () => host().claude;
+  const $ = (id) => document.getElementById(id);
+  const win = $("win");
+
+  const fmtSecs = (s) => `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  const fmtClock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const STATE_WORD = { working: "Working", blocked: "Waiting on you", done: "Done", error: "Error" };
+  const lastTool = (s) => s.state === "done" ? s.tools[s.tools.length - 1] : s.next;
+  function stateLine(s) {
+    if (s.state === "blocked") return `Waiting on you · ${s.next[0]}`;
+    if (s.state === "error") return "Error · API 529";
+    return `${STATE_WORD[s.state]} · ${fmtSecs(s.state === "done" ? s.total : s.secs)}`;
   }
 
-  function feed() {
-    const rows = [
-      ["12:47", "turn", "turn", "<b>Bash</b> <span class=mono>bun test claude-mods</span> · 12.4s"],
-      ["12:47", "files", "files", "<b>E</b> <span class=mono>hooks/shield.ts</span>"],
-      ["12:46", "guard", "guard", "<b>Edit waits</b> · <span class=mono>ui/src/titlebar.js</span>"],
-      ["12:46", "turn", "turn", "<b>Edit</b> <span class=mono>shield.test.ts</span> · 0.3s"],
-      ["12:45", "lock", "shield", "<b>masked</b> github-token · <span class=mono>Bash</span>"],
-      ["12:44", "proc", "proc", "<b>dev ready</b> · <span class=mono>:5173</span> in 1.8s"],
-      ["12:43", "files", "files", "<b>C</b> <span class=mono>fixtures/unmask.txt</span>"],
-      ["12:43", "turn", "turn", "<b>Grep</b> <span class=mono>unmaskHarmless</span> · 0.1s"],
-      ["12:41", "kit", "guard", "<b>denied</b> <span class=mono>git commit -am …</span>"],
-      ["12:42", "turn", "turn", "<b>Turn 7</b> started"],
-      ["12:20", "lock", "shield", "<b>masked</b> postgres-url · <span class=mono>Read</span>"],
-    ];
-    const n = (k) => rows.filter((r) => r[2] === k).length;
-    const chips = [["all", "All", rows.length], ["turn", "Turn", n("turn")], ["files", "Files", n("files")], ["shield", "Shield", n("shield")], ["guard", "Guards", n("guard")], ["proc", "Processes", n("proc")]];
-    return rsbHead("Activity", "claude · shield")
-      + `<div class="pin-meters"><div class="pm"><span>ctx <b>38%</b></span><span class="tr"><span class="fl" style="width:38%;display:block"></span></span></div>
-        <div class="pm"><span>5h <b>62%</b></span><span class="tr"><span class="fl" style="width:62%;display:block"></span></span></div>
-        <div class="pm"><span>week <b>27%</b></span><span class="tr"><span class="fl" style="width:27%;display:block"></span></span></div>
-        <div class="pm c"><span>cache <b class="cache-cd" data-s="221" data-short="1">3:41</b></span><span class="tr"><span class="fl" style="width:74%;display:block;background:var(--teal)"></span></span></div></div>
-      <div class="chips">${chips.map(([k, l, c]) => `<button class="chip" data-act="chip" data-k="${k}" aria-pressed="${k === "all"}">${l}<span class="n">${c}</span></button>`).join("")}</div>
-      <div class="rsb-scroll" style="padding:0"><div class="pinned">${guardCard()}${kitCard()}</div>
-      <div style="padding:0 8px 10px 9px"><div class="feed-day">Today</div><ul class="feed">${rows.map(([t, icon, k, x]) =>
-        `<li class="k-${k}" data-k="${k}"><span class="t">${t}</span>${ic(icon)}<span class="x">${x}</span></li>`).join("")}</ul></div></div>`;
-  }
-
-  function attach(sessId) {
-    const s = sessId === "s2" ? S2 : S1;
-    const sw = (x, state, d) => `<button class="sw" data-act="focus" data-sess="${x.id}" aria-pressed="${x.id === s.id}"><span class="sdot ${state}"></span><span class="nm">${x.title}</span><span class="pn">${d}</span></button>`;
-    return rsbHead("Claude", "") + `<div class="switch">${sw(S1, "done", "left · 4m 12s")}${sw(S2, "working", "right · 0:38")}</div>
-      <div class="follow">${ic("pin")}Follows the focused pane · <span class="mono">${s.pane}</span></div>
-      <div class="rsb-scroll">${inspector(s, s.id === "s2", true)}</div>`;
-  }
-
-  /* ---- assemble ---- */
-  const CFG = {
-    today: { st: { kit: "idle", shield: "masked", claude: "done" }, panes: () => pane("claude · shield", session(true)), noMods: true },
-    a1: { st: { kit: "on", shield: "masked", claude: "done" }, open: "claude", panes: () => pane("claude · shield", session(false)) },
-    a2: { a2: true, st: { kit: "on", shield: "masked", claude: "done" }, open: "all", panes: () => pane("claude · shield", session(false)) },
-    o1: { right: true, rsbw: 300, st: { kit: "on", shield: "masked", claude: "working" }, panes: () => pane("claude · shield", session(false)),
-      side: () => rsbHead("Claude", "claude · shield") + `<div class="rsb-scroll">${inspector(S1, true)}</div>` },
-    o1c: { right: true, closed: true, rsbw: 300, st: { kit: "on", shield: "masked", claude: "working" }, panes: () => pane("claude · shield", session(false)),
-      side: () => rsbHead("Claude", "claude · shield") + `<div class="rsb-scroll">${inspector(S1, true)}</div>` },
-    o2: { rail: "turn", rsbw: 270, st: { kit: "on", shield: "masked", claude: "working" }, panes: () => pane("claude · shield", session(false)), side: () => PANELS.turn() },
-    o2c: { rail: "turn", closed: true, rsbw: 270, st: { kit: "on", shield: "masked", claude: "working" }, panes: () => pane("claude · shield", session(false)), side: () => PANELS.turn() },
-    o3: { right: true, rsbw: 300, st: { kit: "on", shield: "masked", claude: "working" }, panes: () => pane("claude · shield", session(false)), side: feed },
-    o4: { right: true, rsbw: 300, sess: "s1", st: { kit: "on", shield: "masked", claude: "done" },
-      panes: (c) => pane("claude · shield", session(false), { focus: c.sess === "s1", sess: "s1" }) + pane("claude · release", session2(), { focus: c.sess === "s2", sess: "s2" }),
-      side: (c) => attach(c.sess) },
-  };
-
-  function build(host) {
-    const id = host.dataset.win, c = CFG[id];
-    const hasSide = c.right || c.rail;
-    host.className = "";
-    host.innerHTML = `<div class="win ${hasSide && c.rail ? "has-rail" : ""} ${host.dataset.short || ""}" data-id="${id}" data-right="${c.closed ? "closed" : "open"}"
-      style="--rsbw:${hasSide ? c.rsbw : 0}px;--rail:${c.rail ? 40 : 0}px">
-      ${titlebar({ a2: c.a2, right: c.right, closed: c.closed, noMods: c.noMods }, c.st)}
-      ${lsb()}
-      <div class="panes">${c.panes(c)}</div>
-      ${hasSide ? `<aside class="rsb">${c.side(c)}</aside>` : ""}
-      ${c.rail ? rail(c.closed ? "" : c.rail) : ""}
-      ${c.noMods ? "" : (c.a2 ? menuHtml("all", c.st) : ["kit", "shield", "claude"].map((m) => menuHtml(m, c.st)).join(""))}
-      <div class="toast"></div>
-    </div>`;
-    if (c.open) openMenu(host.querySelector(".win"), c.open);
-    // the A1 switches show the current states
-    document.querySelectorAll(`.ctl[data-for="${id}"] .seg`).forEach((seg) =>
-      seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(c.st[seg.dataset.key] === b.dataset.v))));
-  }
-
-  function openMenu(win, which) {
-    win.querySelectorAll(".title-menu").forEach((m) => m.classList.toggle("open", m.dataset.menu === which));
-    win.querySelectorAll('[data-act="mod"]').forEach((b) => b.setAttribute("aria-expanded", String(b.dataset.mod === which)));
-    const btn = win.querySelector(`[data-act="mod"][data-mod="${which}"]`), menu = win.querySelector(`.title-menu[data-menu="${which}"]`);
-    if (btn && menu) {
-      const w = win.getBoundingClientRect(), b = btn.getBoundingClientRect();
-      menu.style.right = Math.max(8, w.right - b.right - 6) + "px";
+  /* ---- titlebar ---- */
+  function renderTitlebar() {
+    const h = host();
+    const mark = h.remote
+      ? `<span class="srv-mark">${I.server}<span class="srv-badge"></span></span>`
+      : `<span class="loc-mark">${I.laptop}</span>`;
+    const crumbs = `<nav class="tb-cap crumbs" aria-label="Location">
+      <button class="crumb back" data-act="menu" data-menu="host" aria-expanded="${st.menu === "host"}" title="${h.label}\nChoose where to work">${mark}<span>${h.label}</span></button>
+      <span class="crumb-sep">›</span>
+      <button class="crumb back" title="Project folder\n${h.path}">${I.folderGit}<span>${h.project}</span></button>
+      <span class="crumb-sep">›</span>
+      <button class="crumb git" title="Switch branch">${I.branch}<span class="br">main</span></button>
+      <button class="crumb stats" title="↑2 vs upstream">↑2</button>
+    </nav>`;
+    let mods = "";
+    if (hasClaude()) {
+      const s = sess();
+      const kitTitle = { on: "kit guard — on", idle: "kit guard — idle (no .jj)", deny: "kit guard — denied a git write" }[st.kit];
+      const sh = shieldCounts();
+      const badge = sh.blocked + sh.masked ? `<span class="badge${sh.blocked ? " err" : ""}">${sh.blocked + sh.masked}</span>` : "";
+      mods = `<div class="tb-cap mods-cap" role="group" aria-label="Claude mods">
+        <button class="door" data-act="menu" data-menu="kit" data-tone="${st.kit}" aria-expanded="${st.menu === "kit"}" title="${kitTitle}">${I.kit}<span class="tone"></span></button>
+        <button class="door" data-act="menu" data-menu="shield" aria-expanded="${st.menu === "shield"}" title="Secret shield — ${sh.blocked} blocked · ${sh.masked} masked">${I.shield}${badge}</button>
+        <button class="door claude-door" data-act="menu" data-menu="claude" data-tone="${s.state}" aria-expanded="${st.menu === "claude"}" title="Claude — ${stateLine(s)}">${claudeMark()}<span class="tone"></span></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button class="door rsb-toggle" data-act="rsb" aria-pressed="${st.rsb}" title="${st.rsb ? "Hide" : "Show"} the mods' sidebar (⌥⌘I)">${I.layout}</button>
+      </div>`;
     }
-    CFG[win.dataset.id].open = which;
-  }
-  function closeMenus(win) {
-    win.querySelectorAll(".title-menu.open").forEach((m) => m.classList.remove("open"));
-    win.querySelectorAll('[data-act="mod"]').forEach((b) => b.setAttribute("aria-expanded", "false"));
-    CFG[win.dataset.id].open = null;
-  }
-  function toast(win, msg) {
-    const t = win.querySelector(".toast");
-    t.textContent = msg;
-    t.classList.add("on");
-    clearTimeout(t._h);
-    t._h = setTimeout(() => t.classList.remove("on"), 1400);
+    $("tb").innerHTML = `${crumbs}<span class="tb-sp"></span>${mods}
+      <div class="tb-cap pin-cap"><button class="door" title="Unpin the top bar (⌥⌘B)">${I.pinUp}</button></div>`;
   }
 
-  document.querySelectorAll("[data-win]").forEach((h) => { h.dataset.short = h.className; build(h); });
+  /* ---- left sidebar ---- */
+  function renderSidebar() {
+    const nas = st.host === "nas";
+    const dirIcon = TREE.find((t) => t.name === "claude-mods").html.match(/<span class="ficon">.*?<\/span>/)[0];
+    const iconOf = (name) => TREE.find((t) => t.name === name).html.match(/<span class="ficon">.*?<\/span>/)[0];
+    const rows = nas
+      ? NAS_TREE.map(([n, d, m]) => `<div class="tree-item${d ? "" : " leaf"}">${d ? `<span class="tchev">${I.chev}</span>` : ""}${d ? dirIcon : iconOf(n)}<span class="fname">${n}</span>${m ? `<span class="gstat">${m}</span>` : ""}</div>`)
+      : TREE.map((t) => `<div class="tree-item${t.dir ? "" : " leaf"}">${t.dir ? `<span class="tchev">${I.chev}</span>` : ""}${t.html}</div>`);
+    $("lsb").innerHTML = `
+      <div class="tree-tabs">
+        <button class="active" title="File tree">${I.filesSeg}</button>
+        <button title="Git changes">${I.gitSeg}<span class="seg-count y">${nas ? 1 : 3}</span></button>
+        <button title="Sessions">${I.botSeg}${nas ? "" : `<span class="seg-count ask">1</span>`}<span class="seg-count idle">1</span></button>
+      </div>
+      <div class="sb-foot">
+        <div class="tree-filter">${I.filter}<span>Filter files</span></div>
+        <div class="tb-cap foot-tools"><button class="door" title="New file, folder, BPMN diagram or drawing">${I.plus}</button><button class="door" title="Tree options…">${I.dots}</button></div>
+      </div>
+      <div class="tree" role="tree">${rows.join("")}</div>`;
+  }
 
+  /* ---- panels and terminals ---- */
+  const L = (s = "") => `<div class="l">${s || " "}</div>`;
+  // The session's earlier scrollback, so a tall pane is full as Claude Code's is.
+  const HISTORY = [
+    `<span class="t-cl">╭───────────────────────────────────────────────────╮</span>`,
+    `<span class="t-cl">│</span> <span class="t-cl">✻</span> Welcome to <span class="t-b">Claude Code</span>!                         <span class="t-cl">│</span>`,
+    `<span class="t-cl">│</span>                                                   <span class="t-cl">│</span>`,
+    `<span class="t-cl">│</span>   <span class="t-dim">/help for help, /status for your current setup</span>  <span class="t-cl">│</span>`,
+    `<span class="t-cl">│</span>                                                   <span class="t-cl">│</span>`,
+    `<span class="t-cl">│</span>   <span class="t-dim">cwd: ~/code/conch</span>                               <span class="t-cl">│</span>`,
+    `<span class="t-cl">╰───────────────────────────────────────────────────╯</span>`,
+    "",
+    `<span class="t-user">&gt; what changed in claude-mods since yesterday? </span>`,
+    "",
+    `<span class="t-green">⏺</span> <span class="t-b">Bash</span>(jj log -r 'trunk()..@' --no-graph)`,
+    `  <span class="t-dim">⎿</span>  rzknzzrw fix(claude-mods): secret shield stops masking test output`,
+    `     <span class="t-dim">… +4 lines (ctrl+o to expand)</span>`,
+    `<span class="t-b">⏺</span> One change on top of main: the secret shield's tool-result masking. The rest is`,
+    `  release bookkeeping.`,
+    "",
+  ];
+  function claudeTerm(s) {
+    const out = [...HISTORY.map((h) => (h.includes("│") || h.includes("──") ? `<div class="l nw">${h}</div>` : L(h))), L(`<span class="t-user">&gt; ${esc(s.ask)} </span>`), L()];
+    for (const [tool, arg, , res] of s.tools) {
+      out.push(L(`<span class="t-green">⏺</span> <span class="t-b">${tool}</span>(${arg})`));
+      out.push(L(`  <span class="t-dim">⎿</span>  ${res}`));
+    }
+    const [nt, na] = s.next;
+    if (s.state === "working") {
+      out.push(L(`<span class="t-cl">⏺</span> <span class="t-b">${nt}</span>(${na})`));
+      out.push(L(`  <span class="t-dim">⎿</span>  <span class="t-dim">Running…</span>`));
+      out.push(L());
+      out.push(L(`<span class="t-cl"><span data-spin>✻</span> Testing…</span> <span class="t-dim">(<span data-elapsed="${s.n - 1}" data-k="t">${fmtSecs(s.secs)}</span> · ↓ 8.1k tokens · esc to interrupt)</span>`));
+    } else if (s.state === "blocked") {
+      out.push(`<div class="cc-ask">${L(`<span class="t-cl t-b">Bash command</span>`)}${L()}${L(`  ${na}`)}${L(`  <span class="t-dim">Run the plugin's own test suite</span>`)}${L()}${L(`Do you want to proceed?`)}${L(`<span class="t-cl">❯ 1. Yes</span>`)}${L(`  2. Yes, and don't ask again for <span class="t-b">claude plugin test</span> commands`)}${L(`  3. No, and tell Claude what to do differently <span class="t-dim">(esc)</span>`)}</div>`);
+    } else if (s.state === "done") {
+      out.push(L(`<span class="t-b">⏺</span> ${s.done}`));
+    } else {
+      out.push(L(`<span class="t-cl">⏺</span> <span class="t-b">${nt}</span>(${na})`));
+      out.push(L(`  <span class="t-dim">⎿</span>  <span class="t-red">API Error: 529 {"type":"overloaded_error"} · Retrying in 8s… (attempt 3/10)</span>`));
+    }
+    const prompt = `<div class="cc-prompt">${L(`&gt; ${s.prompt ? esc(s.prompt) : ""}<span class="caret"></span>`)}</div>`;
+    const hint = s.state === "blocked" ? "" : L(`  <span class="t-dim">⏵⏵ accept edits on (shift+tab to cycle)</span>`);
+    return `<div class="grow">${out.join("")}</div>${s.state === "blocked" ? "" : prompt}${hint}`;
+  }
+  function nasTerm() {
+    const p = `<span class="t-b">~/homelab</span> <span class="t-mag">main</span> <span class="t-b">❯</span>`;
+    return `<div class="grow">${L(`<span class="t-dim">Last login: Sun Dec 20 22:14:03 on ttys002</span>`)}${L(`<span class="t-dim">nas</span> ${p} ls`)}${L(`<span class="t-dir">compose</span>  <span class="t-dir">scripts</span>  <span class="t-dir">snapshots</span>  LICENSE  README.md`)}${L(`<span class="t-dim">nas</span> ${p} claude`)}${L(`zsh: command not found: claude`)}${L(`<span class="t-dim">nas</span> ${p} <span class="caret"></span>`)}</div>`;
+  }
+  const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  function renderPanes() {
+    const nas = !hasClaude();
+    const n = nas ? 1 : st.panes;
+    const panels = [];
+    for (let i = 0; i < n; i++) {
+      const s = S[i];
+      const focus = i === st.focus || n === 1;
+      const ic = nas ? I.shell : CLAUDE_SVG;
+      const name = nas ? "Shell 1" : s.title;
+      panels.push(`<section class="panel${focus ? " focus" : ""}" data-panel="${i}" aria-label="Panel ${i + 1}">
+        <div class="ph"><span class="panel-num">${i + 1}</span>
+          <div class="ptab" title="${name}"><span class="tab-ic">${ic}</span><span class="tab-name">${name}</span><span class="tab-gstat"></span><button class="tab-x" tabindex="-1">${I.x}</button></div>
+          <button class="pane-btn" title="New terminal (⌘T)">${I.plus}</button></div>
+        <div class="term${nas ? " top" : ""}">${nas ? nasTerm() : claudeTerm(s)}</div></section>`);
+    }
+    $("panes").dataset.count = n;
+    $("panes").innerHTML = panels.join("");
+  }
+
+  /* ---- the right sidebar ---- */
+  function shieldCounts() {
+    return { clean: { blocked: 0, masked: 0 }, masked: { blocked: 0, masked: 2 }, blocked: { blocked: 1, masked: 2 } }[st.shield];
+  }
+  function card(id, title, count, sum, body, acts = "") {
+    const folded = st.folded.has(id);
+    return `<section class="card${folded ? " folded" : ""}" data-card="${id}">
+      <div class="card-h"><button class="fold" data-act="fold" data-card="${id}" aria-expanded="${!folded}"><span class="chev">${I.chev}</span>${title}${count}<span class="sum">${sum}</span></button>${acts}</div>
+      <div class="card-b">${body}</div></section>`;
+  }
+  function turnCard(s) {
+    const rows = s.tools.map(([t, a, d]) => `<li class="ok"><span class="d"></span><span class="tool">${t}</span><span class="arg" title="${a}">${a}</span><span class="dur">${d}</span></li>`);
+    const [nt, na] = s.next;
+    if (s.state === "working") rows.push(`<li class="run"><span class="d"></span><span class="tool">${nt}</span><span class="arg">${na}</span><span class="dur">running</span></li>`);
+    if (s.state === "blocked") rows.push(`<li class="ask"><span class="d"></span><span class="tool">${nt}</span><span class="arg">${na}</span><span class="dur">asks you</span></li>`);
+    if (s.state === "error") rows.push(`<li class="err"><span class="d"></span><span class="tool">${nt}</span><span class="arg">API 529 overloaded</span><span class="dur">retry 3/10</span></li>`);
+    if (s.state === "done") rows.push(`<li class="fin"><span class="d"></span><span class="tool">Done</span><span class="arg"></span><span class="dur">${fmtSecs(s.total)}</span></li>`);
+    const body = `<ul class="tl"><li class="prompt"><span class="d"></span>${esc(s.ask)}</li>${rows.join("")}</ul>`;
+    return card("turn", "Turn", `<span class="count">${s.turn}</span>`, `<span data-elapsed="${s.n - 1}">${stateLine(s)}</span>`, body);
+  }
+  const tone = (p) => (p >= 85 ? " h" : p >= 60 ? " w" : "");
+  function usageCard(s) {
+    const u = s.usage;
+    const body = `
+      <div class="meter"><div class="row"><b>Context</b><span class="v">${u.ctxk} / 200k · ${u.ctx}%</span></div><div class="bar"><i class="${tone(u.ctx)}" style="width:${u.ctx}%"></i></div></div>
+      <div class="meter"><div class="row"><b>5-hour limit</b><span class="v">${u.h5}%</span></div><div class="bar"><i class="${tone(u.h5)}" style="width:${u.h5}%"></i></div><div class="note">resets in ${u.h5r}</div></div>
+      <div class="meter"><div class="row"><b>Weekly</b><span class="v">${u.wk}%</span></div><div class="bar"><i class="${tone(u.wk)}" style="width:${u.wk}%"></i></div><div class="note">resets ${u.wkr}</div></div>
+      <div class="meter"><div class="row"><b>Prompt cache</b><span class="v" data-cache>${fmtClock(st.cache)} left</span></div><div class="bar"><i class="c" data-cache-bar style="width:${(st.cache / 300) * 100}%"></i></div><div class="note" data-cache-note>warm · cache keeper pings it at 0:30</div></div>`;
+    return card("usage", "Usage", "", `${u.ctx}% context`, body);
+  }
+  function procCard(s) {
+    const up = (p) => p.st === "running" ? `up ${p.up < 60 ? p.up + "s" : Math.floor(p.up / 60) + "m"}` : "";
+    const rows = s.procs.map((p) => {
+      const word = { running: "running", stopped: "stopped", restarting: "restarting…", exited: `exited ${p.code}` }[p.st];
+      const acts = p.st === "running" || p.st === "restarting"
+        ? `<button class="btn" data-act="proc" data-op="restart" data-id="${p.id}" title="Restart" ${p.st === "restarting" ? "disabled" : ""}>${I.restart}Restart</button><button class="btn" data-act="proc" data-op="stop" data-id="${p.id}" title="Stop">${I.stop}Stop</button>`
+        : `<button class="btn" data-act="proc" data-op="start" data-id="${p.id}">${I.play}Start</button>`;
+      return `<div class="proc" data-st="${p.st}"><div class="info"><div class="cmd">${p.cmd}</div>
+        <div class="meta"><span class="st">● ${word}</span>${p.port ? `<span>${p.port}</span>` : ""}${p.st === "running" ? `<span>pid ${p.pid}</span><span>${up(p)}</span>` : ""}</div></div>
+        <div class="acts">${acts}</div></div>`;
+    });
+    const live = s.procs.filter((p) => p.st === "running").length;
+    return card("procs", "Processes", `<span class="count">${live}</span>`, "process dock", rows.join(""));
+  }
+  function touchCard(s) {
+    const f = st.touchFilter;
+    const list = s.touched.filter((t) => f === "all" || t[0] === f);
+    const n = (k) => s.touched.filter((t) => t[0] === k).length;
+    const chips = `<div class="chips">${[["all", "All"], ["R", `Read ${n("R")}`], ["E", `Edited ${n("E")}`], ["C", `Created ${n("C")}`]].map(([k, l]) => `<button class="chip" data-act="touch" data-f="${k}" aria-pressed="${f === k}">${l}</button>`).join("")}</div>`;
+    const rows = list.map(([k, dir, file, ago]) => `<div class="touch"><span class="rec ${k}">${k}</span><span class="p" title="${dir}${file}"><bdi>${dir}<b>${file}</b></bdi></span><span class="ago">${ago}</span></div>`).join("") || `<div class="empty">Nothing ${{ R: "read", E: "edited", C: "created" }[f]} this turn.</div>`;
+    return card("touched", "Touched", `<span class="count">${s.touched.length}</span>`, `${n("E")} edited · ${n("C")} created`, chips + rows);
+  }
+  function guardsCard(s) {
+    const items = [];
+    if (s.guard === "pending") items.push(`<div class="guard"><div class="gh">Collision guard<span class="who">now</span></div>
+      <p>${st.panes === 2 ? `Panel ${s.n === 1 ? 2 : 1}'s session` : 'Another session ("docs pass", in another tab)'} edited <code>ui/src/panels.js</code> 40 s ago. This one wants to edit it too.</p>
+      <div class="acts"><button class="btn primary" data-act="guard" data-op="allow">Allow</button><button class="btn" data-act="guard" data-op="deny">Deny</button></div></div>`);
+    else if (s.guard) items.push(`<div class="guard done ${s.guard}"><div class="gh">Collision guard<span class="who">just now</span></div>
+      <p>${s.guard === "allow" ? "Allowed: the edit to <code>ui/src/panels.js</code> went ahead." : "Denied: Claude was told the other session has <code>ui/src/panels.js</code> and to wait or ask."}</p></div>`);
+    if (st.kit === "deny") items.push(`<div class="guard deny"><div class="gh">kit guard<span class="who">2m ago</span></div>
+      <p>Denied <code class="was">git commit -am "wip"</code>: this checkout is jj. Use instead:</p>
+      ${cmdBox("guard")}</div>`);
+    const pending = (s.guard === "pending" ? 1 : 0) + (st.kit === "deny" ? 1 : 0);
+    const body = items.join("") || `<div class="empty">Nothing waiting. Collision guard and kit guard ask here.</div>`;
+    return card("guards", "Guards", pending ? `<span class="count ${s.guard === "pending" ? "y" : "r"}">${pending}</span>` : "", pending ? "needs you" : "quiet", body);
+  }
+  const JJ_CMD = 'jj commit -m "wip"';
+  function cmdBox(where, cmd = JJ_CMD) {
+    return `<div class="cmd-box"><code>${esc(cmd)}</code>
+      <button class="btn" data-act="use" data-cmd="${esc(cmd)}" title="Put it in Claude's prompt">${I.use}Use</button>
+      <button class="btn" data-act="copy" data-cmd="${esc(cmd)}" title="Copy">${I.copy}Copy</button></div>`;
+  }
+  function syncLine() {
+    const by = host().remote ? `conch-server on ${host().label}` : "the app";
+    if (st.sync === "updating") return `<span class="sync-dot updating"></span><span>Updating mods to <code>261221.0910</code> · ${by}…</span>`;
+    if (st.sync === "stale") return `<span class="sync-dot stale"></span><span>Mods <code>${VERSION}</code> copied · <b>/reload-plugins</b> to load them</span>`;
+    return `<span class="sync-dot"></span><span>Mods <code>${VERSION}</code> · kept current by ${by}</span>`;
+  }
+  // Guards that wait on you move up under the Turn; quiet, they sit last.
+  const needsYou = (s) => s.guard === "pending" || st.kit === "deny";
+  function renderRsb() {
+    const el = $("rsb");
+    if (!hasClaude()) { el.innerHTML = ""; return; }
+    const s = sess();
+    const top = st.panes === 2
+      ? `<div class="sess" role="tablist" data-i="${st.focus}">${S.map((x, i) => `<button role="tab" data-act="focus" data-i="${i}" aria-selected="${i === st.focus}" title="Panel ${i + 1} · ${x.title}"><span class="pn">${i + 1}</span>${claudeMark()}<span class="nm">${x.title}</span><span class="sdot ${x.state}"></span></button>`).join("")}</div>`
+      : `<div class="sess-one">${claudeMark()}<span class="nm">${s.title}</span><span class="sdot ${s.state}"></span><span class="where">Panel 1</span></div>`;
+    el.innerHTML = `${top}<div class="rsb-scroll">${turnCard(s)}${needsYou(s) ? guardsCard(s) : ""}${usageCard(s)}${procCard(s)}${touchCard(s)}${needsYou(s) ? "" : guardsCard(s)}</div><div class="rsb-foot">${syncLine()}</div>`;
+  }
+
+  /* ---- menus ---- */
+  function hostMenu() {
+    const rows = Object.entries(HOSTS).map(([k, h]) => `<button class="loc-row" role="menuitemradio" data-act="host" data-host="${k}" aria-checked="${st.host === k}">
+      <span class="chk">${st.host === k ? "✓" : ""}</span>${h.remote ? `<span class="srv-mark">${I.server}<span class="srv-badge"></span></span>` : `<span class="loc-mark">${I.laptop}</span>`}
+      <span class="nm">${h.label}</span><span class="det">${h.detail}</span>${h.claude ? `<span class="cc" title="Claude Code found">${claudeMark()}</span>` : ""}</button>`).join("");
+    return `${rows}<div class="msep"></div><button class="mitem" style="padding-left:30px">Rename…</button><div class="msep"></div><button class="mitem">+ Connect a server…</button>`;
+  }
+  const foot = () => `<div class="mfoot">${syncLine().replace(/<b>|<\/b>/g, "")}</div>`;
+  function kitMenu() {
+    const h = host();
+    const pill = { on: `<span class="pill on"><span class="sdot done"></span>On</span>`, idle: `<span class="pill">Idle · no .jj</span>`, deny: `<span class="pill deny"><span class="sdot error"></span>Denied 1</span>` }[st.kit];
+    const repo = `<dt>Repo</dt><dd>${h.project} <span class="mono" style="color:var(--ctp-overlay1)">${h.path}</span></dd>`;
+    const kv = st.kit === "idle"
+      ? `<dl class="kv">${repo}<dt>jj</dt><dd>no .jj in this checkout</dd></dl><div class="mm quiet">kit guard lets git writes through until <code>kit jj adopt</code> makes this checkout jj.</div>`
+      : `<dl class="kv">${repo}<dt>jj change</dt><dd class="mono chg"><b>rz</b>knzzrw <span>· @ on main</span></dd><dt>Lands on</dt><dd class="mono">main <span style="color:var(--ctp-overlay1)">via kit merge</span></dd></dl>`;
+    const deny = st.kit === "deny"
+      ? `<div class="mm"><div class="gh">Last deny<span class="who">2m ago · Panel 1</span></div><div style="margin-top:3px">Claude ran <code class="was">git commit -am "wip"</code>. The jj way:</div>${cmdBox("menu")}</div>`
+      : st.kit === "on" ? `<div class="mm quiet"><div class="gh">Last deny<span class="who">yesterday 18:02 · Panel 1</span></div><div style="margin-top:3px">Claude ran <code class="was">git rebase main</code>. The jj way:</div>${cmdBox("menu", "jj rebase -b @ -o 'trunk()'")}</div>` : "";
+    return `<div class="mh"><span class="ic">${I.kit}</span><span class="ttl">kit guard</span>${pill}</div>
+      <div class="msub">Keeps Claude's git writes off a jj checkout and names the jj command instead.</div>${kv}${deny}${foot()}`;
+  }
+  function shieldMenu() {
+    const c = shieldCounts();
+    const pill = c.blocked ? `<span class="pill deny"><span class="sdot error"></span>Blocked ${c.blocked}</span>` : `<span class="pill on"><span class="sdot done"></span>Guarding</span>`;
+    const ev = [];
+    if (c.blocked) ev.push(`<div class="ev blk">Blocked a read of <code>~/.ssh/id_ed25519</code><div class="meta">Read · 1m ago · Panel 1</div></div>`);
+    if (c.masked) ev.push(`<div class="ev">Masked an AWS access key in <code>.env.local</code><div class="meta">Bash cat · 4m ago · Panel 1</div></div>`,
+      `<div class="ev">Masked a client secret in test output<div class="meta">Bash bun test · 6m ago · Panel 1</div></div>`);
+    return `<div class="mh"><span class="ic">${I.shield}</span><span class="ttl">Secret shield</span>${pill}</div>
+      <div class="tiles"><div class="tile"><div class="n${c.blocked ? " r" : ""}">${c.blocked}</div><div class="lb">blocked</div></div><div class="tile"><div class="n${c.masked ? " a" : ""}">${c.masked}</div><div class="lb">masked</div></div></div>
+      <div class="mgroup">Recent</div>${ev.join("") || `<div class="ev" style="color:var(--ctp-overlay1)">Nothing caught this session.</div>`}${foot()}`;
+  }
+  function claudeMenu() {
+    const s = sess();
+    const [t, a] = lastTool(s);
+    const pill = `<span class="pill ${s.state}"><span class="sdot ${s.state}"></span><span data-elapsed="${s.n - 1}">${stateLine(s)}</span></span>`;
+    return `<div class="mh">${claudeMark()}<span class="ttl">Claude Code</span>${pill}</div>
+      <dl class="kv"><dt>${s.state === "done" ? "Last tool" : s.state === "blocked" ? "Waiting on" : "Tool"}</dt><dd><b style="font-weight:600;color:var(--text)">${t}</b> <span class="mono">${a}</span></dd>
+      <dt>Turns</dt><dd>${s.turn} this prompt · ${s.turns} in session</dd>
+      <dt>Session</dt><dd class="mono">${s.id} <span style="color:var(--ctp-overlay1)">· Panel ${s.n} · ${host().label}</span></dd>
+      <dt>Context</dt><dd>${s.usage.ctx}% <div class="mbar"><i style="width:${s.usage.ctx}%"></i></div></dd></dl>
+      <div class="msep"></div>
+      <button class="mitem" data-act="jump">${I.jump}Jump to pane<span class="k">Panel ${s.n}</span></button>
+      <button class="mitem" data-act="timeline">${I.timeline}Open timeline<span class="k">⌥⌘I</span></button>${foot()}`;
+  }
+  const MENUS = { host: hostMenu, kit: kitMenu, shield: shieldMenu, claude: claudeMenu };
+  function renderMenus() {
+    for (const k of Object.keys(MENUS)) {
+      const m = $("menu-" + k);
+      const open = st.menu === k && (k === "host" || hasClaude());
+      if (open) {
+        m.innerHTML = MENUS[k]();
+        const b = win.querySelector(`[data-menu="${k}"]`);
+        if (b) {
+          const wr = win.getBoundingClientRect(), br = b.getBoundingClientRect();
+          m.style.top = `${br.bottom - wr.top + 6}px`;
+          if (k === "host") { m.style.left = `${br.left - wr.left}px`; m.style.right = "auto"; m.style.width = "300px"; }
+          else { m.style.right = `${Math.max(8, wr.right - br.right - 2)}px`; m.style.left = "auto"; }
+        }
+      }
+      m.classList.toggle("open", open);
+    }
+  }
+
+  /* ---- the tray ---- */
+  function seg(key, label, opts, disabled = false) {
+    return `<div class="ctl">${label}<div class="seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button data-ctl="${key}" data-v="${v}" aria-pressed="${String(curr(key)) === String(v)}" ${disabled ? "disabled" : ""}>${l}</button>`).join("")}</div></div>`;
+  }
+  function curr(k) { return k === "state" ? sess().state : st[k]; }
+  function renderTray() {
+    const off = !hasClaude();
+    $("ctls").innerHTML = [
+      seg("host", "Host", [["local", "This Mac"], ["mini", "mini (remote)"], ["nas", "nas (remote)"]]),
+      seg("panes", "Claude panes", [[1, "One"], [2, "Two"]], off),
+      seg("state", `Claude${st.panes === 2 ? ` (Panel ${st.focus + 1})` : ""}`, [["working", "Working"], ["blocked", "Blocked"], ["done", "Done"], ["error", "Error"]], off),
+      seg("kit", "kit guard", [["on", "On"], ["idle", "Idle (no .jj)"], ["deny", "Just denied"]], off),
+      seg("shield", "Shield", [["clean", "Clean"], ["masked", "2 masked"], ["blocked", "1 blocked"]], off),
+      seg("sync", "Mods sync", [["current", "Current"], ["updating", "Updating"], ["stale", "Stale"]], off),
+      `<div class="ctl"><div class="seg"><button data-ctl="reset">Reset</button></div></div>`,
+    ].join("");
+    $("hostline").innerHTML = `${host().line}. Sidebar: <span class="kbd">⌥⌘I</span> or the bar's last button${off ? " (absent here)" : ""}.`;
+  }
+
+  function render() {
+    win.dataset.rsb = hasClaude() && st.rsb ? "open" : "closed";
+    win.dataset.files = st.files ? "on" : "off";
+    renderTitlebar(); renderSidebar(); renderPanes(); renderRsb(); renderMenus(); renderTray();
+  }
+
+  /* ---- behaviour ---- */
+  let toastT;
+  function toast(msg) {
+    const t = $("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 1600);
+  }
+  function flash(el) { if (!el) return; el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
+  function setRsb(open) { if (!hasClaude()) return; st.rsb = open; render(); }
+  function focusPane(i) { if (st.focus === i) return; st.focus = i; render(); }
+
+  win.addEventListener("mousedown", (e) => {
+    const p = e.target.closest("[data-panel]");
+    if (p && st.panes === 2 && hasClaude()) focusPane(+p.dataset.panel);
+  });
   document.addEventListener("click", (e) => {
-    const seg = e.target.closest(".ctl .seg button");
-    if (seg) {
-      const id = seg.closest(".ctl").dataset.for, key = seg.closest(".seg").dataset.key;
-      CFG[id].st[key] = seg.dataset.v;
-      if (!CFG[id].open) CFG[id].open = key === "kit" ? "kit" : key === "shield" ? "shield" : "claude";
-      build(document.querySelector(`[data-win="${id}"]`));
+    const a = e.target.closest("[data-act]");
+    const inMenu = e.target.closest(".menu");
+    if (!a) { if (!inMenu && st.menu) { st.menu = null; render(); } return; }
+    const act = a.dataset.act;
+    if (act === "menu") { st.menu = st.menu === a.dataset.menu ? null : a.dataset.menu; render(); return; }
+    if (act === "files") { st.files = !st.files; render(); return; }
+    if (act === "rsb") { setRsb(!st.rsb); return; }
+    if (act === "host") { st.host = a.dataset.host; st.menu = null; render(); return; }
+    if (act === "fold") { const id = a.dataset.card; st.folded.has(id) ? st.folded.delete(id) : st.folded.add(id); renderRsb(); return; }
+    if (act === "focus") { focusPane(+a.dataset.i); return; }
+    if (act === "touch") { st.touchFilter = a.dataset.f; renderRsb(); return; }
+    if (act === "guard") { sess().guard = a.dataset.op; renderRsb(); renderTitlebar(); toast(a.dataset.op === "allow" ? "Allowed · the edit went ahead" : "Denied · Claude was told why"); return; }
+    if (act === "proc") {
+      const p = sess().procs.find((x) => x.id === a.dataset.id);
+      if (a.dataset.op === "stop") { p.st = "stopped"; toast(`Stopped ${p.cmd}`); }
+      else {
+        p.st = "restarting"; renderRsb();
+        setTimeout(() => { p.st = "running"; p.up = 0; p.pid += 7; renderRsb(); }, 900);
+        toast(`${a.dataset.op === "start" ? "Starting" : "Restarting"} ${p.cmd}`);
+      }
+      renderRsb(); return;
+    }
+    if (act === "copy") {
+      try { navigator.clipboard?.writeText(a.dataset.cmd).catch(() => {}); } catch { /* file:// may refuse */ }
+      a.innerHTML = "✓ Copied"; a.classList.add("ok");
+      setTimeout(() => { a.innerHTML = `${I.copy}Copy`; a.classList.remove("ok"); }, 1400);
       return;
     }
-    const el = e.target.closest("[data-act]");
-    const win = e.target.closest(".win");
-    if (!win) return;
-    const c = CFG[win.dataset.id];
-    if (!el) { if (!e.target.closest(".title-menu")) closeMenus(win); return; }
-    const act = el.dataset.act;
-    if (act !== "mod" && !el.closest(".title-menu")) closeMenus(win);
-    if (act === "mod") {
-      if (el.getAttribute("aria-expanded") === "true") closeMenus(win); else openMenu(win, el.dataset.mod);
-    } else if (act === "rsb") {
-      const closed = win.dataset.right !== "closed";
-      win.dataset.right = closed ? "closed" : "open";
-      c.closed = closed;
-      win.querySelectorAll('.tb [data-act="rsb"]').forEach((b) => b.setAttribute("aria-pressed", String(!closed)));
-      if (c.rail) win.querySelectorAll(".rail [data-panel]").forEach((b) => b.classList.toggle("on", !closed && b.dataset.panel === c.rail));
-    } else if (act === "sec") {
-      const s = el.closest(".sec"), open = s.dataset.open !== "true";
-      s.dataset.open = String(open);
-      el.setAttribute("aria-expanded", String(open));
-    } else if (act === "rail") {
-      const k = el.dataset.panel;
-      if (k === c.rail && win.dataset.right !== "closed") {
-        win.dataset.right = "closed"; c.closed = true;
-      } else {
-        c.rail = k; c.closed = false; win.dataset.right = "open";
-        win.querySelector(".rsb").innerHTML = PANELS[k]();
-      }
-      win.querySelectorAll(".rail [data-panel]").forEach((b) => b.classList.toggle("on", !c.closed && b.dataset.panel === c.rail));
-    } else if (act === "chip") {
-      const k = el.dataset.k;
-      win.querySelectorAll(".chip").forEach((b) => b.setAttribute("aria-pressed", String(b === el)));
-      win.querySelectorAll(".feed li").forEach((li) => { li.hidden = k !== "all" && li.dataset.k !== k; });
-    } else if (act === "focus") {
-      if (c.sess === el.dataset.sess) return;
-      c.sess = el.dataset.sess;
-      win.querySelectorAll(".pane[data-sess]").forEach((p) => p.classList.toggle("focus", p.dataset.sess === c.sess));
-      win.querySelector(".rsb").innerHTML = attach(c.sess);
-    } else if (act === "toast") {
-      toast(win, el.dataset.msg);
+    if (act === "use") {
+      sess().prompt = a.dataset.cmd; renderPanes();
+      a.innerHTML = "✓ In prompt"; a.classList.add("ok");
+      setTimeout(() => { a.innerHTML = `${I.use}Use`; a.classList.remove("ok"); }, 1400);
+      flash(win.querySelector(`[data-panel="${st.focus}"]`));
+      return;
+    }
+    if (act === "jump") { st.menu = null; render(); flash(win.querySelector(`[data-panel="${st.panes === 2 ? st.focus : 0}"]`)); return; }
+    if (act === "timeline") {
+      st.menu = null; st.rsb = true; st.folded.delete("turn"); render();
+      const c = $("rsb").querySelector('[data-card="turn"]'); c?.scrollIntoView({ block: "nearest" }); flash(c); return;
     }
   });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") document.querySelectorAll(".win").forEach(closeMenus);
+  $("ctls").addEventListener("click", (e) => {
+    e.stopPropagation(); // the re-render detaches the target; an open menu stays open
+    const b = e.target.closest("[data-ctl]"); if (!b || b.disabled) return;
+    const k = b.dataset.ctl, v = b.dataset.v;
+    if (k === "reset") return location.reload();
+    if (k === "state") sess().state = v;
+    else if (k === "panes") { st.panes = +v; if (st.panes === 1) st.focus = 0; }
+    else st[k] = v;
+    render();
   });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && st.menu) { st.menu = null; render(); }
+    if (e.code === "KeyI" && e.altKey && (e.metaKey || e.ctrlKey)) { e.preventDefault(); setRsb(!st.rsb); }
+  });
+  window.addEventListener("resize", () => st.menu && renderMenus());
 
-  // The prompt cache's countdown, as cache-keeper's band counts it.
+  // The clock: elapsed time while working, the prompt cache's countdown.
+  const SPIN = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+  let spinI = 0;
+  setInterval(() => { spinI = (spinI + 1) % SPIN.length; for (const e of win.querySelectorAll("[data-spin]")) e.textContent = SPIN[spinI]; }, 140);
   setInterval(() => {
-    document.querySelectorAll(".cache-cd").forEach((el) => {
-      const s = Math.max(0, Number(el.dataset.s) - 1);
-      el.dataset.s = s;
-      const mm = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-      el.textContent = s === 0 ? "cold" : el.dataset.short ? mm : `warm · ${mm}`;
-      el.parentElement.classList.toggle("cold", s === 0);
-    });
+    for (const s of S) if (s.state === "working") s.secs++;
+    st.cache = st.cache <= 30 ? 300 : st.cache - 1;
+    for (const e of win.querySelectorAll("[data-elapsed]")) { const x = S[+e.dataset.elapsed]; e.textContent = e.dataset.k ? fmtSecs(x.secs) : stateLine(x); }
+    const c = win.querySelector("[data-cache]");
+    if (c) {
+      c.textContent = `${fmtClock(st.cache)} left`;
+      win.querySelector("[data-cache-bar]").style.width = `${(st.cache / 300) * 100}%`;
+      win.querySelector("[data-cache-note]").textContent = st.cache >= 299 ? "pinged just now · warm for 5 min" : "warm · cache keeper pings it at 0:30";
+    }
   }, 1000);
+
+  // The app's faces: kit trace serves design/ at the root and ui/ at /app/;
+  // opened from a checkout (or served from its root) ui/ is ../ui/.
+  const face = document.createElement("link");
+  face.rel = "stylesheet";
+  face.href = location.protocol === "file:" || location.pathname.includes("/design/") ? "../ui/typefaces/typefaces.css" : "/app/typefaces/typefaces.css";
+  document.head.appendChild(face);
+
+  // ?fit (the window alone), ?host=, ?panes=2, ?state=, ?rsb=0: for screenshots.
+  const q = new URLSearchParams(location.search);
+  if (q.has("fit")) document.body.classList.add("fit");
+  if (HOSTS[q.get("host")]) st.host = q.get("host");
+  if (q.get("panes") === "2") st.panes = 2;
+  if (STATE_WORD[q.get("state")]) S[0].state = q.get("state");
+  if (q.get("rsb") === "0") st.rsb = false;
+  render();
 </script>
 </body>
 </html>
