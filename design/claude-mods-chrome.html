@@ -406,6 +406,19 @@
   .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; transition: width 0.4s; }
   .meter .note { margin-top: 3px; font-size: 10.5px; color: var(--ctp-overlay1); }
 
+  /* Handoff */
+  .range { position: relative; height: 6px; margin: 2px 0 5px; border-radius: 3px; background: #2c2c2c; overflow: hidden; }
+  .range .band { position: absolute; top: 0; bottom: 0; background: #3b3348; }
+  .range i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--accent); transition: width 0.4s; }
+  .hrow { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--ctp-overlay1); }
+  .hrow b { font-weight: 600; font-size: 11.5px; color: var(--text); } .hrow .v { margin-left: auto; font: 11px var(--font-mono); color: var(--ctp-subtext0); }
+  .hsteps { margin: 8px 0 0; }
+  .hsteps li.wait { color: var(--ctp-overlay0); } .hsteps li.wait .tool { font-weight: 400; color: var(--ctp-overlay1); }
+  .hsteps .ok .d { background: var(--green); }
+  .hfile { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding: 6px 6px 6px 9px; border-radius: 8px; background: var(--bg-alt); font-size: 11px; }
+  .hfile .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--text-alt); }
+  .hacts { display: flex; gap: 6px; margin-top: 9px; }
+
   /* Processes */
   .proc { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--edge); }
   .proc:first-child { border-top: 0; padding-top: 2px; }
@@ -632,7 +645,12 @@
       <code>conch status</code> is), which the app draws with its own components; it only has to arrive as <code>claudeModsModel.js</code>
       <code>setModReports(termId, { conn }, mods)</code>, the shapes listed at the top of that file. In Conch a mod would then stop calling
       <code>$.ui.status</code> and skip its bands, so the "⚠ conch-…:" rows under the prompt go away.</li>
-    <li><b>Buttons talking back is the open question.</b> Allow / Deny, Restart / Stop and Use need a path from the app to the mod: a
+    <li><b>Handoff works without this sidebar.</b> <code>conch-handoff</code> ships first with a row above the prompt, a status line entry and
+      <code>/handoff</code>. It keeps everything this card shows in one value (<code>claude-mods/plugins/conch-handoff/types/index.d.ts</code>
+      <code>Handoff</code>: phase, tokens, range, count, files), so the card is that value sent with <code>conch mod put</code>.
+      <span class="gap">Gap:</span> the seven steps are finer than its five phases; Hand off now and Turn off are <code>/handoff now</code> and
+      <code>/handoff off</code>, and need the way back below.</li>
+    <li><b>Buttons talking back is the open question.</b> Allow / Deny, Restart / Stop, Hand off now and Use need a path from the app to the mod: a
       <code>conch mod</code> event the mod's hook polls, or a reply file the host's daemon writes (in /app/ the demo backend's
       <code>claude_mod_action</code> stands in for it). Collision guard's Allow / Deny is the hard
       case, since the edit waits on the answer.</li>
@@ -678,7 +696,7 @@
   const VERSION = "261220.2222";
   const HOSTS = {
     local: { label: "This Mac", remote: false, claude: true, detail: "", project: "conch", path: "~/code/conch", prompt: "~/c/conch",
-      line: "<b>This Mac</b>: Claude Code found · 9 mods, kept current by the app" },
+      line: "<b>This Mac</b>: Claude Code found · 10 mods, kept current by the app" },
     mini: { label: "mini", remote: true, claude: true, detail: "hutson@mini", project: "conch", path: "mini:~/code/conch", prompt: "mini ~/c/conch",
       line: "<b>mini (remote)</b>: Claude Code found · mods kept current by conch-server" },
     nas: { label: "nas", remote: true, claude: false, detail: "admin@nas.local", project: "homelab", path: "nas:~/homelab", prompt: "nas ~/homelab",
@@ -733,7 +751,7 @@
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* file:// may refuse */ } };
   const st = {
     host: "local", panes: 1, focus: 0, active: ["a"], lastS: 0, rsb: true, files: true, sync: "current", kit: "on", shield: "masked",
-    menu: null, folded: new Set(), touchFilter: "all", cache: 252,
+    menu: null, folded: new Set(), touchFilter: "all", cache: 252, handoff: "draining",
     order: load(KEY.order, []), hidden: new Set(load(KEY.hidden, [])), unpromote: new Set(),
   };
   const activeTab = () => TABS[st.active[st.focus]];
@@ -942,7 +960,7 @@
       <div class="cap" aria-hidden="true">${cap}</div><div class="sub" aria-hidden="true">${sub}</div></div>`;
   }
   function usageCard(s) {
-    const u = s.usage, left = fmtClock(st.cache);
+    const u = usageOf(s), left = fmtClock(st.cache);
     const body = `<div class="rings">
       ${ring("cache", "Cache", `<span data-cache-note>${cacheNote()}</span>`, st.cache, CACHE_TTL, `<span data-cache>${left}</span>`, `${left} left of 5:00`, " data-cache-ring")}
       ${ring("ctx", "Context", `${u.ctxk} / 200k`, u.ctx, 100, `${u.ctx}%`, `${u.ctx}% · ${u.ctxk} of 200k tokens`)}
@@ -952,6 +970,41 @@
         <div class="note">resets <b>${u.wkr}</b> · in ${u.wkin}</div></div>`;
     return card("usage", "Usage", "", `5h ${u.h5}% · week ${u.wk}%`, body);
   }
+  // Auto handoff (conch-handoff). The pane's context follows its state here:
+  // the range is 60% to 75% of this 200k window.
+  const HANDOFF = {
+    watching: { ctx: 44, ctxk: "88k", sum: "at 120k", at: 0 },
+    draining: { ctx: 62, ctxk: "124k", sum: "when this turn ends", at: 0 },
+    writing: { ctx: 66, ctxk: "131k", sum: "writing", at: 3 },
+    fresh: { ctx: 11, ctxk: "21k", sum: "1 so far", at: 7 },
+    off: { ctx: 62, ctxk: "124k", sum: "off", at: 0 },
+  };
+  // Panel 1's session is the one that hands off; the other keeps its own fill.
+  const usageOf = (s) => (s.n === 1 ? { ...s.usage, ...HANDOFF[st.handoff] } : s.usage);
+  const handingOff = (s) => s.n === 1 && ["draining", "writing", "fresh"].includes(st.handoff);
+  function handoffCard(s) {
+    const k = s.n === 1 ? st.handoff : "watching";
+    const h = HANDOFF[k], u = usageOf(s);
+    const meter = `<div class="hrow"><b>${{ watching: "Watching", draining: "Waiting for the turn to end", writing: "Handing off", fresh: "In a fresh chat", off: "Off" }[k]}</b><span class="v">${u.ctxk} / 200k</span></div>
+      <div class="range" title="Hands off from 120k tokens, by 150k at the latest"><span class="band" style="left:60%;width:15%"></span><i style="width:${u.ctx}%"></i></div>
+      <div class="hrow">${{
+        watching: "Hands off between 120k and 150k, when a turn ends.",
+        draining: "No new subagents start. At 150k the turn is ended between two steps.",
+        writing: "Claude writes it, the mod checks and saves it.",
+        fresh: "The old chat is saved. Next handoff from 120k.",
+        off: "This chat fills up and is compacted, as without the mod.",
+      }[k]}</div>`;
+    const STEPS = [["Messages", "18 counted, summary written"], ["Files", "6 touched"], ["Skills, links, tools", "2 · 3 · 5"], ["Write", "six sections"], ["Check and save", "every section there"], ["Fresh chat", "same pane"], ["Subagents", "1 moved along"]];
+    const steps = k === "writing" || k === "fresh"
+      ? `<ul class="tl hsteps">${STEPS.map(([t, a], i) => `<li class="${i < h.at ? "ok" : i === h.at ? "run" : "wait"}"><span class="d"></span><span class="tool">${t}</span><span class="arg">${i < h.at ? a : ""}</span><span class="dur">${i === h.at ? "now" : ""}</span></li>`).join("")}</ul>` : "";
+    const file = k === "fresh" ? `<div class="hfile"><span class="p" title="~/.conch/mods/handoff/Users-me-code-conch/20261221-172309-3f9c2a1e.md">20261221-172309-3f9c2a1e.md</span><span style="color:var(--ctp-overlay1)">14 days</span><button class="btn" data-act="handoff" data-op="open">Open</button></div>` : "";
+    const acts = k === "writing" ? "" : k === "off"
+      ? `<div class="hacts"><button class="btn primary" data-act="handoff" data-op="on">Turn on</button></div>`
+      : `<div class="hacts"><button class="btn" data-act="handoff" data-op="now">Hand off now</button><button class="btn" data-act="handoff" data-op="off">Turn off</button></div>`;
+    return card("handoff", "Handoff", k === "fresh" ? `<span class="count">1</span>` : "", s.n === 1 ? h.sum : "at 120k", meter + steps + file + acts);
+  }
+  let handoffT;
+  function setHandoff(v) { clearTimeout(handoffT); st.handoff = v; render(); }
   function procCard(s) {
     const up = (p) => p.st === "running" ? `up ${p.up < 60 ? p.up + "s" : Math.floor(p.up / 60) + "m"}` : "";
     const rows = s.procs.map((p) => {
@@ -1018,7 +1071,7 @@
       <dl class="kv"><dt>${s.state === "done" ? "Last tool" : s.state === "blocked" ? "Waiting on" : "Tool"}</dt><dd><b style="font-weight:600;color:var(--text)">${t}</b> <span class="mono">${a}</span></dd>
       <dt>Turns</dt><dd>${s.turn} this prompt · ${s.turns} in session</dd>
       <dt>Session</dt><dd class="mono">${s.id} <span style="color:var(--ctp-overlay1)">· ${st.panes === 2 ? `Panel ${panelOfTab(tabOfSession(s.n - 1)) + 1}` : `tab ${LAYOUT[1][0].indexOf(tabOfSession(s.n - 1)) + 1}`} · ${host().label}</span></dd>
-      <dt>Context</dt><dd>${s.usage.ctx}% <div class="mbar"><i style="width:${s.usage.ctx}%"></i></div></dd></dl>
+      <dt>Context</dt><dd>${usageOf(s).ctx}% <div class="mbar"><i style="width:${usageOf(s).ctx}%"></i></div></dd></dl>
       <div class="acts"><button class="btn" data-act="jump">${I.jump}Jump to pane</button><button class="btn" data-act="mods">${I.settings}Mods…</button></div>`;
     return card("claude", `${claudeMark()}Claude Code`, "", `<span data-elapsed="${s.n - 1}">${stateLine(s)}</span>`, body);
   }
@@ -1035,10 +1088,10 @@
     return `<span class="sync-dot"></span><span>Mods <code>${VERSION}</code> · kept current by ${by}</span>`;
   }
   /* ---- the cards' order, and the ones closed ---- */
-  const CARD_IDS = ["claude", "turn", "kit", "shield", "usage", "procs", "touched", "collision"];
+  const CARD_IDS = ["claude", "turn", "kit", "shield", "usage", "handoff", "procs", "touched", "collision"];
   const CARD_NAME = { claude: "Claude Code", turn: "Turn", kit: "kit guard", shield: "Secret shield", usage: "Usage",
-    procs: "Processes", touched: "Touched", collision: "Collision guard" };
-  const BUILD = { claude: claudeCard, turn: turnCard, kit: kitCard, shield: shieldCard, usage: usageCard, procs: procCard,
+    handoff: "Handoff", procs: "Processes", touched: "Touched", collision: "Collision guard" };
+  const BUILD = { claude: claudeCard, turn: turnCard, kit: kitCard, shield: shieldCard, usage: usageCard, handoff: handoffCard, procs: procCard,
     touched: touchCard, collision: collisionCard };
   // The person's order (kept), with any card it doesn't name yet at its default place.
   function baseOrder() {
@@ -1048,14 +1101,16 @@
   }
   // What waits on you: collision guard's paused edit, kit guard's fresh deny.
   const urgentIds = (s) => new Set([s.guard === "pending" && "collision", st.kit === "deny" && "kit"].filter(Boolean));
+  // What moves up under Claude's: those, and Handoff while it hands off.
+  const liftIds = (s) => new Set([...urgentIds(s), ...(handingOff(s) ? ["handoff"] : [])]);
   // What shows, in order: the person's order without the cards they closed;
   // a card that waits on you shows even if closed and moves up under
   // Claude's, unless they've placed it themselves since it started waiting.
   function shownIds(s) {
-    const urg = urgentIds(s);
-    for (const id of st.unpromote) if (!urg.has(id)) st.unpromote.delete(id);
+    const urg = urgentIds(s), lift = liftIds(s);
+    for (const id of st.unpromote) if (!lift.has(id)) st.unpromote.delete(id);
     let ids = baseOrder().filter((id) => !st.hidden.has(id) || urg.has(id));
-    const up = ids.filter((id) => urg.has(id) && !st.unpromote.has(id));
+    const up = ids.filter((id) => lift.has(id) && !st.unpromote.has(id));
     ids = ids.filter((id) => !up.includes(id));
     ids.splice(ids.indexOf("claude") + 1, 0, ...up);
     return ids;
@@ -1065,7 +1120,7 @@
   function setShownOrder(shown) {
     const set = new Set(shown), rest = [...shown];
     st.order = baseOrder().map((id) => (set.has(id) ? rest.shift() : id));
-    for (const id of urgentIds(sess())) st.unpromote.add(id);
+    for (const id of liftIds(sess())) st.unpromote.add(id);
     save(KEY.order, st.order);
   }
   function renderRsb() {
@@ -1117,6 +1172,7 @@
       seg("state", `Claude (${claudeSess().n === 1 ? "tab A" : "tab B"})`, [["working", "Working"], ["blocked", "Blocked"], ["done", "Done"], ["error", "Error"]], off),
       seg("kit", "kit guard", [["on", "On"], ["idle", "Idle (no .jj)"], ["deny", "Just denied"]], off),
       seg("shield", "Shield", [["clean", "Clean"], ["masked", "2 masked"], ["blocked", "1 blocked"]], off),
+      seg("handoff", "Handoff (Panel 1)", [["watching", "Watching"], ["draining", "Turn ending"], ["writing", "Writing"], ["fresh", "Fresh chat"], ["off", "Off"]], off),
       seg("sync", "Mods sync", [["current", "Current"], ["updating", "Updating"], ["stale", "Stale"]], off),
       settingsCtl(off),
       `<div class="ctl"><div class="seg"><button data-ctl="reset" title="Back to the start: also forgets the cards' order, the closed cards and the first-close hint">Reset</button></div></div>`,
@@ -1196,6 +1252,14 @@
     if (act === "touch") { st.touchFilter = a.dataset.f; renderRsb(); return; }
     if (act === "guard") { sess().guard = a.dataset.op; renderRsb(); renderTitlebar(); toast(a.dataset.op === "allow" ? "Allowed · the edit went ahead" : "Denied · Claude was told why"); return; }
     if (act === "mods") { toast("Opens Settings › Claude mods"); return; }
+    if (act === "handoff") {
+      const op = a.dataset.op;
+      if (op === "open") { toast("Opens the handoff file in a tab"); return; }
+      if (op !== "now") { setHandoff(op === "off" ? "off" : "watching"); toast(`Auto handoff ${op}`); return; }
+      setHandoff("writing");
+      handoffT = setTimeout(() => { setHandoff("fresh"); toast("Handoff 1: this is a fresh chat"); }, 2600);
+      return;
+    }
     if (act === "proc") {
       const p = sess().procs.find((x) => x.id === a.dataset.id);
       if (a.dataset.op === "stop") { p.st = "stopped"; toast(`Stopped ${p.cmd}`); }
@@ -1237,6 +1301,7 @@
     }
     if (k === "state") claudeSess().state = v;
     else if (k === "panes") setPanes(+v);
+    else if (k === "handoff") return setHandoff(v);
     else st[k] = v;
     render();
   });
@@ -1395,12 +1460,13 @@
   face.href = location.protocol === "file:" || location.pathname.includes("/design/") ? "../ui/typefaces/typefaces.css" : "/app/typefaces/typefaces.css";
   document.head.appendChild(face);
 
-  // ?fit (the window alone), ?host=, ?panes=2, ?state=, ?rsb=0: for screenshots.
+  // ?fit (the window alone), ?host=, ?panes=2, ?state=, ?handoff=, ?rsb=0: for screenshots.
   const q = new URLSearchParams(location.search);
   if (q.has("fit")) document.body.classList.add("fit");
   if (HOSTS[q.get("host")]) st.host = q.get("host");
   if (q.get("panes") === "2") st.panes = 2;
   if (STATE_WORD[q.get("state")]) S[0].state = q.get("state");
+  if (HANDOFF[q.get("handoff")]) st.handoff = q.get("handoff");
   if (q.get("rsb") === "0") st.rsb = false;
   render();
 </script>

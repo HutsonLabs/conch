@@ -18,12 +18,12 @@
 // seat()), with the light touches a mod gives the app's
 // chrome (the tab's title, progress and marks, program status) and a
 // detached agent in the agents list; the scene shows in the Sessions view.
-// Settings › Claude mods turns the nine on and off here (claude_mods_list /
+// Settings › Claude mods turns the ten on and off here (claude_mods_list /
 // claude_mods_set, in memory, the shape src-tauri's answers), and the
 // shell's `claude mods` and `claude mod <n>` go by the same switches. Its
 // host picker lists This Mac and the connected servers (studio, box), each
 // with mods of its own. `claude mods live` plays one session with every mod
-// that's on running together (1–9 turn them on and off as it plays), in
+// that's on running together (1–9 and 0 turn them on and off as it plays), in
 // this Mac's Claude Code look (deviceLook: ~/.claude's theme, status line,
 // mode, output style).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -227,7 +227,7 @@ function runCommand(line: string, cwd: string, off: Set<string> = new Set()): st
       return CLAUDE;
     case "help":
       return "A demo shell. Try: ls, cat <file>, git status|log|branch|diff, claude, pwd, clear.\r\n" +
-        "Claude Code mods for Conch: claude mods lists the nine, claude mod <n> plays one, claude mod all plays every one that's on, claude mods live runs them together.\r\n";
+        "Claude Code mods for Conch: claude mods lists the ten, claude mod <n> plays one, claude mod all plays every one that's on, claude mods live runs them together.\r\n";
     default:
       return `${cmd}: not in this demo shell (type help)\r\n`;
   }
@@ -376,7 +376,7 @@ export function backend(ctx: Ctx) {
   let live: { title: string | null; screen: string; at: number } | null = null;
   // Detached agents a scene started (/detach), for agents_list.
   const detached: unknown[] = [];
-  // Settings › Claude mods: which of the nine are on (each starts at its
+  // Settings › Claude mods: which of the ten are on (each starts at its
   // defaultEnabled, as a first install does), in memory.
   const modOn = new Map(MODS.map((m) => [m.id, m.defaultEnabled]));
   // Installed in Claude Code: the ones a first install turned on, and any

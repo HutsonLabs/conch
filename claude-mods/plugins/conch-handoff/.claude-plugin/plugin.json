@@ -1,0 +1,33 @@
+{
+  "name": "conch-handoff",
+  "version": "0.1.0",
+  "description": "Hands a long conversation to a fresh chat by itself: from 300k tokens it lets the turn end, saves a checked handoff file and carries on in a new chat, running subagents included",
+  "author": { "name": "Conch" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "start_tokens": {
+      "type": "number",
+      "title": "Hand off from (tokens)",
+      "description": "Context used, in tokens, from which the handoff waits for the turn to end",
+      "default": 300000
+    },
+    "start_percent": {
+      "type": "number",
+      "title": "Hand off from (% of the window)",
+      "description": "The same for a smaller context window: whichever comes first",
+      "default": 60
+    },
+    "latest_percent": {
+      "type": "number",
+      "title": "Hand off by (% of the window)",
+      "description": "A turn still running here is ended between two steps, so the handoff is written before the context runs out",
+      "default": 75
+    },
+    "keep_days": {
+      "type": "number",
+      "title": "Keep handoff files (days)",
+      "description": "Handoff files older than this are removed",
+      "default": 14
+    }
+  }
+}

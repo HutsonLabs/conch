@@ -1,4 +1,4 @@
-// Claude Code mods in the clickable app's demo shell (app/demo.ts): the nine
+// Claude Code mods in the clickable app's demo shell (app/demo.ts): the ten
 // plugins of TypeScript hooks for Claude Code that ship with Conch, each
 // played as a scene. `claude mods` lists them (an off one dimmed: Settings ›
 // Claude mods turns them on and off, the demo backend's claude_mods_list /
@@ -98,7 +98,7 @@ export type ModIO = {
 /// epoch ms.
 export type ModReport = { id: string } & Record<string, unknown>;
 
-/// The nine, as they ship with Conch (claude-mods/, the `conch` plugin
+/// The ten, as they ship with Conch (claude-mods/, the `conch` plugin
 /// marketplace), in scene order. `id` is the plugin's name and `line` the
 /// short line `claude mods` prints; the rest comes from
 /// claude-mods/catalog.json at load, so the demo can't drift from what ships:
@@ -114,6 +114,7 @@ const LINES: [id: string, line: string][] = [
   ["conch-secret-shield", "denies a command that would print a secret, redacts one in tool output"],
   ["conch-detach", "moves the session to a detached Conch agent that keeps working"],
   ["conch-kit-guard", "kit's guard in-process (no git writes in a jj repo) and a SessionStart banner"],
+  ["conch-handoff", "a long conversation carries on in a fresh chat by itself, with a saved handoff and its subagents"],
 ];
 
 type CatalogEntry = { name: string; title: string; description: string; defaultEnabled: boolean };
@@ -1177,6 +1178,11 @@ const kitDeny = (jj: string) =>
 
 /* ---- the scenes ---- */
 
+/* -- 10 auto handoff -- */
+
+const handoffBand = (doing: string, ctxK: number, held: number): Row => (w) =>
+  fit(`${fg(VIOLET, " ⇄ handoff")} ${doing}${dim(` · ${ctxK}k of 1000k${held ? ` · ${held} new subagent${held === 1 ? "" : "s"} held` : ""} · /handoff off`)}`, w);
+
 const SCENES: ((sc: Scene) => Promise<void>)[] = [];
 
 // 1. Status bridge: its turn, tool and session-state hooks tell Conch where
@@ -1736,6 +1742,75 @@ SCENES.push(async (sc) => {
   sc.draw();
 });
 
+// 10. auto handoff: the conversation reaches 300k tokens mid-turn. The turn
+// goes on (a new subagent is refused), and as it ends the mod asks Claude for
+// a handoff, saves it with what it counted, clears to a fresh chat in the same
+// pane and sends the handoff there. The subagent already at work reports to
+// the new chat. No pane and no question: a row above the prompt while it
+// works, a toast at the start and in the fresh chat, and the status line
+// entry "⇄ handoff 296k of 300k".
+SCENES.push(async (sc) => {
+  const FILE = "~/.conch/mods/handoff/Users-me-code-conch/20261221-172309-3f9c2a1e.md";
+  let ctx = 296;
+  let doing: string | null = null;
+  let held = 0;
+  let count = 0;
+  const entry = () => sc.entry("conch-handoff", `⇄ handoff ${doing ? "handing off" : `${ctx}k of 300k${count ? ` · ${count} so far` : ""}`}`);
+  const phase = (d: string | null) => {
+    doing = d;
+    entry();
+    sc.draw();
+  };
+  sc.aboveFn = () => (doing ? [handoffBand(doing, ctx, held)] : []);
+  sc.welcome(10);
+  entry();
+  sc.user("port the remaining minimap tests to the new harness");
+  sc.start("Port the minimap tests");
+  sc.tool("Task", "Port scroll.test.js in the background");
+  sc.out("Running in the background");
+  sc.tool("Bash", "bun test ui/test/minimap.test.js");
+  await sc.spin("Testing", 1200);
+  sc.out(`${fg(GREEN, "31 pass")} · 0 fail`);
+  ctx = 304;
+  phase("a fresh chat takes over when this turn ends");
+  await sc.toast(["Handoff at 304k tokens: a fresh chat takes over when this turn ends"], VIOLET, 1800);
+  sc.tool("Task", "Port caret.test.js in the background");
+  held = 1;
+  sc.errored("conch-handoff: this conversation is about to continue in a fresh chat, so no new subagent starts now.");
+  await sc.spin("Porting", 1200);
+  ctx = 312;
+  sc.say("minimap.test.js is ported and passes. caret.test.js is next.");
+  await sc.wait(500);
+  phase("writing the handoff");
+  sc.log(dim("› Prompt from the conch-handoff plugin"));
+  sc.user("Write a handoff for a fresh chat …");
+  await sc.spin("Writing", 1600);
+  sc.say("## Goal");
+  sc.log("  Port every minimap test to the new harness.", "  ## Next steps", "  1. Port caret.test.js", "");
+  await sc.wait(900);
+  phase("starting the fresh chat");
+  await sc.wait(700);
+  // The fresh chat, in the same pane.
+  sc.f.log = [];
+  ctx = 21;
+  count = 1;
+  held = 0;
+  phase(null);
+  sc.log(dim("conch-handoff: cleared the conversation"), "", dim("› Prompt from the conch-handoff plugin"));
+  sc.user("This chat carries on an earlier one that was running out of context.");
+  sc.log(dim(`  Its handoff is below, saved at ${FILE}`), dim("  18 messages · 7 files · 2 skills · 3 links · 1 running subagent"), "");
+  sc.start("Port the minimap tests");
+  await sc.toast(["Handoff 1: this is a fresh chat"], VIOLET, 1500);
+  sc.tool("Update", "ui/test/caret.test.js");
+  sc.out("Updated with 44 additions and 61 removals");
+  await sc.spin("Porting", 1200);
+  sc.log(`${fg(GREEN, "⏺")} Agent "Port scroll.test.js" finished`, "");
+  ctx = 34;
+  entry();
+  sc.say("caret.test.js is ported, and the subagent from before the handoff finished scroll.test.js. All three pass.");
+  sc.finish("Ported the minimap tests");
+});
+
 /* ---- the menu and the player ---- */
 
 /// The `claude mods` list; a mod in `off` (by id) is dimmed and says so.
@@ -1751,7 +1826,7 @@ export function modsMenu(off: Set<string> = new Set()): string {
     ...rows,
     "",
     `  Play one: ${bold("claude mod 3")} · every one that's on: ${bold("claude mod all")} · in a scene: n next · p back · r replay · q quit`,
-    `  All that are on, together in one session: ${bold("claude mods live")} ${dim("(1–9 turn mods on and off as it plays)")}`,
+    `  All that are on, together in one session: ${bold("claude mods live")} ${dim("(1–9 and 0 turn mods on and off as it plays)")}`,
     `  Manage: ${bold("Settings → Claude mods")}`,
     "",
   ].join("\r\n");
@@ -1772,6 +1847,12 @@ export function parseModCommand(line: string): { from: number; auto: boolean } |
   return Number.isInteger(n) && n >= 1 && n <= MODS.length ? { from: n, auto: false } : "usage";
 }
 
+/// The mod a key names: 1–9, and 0 for the tenth; 0 for no mod.
+const digit = (k: string) => {
+  const n = k === "0" ? 10 : /^[1-9]$/.test(k) ? Number(k) : 0;
+  return n <= MODS.length ? n : 0;
+};
+
 export type Player = {
   key(ch: string): void;
   redraw(): void;
@@ -1784,7 +1865,7 @@ export type Player = {
 
 /// Plays from mod `from` on the alternate screen until q (or, with `auto`,
 /// through the last one). Keys while a scene runs: n skips it, q / esc /
-/// ^C quits; once it's played: n ⏎ next, p back, r replay, 1–9 a mod, q quit.
+/// ^C quits; once it's played: n ⏎ next, p back, r replay, 1–9 a mod (0 the tenth), q quit.
 /// A mod `on` says is off is passed over, in the direction of travel.
 export function playMods(io: ModIO, from: number, auto: boolean, on: (n: number) => boolean = () => true): Player {
   const ctl: Ctl = { stop: false, skip: false, records: [] };
@@ -1847,7 +1928,7 @@ export function playMods(io: ModIO, from: number, auto: boolean, on: (n: number)
           dir = -1;
         }
         else if (k === "r") continue;
-        else if (/^[1-9]$/.test(k) && Number(k) <= MODS.length) n = Number(k);
+        else if (digit(k)) n = digit(k);
         else break;
         // Between scenes the pane is a fresh one: its marks reset.
         io.write(osc("9;4;0"));
@@ -1877,7 +1958,7 @@ export function playMods(io: ModIO, from: number, auto: boolean, on: (n: number)
 // kit guard, pane mentions, process dock, …), and their status line entries
 // are a row each under the prompt. A mod draws its band whether or not its
 // pane is placed.
-// Keys 1–9 turn a mod on or off mid-session (the same switch as Settings ›
+// Keys 1–9 (and 0, the tenth) turn a mod on or off mid-session (the same switch as Settings ›
 // Claude mods) and the screen follows at once; what a mod would have done, it does from its next hook. Where a mod
 // that's off would have acted, a dim ※ line says what didn't happen.
 //
@@ -1943,7 +2024,7 @@ const MODE_LINE: Record<string, string> = {
 };
 
 /// Short names for the legend, in MODS order.
-const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit"];
+const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit", "handoff"];
 
 /// A mod's pane in the live session; `at` orders them by when they opened.
 type Slot = { view: () => PaneView | null; at: number };
@@ -2028,7 +2109,7 @@ class LiveScene extends Scene {
     const { text, screen } = renderLive({
       f: this.f, th: this.th, panes, above, status,
       mode: MODE_LINE[this.look.mode] ?? "",
-      legend: { text: ` ${legend}`, short: ` ${compact}`, right: this.legendNote || dim("1–9 on/off · r replay · q quit") },
+      legend: { text: ` ${legend}`, short: ` ${compact}`, right: this.legendNote || dim("1–9, 0 on/off · r replay · q quit") },
     }, this.io.cols(), this.io.rows());
     this.io.write(text);
     this.io.live(this.shown || null, screen);
@@ -2251,6 +2332,9 @@ async function liveScene(sc: LiveScene) {
     sc.draw();
     return true;
   });
+  /* -- 10 auto handoff: far from its range here (60% of a 200k window), it only counts -- */
+  sc.entries.set("conch-handoff", () => `⇄ handoff ${ctx}k of 120k`);
+
   /// A prompt: what the mods clear on prompt.submit.
   const submitted = () => {
     if (ON("conch-kit-guard")) folded = true;
@@ -2528,7 +2612,7 @@ const LIVE_SESSION_ID = "3f9c2a1e";
 /// `claude mods live` (or `claude mod live`).
 export const isLiveCommand = (line: string) => /^claude mods? live$/.test(line.trim().replace(/\s+/g, " "));
 
-/// Plays the live session until q; 1–9 call `toggle` (and the screen
+/// Plays the live session until q; 1–9 and 0 call `toggle` (and the screen
 /// follows), r replays it from the start.
 export function playLive(io: ModIO, look: Look, on: (n: number) => boolean, toggle: (n: number) => void): Player {
   const ctl: Ctl = { stop: false, skip: false, records: [] };
@@ -2538,11 +2622,12 @@ export function playLive(io: ModIO, look: Look, on: (n: number) => boolean, togg
   const isOn = (id: string) => on(MODS.findIndex((m) => m.id === id) + 1);
 
   const key = (ch: string) => {
-    if (/^[1-9]$/.test(ch) && Number(ch) <= MODS.length) {
-      toggle(Number(ch));
+    const n = digit(ch);
+    if (n) {
+      toggle(n);
       if (scene) {
-        const m = MODS[Number(ch) - 1];
-        scene.legendNote = `${m.name} ${on(Number(ch)) ? fg(GREEN, "on") : dim("off")}`;
+        const m = MODS[n - 1];
+        scene.legendNote = `${m.name} ${on(n) ? fg(GREEN, "on") : dim("off")}`;
         scene.draw();
       }
       return;
@@ -2570,7 +2655,7 @@ export function playLive(io: ModIO, look: Look, on: (n: number) => boolean, togg
           continue;
         }
         scene.ticking = false;
-        scene.legendNote = dim("done · 1–9 on/off · r replay · q quit");
+        scene.legendNote = dim("done · 1–9, 0 on/off · r replay · q quit");
         scene.draw();
         await new Promise<void>((res) => (ended = res));
         ended = null;

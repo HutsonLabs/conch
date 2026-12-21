@@ -60,6 +60,12 @@
       "source": "./plugins/conch-kit-guard",
       "description": "kit's guard in-process: no git writes in a jj repo (with the jj command to use), and a session banner of kit machines and secret names",
       "version": "0.1.0"
+    },
+    {
+      "name": "conch-handoff",
+      "source": "./plugins/conch-handoff",
+      "description": "From 300k tokens (or 60% of a smaller window) lets the turn end, saves a checked handoff file and carries on in a fresh chat by itself, running subagents included; /handoff off stops it",
+      "version": "0.1.0"
     }
   ]
 }

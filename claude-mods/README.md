@@ -1,6 +1,6 @@
 # Conch's Claude Code mods
 
-A Claude Code plugin marketplace named `conch`: nine mods, each a plugin whose
+A Claude Code plugin marketplace named `conch`: ten mods, each a plugin whose
 hooks are one TypeScript module (`hooks/hooks.json` → `hooks/register.tsx`).
 Inside a Conch pane they talk to Conch through the `conch` CLI; anywhere else
 the Conch parts stay quiet and the rest still works.
@@ -16,6 +16,7 @@ the Conch parts stay quiet and the rest still works.
 | `conch-secret-shield` | Denies shell commands that would print a secret into the transcript (`kit secret get X` uncaptured, `cat .env`, `printenv`), masks credentials in tool output; a red band on a deny, a toast on a mask, a status line count, `/shield` log. |
 | `conch-detach` | `/detach` hands the conversation to a detached Conch agent that resumes it (`conch agent run --resume <session>`; a handoff brief via `--prompt-file` where conch is older) and opens a pane that follows its output; Open shows it in a new Conch pane, Follow here. |
 | `conch-kit-guard` | kit's guard in-process: no git writes in a jj repo, the deny row offering the jj command to Use (into the prompt), Copy or Dismiss, and the guard's pane opening on a deny; a session banner of kit machines, secret names and the repo's jj change that folds to a line after a moment or at the first prompt; `/kit-guard` pane. A no-op where kit is not installed. |
+| `conch-handoff` | Off until turned on. Hands a long conversation to a fresh chat with nobody asked: from 300k tokens (or 60% of the window, if that is first) no new subagent starts and the turn may end; a turn still running at 75% is ended between two steps. Claude then writes a handoff, the mod checks it, adds what it counted (messages, files touched, skills, links, tools, running subagents), saves it to `~/.conch/mods/handoff/<project>/` (kept 14 days), starts a fresh chat in the same pane and sends it there. Running subagents move along and report to the new chat. It repeats until `/handoff off`; `/handoff` says where it stands, `/handoff now` does one at once. The numbers are the plugin's options (`start_tokens`, `start_percent`, `latest_percent`, `keep_days`). Only in a terminal session. |
 
 Panes a mod opens by itself (the timeline on a turn, the dock on a takeover,
 the touch map on its first file, the guard on a deny) are opened unasked:

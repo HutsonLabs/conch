@@ -117,3 +117,12 @@ to = "claude-mods/plugins/conch-detach/hooks/look.ts"
 [[copy]]
 from = "claude-mods/shared/look.ts"
 to = "claude-mods/plugins/conch-kit-guard/hooks/look.ts"
+
+[[copy]]
+from = "claude-mods/shared/look.ts"
+to = "claude-mods/plugins/conch-handoff/hooks/look.ts"
+
+# The files a Bash command reads or writes, as the touch map reads them.
+[[copy]]
+from = "claude-mods/plugins/conch-touch-map/hooks/bash.ts"
+to = "claude-mods/plugins/conch-handoff/hooks/bash.ts"

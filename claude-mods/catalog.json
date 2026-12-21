@@ -52,5 +52,11 @@
     "title": "kit guard",
     "description": "kit's guard in-process: no git writes in a jj repo (with the jj command to use), and a session banner of kit machines and secret names",
     "defaultEnabled": true
+  },
+  {
+    "name": "conch-handoff",
+    "title": "Auto handoff",
+    "description": "From 300k tokens (or 60% of a smaller window) lets the turn end, saves a checked handoff file and carries on in a fresh chat by itself, running subagents included; /handoff off stops it",
+    "defaultEnabled": false
   }
 ]

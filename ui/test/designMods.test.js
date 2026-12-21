@@ -47,6 +47,7 @@ const prompts = (s) => s.split("\x1b]133;D;0\x07").length - 1;
 const NAMES = [
   "conch-status-bridge", "conch-pane-mentions", "conch-process-dock", "conch-collision-guard", "conch-cache-keeper",
   "conch-touch-map", "conch-secret-shield", "conch-detach", "conch-kit-guard",
+  "conch-handoff",
 ];
 
 test("the demo's mods are claude-mods/catalog.json's: ids, titles, descriptions and defaults, in order", async () => {
@@ -57,7 +58,7 @@ test("the demo's mods are claude-mods/catalog.json's: ids, titles, descriptions 
   expect(st.mods.map(({ name, title, description, defaultEnabled }) => ({ name, title, description, defaultEnabled }))).toEqual(CATALOG);
 });
 
-test("claude mods lists the nine, by their plugin names; help names it; no host tint", async () => {
+test("claude mods lists the ten, by their plugin names; help names it; no host tint", async () => {
   expect(MODS.map((m) => m.id)).toEqual(NAMES);
   expect(MODS.some((m) => /tint|host/i.test(m.name + m.id))).toBe(false);
   const menu = modsMenu();
@@ -66,19 +67,20 @@ test("claude mods lists the nine, by their plugin names; help names it; no host 
   const w = world();
   w.send("help\r");
   w.send("claude mods\r");
-  w.send("claude mod 10\r");
+  w.send("claude mod 11\r");
   await w.until(() => prompts(w.text.t1) === 3, "three prompts");
   expect(w.text.t1).toContain("claude mods");
   expect(w.text.t1).toContain("Collision guard");
-  expect(w.text.t1).toContain("usage: claude mod <1-9>");
+  expect(w.text.t1).toContain("usage: claude mod <1-10>");
   expect(w.text.t1).not.toContain("\x1b]11;");
   expect(parseModCommand("claude mod all")).toEqual({ from: 1, auto: true });
   expect(parseModCommand("claude mod 4")).toEqual({ from: 4, auto: false });
-  expect(parseModCommand("claude mod 10")).toBe("usage");
+  expect(parseModCommand("claude mod 10")).toEqual({ from: 10, auto: false });
+  expect(parseModCommand("claude mod 11")).toBe("usage");
   expect(parseModCommand("ls")).toBeNull();
 });
 
-test("claude_mods_list / claude_mods_set: the nine with their defaults, toggled in memory", async () => {
+test("claude_mods_list / claude_mods_set: the ten with their defaults, toggled in memory", async () => {
   const { demo } = world({ allOn: false });
   const st = await demo.invoke("claude_mods_list", {});
   expect(st.claude).toEqual({ installed: true, path: "/usr/local/bin/claude", version: "2.1.353" });
@@ -142,7 +144,7 @@ test("an off mod is dimmed in the list, and claude mod <n> says how to turn it o
   // On again in Settings: it plays.
   await w.demo.invoke("claude_mods_set", { name: "conch-touch-map", enabled: true });
   w.send("claude mod 6\r");
-  await w.until(() => w.text.t1.includes("mod 6/9"), "mod 6 to play");
+  await w.until(() => w.text.t1.includes("mod 6/10"), "mod 6 to play");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 4, "the shell back");
 });
@@ -205,7 +207,7 @@ async function play(n, { cols = 180, rows = 50, pane = true } = {}) {
   const w = world({ cols, rows });
   await w.until(() => w.text.t1.includes("❯"), "the first prompt");
   w.send(`claude mod ${n}\r`);
-  await w.until(() => w.text.t1.includes(`mod ${n}/9`), `mod ${n} to finish`);
+  await w.until(() => w.text.t1.includes(`mod ${n}/10`), `mod ${n} to finish`);
   const sessions = await w.demo.invoke("pane_sessions", {});
   const card = sessions.find((s) => s.session === "hut_sh_mods");
   expect(card).toBeTruthy();
@@ -458,6 +460,22 @@ test("9 kit guard: a session banner that folds, git commit denied with [ ⇥ Use
   expect(entriesOf(r.screen)).toEqual(["conch-kit-guard: ⛭ kit guard on"]);
 });
 
+test("10 auto handoff: the turn ends without a new subagent, a handoff is written, and a fresh chat in the same pane goes on by itself", async () => {
+  const r = await play(10, { pane: false });
+  expect(r.all).toContain("⇄ handoff a fresh chat takes over when this turn ends · 304k of 1000k");
+  expect(r.all).toContain("so no new subagent starts now");
+  expect(r.all).toContain("⇄ handoff writing the handoff · 312k of 1000k · 1 new subagent held · /handoff off");
+  expect(r.all).toContain("⇄ handoff starting the fresh chat");
+  // Nobody is asked, and the old chat is gone from the screen.
+  expect(r.all).not.toContain("Do you want");
+  expect(r.screen).toContain("conch-handoff: cleared the conversation");
+  expect(r.screen).toContain("~/.conch/mods/handoff/");
+  expect(r.screen).not.toContain("minimap.test.js");
+  expect(r.screen).toContain('Agent "Port scroll.test.js" finished');
+  expect(r.above).toBe("");
+  expect(entriesOf(r.screen)).toEqual(["conch-handoff: ⇄ handoff 34k of 300k · 1 so far"]);
+});
+
 test("seat(): docked from 110 columns when the person opened it, from 144 when the mod did; under that inline or not placed", () => {
   expect([DOCK_ASKED, DOCK_UNASKED]).toEqual([110, 144]);
   expect(seat(true, 109)).toBe("inline");
@@ -472,14 +490,14 @@ test("no ⌘ or ⌥ key in the mods list or any mod's line", () => {
   expect(MODS.map((m) => m.line).join("\n")).not.toMatch(/[⌘⌥]/);
 });
 
-test("claude mod all plays the nine back to back and gives the shell back", async () => {
+test("claude mod all plays the ten back to back and gives the shell back", async () => {
   const w = world();
   w.send("claude mod all\r");
   // The last one holds until a key.
-  await w.until(() => w.text.t1.includes("mod 9/9"), "the last mod");
+  await w.until(() => w.text.t1.includes("mod 10/10"), "the last mod");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
-  for (let n = 1; n <= 9; n++) expect(w.text.t1).toContain(`mod ${n}/9`);
+  for (let n = 1; n <= 10; n++) expect(w.text.t1).toContain(`mod ${n}/10`);
   expect(w.text.t1).not.toContain("Skipping");
 }, 30000);
 
@@ -488,14 +506,13 @@ test("claude mod all passes over the off ones and says which", async () => {
   await w.demo.invoke("claude_mods_set", { name: "conch-cache-keeper", enabled: false });
   await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: false });
   w.send("claude mod all\r");
-  // kit guard is off, so detach is the last that plays.
-  await w.until(() => w.text.t1.includes("mod 8/9"), "the last mod that's on");
+  // kit guard and handoff (off by default) are off, so detach is the last that plays.
+  await w.until(() => w.text.t1.includes("mod 8/10"), "the last mod that's on");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
-  expect(plainOf(w.text.t1)).toContain("Skipping what's off: Cache keeper, kit guard (Settings → Claude mods)");
-  for (const n of [1, 2, 3, 4, 6, 7, 8]) expect(w.text.t1).toContain(`mod ${n}/9`);
-  expect(w.text.t1).not.toContain("mod 5/9");
-  expect(w.text.t1).not.toContain("mod 9/9");
+  expect(plainOf(w.text.t1)).toContain("Skipping what's off: Cache keeper, kit guard, Auto handoff (Settings → Claude mods)");
+  for (const n of [1, 2, 3, 4, 6, 7, 8]) expect(w.text.t1).toContain(`mod ${n}/10`);
+  for (const n of [5, 9, 10]) expect(w.text.t1).not.toContain(`mod ${n}/10`);
 }, 30000);
 
 test("^C stops a scene mid-play", async () => {
@@ -504,7 +521,7 @@ test("^C stops a scene mid-play", async () => {
   await w.until(() => plainOf(w.text.t1).includes("142k/200k │ wk"), "the band");
   w.send("\x03");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
-  expect(w.text.t1).not.toContain("mod 5/9");
+  expect(w.text.t1).not.toContain("mod 5/10");
 });
 
 /// `claude mods live` in a world whose Look is the snapshot (not this machine's ~/.claude).
@@ -564,6 +581,7 @@ test("claude mods live: every mod that's on in one session — placed panes shar
   expect(entriesOf(w.screen)).toEqual([
     "conch-status-bridge: conch ✓ done", "conch-process-dock: ● dev :5173", "conch-secret-shield: ◈ shield · 1 blocked · 0 masked",
     "conch-detach: ⇱ detached · ag-7f3", "conch-kit-guard: ⛭ kit guard on",
+    expect.stringMatching(/^conch-handoff: ⇄ handoff \d+k of 120k$/),
   ]);
   // At 120 the panes the mods opened unasked aren't placed: only the ones
   // the person opened (the @pane preview, the follow pane) dock, as tabs.
@@ -585,7 +603,7 @@ test("claude mods live: every mod that's on in one session — placed panes shar
   // This Mac's look: its status line, its mode, the legend.
   expect(w.screen).toContain("~/code/conch main");
   expect(w.screen).toContain("⏵⏵ auto mode on");
-  expect(w.screen).toMatch(/1●bridge .* 9●kit/);
+  expect(w.screen).toMatch(/1●bridge .* 9●kit 10●handoff/);
   // Each mod acted.
   const all = w.all();
   for (const s of ["@pane:bun", "⧉ pane:bun  5 lines attached", "[ Allow the edit ] [ Deny ]", "Allowed — edited ~/code/conch/ui/src/minimap.js",
@@ -629,6 +647,9 @@ test("claude mods live: 1–9 turn a mod on and off as it plays, the same switch
   expect(abovePrompt(narrow).join("\n")).toContain("R 1 · E 1");
   w.send("5");
   expect((await w.demo.invoke("claude_mods_list", {})).mods.find((m) => m.name === "conch-cache-keeper").enabled).toBe(true);
+  // 0 is the tenth.
+  w.send("0");
+  expect((await w.demo.invoke("claude_mods_list", {})).mods.find((m) => m.name === "conch-handoff").enabled).toBe(false);
   w.send("q");
   await w.until(() => prompts(w.text()) === 1, "the shell back");
 }, 30000);
