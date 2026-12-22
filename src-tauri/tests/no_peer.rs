@@ -1,9 +1,17 @@
 //! Device pairing is gone (owner decision 2026-09-26, reversing plan owner
-//! decision 3; docs/plans/remote-server.md, "Coordinator log"), and nothing
-//! of the paired-device ("peer") experiment is left: no mTLS identity,
-//! pairing store, invite, discovery, peer RPC listener, `PeerTransport`,
-//! `th peer`, peer events, or the `ConnKind::Peer` and
+//! decision 3; docs/remote-server.md, "Decisions"), and nothing of the
+//! paired-device ("peer") experiment is left: no mTLS identity, pairing
+//! store, device-to-device approval, invite, peer RPC listener,
+//! `PeerTransport`, `th peer`, peer events, or the `ConnKind::Peer` and
 //! `Carrier::Device`/`Carrier::Refused` the cap table kept for it.
+//!
+//! Decision D1 (2026-12-18, design/plans/conch-direct.html §3) brings two of
+//! those back in a new shape: a device has its own key, and a running
+//! conch-server is discoverable (mDNS on the LAN, tailnet peers, or a typed
+//! address). A new device is admitted only by proving it can log in to the
+//! host account the server runs as, never by another device, and there are
+//! no invites or codes. So this suite allows device keys and discovery, and
+//! still forbids device-to-device approval, invites and peer RPC.
 //!
 //! On 2026-11-06 the owner approved one opt-in way in besides SSH (Spaces
 //! #62, docs/hut-server-next.html §8), reversing "SSH is the only remote
@@ -11,11 +19,10 @@
 //! frames into the same daemon. It is off by default, binds only the host's
 //! tailnet addresses, and admits only the Tailscale login that owns the host
 //! (WhoIs through tailscaled). SSH stays the default and the only install
-//! path; pairing and mTLS stay gone. So this suite allows exactly two things
-//! it used to forbid, and nothing else: a `Carrier::Tailnet` beside the
-//! existing carriers, and a TCP listener in hut-server's tailnet module
-//! (`crates/hut-server/src/tailnet.rs` or `tailnet/`). Neither has to
-//! exist yet (#65 adds them); both pass whether or not they do.
+//! path. So the tailnet part of this suite allows a `Carrier::Tailnet` beside
+//! the existing carriers, and a TCP listener in hut-server's tailnet module
+//! (`crates/hut-server/src/tailnet.rs` or `tailnet/`). Neither has to exist
+//! yet; both pass whether or not they do.
 //!
 //! This suite pins the removal. Most of it is a plain-text scan of the
 //! sources, like tests/command_caps.rs: the app's `src/` and every crate's
@@ -271,8 +278,9 @@ fn app_source(rel: &str) -> Source {
 // --- the words -----------------------------------------------------------------
 
 /// Words that name the paired-device feature and nothing else in this
-/// codebase.
-const PEER_WORDS: &[&str] = &["peer", "peers", "pairing", "pairings", "paired", "unpair", "unpaired", "mdns"];
+/// codebase. Discovery (D1, D6) is not one of them: mDNS is allowed now, and
+/// its code should say "host" or "neighbor" rather than "peer".
+const PEER_WORDS: &[&str] = &["peer", "peers", "pairing", "pairings", "paired", "unpair", "unpaired"];
 
 /// Identifiers that contain a peer word but belong to the OS or a library:
 /// a socket's other end, not a paired device.
@@ -351,11 +359,11 @@ fn the_word_split_is_precise() {
     // Guards the scans below: a split that missed these would pass vacuously,
     // and one that flagged the others would fail on code that has nothing to
     // do with pairing.
-    let flagged = ["peer_list", "PeerConn", "PairingStore", "workspace_peers", "peer", "pairing_set_enabled", "mdns_sd"];
+    let flagged = ["peer_list", "PeerConn", "PairingStore", "workspace_peers", "peer", "pairing_set_enabled"];
     for flagged in flagged.into_iter().chain(["unpair"]) {
         assert!(is_peer_name(flagged), "{flagged} not flagged: {:?}", words(flagged));
     }
-    for fine in ["pair", "pty_pair", "PAIR_WAIT", "pair_deadline", "version_pair", "peer_addr", "repair", "compare"] {
+    for fine in ["pair", "pty_pair", "PAIR_WAIT", "pair_deadline", "version_pair", "peer_addr", "repair", "compare", "device_key", "mdns_sd"] {
         assert!(!is_peer_name(fine), "{fine} flagged: {:?}", words(fine));
     }
     let (code, _, comments) = lex("let a = \"peer://x\"; // a paired device\nlet b = '\"'; /* peer */ let c = r#\"pair\"#;");
@@ -630,7 +638,9 @@ const PEER_PHRASES: &[&str] = &[
     "serverpeer",
     "server/peer",
     "mtls",
-    "mdns",
+    "device approval",
+    "approve a device",
+    "approve device",
 ];
 
 #[test]
@@ -675,12 +685,31 @@ fn dependencies(path: &Path) -> BTreeSet<String> {
 
 #[test]
 fn the_peer_only_dependencies_are_gone() {
-    // mDNS was discovery for pairing; rcgen minted the device's certificate.
+    // rcgen minted the paired device's certificate; D2 pins raw public keys,
+    // so it stays out. mdns-sd is allowed again for discovery (D1, D6).
     // (`th web`'s own TLS keeps rustls through axum-server.)
     let deps = app_dependencies();
     assert!(deps.contains("hut-core") && deps.contains("axum-server"), "Cargo.toml parsed: {deps:?}");
-    let left: Vec<&str> = ["mdns-sd", "rcgen"].into_iter().filter(|d| deps.contains(*d)).collect();
+    let left: Vec<&str> = ["rcgen"].into_iter().filter(|d| deps.contains(*d)).collect();
     assert!(left.is_empty(), "dependencies only pairing used: {left:?}");
+}
+
+#[test]
+fn device_keys_and_discovery_are_allowed_again() {
+    // D1: a device has its own key, and a running server is discoverable.
+    // Nothing above flags them: their words are not peer words, and the
+    // crates may name mDNS, TLS and the device's key. Invites, approval
+    // between devices and peer RPC stay caught (the tests above).
+    for ok in ["device_key", "DeviceKey", "mdns_sd", "discovery", "bonjour", "zeroconf", "DiscoveryEvent"] {
+        assert!(!is_peer_name(ok), "{ok} flagged as pairing: {:?}", words(ok));
+        assert!(!words(ok).iter().any(|w| TRUST_WORDS.contains(&w.as_str())), "{ok} flagged by the trust words");
+    }
+    for still in ["invite", "pairing", "peer_rpc"] {
+        assert!(
+            is_peer_name(still) || words(still).iter().any(|w| TRUST_WORDS.contains(&w.as_str())),
+            "{still} is no longer caught"
+        );
+    }
 }
 
 // --- the tailnet listener, and what stays gone around it -------------------------------
@@ -696,13 +725,15 @@ fn is_tailnet_module(file: &str) -> bool {
 /// (the daemon's, ctl.sock, a holder's) and the SSH proxy's stdio.
 const NET_LISTENERS: &[&str] = &["TcpListener", "TcpSocket", "UdpSocket", "socket2"];
 
-/// Words that name TLS, certificates, invites or discovery: the pairing
-/// experiment's machinery. The tailnet listener trusts tailscaled's WhoIs,
-/// not a certificate. (The app's own `th web` TLS lives in src/, which this
-/// scan leaves alone.)
+/// Words that name certificates, invites or the mTLS identity: the pairing
+/// experiment's machinery. TLS itself is allowed (D2, D9: the PQ TLS listener
+/// on all interfaces), and so is discovery (D1, D6); pinned raw public keys
+/// are the default (D2), so certificate code is still a sign of the old
+/// experiment. The tailnet listener trusts tailscaled's WhoIs, not a
+/// certificate. (The app's own `th web` TLS lives in src/, which this scan
+/// leaves alone.)
 const TRUST_WORDS: &[&str] = &[
-    "tls", "rustls", "mtls", "cert", "certs", "certificate", "certificates", "x509", "rcgen", "invite", "invites",
-    "invitation", "mdns", "discovery", "bonjour", "zeroconf",
+    "mtls", "cert", "certs", "certificate", "certificates", "x509", "rcgen", "invite", "invites", "invitation",
 ];
 
 /// The crates' production sources (not the app's `src/`).
@@ -747,7 +778,7 @@ fn the_tailnet_listener_never_binds_every_address() {
 }
 
 #[test]
-fn no_crate_names_tls_certificates_invites_or_discovery() {
+fn no_crate_names_certificates_or_invites() {
     let mut found = Vec::new();
     for src in crate_sources() {
         for (n, tok) in tokens(&src.code) {
@@ -760,8 +791,10 @@ fn no_crate_names_tls_certificates_invites_or_discovery() {
 }
 
 #[test]
-fn no_crate_depends_on_tls_or_discovery() {
-    let banned = ["rustls", "tokio-rustls", "native-tls", "openssl", "rcgen", "x509-parser", "mdns-sd", "webpki"];
+fn no_crate_depends_on_a_certificate_stack() {
+    // TLS is allowed (D2), and so is mDNS (D1, D6); certificates and the
+    // x509 stacks stay out while the default is pinned raw keys.
+    let banned = ["native-tls", "openssl", "rcgen", "x509-parser"];
     let mut found = Vec::new();
     for krate in std::fs::read_dir(root().join("crates")).unwrap().flatten() {
         let manifest = krate.path().join("Cargo.toml");
@@ -771,7 +804,7 @@ fn no_crate_depends_on_tls_or_discovery() {
         let deps = dependencies(&manifest);
         found.extend(deps.iter().filter(|d| banned.contains(&d.as_str())).map(|d| format!("{}: {d}", manifest.display())));
     }
-    assert!(found.is_empty(), "crates depending on TLS or discovery: {found:?}");
+    assert!(found.is_empty(), "crates depending on a certificate stack: {found:?}");
 }
 
 // --- an existing user's state, end to end ------------------------------------------

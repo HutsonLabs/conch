@@ -283,3 +283,42 @@ does. Paste it into a terminal on the host, adapting the download if the host
 needs a proxy. It is offered when every automatic route failed: the host
 couldn't download, the local download failed too, and no cached copy matched
 this version. Retry then checks the binary's hash as usual, and uses it.
+
+## Decisions
+
+The direct-link plan (`design/plans/conch-direct.html`, §3) resolved these on
+2026-12-18. D2–D9 are the plan's text in short; D1 reverses the 2026-09-26
+decision that there is no device identity and no discovery.
+
+- **D1, device identity and discovery come back.** A running conch-server is
+  discoverable. Only the first install uses SSH. A new device is admitted only
+  by proving it can log in to the host account the server runs as (root or any
+  other user). No approvals by other devices, no invites, no codes.
+  `src-tauri/tests/no_peer.rs` allows device keys and discovery and still
+  forbids device-to-device approval, invites and peer RPC.
+- **D2, channel crypto.** TLS 1.3 with rustls 0.23 and aws-lc-rs,
+  `X25519MLKEM768` only. Pinned keys (raw public keys, or pinned self-signed
+  certificates if the spike says so).
+- **D3, where the server listens.** All interfaces, for intranets and tailnets.
+  Every byte after TLS requires an admitted device. The port is `direct.port`,
+  default 7488.
+- **D4, server lifetime.** The server survives reboots. On Linux that is
+  `systemd --user` with `loginctl enable-linger` via sudo at install; no sudo
+  means the install stops, with no degraded mode. On macOS (an assumption) it
+  is a LaunchDaemon with `UserName` set to the account, also via sudo.
+- **D5, what SSH is for.** The first install only (and a reinstall if the
+  server is wiped), plus a user-approved investigation when conch-server can't
+  be reached but the host can. Upgrade, restart, holders and terminals move to
+  the direct link before the default flips.
+- **D6, discovery.** mDNS/Bonjour on the LAN, tailnet peers (probing this
+  account's peers on the conch port), or a typed address. Not synced between
+  devices. Only host name, port and server key fingerprint are announced, never
+  account names.
+- **D7, bastion-only hosts.** Not supported, and nothing is offered. Install
+  refuses SSH routes through ProxyJump or ProxyCommand, and rolls back if the
+  direct dial fails.
+- **D8, upgrades.** Over the direct link, following from D5. Moved into phase 3,
+  before the flip.
+- **D9, plaintext tailnet listener.** Retired, and replaced by the PQ TLS
+  listener on all interfaces. Tailscale WhoIs is no longer an identity, and the
+  Tailscale toggle goes away.
