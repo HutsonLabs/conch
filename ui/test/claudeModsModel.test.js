@@ -4,7 +4,7 @@
 // design/app/demo.ts) and its host's claude_mods_list answer.
 import { describe, expect, test } from "bun:test";
 import {
-  CARD_IDS, MOD, ago, baseOrder, capAction, countdown, dropModReports, elapsed, enabledOf, followTab, hiddenCards, modReportsOf,
+  CARD_IDS, MOD, ago, baseOrder, capAction, capState, countdown, dropModReports, elapsed, enabledOf, followTab, hiddenCards, modReportsOf,
   modsPresent, modsView, placedNow, reorder, setModReports, switchesStale,
 } from "../src/claudeModsModel.js";
 import { idleReports, MODS } from "../../design/app/mods.ts";
@@ -226,6 +226,18 @@ describe("following the focused tab", () => {
     expect(followTab({ focus: { termId: "tZsh", conn: null }, isClaude, last: null })).toEqual({ session: null, onClaude: false, last: null });
     expect(followTab({ focus: null, isClaude, last: { termId: "gone", conn: null } }).session).toBeNull();
     expect(capAction({ session: null, onClaude: false })).toBeNull();
+  });
+  test("the button is on (pressed in, aria-pressed) only while the sidebar shows on a Claude tab", () => {
+    const tA = { termId: "tA", conn: null };
+    const onTab = followTab({ focus: tA, isClaude, last: null });
+    expect(capState(onTab, true)).toEqual({ on: true });
+    expect(capState(onTab, false)).toEqual({ on: false });
+    // on a shell the sidebar is closed whatever the person left it as
+    const shell = followTab({ focus: { termId: "tZsh", conn: null }, isClaude, last: tA });
+    expect(capState(shell, true)).toEqual({ on: false });
+    expect(capState(shell, false)).toEqual({ on: false });
+    // no session, no button
+    expect(capState({ session: null, onClaude: false, last: null }, true)).toBeNull();
   });
 });
 

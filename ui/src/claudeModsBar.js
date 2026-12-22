@@ -44,7 +44,7 @@ import { activeShellHost, focusShell } from "./terminals.js";
 import { focusedKind, showKind } from "./panels.js";
 import { forHost } from "./claudeMods.js";
 import {
-  CARD_KEYS, CARD_NAME, capAction, followTab, modReportsOf, modsView, placedNow, reorder, switchesStale,
+  CARD_KEYS, CARD_NAME, capAction, capState, followTab, modReportsOf, modsView, placedNow, reorder, switchesStale,
 } from "./claudeModsModel.js";
 
 const OPEN_KEY = "claudeModsSidebar";
@@ -477,9 +477,10 @@ function render() {
   }
   cap.hidden = false;
   const b = $("claude-btn");
-  const shown = open && follow.onClaude;
+  const shown = capState(follow, open).on;
   b.dataset.tone = v.tone;
   b.setAttribute("aria-pressed", String(shown));
+  cap.dataset.on = String(shown);
   b.title = follow.onClaude
     ? `${v.label}\n${open ? "Hide" : "Show"} Claude's cards (⌥⌘I)`
     : `${v.label}\nBack to that Claude tab (⌥⌘I)`;

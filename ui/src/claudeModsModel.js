@@ -362,6 +362,13 @@ export function followTab({ focus, isClaude, last }) {
 /// there is no button.
 export const capAction = (f) => (!f?.session ? null : f.onClaude ? "toggle" : "return");
 
+/// The Claude button's look for `f` ([followTab]) with the sidebar `open` as
+/// the person left it: `on` (the button's aria-pressed and its cap's
+/// data-on, index.html's well pressed in) only while the sidebar shows, on a
+/// Claude tab; off it is just the mark and its dot on the bar. null when
+/// there is no button.
+export const capState = (f, open) => (!f?.session ? null : { on: !!open && f.onClaude });
+
 /// Everything the Claude button and the sidebar show for one pane, or null
 /// when they don't exist ([modsPresent]). `state` is its host's
 /// claude_mods_list answer, `reports` its modReportsOf, `host` the host's

@@ -625,6 +625,10 @@
           inset 0 -1px 0 var(--well-lip), 0 1px 0 var(--well-lip); }
       html[data-appearance="light"] { --well-bg: rgba(0, 0, 0, 0.065); --well-hover: rgba(0, 0, 0, 0.09);
         --well-edge: rgba(0, 0, 0, 0.1); --well-inner: rgba(0, 0, 0, 0.16); --well-lip: rgba(255, 255, 255, 0.55); }
+      /* --well-flat: --well-bg laid over the bar's --bg-alt, opaque, for a
+         ring that has to match the well it sits in (the Claude button's dot). */
+      html { --well-flat: color-mix(in srgb, var(--glass-shade) 60%, var(--bg-alt)); }
+      html[data-appearance="light"] { --well-flat: color-mix(in srgb, #000 6.5%, var(--bg-alt)); }
       .tb-cap { display: flex; align-items: center; flex: none; height: 2rem;
         padding: 0 0.1875rem; border-radius: var(--well-r);
         background: var(--well-bg); box-shadow: var(--well-shadow); }
@@ -812,24 +816,39 @@
       #tb-pin svg { grid-area: 1 / 1; width: 1rem; height: 1rem; display: block; }
       #tb-pin[data-dir="up"] .tb-pin-down, #tb-pin[data-dir="down"] .tb-pin-up { display: none; }
       :is(html.mobile, html.ipad) #tb-pin-cap { display: none !important; }
-      /* Claude Code (claudeModsBar.js): the bar's one mod button, in a well
-         of its own before the pin, and the card sidebar it opens. Both exist
-         only while the focused pane's mods report (claudeModsModel.js), so
-         [hidden] has to beat .tb-cap's display. The mark is Claude's own
-         (fill #d97757), its state a dot ringed in the well's colour at its
-         lower right, as the server crumb's badge. */
+      /* Claude Code (claudeModsBar.js): the bar's one mod button before the
+         pin, and the card sidebar it opens. Both exist only while the focused
+         pane's mods report (claudeModsModel.js), so [hidden] has to beat
+         .tb-cap's display. The mark is Claude's own (fill #d97757), its
+         state a dot at its lower right, as the server crumb's badge. No
+         raised or lighter "selected" look: closed (the cap's data-on false,
+         the button's aria-pressed false) the cap has no well at all, its
+         fill and shadow none, so it is only the mark and its dot on the bar,
+         and a hover is the faint pill a crumb or the pin gets (--text at
+         9%); open, the cap is pressed in with every titlebar well's own
+         --well-bg and --well-shadow (so each theme, light or dark, glass or
+         solid, gets what the other wells get) and the button inside stays
+         unlit, taking the same pill only while hovered, as a crumb inside
+         its well. The dot's ring is what it sits on, so it still reads as
+         cut out: --bg-alt off the well, --well-flat (the well over --bg-alt,
+         opaque) on it, and the pill mixed over either while hovered. */
       #tb-claude-cap[hidden], #mods-sidebar[hidden] { display: none !important; }
-      #tb-claude-cap { padding: 0 0.125rem; -webkit-app-region: no-drag; }
+      #tb-claude-cap { padding: 0 0.125rem; -webkit-app-region: no-drag;
+        --claude-ring: var(--bg-alt); --claude-pill: color-mix(in srgb, var(--text) 9%, transparent);
+        transition: background 0.15s, box-shadow 0.15s; }
+      #tb-claude-cap[data-on="false"] { background: transparent; box-shadow: none; }
+      #tb-claude-cap[data-on="true"] { --claude-ring: var(--well-flat); }
       #claude-btn { -webkit-app-region: no-drag; position: relative; width: 2.25rem; height: 1.625rem; padding: 0;
         border: 0; border-radius: var(--well-door-r); background: transparent; display: grid; place-items: center;
         color: var(--ctp-overlay2); cursor: pointer; transition: background 0.15s; }
-      #claude-btn:hover, #claude-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 9%, transparent); }
+      #claude-btn:hover { background: var(--claude-pill); }
+      #claude-btn:hover .claude-tone { box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 9%, var(--claude-ring)); }
       #claude-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
       .claude-mark { display: block; font-size: 0.9375rem; line-height: 0; }
       .claude-mark svg { display: block; }
       .claude-tone { position: absolute; right: 0.125rem; bottom: 0.1875rem; width: 0.4375rem; height: 0.4375rem;
         border-radius: 50%; box-sizing: border-box; border: 1px solid var(--ctp-overlay1); background: var(--bg-alt);
-        box-shadow: 0 0 0 2px var(--bg-alt); pointer-events: none; }
+        box-shadow: 0 0 0 2px var(--claude-ring); pointer-events: none; transition: box-shadow 0.15s; }
       #claude-btn[data-tone="done"] .claude-tone { background: var(--green); border-color: var(--green); }
       #claude-btn[data-tone="error"] .claude-tone { background: var(--red); border-color: var(--red); }
       #claude-btn[data-tone="blocked"] .claude-tone { background: var(--yellow); border-color: var(--yellow); }
@@ -4252,7 +4271,7 @@
            from a tab that isn't a Claude session goes back to the last one. Only while the focused pane's mods report and its host has
            Claude Code: the real backend reports nothing yet, so it stays
            hidden there. -->
-      <div id="tb-claude-cap" class="tb-cap" hidden>
+      <div id="tb-claude-cap" class="tb-cap" data-on="true" hidden>
         <button id="claude-btn" data-tone="idle" aria-pressed="true" aria-controls="mods-sidebar"
           aria-label="Claude Code">
           <span class="claude-mark" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="1.6em" height="1em" viewBox="0 0 256 161"><path fill="#d97757" d="M223.979 63.79H256v33.087h-32v32.299h-15.861v31.157H192v-31.157h-15.861v31.157H160v-31.157H96v31.157H79.872v-31.157H64v31.157H47.861v-31.157H32v-32.31H0V63.8h32V.333h191.979zM64 63.79h15.872V33.42H64zm112.107 0H192V33.42h-15.893z" /></svg></span>
