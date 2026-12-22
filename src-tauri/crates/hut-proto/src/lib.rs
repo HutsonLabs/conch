@@ -19,7 +19,9 @@
 // drive it by hand and production passes `Instant::elapsed` of a fixed start.
 
 pub mod api;
+pub mod admission;
 pub mod attach;
+pub mod authorized_devices;
 pub mod caps;
 pub mod codec;
 pub mod dev_build;
@@ -29,7 +31,9 @@ pub mod heartbeat;
 pub mod hello;
 pub mod hold;
 pub mod holders;
+pub mod identity;
 pub mod install;
+pub mod keys;
 pub mod layout;
 pub mod manifest;
 pub mod mods;

@@ -38,6 +38,10 @@ pub enum Cap {
     /// by `@-`'s bookmarks). Advertised only when the host's probe passes;
     /// no command routes to it yet.
     Jj,
+    /// The server accepts a direct (post-quantum TLS) connection from an
+    /// admitted device (docs/plans/conch-direct.html). Nothing advertises
+    /// it yet and no command routes by it.
+    Direct,
 }
 
 impl Cap {
@@ -54,6 +58,7 @@ impl Cap {
             Cap::Layout => "layout",
             Cap::Mods => "mods",
             Cap::Jj => "jj",
+            Cap::Direct => "direct",
         }
     }
 }
