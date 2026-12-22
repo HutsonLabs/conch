@@ -218,11 +218,15 @@ pub fn run(args: RunArgs) -> ExitCode {
     crate::claude_mods::spawn_sync();
     // The opt-in tailnet listener (`tailnet`), while its setting is on: what
     // it admits comes in through the sockets just bound, like a proxy.
-    crate::tailnet::run_in_daemon(crate::tailnet::Target {
+    let target = crate::tailnet::Target {
         stdin_socket: args.stdin_socket.clone(),
         stdout_socket: args.stdout_socket.clone(),
         stderr_socket: args.stderr_socket.clone(),
-    });
+    };
+    crate::tailnet::run_in_daemon(target.clone());
+    // The opt-in direct listener (`direct`, CD10): the same sockets, behind
+    // the handshake and the device-key check.
+    crate::direct::run_in_daemon(target);
     // `th` on this host (ctl.rs): a split's layout change goes through the
     // services, so every client is told.
     let services = shared.services.clone();

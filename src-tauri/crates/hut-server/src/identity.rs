@@ -5,9 +5,16 @@
 // leaves this module: the seed is never printed, logged, or put in JSON.
 //
 // `identity --json` prints `hut_proto::identity::IdentityInfo`: the public key,
-// the non-loopback interface addresses (IPv4 first), and the direct port (the
-// configured `remote.tailnet.port`-style setting, default 7488). Nothing here
-// listens on anything.
+// the non-loopback interface addresses (IPv4 first), the direct port (the
+// `remote.direct.port` setting, default 7488), and the certificate the direct
+// listener presents (`certificate_der`, CD10, #79). Nothing here listens on
+// anything.
+//
+// The certificate is the identity's TLS face. It is a self-signed X.509 built
+// from the identity key, so the pin a client keeps (the certificate's exact
+// DER) is the server identity. It is a pure function of the key: Ed25519
+// signatures are deterministic and the name, serial and validity are fixed, so
+// `identity --json` and the listener always carry the same bytes.
 
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
@@ -22,8 +29,15 @@ use hut_proto::keys::{Algorithm, PublicKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
+use crate::direct::Settings;
 use crate::paths::{self, PathEnv};
-use crate::tailnet::Settings;
+
+/// The common name of the self-signed certificate. Not a host name: clients
+/// pin the certificate's bytes, not its name.
+const CERT_NAME: &str = "conch-server";
+
+/// PKCS#8 (RFC 8410) for an Ed25519 seed: this 16-byte prefix, then the seed.
+const ED25519_PKCS8_PREFIX: [u8; 16] = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
 
 /// The key file's name in the data dir (`identity.key`, per hut-proto's identity.rs).
 pub const KEY_FILE: &str = "identity.key";
@@ -105,6 +119,28 @@ fn parse_seed(path: &Path, text: &str) -> io::Result<[u8; 32]> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a 32-byte seed", path.display())))
 }
 
+/// The identity key as PKCS#8 DER, for the listener's TLS key. Secret: it is
+/// used in memory and never printed.
+pub fn pkcs8(data: &Path) -> io::Result<Vec<u8>> {
+    let seed = load_or_create_seed(data)?;
+    let mut der = ED25519_PKCS8_PREFIX.to_vec();
+    der.extend_from_slice(&seed);
+    Ok(der)
+}
+
+/// The DER of the self-signed certificate for the identity key: what the
+/// direct listener presents and what `identity --json` reports as `cert`.
+/// Deterministic for a given key (see the module comment).
+pub fn certificate_der(data: &Path) -> io::Result<Vec<u8>> {
+    let key = rcgen::KeyPair::try_from(pkcs8(data)?.as_slice()).map_err(io::Error::other)?;
+    let mut params = rcgen::CertificateParams::new(vec![CERT_NAME.to_string()]).map_err(io::Error::other)?;
+    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(9999, 12, 31);
+    params.serial_number = Some(rcgen::SerialNumber::from(1u64));
+    let cert = params.self_signed(&key).map_err(io::Error::other)?;
+    Ok(cert.der().to_vec())
+}
+
 /// The non-loopback addresses among `ips`, as IP literals, IPv4 before IPv6,
 /// each once, in the order given within a family.
 pub fn non_loopback(ips: impl IntoIterator<Item = IpAddr>) -> Vec<String> {
@@ -128,9 +164,14 @@ pub fn interface_addresses() -> io::Result<Vec<String>> {
 }
 
 /// What `identity` reports for `data`, with the addresses given. The port is
-/// the configured direct port, 7488 unless set.
+/// the configured direct port, 7488 unless set; `cert` is the listener's.
 pub fn info_with(data: &Path, addresses: Vec<String>) -> io::Result<IdentityInfo> {
-    Ok(IdentityInfo { key: public_key(data)?, addresses, port: Settings::load(data).port })
+    Ok(IdentityInfo {
+        key: public_key(data)?,
+        addresses,
+        port: Settings::load(data).port,
+        cert: Some(STANDARD.encode(certificate_der(data)?)),
+    })
 }
 
 /// `info_with` for this host's real interface addresses.
@@ -212,7 +253,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["addresses", "key", "port"]);
+        assert_eq!(keys, ["addresses", "cert", "key", "port"]);
         assert_eq!(value["port"], 7488);
 
         // The seed's base64 is in the file and must not be in what's printed.
@@ -225,6 +266,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         Settings { on: false, port: 9001 }.save(dir.path()).unwrap();
         assert_eq!(info_with(dir.path(), vec![]).unwrap().port, 9001);
+    }
+
+    #[test]
+    fn identity_json_carries_the_certificate_from_the_identity_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = info_with(dir.path(), vec![]).unwrap();
+        let der = info.cert_der().expect("cert reported").expect("base64");
+        assert_eq!(der, certificate_der(dir.path()).unwrap(), "the same bytes every time");
+        // The certificate's public key is the identity key: its Ed25519 SPKI
+        // (the fixed prefix, then the key) appears in the certificate.
+        let mut spki = crate::direct::ED25519_SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(info.key.bytes());
+        assert!(der.windows(spki.len()).any(|w| w == spki.as_slice()), "the certificate is for the identity key");
     }
 
     #[test]

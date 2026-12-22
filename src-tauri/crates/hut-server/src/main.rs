@@ -19,6 +19,7 @@
 // `identity [--json]` prints the server's identity key and direct address
 // (identity.rs). `doctor [--json] [--fix]` checks the service, the log, the
 // direct port and the identity, and fixes only the service (doctor.rs).
+// `direct on|off|status` is the opt-in direct listener's setting (direct/mod.rs).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -181,6 +182,16 @@ enum Cmd {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// The direct listener (`remote.direct`, off by default): TLS 1.3 with
+    /// X25519MLKEM768 only, on all interfaces, admitting only the devices in
+    /// `authorized_devices`. A running daemon picks a change up within a second.
+    Direct {
+        #[command(subcommand)]
+        cmd: DirectCmd,
+        /// Print a JSON object instead of a line of text.
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Keep the server running across reboots, as the account (run it via
     /// sudo): `install --identifier <id>`, `uninstall`, `status`.
     Service {
@@ -280,6 +291,14 @@ fn main() -> ExitCode {
             };
             hut_server::tailnet::cli(cmd, json)
         }
+        Cmd::Direct { cmd, json } => {
+            let cmd = match cmd {
+                DirectCmd::On { port } => hut_server::direct::Command::On { port },
+                DirectCmd::Off => hut_server::direct::Command::Off,
+                DirectCmd::Status => hut_server::direct::Command::Status,
+            };
+            hut_server::direct::cli(cmd, json)
+        }
         Cmd::Service { cmd } => hut_server::service::cli(match cmd {
             ServiceCmd::Install { identifier } => hut_server::service::install(&identifier),
             ServiceCmd::Uninstall => hut_server::service::uninstall(),
@@ -355,6 +374,20 @@ enum DevicesCmd {
     },
     /// Revoke the device with this fingerprint (`ed25519:SHA256:<base64>`).
     Revoke { fingerprint: String },
+}
+
+#[derive(Subcommand)]
+enum DirectCmd {
+    /// Listen on all interfaces at the direct port (default 7488, or the one set before).
+    On {
+        /// The TCP port.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+    },
+    /// Stop listening, and close every direct connection.
+    Off,
+    /// The setting and the port it would listen on.
+    Status,
 }
 
 #[derive(Subcommand)]

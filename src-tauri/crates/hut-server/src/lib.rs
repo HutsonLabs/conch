@@ -29,6 +29,8 @@
 // `tailnet` is the opt-in listener on the host's tailnet addresses that
 // admits only the host owner's devices (WhoIs through tailscaled) and
 // relays them into the daemon like a proxy.
+// `direct` is the opt-in PQ-only TLS listener on all interfaces (CD10, #79): a
+// device-key check, then the same relay into the daemon.
 
 pub mod api;
 pub mod attach;
@@ -38,6 +40,7 @@ pub mod ctl;
 pub mod daemon;
 pub mod devices;
 pub mod doctor;
+pub mod direct;
 pub mod disclaim;
 pub mod handlers;
 pub mod hold;

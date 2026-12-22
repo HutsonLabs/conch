@@ -22,10 +22,10 @@ use std::process::ExitCode;
 
 use serde_json::{json, Value};
 
+use crate::direct::Settings;
 use crate::identity;
 use crate::paths::{self, PathEnv, ServerPaths};
 use crate::service::{self, Os, Runner, State, System, Target};
-use crate::tailnet::Settings;
 
 /// The version this binary is; the installed one must match it exactly.
 pub const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
