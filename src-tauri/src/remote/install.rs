@@ -138,6 +138,10 @@ pub struct InstallOptions {
     /// `remote.server_dir`: where to install when the default dir and
     /// `$XDG_DATA_HOME` can't execute binaries.
     pub server_dir: Option<String>,
+    /// `remote.direct`: after the install, run `conch-server service install`
+    /// through sudo (`remote/sudo.rs`). Off (the default) leaves the install
+    /// exactly as it was. The install itself never reads it.
+    pub remote_direct: bool,
 }
 
 /// What every SSH workspace's install runs with: the window's `remote.*`

@@ -80,6 +80,8 @@ if-addrs = "0.13"
 # scan); listings and content search get theirs through hut-core.
 ignore = "0.4"
 sha2 = "0.11.0"
+# Wipes the admin password the direct install holds (remote/sudo.rs).
+zeroize = "1"
 rand = "0.10.2"
 tokio-rustls = "0.26.4"
 # The app's own log (src/applog.rs): what the remote sessions, the SSH pool

@@ -92,7 +92,7 @@ fn forget_bin(conn: &SshConn, bin: &str) {
 /// The host's installed hut-server: the one this run verified, or a fresh
 /// install with the window's `remote.*` settings, one at a time per host
 /// alongside the workspace session's own (transport::serialized_install).
-fn server_bin(ssh: &SshManager, conn: &SshConn) -> Result<String, RemoteError> {
+pub(crate) fn server_bin(ssh: &SshManager, conn: &SshConn) -> Result<String, RemoteError> {
     if let Some(bin) = bins().lock().unwrap_or_else(|p| p.into_inner()).get(&conn.key()) {
         return Ok(bin.clone());
     }

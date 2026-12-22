@@ -1082,11 +1082,26 @@ impl SshManager {
         block_on(self.exec_inner(conn, cmd, deadline))
     }
 
+    /// Like [`exec`](Self::exec), but feeds `stdin` to the command and then
+    /// closes its stdin. Used for the one call that needs a secret on stdin
+    /// (sudo's password), so the secret never appears in the command line.
+    pub fn exec_with_stdin(&self, conn: &SshConn, cmd: &str, stdin: &[u8], deadline: Duration) -> Result<(String, String, i32), String> {
+        block_on(self.exec_inner_with(conn, cmd, Some(stdin), deadline))
+    }
+
     async fn exec_inner(&self, conn: &SshConn, cmd: &str, deadline: Duration) -> Result<(String, String, i32), String> {
+        self.exec_inner_with(conn, cmd, None, deadline).await
+    }
+
+    async fn exec_inner_with(&self, conn: &SshConn, cmd: &str, stdin: Option<&[u8]>, deadline: Duration) -> Result<(String, String, i32), String> {
         let link = self.connection(conn).await?;
         let run = async {
             let mut channel = Closing::new(link.handle.channel_open_session().await.map_err(|e| e.to_string())?);
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+            if let Some(stdin) = stdin {
+                channel.data(stdin).await.map_err(|e| e.to_string())?;
+                channel.eof().await.map_err(|e| e.to_string())?;
+            }
             // The kill signal ends the wait as a lost connection: a ⌘⇧R mustn't
             // leave a command parked on the session it just dropped.
             let killed = link.kill.fired();

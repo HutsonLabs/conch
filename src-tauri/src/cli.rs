@@ -596,6 +596,8 @@ impl RemoteOpts {
         crate::remote::install::InstallOptions {
             upload_binary_over_ssh: self.upload_binary_over_ssh,
             server_dir: self.server_dir.clone(),
+            // The CLI has no `remote.direct`; the sudo step is the app's.
+            remote_direct: false,
         }
     }
 }

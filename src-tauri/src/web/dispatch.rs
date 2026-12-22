@@ -1058,6 +1058,10 @@ mod tests {
     /// client must NOT be allowed to do to the webview's state.
     const NATIVE_ONLY: &[(&str, &str)] = &[
         (
+            "remote_sudo_install",
+            "takes the admin password for the direct install's sudo step; the password only ever goes to the native app, never through the web dispatch",
+        ),
+        (
             "take_pending_opens",
             "paths dropped on THIS machine's dock; openWith.js gates on __TAURI__ (see main.rs)",
         ),

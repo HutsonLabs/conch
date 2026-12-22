@@ -920,10 +920,11 @@ impl Sessions {
         }
         Some(match cmd {
             "remote_state" => arg(args, "conn").map(|conn: SshConn| self.state(&conn)),
-            // A field left out keeps its setting (the UI only ever sends
-            // `serverDir`); a null or empty `serverDir` unsets it.
+            // A field left out keeps its setting; a null or empty `serverDir`
+            // unsets it. `remoteDirect` is `remote.direct`.
             "remote_settings" => (|| {
                 let upload: Option<bool> = arg(args, "uploadBinaryOverSsh")?;
+                let direct: Option<bool> = arg(args, "remoteDirect")?;
                 let dir: Option<Option<String>> = match args.get("serverDir") {
                     Some(v) => Some(arg::<Option<String>>(&json!({ "d": v }), "d").map_err(|_| format!("bad arg serverDir: {v}"))?),
                     None => None,
@@ -934,6 +935,9 @@ impl Sessions {
                     }
                     if let Some(dir) = dir {
                         opts.server_dir = dir.filter(|d| !d.trim().is_empty());
+                    }
+                    if let Some(direct) = direct {
+                        opts.remote_direct = direct;
                     }
                 });
                 Ok(Value::Null)
@@ -3239,7 +3243,7 @@ mod tests {
         let home = Home::new();
         let h = Harness::new(&home);
         assert_eq!(h.sessions.install_settings().options(&conn("a")), InstallOptions::default());
-        let opts = InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()) };
+        let opts = InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()), ..Default::default() };
         let settings = |upload: bool, dir: Option<&str>| json!({ "uploadBinaryOverSsh": upload, "serverDir": dir });
         h.sessions.window_command("remote_settings", &settings(true, Some("/opt/hut"))).await.expect("a window command").expect("set");
         assert_eq!(h.sessions.install_settings().options(&conn("a")), opts);
@@ -3305,11 +3309,15 @@ mod tests {
         };
         run(json!({ "uploadBinaryOverSsh": true })).await.expect("upload alone");
         run(json!({ "serverDir": "/opt/hut" })).await.expect("the UI's shape");
-        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()) });
+        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()), ..Default::default() });
         run(json!({ "serverDir": null })).await.expect("unset");
-        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: None });
+        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: None, ..Default::default() });
+        run(json!({ "remoteDirect": true })).await.expect("remote.direct");
+        assert!(settings(&h).remote_direct, "remoteDirect reaches the install settings");
+        run(json!({ "serverDir": null })).await.expect("unset");
+        assert!(settings(&h).remote_direct, "a field left out keeps remote.direct");
         run(json!({})).await.expect("nothing at all");
-        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: None });
+        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: None, remote_direct: true });
     }
 
     /// ui/src/remoteIncident.js `runRemedy` sends `remote_remedy {conn,

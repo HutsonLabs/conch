@@ -3388,7 +3388,8 @@ pub fn run() {
             remote::session::remote_state,
             remote::session::remote_settings,
             remote::tailnet::remote_tailnet,
-            remote::session::remote_remedy
+            remote::session::remote_remedy,
+            remote::sudo::remote_sudo_install
             ]);
             move |invoke| match web::dispatch::take_remote_invoke(invoke) {
                 Some(invoke) => commands(invoke),

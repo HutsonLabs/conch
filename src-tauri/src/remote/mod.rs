@@ -24,6 +24,7 @@ pub mod holders;
 pub mod install;
 pub mod mods;
 pub mod session;
+pub mod sudo;
 pub mod tailnet;
 pub mod term;
 pub mod transport;
