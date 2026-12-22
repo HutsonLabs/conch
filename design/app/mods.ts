@@ -84,7 +84,19 @@ export type ModIO = {
   detach(row: unknown): void;
   /// The scene's title and screen as text, for the Sessions view; nulls when it ends.
   live(title: string | null, screen: string | null): void;
+  /// What each mod that's on reports to Conch's chrome now (the Claude
+  /// button and the card sidebar, ui/src/claudeModsBar.js): the whole set,
+  /// one per mod, each the snapshot a mod would send with the proposed
+  /// `conch mod put <mod> --json`; `now` is the session's clock as epoch ms
+  /// (a scene's fast-forward runs it ahead of the wall's). Optional: only
+  /// the live session and the demo backend's own idle reports use it.
+  mods?(reports: ModReport[], now: number): void;
 };
+
+/// One mod's report to Conch's chrome: `id` its plugin name, the rest its
+/// own snapshot (ui/src/claudeModsModel.js reads each shape). Times are
+/// epoch ms.
+export type ModReport = { id: string } & Record<string, unknown>;
 
 /// The nine, as they ship with Conch (claude-mods/, the `conch` plugin
 /// marketplace), in scene order. `id` is the plugin's name and `line` the
@@ -784,6 +796,8 @@ class StatusBridge {
   turnAt = 0;
   inTurn = false;
   open = false;
+  /// Turns this session (the live session's report counts them).
+  turns = 0;
   private key = "idle/";
   constructor(private sc: Scene, private live = () => true) {}
   set(next: Partial<Bridge>) {
@@ -803,6 +817,7 @@ class StatusBridge {
   turn() {
     if (!this.live()) return;
     this.inTurn = true;
+    this.turns++;
     this.turnAt = this.sc.clock;
     this.marks = [];
     this.set({ state: "working", kind: undefined, detail: undefined, since: this.sc.clock });
@@ -892,13 +907,13 @@ const previewPane = (p: MentionPane, screen: string[]): PaneView => ({
 
 /* -- 3 process dock -- */
 
-type Proc = { name: string; command: string; status: "starting" | "ready"; port?: number; pid: number; startedAt: number };
+type Proc = { name: string; command: string; status: "starting" | "ready" | "stopped"; port?: number; pid: number; startedAt: number };
 // DEFAULT_READY (dock.ts) as the pane's foot clips it to 24.
 const READY_CLIPPED = "(ready|listening|starte…";
 const procLabel = (p: Proc) => (p.port === undefined ? p.name : `${p.name} :${p.port}`);
-const dockEntry = (p: Proc) => (p.status === "ready" ? `● ${procLabel(p)}` : `◌ ${p.name} starting`);
+const dockEntry = (p: Proc) => (p.status === "ready" ? `● ${procLabel(p)}` : p.status === "stopped" ? `○ ${p.name} stopped` : `◌ ${p.name} starting`);
 const dockChipRow = (p: Proc, now: number, focus = -1): Row =>
-  `${p.status === "ready" ? chip(`● ${procLabel(p)} ready`, BAND.green, 120) : chip(`◌ ${procLabel(p)} starting…`, BAND.amberRow, 229)} ` +
+  `${p.status === "ready" ? chip(`● ${procLabel(p)} ready`, BAND.green, 120) : p.status === "stopped" ? chip(`○ ${procLabel(p)} stopped`) : chip(`◌ ${procLabel(p)} starting…`, BAND.amberRow, 229)} ` +
   `${btn("Restart", focus === 0)} ${btn("Stop", focus === 1, RED)} ${dim(`pid ${p.pid} · up ${mmss(now - p.startedAt)}`)}`;
 const dockPane = (p: Proc, log: string[]): PaneView => ({
   title: clip(`${p.name} · ${p.command}`, 60),
@@ -1757,7 +1772,15 @@ export function parseModCommand(line: string): { from: number; auto: boolean } |
   return Number.isInteger(n) && n >= 1 && n <= MODS.length ? { from: n, auto: false } : "usage";
 }
 
-export type Player = { key(ch: string): void; redraw(): void; done: Promise<void> };
+export type Player = {
+  key(ch: string): void;
+  redraw(): void;
+  done: Promise<void>;
+  /// A card's button in Conch's chrome, sent back to the mod (the open
+  /// question of buttons talking back; the demo backend's claude_mod_action
+  /// stands in for it). True when the session took it.
+  act?(mod: string, action: string, target?: string | null): boolean;
+};
 
 /// Plays from mod `from` on the alternate screen until q (or, with `auto`,
 /// through the last one). Keys while a scene runs: n skips it, q / esc /
@@ -1935,6 +1958,12 @@ class LiveScene extends Scene {
   dirty = false;
   ticks = 0;
   legendNote = "";
+  /// Each mod's report to Conch's chrome (ModIO.mods), by mod id.
+  reports = new Map<string, () => Record<string, unknown>>();
+  /// What a card's button does to a mod, by mod id (Player.act).
+  acts = new Map<string, (action: string, target: string | null) => boolean>();
+  /// The wall's epoch ms at scene time 0.
+  private epoch = Date.now();
 
   constructor(io: ModIO, ctl: Ctl, public look: Look, public isOn: (id: string) => boolean) {
     super(io, ctl);
@@ -1956,9 +1985,19 @@ class LiveScene extends Scene {
     if (this.on("conch-status-bridge")) super.state(state, opt);
   }
 
+  /// Scene seconds `t` as epoch ms, for a report.
+  wallAt(t: number) {
+    return Math.round(this.epoch + t * 1000);
+  }
+
   draw() {
     this.onDraw?.();
     const ids = MODS.map((m) => m.id).filter((id) => this.on(id));
+    // The chrome hears every mod that's on, each its own snapshot.
+    this.io.mods?.(ids.flatMap((id) => {
+      const r = this.reports.get(id)?.();
+      return r ? [{ id, ...r }] : [];
+    }), this.wallAt(this.clock));
     const cols = Math.max(40, this.io.cols());
     const panes: { p: PaneView; at: number; seat: Seat }[] = [];
     for (const id of ids) {
@@ -2057,6 +2096,14 @@ async function liveScene(sc: LiveScene) {
   sc.pane("conch-status-bridge", () => bridge.pane());
   sc.aboves.set("conch-status-bridge", () => bridge.band());
   sc.entries.set("conch-status-bridge", () => `conch ${BRIDGE[bridge.s.state].glyph} ${stateWord(bridge.s)}`);
+  // Its report: the state, the turn's marks, the session.
+  sc.reports.set("conch-status-bridge", () => ({
+    state: bridge.s.state, kind: bridge.s.kind ?? null, detail: bridge.s.detail ?? null,
+    title: sc.task, tool: sc.doing || null, since: sc.wallAt(bridge.s.since),
+    session: LIVE_SESSION_ID, turns: bridge.turns, inTurn: bridge.inTurn, turnAt: sc.wallAt(bridge.turnAt),
+    marks: bridge.marks.map((m) => ({ at: sc.wallAt(m.at), state: m.state, label: m.label })),
+    model: L.model, version: L.version,
+  }));
 
   /* -- 2 @pane mentions: a chip; the preview (asked: the person sent it) -- */
   let tests = [
@@ -2071,6 +2118,10 @@ async function liveScene(sc: LiveScene) {
   let attached = 0;
   sc.pane("conch-pane-mentions", () => (mention === "sent" ? previewPane(bun, tests) : null));
   sc.aboves.set("conch-pane-mentions", () => (mention === "typed" ? [draftChip(bun.name)] : attached ? [sentChip(bun.name, attached)] : []));
+  sc.reports.set("conch-pane-mentions", () => ({
+    draft: mention === "typed" ? bun.name : null,
+    attached: attached ? [{ pane: bun.name, desc: bun.desc, lines: attached }] : [],
+  }));
 
   /* -- 3 process dock: its pane opens unasked as it takes the job over -- */
   const dockLog: string[] = [];
@@ -2078,6 +2129,25 @@ async function liveScene(sc: LiveScene) {
   sc.pane("conch-process-dock", () => (proc ? dockPane(proc, dockLog) : null));
   sc.aboves.set("conch-process-dock", () => (proc ? [dockChipRow(proc, sc.clock)] : []));
   sc.entries.set("conch-process-dock", () => (proc ? dockEntry(proc) : undefined));
+  sc.reports.set("conch-process-dock", () => ({
+    procs: proc ? [{ id: proc.name, cmd: proc.command, port: proc.port ?? null, pid: proc.pid, status: proc.status, since: sc.wallAt(proc.startedAt) }] : [],
+  }));
+  sc.acts.set("conch-process-dock", (action) => {
+    if (!proc) return false;
+    const p = proc;
+    if (action === "stop") p.status = "stopped";
+    else if (action === "restart" || action === "start") {
+      p.status = "starting";
+      void sc.io.delay(900).then(() => {
+        p.status = "ready";
+        p.pid += 7;
+        p.startedAt = sc.clock;
+        sc.draw();
+      });
+    } else return false;
+    sc.draw();
+    return true;
+  });
 
   /* -- 4 collision guard: its pane opens unasked on a pause (from 144 columns) -- */
   const other: Other = {
@@ -2093,9 +2163,24 @@ async function liveScene(sc: LiveScene) {
   let collideSel = -1;
   let allowedAt = -Infinity;
   sc.pane("conch-collision-guard", () => (collidePane === "no" ? null : collisionPane(other, collideSel, collidePane === "asked", th)));
+  // The person's answer from the card (Allow / Deny), else the scene's.
+  let verdict: "allow" | "deny" | null = null;
   sc.aboves.set("conch-collision-guard", () =>
-    collide === "paused" ? collisionBand(other) : collide === "allowed" && sc.clock - allowedAt < 20 ? [decisionBand("allow", other)] : [],
+    collide === "paused" ? collisionBand(other) : collide === "allowed" && sc.clock - allowedAt < 20 ? [decisionBand(verdict ?? "allow", other)] : [],
   );
+  sc.reports.set("conch-collision-guard", () => ({
+    pending: collide === "paused" ? { path: other.path, by: other.title, session: other.session, tool: other.tool, mins: other.mins, stat: diffstat(other) } : null,
+    last: collide === "allowed" ? { verdict: verdict ?? "allow", path: other.path, by: other.title, at: sc.wallAt(allowedAt) } : null,
+  }));
+  sc.acts.set("conch-collision-guard", (action) => {
+    if (collide !== "paused" || (action !== "allow" && action !== "deny")) return false;
+    verdict = action;
+    collide = "allowed";
+    collidePane = "no";
+    allowedAt = sc.clock;
+    sc.draw();
+    return true;
+  });
 
   /* -- 5 cache keeper: the row, from the first measurement; its Usage pane only on /cache-keeper -- */
   let ctx = 38;
@@ -2105,6 +2190,11 @@ async function liveScene(sc: LiveScene) {
   const request = () => ((coldAt = sc.clock + TTL), (measured = true));
   const countdown = cacheCountdown;
   sc.aboves.set("conch-cache-keeper", () => (measured ? [cacheRow(ctx, 200, 50, coldAt - sc.clock)] : []));
+  sc.reports.set("conch-cache-keeper", () => ({
+    ctx: { usedK: ctx, windowK: 200 },
+    limits: [{ label: "Weekly", pct: 50, resets: "Fri" }],
+    cache: measured ? { coldAt: sc.wallAt(coldAt), ttl: TTL } : null,
+  }));
 
   /* -- 6 touch map: its pane opens unasked at the first file -- */
   const files: Touch[] = [];
@@ -2113,12 +2203,20 @@ async function liveScene(sc: LiveScene) {
   };
   sc.pane("conch-touch-map", () => touchPane(files, false));
   sc.aboves.set("conch-touch-map", () => touchBand(files));
+  sc.reports.set("conch-touch-map", () => ({
+    files: files.map((f) => ({ path: f.path, kinds: [...f.kinds], at: sc.wallAt(f.at), note: f.note, bash: f.bash, count: f.count })),
+  }));
 
   /* -- 7 secret shield: two red rows on a deny; its log pane only on /secret-shield -- */
   let shieldBlocked = 0;
   let shieldAlert: string | null = null;
   sc.aboves.set("conch-secret-shield", () => (shieldAlert ? shieldBand(shieldAlert) : []));
   sc.entries.set("conch-secret-shield", () => (shieldBlocked ? shieldEntry(shieldBlocked, 0) : undefined));
+  const shieldEvents: { kind: "blocked" | "masked"; text: string; tool: string; at: number }[] = [];
+  sc.reports.set("conch-secret-shield", () => ({
+    blocked: shieldBlocked, masked: 0, alert: shieldAlert,
+    events: shieldEvents.map((e) => ({ ...e, at: sc.wallAt(e.at) })),
+  }));
 
   /* -- 8 detach: the follow pane opens on the person's /detach (asked) -- */
   let agent: Agent | null = null;
@@ -2126,6 +2224,9 @@ async function liveScene(sc: LiveScene) {
   sc.pane("conch-detach", () => (agent ? detachPane(agent) : null));
   sc.aboves.set("conch-detach", () => (agent ? [detachBand(agent, detachSel)] : []));
   sc.entries.set("conch-detach", () => (agent ? `⇱ detached · ${agent.id}` : undefined));
+  sc.reports.set("conch-detach", () => ({
+    agent: agent ? { id: agent.id, label: agent.label, status: agent.status, last: agent.lines.at(-1)?.text ?? null } : null,
+  }));
 
   /* -- 9 kit guard: the banner, a deny row; its pane opens unasked on a deny -- */
   const KIT: Kit = {
@@ -2139,6 +2240,17 @@ async function liveScene(sc: LiveScene) {
   sc.aboves.set("conch-kit-guard", () => [...kitBanner(KIT, folded), ...(kitJJ ? [kitDenyRow(kitJJ)] : [])]);
   sc.pane("conch-kit-guard", () => (decisions.length ? kitPane(KIT, decisions, sc.clock) : null));
   sc.entries.set("conch-kit-guard", () => "⛭ kit guard on");
+  sc.reports.set("conch-kit-guard", () => ({
+    state: "on", repo: "conch", path: "~/code/conch", change: KIT.change, machines: KIT.machines.length, secrets: KIT.secrets.length,
+    deny: kitJJ && decisions.length ? { ...decisions[decisions.length - 1], at: sc.wallAt(decisions[decisions.length - 1].at) } : null,
+    decisions: decisions.map((d) => ({ ...d, at: sc.wallAt(d.at) })),
+  }));
+  sc.acts.set("conch-kit-guard", (action) => {
+    if (action !== "use" && action !== "dismiss") return false;
+    kitJJ = null;
+    sc.draw();
+    return true;
+  });
   /// A prompt: what the mods clear on prompt.submit.
   const submitted = () => {
     if (ON("conch-kit-guard")) folded = true;
@@ -2333,6 +2445,7 @@ async function liveScene(sc: LiveScene) {
     const reason = "`cat ~/.docker/config.json` prints a file of credentials";
     sc.denied("cat ~/.docker/config.json", shieldDeny(reason));
     shieldBlocked++;
+    shieldEvents.push({ kind: "blocked", text: "Blocked `cat ~/.docker/config.json`: it prints a file of credentials", tool: "Bash", at: sc.clock });
     shieldAlert = reason;
     sc.draw();
     await sc.wait(1600);
@@ -2409,6 +2522,9 @@ async function liveScene(sc: LiveScene) {
   } else sc.note(`cache keeper off — no meter and no warning; idle past the hour and the next prompt re-reads all ${ctx}k of context uncached`);
 }
 
+/// The live session's id, as status bridge reports it.
+const LIVE_SESSION_ID = "3f9c2a1e";
+
 /// `claude mods live` (or `claude mod live`).
 export const isLiveCommand = (line: string) => /^claude mods? live$/.test(line.trim().replace(/\s+/g, " "));
 
@@ -2469,5 +2585,35 @@ export function playLive(io: ModIO, look: Look, on: (n: number) => boolean, togg
       io.write(osc("9;4;0") + osc("0;") + `${ESC}?1049l${ESC}?25h`);
     }
   };
-  return { key, redraw: () => scene?.draw(), done: run() };
+  const act = (mod: string, action: string, target: string | null = null) => {
+    const fn = scene?.acts.get(mod);
+    return !!fn && isOn(mod) && fn(action, target);
+  };
+  return { key, redraw: () => scene?.draw(), done: run(), act };
+}
+
+/// What the mods that are on report at rest, before a session gives them
+/// anything to say (the demo shell's `claude mods`, a scene's start, a mod
+/// just turned on): status bridge idle, kit guard on in this repo, the
+/// shield clean, the account's limits with a cold cache, nothing docked,
+/// touched, paused, attached or detached. `on` says which mods are on.
+export function idleReports(on: (id: string) => boolean, now = Date.now()): ModReport[] {
+  const at: Record<string, Record<string, unknown>> = {
+    "conch-status-bridge": {
+      state: "idle", kind: null, detail: null, title: "Claude Code", tool: null, since: now,
+      session: LIVE_SESSION_ID, turns: 0, inTurn: false, turnAt: now, marks: [], model: SNAPSHOT.model, version: SNAPSHOT.version,
+    },
+    "conch-pane-mentions": { draft: null, attached: [] },
+    "conch-process-dock": { procs: [] },
+    "conch-collision-guard": { pending: null, last: null },
+    "conch-cache-keeper": { ctx: { usedK: 0, windowK: 200 }, limits: [{ label: "Weekly", pct: 50, resets: "Fri" }], cache: null },
+    "conch-touch-map": { files: [] },
+    "conch-secret-shield": { blocked: 0, masked: 0, alert: null, events: [] },
+    "conch-detach": { agent: null },
+    "conch-kit-guard": {
+      state: "on", repo: "conch", path: "~/code/conch", change: "@ kxryzmor · trunk main", machines: 5, secrets: 16, deny: null,
+      decisions: [{ at: now - 20 * 3600_000, command: "git rebase main", jj: "jj rebase -b @ -o 'trunk()'" }],
+    },
+  };
+  return MODS.filter((m) => on(m.id)).map((m) => ({ id: m.id, ...at[m.id] }));
 }

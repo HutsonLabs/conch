@@ -720,6 +720,10 @@ async function bootstrap() {
   // kit's verify dot, worktree rows and jj offer, for local projects while
   // Settings › Repo standards (kit) is on or kit is installed (kitUi.js).
   if (!isMobile && hasLocalMachine) import("./kitUi.js").then((m) => m.initKit()).catch(() => {});
+  // The Claude button and its card sidebar (claudeModsBar.js): hidden until
+  // the focused pane's Claude Code mods report something, which only the
+  // design site's demo backend does for now. Desktop layouts only.
+  if (!isMobile) import("./claudeModsBar.js").then((m) => m.initClaudeModsBar()).catch((e) => console.error("claude mods bar", e));
   // The phone's server sheet (iPhone, iPad, a page with no local machine)
   // once kept its server names in localStorage; they move to the anchors doc.
   if (isPhone || isIpad || !hasLocalMachine) import("./mobileStore.js").then((m) => m.migrateServerNames()).catch(() => {});

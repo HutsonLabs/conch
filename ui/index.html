@@ -812,6 +812,176 @@
       #tb-pin svg { grid-area: 1 / 1; width: 1rem; height: 1rem; display: block; }
       #tb-pin[data-dir="up"] .tb-pin-down, #tb-pin[data-dir="down"] .tb-pin-up { display: none; }
       :is(html.mobile, html.ipad) #tb-pin-cap { display: none !important; }
+      /* Claude Code (claudeModsBar.js): the bar's one mod button, in a well
+         of its own before the pin, and the card sidebar it opens. Both exist
+         only while the focused pane's mods report (claudeModsModel.js), so
+         [hidden] has to beat .tb-cap's display. The mark is Claude's own
+         (fill #d97757), its state a dot ringed in the well's colour at its
+         lower right, as the server crumb's badge. */
+      #tb-claude-cap[hidden], #mods-sidebar[hidden], #claude-badge[hidden] { display: none !important; }
+      #tb-claude-cap { padding: 0 0.125rem; -webkit-app-region: no-drag; }
+      #claude-btn { -webkit-app-region: no-drag; position: relative; width: 2.25rem; height: 1.625rem; padding: 0;
+        border: 0; border-radius: var(--well-door-r); background: transparent; display: grid; place-items: center;
+        color: var(--ctp-overlay2); cursor: pointer; transition: background 0.15s; }
+      #claude-btn:hover, #claude-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 9%, transparent); }
+      #claude-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+      .claude-mark { display: block; font-size: 0.9375rem; line-height: 0; }
+      .claude-mark svg { display: block; }
+      .claude-tone { position: absolute; right: 0.125rem; bottom: 0.1875rem; width: 0.4375rem; height: 0.4375rem;
+        border-radius: 50%; box-sizing: border-box; border: 1px solid var(--ctp-overlay1); background: var(--bg-alt);
+        box-shadow: 0 0 0 2px var(--bg-alt); pointer-events: none; }
+      #claude-btn[data-tone="done"] .claude-tone { background: var(--green); border-color: var(--green); }
+      #claude-btn[data-tone="error"] .claude-tone { background: var(--red); border-color: var(--red); }
+      #claude-btn[data-tone="blocked"] .claude-tone { background: var(--yellow); border-color: var(--yellow); }
+      #claude-btn[data-tone="working"] .claude-tone { border-color: var(--ctp-peach); animation: mods-pulse 1.2s ease-in-out infinite; }
+      @keyframes mods-pulse { 50% { background: var(--ctp-peach); } }
+      #claude-badge { position: absolute; top: -0.125rem; right: -0.125rem; min-width: 0.875rem; height: 0.875rem;
+        padding: 0 0.1875rem; border-radius: 99px; background: var(--yellow); color: var(--bg);
+        font: 600 0.5625rem/0.875rem var(--font-ui); text-align: center; pointer-events: none; }
+      :is(html.mobile, html.ipad) #tb-claude-cap, :is(html.mobile, html.ipad) #mods-sidebar { display: none !important; }
+
+      /* The card sidebar: a column right of the panels, the panels giving it
+         their right-hand room while it's open. No surface of its own: each
+         card is opaque --bg (glass or solid alike — the cards carry text the
+         wall must not show through), 12px like a panel, a hairline ring. */
+      html:not(.mobile) { --mods-w: 20rem; }
+      html:not(.mobile) body[data-mods] #panes { transition: left 0.34s var(--sb-ease), right 0.34s var(--sb-ease); }
+      html:not(.mobile) body[data-mods="open"] #panes { right: calc(var(--mods-w) + 2 * var(--sb-gap)); }
+      #mods-sidebar { position: fixed; z-index: 3; top: var(--panes-top); right: var(--sb-gap); bottom: var(--sb-gap);
+        width: var(--mods-w); display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.75rem; color: var(--text); }
+      /* Level with the panels' top: the window's top while an unpinned bar
+         is away, under the bar once it drops in. */
+      html:not(.mobile) body[data-topbar="auto"] #mods-sidebar { top: var(--sb-gap); transition: top 0.18s ease; }
+      html:not(.mobile) body[data-topbar="auto"][data-tb-show] #mods-sidebar { top: var(--panes-top); }
+      .mods-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.5rem;
+        scrollbar-width: thin; }
+      .mods-card { flex: none; border-radius: var(--r-panel); background: var(--bg); overflow: hidden;
+        box-shadow: inset 0 0 0 1px var(--glass-edge), 0 0.375rem 1.5rem color-mix(in srgb, var(--glass-shade) 18%, transparent); }
+      .mods-card.urgent { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yellow) 45%, var(--bg)); }
+      .mods-card-h { display: flex; align-items: center; height: 2.125rem; padding: 0 0.375rem; }
+      .mods-fold { flex: 1; min-width: 0; height: 1.625rem; display: flex; align-items: center; gap: 0.375rem; padding: 0 0.25rem;
+        border: 0; border-radius: var(--well-door-r); background: none; color: var(--text); cursor: pointer;
+        font: 600 0.75rem var(--font-ui); text-align: left; }
+      .mods-fold:hover { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
+      .mods-fold .chev { width: 0.75rem; height: 0.75rem; color: var(--ctp-overlay1); rotate: 90deg; transition: rotate 0.15s; display: grid; }
+      .mods-card.folded .mods-fold .chev { rotate: 0deg; }
+      .mods-fold .ttl { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mods-fold .sum { margin-left: auto; min-width: 0; font: 400 0.6875rem var(--font-ui); color: var(--ctp-overlay1);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .mods-count { flex: none; height: 1rem; padding: 0 0.3125rem; border-radius: 99px; font: 700 0.625rem/1rem var(--font-mono);
+        background: var(--surface); color: var(--subtext); }
+      .mods-count.y { background: color-mix(in srgb, var(--yellow) 18%, var(--bg)); color: var(--yellow); }
+      .mods-count.r { background: color-mix(in srgb, var(--red) 18%, var(--bg)); color: var(--red); }
+      .mods-card-b { padding: 0 0.625rem 0.625rem; }
+      .mods-ic { display: inline-grid; place-items: center; }
+      .mods-ic svg { width: 100%; height: 100%; display: block; }
+      .mods-empty { padding: 0.125rem 0.125rem 0.25rem; font-size: 0.6875rem; color: var(--ctp-overlay1); line-height: 1.45; }
+      .mods-acts { display: flex; flex-wrap: wrap; gap: 0.375rem; margin-top: 0.5rem; }
+      .mods-btn { height: 1.375rem; padding: 0 0.5rem; border: 0; border-radius: var(--r-control); background: var(--surface);
+        color: var(--text-alt); font: 0.6875rem var(--font-ui); cursor: pointer; white-space: nowrap;
+        display: inline-flex; align-items: center; gap: 0.25rem; }
+      .mods-btn:hover { color: var(--text); background: var(--ctp-surface1); }
+      .mods-btn:disabled { opacity: 0.5; cursor: default; }
+      .mods-btn.primary { background: var(--accent); color: var(--bg); font-weight: 600; }
+      .mods-btn .mods-ic { width: 0.75rem; height: 0.75rem; }
+      .mods-kv { display: grid; grid-template-columns: 5rem 1fr; gap: 0.3125rem 0.625rem; margin: 0.375rem 0 0; font-size: 0.71875rem; }
+      .mods-kv dt { color: var(--ctp-overlay1); }
+      .mods-kv dd { margin: 0; color: var(--text-alt); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mods-kv .mono { font: 0.6875rem var(--font-mono); }
+      .mods-pill { display: inline-flex; align-items: center; gap: 0.3125rem; height: 1.25rem; padding: 0 0.5rem; border-radius: 99px;
+        font-size: 0.6875rem; background: var(--surface); color: var(--text-alt); }
+      .mods-pill.working { background: color-mix(in srgb, var(--ctp-peach) 16%, var(--bg)); color: var(--ctp-peach); }
+      .mods-pill.blocked { background: color-mix(in srgb, var(--yellow) 16%, var(--bg)); color: var(--yellow); }
+      .mods-pill.done { background: color-mix(in srgb, var(--green) 16%, var(--bg)); color: var(--green); }
+      .mods-pill.error { background: color-mix(in srgb, var(--red) 16%, var(--bg)); color: var(--red); }
+      .mods-dot { flex: none; width: 0.375rem; height: 0.375rem; border-radius: 50%; box-sizing: border-box; border: 1px solid currentColor; }
+      .mods-dot.done, .mods-dot.error, .mods-dot.blocked { background: currentColor; }
+      .mods-dot.working { animation: mods-pulse 1.2s ease-in-out infinite; }
+      /* Turn: status bridge's marks on a rail. */
+      .mods-tl { list-style: none; margin: 0; padding: 0; }
+      .mods-tl li { position: relative; display: flex; align-items: center; gap: 0.5rem; min-height: 1.5rem; padding-left: 1rem;
+        font-size: 0.71875rem; color: var(--text-alt); }
+      .mods-tl li::before { content: ""; position: absolute; left: 0.1875rem; top: 0; bottom: 0; width: 1px; background: var(--glass-edge); }
+      .mods-tl .d { position: absolute; left: 0; top: calc(50% - 0.21875rem); width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
+        background: var(--ctp-overlay0); box-shadow: 0 0 0 2px var(--bg); }
+      .mods-tl .working .d { background: var(--bg); border: 1px solid var(--ctp-peach); box-sizing: border-box; }
+      .mods-tl .blocked .d { background: var(--yellow); } .mods-tl .error .d { background: var(--red); }
+      .mods-tl .done .d { background: var(--green); }
+      .mods-tl .prompt { color: var(--text); font-weight: 600; } .mods-tl .prompt .d { background: var(--accent); }
+      .mods-tl .quiet { color: var(--ctp-overlay1); }
+      .mods-tl .arg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mods-tl .dur { flex: none; font: 0.65625rem var(--font-mono); color: var(--ctp-overlay1); }
+      /* Guards: a note with a coloured edge, as the mockup's. */
+      .mods-guard { margin-top: 0.5rem; padding: 0.5rem 0.5625rem 0.5625rem 0.625rem; border-radius: 0.5rem;
+        border-left: 3px solid var(--yellow); background: color-mix(in srgb, var(--yellow) 8%, var(--bg));
+        font-size: 0.6875rem; line-height: 1.45; color: var(--text-alt); }
+      .mods-guard:first-child { margin-top: 0; }
+      .mods-guard.deny { border-left-color: var(--red); background: color-mix(in srgb, var(--red) 8%, var(--bg)); }
+      .mods-guard.done { border-left-color: var(--ctp-surface2); background: color-mix(in srgb, var(--text) 4%, var(--bg)); }
+      .mods-guard.done.allow { border-left-color: var(--green); }
+      .mods-guard .gh { display: flex; align-items: center; gap: 0.375rem; color: var(--text); font-weight: 600; font-size: 0.71875rem; }
+      .mods-guard .who { margin-left: auto; font-weight: 400; font-size: 0.65625rem; color: var(--ctp-overlay1); }
+      .mods-guard p { margin: 0.1875rem 0 0; }
+      .mods-guard code { font: 0.65625rem var(--font-mono); color: var(--text); }
+      .mods-guard code.was { text-decoration: line-through; text-decoration-color: var(--red); color: var(--ctp-subtext0); }
+      .mods-cmd { display: flex; align-items: center; gap: 0.375rem; margin-top: 0.375rem; padding: 0.25rem 0.25rem 0.25rem 0.5rem;
+        border-radius: var(--r-control); background: var(--bg); box-shadow: inset 0 0 0 1px var(--glass-edge); }
+      .mods-cmd code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--green); }
+      /* The shield's tiles and events. */
+      .mods-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 0.375rem; margin-bottom: 0.375rem; }
+      .mods-tile { padding: 0.5rem 0.625rem; border-radius: 0.5625rem; background: color-mix(in srgb, var(--text) 3%, var(--bg));
+        box-shadow: inset 0 0 0 1px var(--glass-edge); }
+      .mods-tile .n { font: 600 1.25rem/1.1 var(--font-ui); color: var(--text); }
+      .mods-tile .n.r { color: var(--red); } .mods-tile .n.a { color: var(--accent); }
+      .mods-tile .lb { font-size: 0.6875rem; color: var(--ctp-overlay2); }
+      .mods-ev { position: relative; padding: 0.3125rem 0.5rem 0.3125rem 1rem; font-size: 0.6875rem; color: var(--text-alt); line-height: 1.4; }
+      .mods-ev::before { content: ""; position: absolute; left: 0.375rem; top: 0.4375rem; bottom: 0.4375rem; width: 3px;
+        border-radius: 99px; background: var(--accent); }
+      .mods-ev.blk::before { background: var(--red); }
+      .mods-ev .meta { font-size: 0.625rem; color: var(--ctp-overlay1); }
+      /* Usage meters. */
+      .mods-meter + .mods-meter { margin-top: 0.5rem; }
+      .mods-meter-row { display: flex; align-items: baseline; gap: 0.375rem; font-size: 0.71875rem; color: var(--text-alt); }
+      .mods-meter-row b { font-weight: 600; color: var(--text); }
+      .mods-meter-row .v { margin-left: auto; font: 0.6875rem var(--font-mono); color: var(--ctp-subtext0); }
+      .mods-bar { position: relative; height: 0.25rem; margin-top: 0.3125rem; border-radius: 2px; background: var(--surface); overflow: hidden; }
+      .mods-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--green); transition: width 0.4s; }
+      .mods-bar i.t-w { background: var(--yellow); } .mods-bar i.t-h { background: var(--red); } .mods-bar i.t-c { background: var(--teal); }
+      .mods-note { margin-top: 0.1875rem; font-size: 0.65625rem; color: var(--ctp-overlay1); }
+      /* Processes. */
+      .mods-proc { display: flex; align-items: center; gap: 0.5rem; padding: 0.4375rem 0; border-top: 1px solid var(--glass-edge); }
+      .mods-proc:first-child { border-top: 0; padding-top: 0.125rem; }
+      .mods-proc .info { flex: 1; min-width: 0; }
+      .mods-proc .cmd { font: 0.71875rem var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .mods-proc .meta { display: flex; gap: 0.3125rem; margin-top: 1px; font-size: 0.65625rem; color: var(--ctp-overlay1); white-space: nowrap; }
+      .mods-proc .meta .st { color: var(--green); }
+      .mods-proc[data-st="starting"] .meta .st { color: var(--yellow); }
+      .mods-proc[data-st="stopped"] .meta .st { color: var(--ctp-overlay1); } .mods-proc[data-st="exited"] .meta .st { color: var(--red); }
+      .mods-proc .acts { flex: none; display: flex; gap: 0.25rem; }
+      /* Touched (and the mentions' rows). */
+      .mods-chips { display: flex; gap: 0.25rem; margin-bottom: 0.375rem; }
+      .mods-chip { height: 1.25rem; padding: 0 0.4375rem; border: 0; border-radius: 99px; background: var(--surface);
+        color: var(--ctp-subtext0); font: 0.65625rem var(--font-ui); cursor: pointer; }
+      .mods-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); color: var(--accent); }
+      .mods-touch { display: flex; align-items: center; gap: 0.5rem; height: 1.375rem; font-size: 0.6875rem; }
+      .mods-touch .rec { flex: none; width: 1rem; height: 1rem; border-radius: 0.25rem; display: grid; place-items: center;
+        font: 700 0.59375rem var(--font-mono); background: var(--surface); color: var(--ctp-subtext0); }
+      .mods-touch .rec.E { background: color-mix(in srgb, var(--yellow) 18%, var(--bg)); color: var(--yellow); }
+      .mods-touch .rec.C { background: color-mix(in srgb, var(--green) 18%, var(--bg)); color: var(--green); }
+      .mods-touch .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+        font: 0.6875rem var(--font-mono); color: var(--text-alt); }
+      .mods-touch .p bdi { direction: ltr; } .mods-touch .p b { font-weight: 400; color: var(--text); }
+      .mods-touch .ago { flex: none; font: 0.65625rem var(--font-mono); color: var(--ctp-overlay1); }
+      /* The foot: whose copy of the mods this host runs. */
+      .mods-foot { flex: none; display: flex; align-items: center; gap: 0.375rem; padding: 0 0.25rem; min-height: 1.25rem;
+        font-size: 0.65625rem; color: var(--ctp-overlay1); white-space: nowrap; overflow: hidden; }
+      .mods-foot span:last-child { overflow: hidden; text-overflow: ellipsis; }
+      .mods-foot .sync-dot { flex: none; width: 0.375rem; height: 0.375rem; border-radius: 50%; background: var(--green); }
+      .mods-foot .sync-dot.stale { background: var(--yellow); }
+      @media (prefers-reduced-motion: reduce) {
+        #claude-btn .claude-tone, .mods-dot.working { animation: none; }
+        html:not(.mobile) body[data-mods] #panes { transition: none; }
+      }
       /* One tab in the window (panels.js marks body.solo-tab): its header row
          says nothing the content doesn't, so the panel gives the row up and
          starts at its inset. A second tab — ⌘T, or a file opened — brings
@@ -4047,6 +4217,20 @@
           </svg>
         </button>
       </nav>
+      <!-- Claude Code (claudeModsBar.js): the one button Conch's Claude mods
+           put in the bar, the Claude mark with status bridge's state as a
+           dot. It opens and closes the card sidebar (#mods-sidebar, also
+           ⌥⌘I). Only while the focused pane's mods report and its host has
+           Claude Code: the real backend reports nothing yet, so it stays
+           hidden there. -->
+      <div id="tb-claude-cap" class="tb-cap" hidden>
+        <button id="claude-btn" data-tone="idle" aria-pressed="true" aria-controls="mods-sidebar"
+          aria-label="Claude Code">
+          <span class="claude-mark" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="1.6em" height="1em" viewBox="0 0 256 161"><path fill="#d97757" d="M223.979 63.79H256v33.087h-32v32.299h-15.861v31.157H192v-31.157h-15.861v31.157H160v-31.157H96v31.157H79.872v-31.157H64v31.157H47.861v-31.157H32v-32.31H0V63.8h32V.333h191.979zM64 63.79h15.872V33.42H64zm112.107 0H192V33.42h-15.893z" /></svg></span>
+          <span class="claude-tone" aria-hidden="true"></span>
+          <span id="claude-badge" hidden></span>
+        </button>
+      </div>
       <!-- The bar's pin (topbar.js): an up chevron while it's pinned, to
            unpin it; a down chevron while it's revealed unpinned, to pin it.
            The bar's last item, in a well of its own, and no drag region, so
@@ -4309,6 +4493,10 @@
         <div id="view-host" hidden></div>
       </section>
       </main>
+      <!-- Claude's cards (claudeModsBar.js): what the focused pane's mods
+           report, as opaque cards right of the panels. The Claude button
+           (or ⌥⌘I) opens and closes it; it exists only with the button. -->
+      <aside id="mods-sidebar" aria-label="Claude Code" hidden></aside>
     </div>
     <!-- Vendored xterm.js (UMD) — registers window.Terminal / FitAddon / etc.
          These classic scripts run before the deferred module below. -->

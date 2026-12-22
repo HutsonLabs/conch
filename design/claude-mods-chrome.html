@@ -12,13 +12,18 @@
   Today every mod draws inside Claude Code's TUI: a `$.ui.status` entry under
   the prompt that the engine prefixes with "⚠ <plugin>:", bands above the
   prompt, and panes docked beside the transcript. Here:
-    - kit guard, secret shield and Claude status are icons in a well at the
-      top bar's right end, each opening an opaque .title-menu;
-    - the rest (Turn, Usage, Processes, Touched, Guards) are cards in a right
-      sidebar the bar's last button (or ⌥⌘I) opens and closes;
+    - the top bar gets one button, Claude Code's mark with its state as a
+      dot; it (or ⌥⌘I) opens and closes a right sidebar of cards. No
+      dropdowns, no other mod icons, no separate toggle;
+    - the cards: Claude Code (the session's state, tool, turns), whatever
+      waits on you (moved up under it), Turn, kit guard, Secret shield,
+      Usage, Processes, Touched and Collision guard;
     - all of it appears only when the focused pane's host has Claude Code
       (this Mac, or a server running conch-server); on a host without it the
       window is exactly today's.
+  The same is built into the app (ui/src/claudeModsBar.js and
+  claudeModsModel.js), fed in /app/ by the demo backend's scenes: type
+  `claude mods` or `claude mods live` in its terminal.
 
   The window copies /app/ (the real ui/ on design/app/demo.ts's backend) in
   its solid look, measured from its DOM: html[data-glass="solid"]'s opaque
@@ -137,12 +142,11 @@
   .pin-cap { padding: 0 2px; }
   .pin-cap .door svg { width: 16px; height: 16px; }
 
-  /* the mods' well: kit guard, shield, Claude | the right sidebar's toggle */
-  .mods-cap { gap: 2px; padding: 0 2px; }
-  .mods-cap .claude-door { width: 36px; }
-  .mods-cap .sep { width: 1px; height: 14px; margin: 0 3px; background: #262626; flex: none; }
-  .mods-cap .rsb-toggle svg { width: 17px; height: 17px; transform: scaleX(-1); }
-  .mods-cap .rsb-toggle[aria-pressed="true"] { color: var(--text); }
+  /* Claude Code's one button, in a well of its own before the pin: it opens
+     and closes the card sidebar. */
+  .claude-cap { padding: 0 2px; }
+  .claude-cap .claude-door { width: 36px; }
+  .claude-cap .claude-door[aria-pressed="true"] { background: var(--well-hover); }
   .claude-mark { display: block; font-size: 0.9375rem; line-height: 0; }
   .claude-mark svg { display: block; }
   /* The state beside a mod's icon: a dot at its lower right, ringed in the
@@ -156,9 +160,9 @@
   [data-tone="blocked"] > .tone { background: var(--yellow); border-color: var(--yellow); }
   [data-tone="working"] > .tone { border-color: var(--peach); animation: pulse 1.2s ease-in-out infinite; }
   @keyframes pulse { 50% { background: var(--peach); } }
+  /* How many cards wait on you (collision guard's pause, kit guard's deny). */
   .badge { position: absolute; top: -2px; right: -2px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 99px;
-    background: var(--accent); color: var(--bg); font: 600 9px/14px var(--font-ui); text-align: center; pointer-events: none; }
-  .badge.err { background: var(--red); }
+    background: var(--yellow); color: var(--bg); font: 600 9px/14px var(--font-ui); text-align: center; pointer-events: none; }
 
   /* ---- left sidebar (#sidebar), solid ---- */
   .lsb { position: absolute; z-index: 2; left: 0; top: 0; bottom: 0; width: var(--sbw); transition: translate 0.34s var(--sb-ease); }
@@ -286,6 +290,17 @@
 
   .card { flex: none; border-radius: 12px; background: var(--bg); box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--edge); overflow: hidden; }
   .card.flash { animation: flash 0.9s ease; }
+  .card.urgent { box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px #5a4d2c; }
+  .card .claude-mark { font-size: 0.8125rem; }
+  .card-b .pill { margin-left: 0; }
+  .card-b .kv { padding: 6px 0 0; }
+  .card-b .mm { margin: 8px 0 0; }
+  .card-b .mm .cmd-box { background: var(--bg); }
+  .card-b .tiles { padding: 0 0 6px; }
+  .card-b .ev { padding-left: 14px; }
+  .card-b .ev::before { left: 4px; }
+  .card-b .ev:hover { background: none; }
+  .card .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .card-h { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 8px 0 6px; }
   .fold { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 4px; border: 0; background: none;
     border-radius: 7px; cursor: pointer; color: var(--text); font: 600 12px var(--font-ui); text-align: left; }
@@ -383,10 +398,6 @@
     transition: transform 0.14s, visibility 0s linear 0.14s; }
   .menu.left { transform-origin: top left; }
   .menu.open { visibility: visible; transform: none; pointer-events: auto; transition: transform 0.14s, visibility 0s; }
-  .mh { display: flex; align-items: center; gap: 8px; padding: 6px 6px 4px 8px; }
-  .mh .ttl { font-weight: 600; font-size: 12.5px; color: var(--text); }
-  .mh .ic { width: 16px; height: 16px; color: var(--text-alt); flex: none; }
-  .mh .claude-mark { font-size: 1rem; }
   .pill { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11px;
     background: #262626; color: var(--text-alt); white-space: nowrap; }
   .pill.on, .pill.done { background: var(--green-soft); color: var(--green); }
@@ -394,7 +405,6 @@
   .pill.blocked { background: #353123; color: var(--yellow); }
   .pill.working { background: #372b25; color: var(--peach); }
   .pill .sdot { width: 6px; height: 6px; }
-  .msub { padding: 0 8px 6px; font-size: 11px; color: var(--ctp-overlay2); }
   .kv { display: grid; grid-template-columns: 88px 1fr; gap: 5px 10px; margin: 0; padding: 4px 8px 8px; font-size: 11.5px; }
   .kv dt { color: var(--ctp-overlay1); }
   .kv dd { margin: 0; color: var(--text-alt); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -423,9 +433,6 @@
   .ev:hover { background: #222; }
   .ev .meta { font-size: 10px; color: var(--ctp-overlay1); }
   .ev code { font: 10.5px var(--font-mono); color: var(--text); }
-  .mfoot { display: flex; align-items: center; gap: 6px; margin: 4px -6px -6px; padding: 7px 14px 8px; border-top: 1px solid var(--edge-alt);
-    font-size: 10.5px; color: var(--ctp-overlay1); }
-  .mfoot code { font: 10px var(--font-mono); color: var(--ctp-subtext0); }
   .mbar { height: 4px; border-radius: 2px; background: #2c2c2c; overflow: hidden; margin-top: 5px; }
   .mbar i { display: block; height: 100%; background: var(--green); }
   /* the location menu (#server-menu) */
@@ -490,9 +497,6 @@
   <main class="panes" id="panes"></main>
   <aside class="rsb" id="rsb" aria-label="Claude mods"></aside>
   <div class="menu left" id="menu-host" role="menu"></div>
-  <div class="menu" id="menu-kit" role="menu"></div>
-  <div class="menu" id="menu-shield" role="menu"></div>
-  <div class="menu" id="menu-claude" role="menu"></div>
   <div class="toast" id="toast" role="status"></div>
 </div>
 
@@ -505,8 +509,20 @@
 <section class="notes">
   <h2>How it would work</h2>
   <ul>
-    <li><b>Only where Claude Code is.</b> The well of mod icons, the right sidebar and its toggle (and <span class="kbd">⌥⌘I</span>) exist only
-      while the focused pane's host has Claude Code. On a host without it they are not rendered at all, and the window is today's.
+    <li><b>One button, a sidebar of cards.</b> The top bar gets Claude Code's mark and nothing else: its dot is status bridge's state
+      (idle hollow, working peach, waiting yellow, done green, error red) and a badge counts the cards that wait on you. A click on it (or
+      <span class="kbd">⌥⌘I</span>) opens and closes the right sidebar, open by default the first time something reports. What the old
+      design's kit guard, shield and Claude menus held are cards now (Claude Code first, then kit guard and Secret shield beside Turn,
+      Usage, Processes, Touched and Collision guard); a paused edit or a fresh deny moves its card up under Claude's. No dropdowns.</li>
+    <li><b>Built in /app/.</b> The real app has it: <code>ui/src/claudeModsBar.js</code> draws the button (<code>#tb-claude-cap</code>) and the
+      cards (<code>#mods-sidebar</code>) from <code>ui/src/claudeModsModel.js</code>, which holds each pane's reports and decides what shows.
+      In <a href="/app/" style="color:var(--ctp-lavender)">/app/</a> type <code>claude mods</code> (every mod that's on, at rest),
+      <code>claude mod &lt;n&gt;</code> or <code>claude mods live</code> (all of them in one session, reporting as it goes) in the terminal;
+      Settings › Claude mods takes a mod's card away at once and brings it back; Restart / Stop, Allow / Deny and kit guard's Use / Dismiss
+      reach the playing session. The demo backend (<code>design/app/demo.ts</code>) sends the reports as <code>pty://mods/&lt;term&gt;</code>;
+      the real backend sends nothing yet, so the real app shows none of it.</li>
+    <li><b>Only where Claude Code is.</b> The Claude button and the sidebar (and <span class="kbd">⌥⌘I</span>) exist only
+      while the focused pane's host has Claude Code and its mods have reported. On a host without it they are not rendered at all, and the window is today's.
       Detection is per host and already answered by one command, <code>claude_mods_list</code>, whose <code>claude.installed</code>
       comes from <code>hut_core::claude_cli::find_claude</code> (the host's login PATH, then the usual install paths). The app asks it for
       this Mac (<code>src-tauri/src/claude_mods.rs</code>); for a remote host conch-server answers it
@@ -519,20 +535,22 @@
       with that host's <code>claude</code>, and installs each default-on mod once (a mod the user turned off stays off). On this Mac the app is
       the sync's owner; where both run on one machine a lock file makes them take turns. A copy sets <code>reload</code>: running sessions
       pick it up after <code>/reload-plugins</code>, which is the footer's "stale" state.</li>
-    <li><b>Icons: OSC 7501 records.</b> Program-status records already reach the app per pane
+    <li><b>The button's dot: OSC 7501 records.</b> Program-status records already reach the app per pane
       (<code>src-tauri/crates/hut-proto/src/program_status.rs</code> → <code>ui/src/programStatus.js</code>): one record per <code>id</code>
-      with <code>state</code> (idle / working / done / blocked / error), <code>title</code> and <code>msg</code>, enough for an icon, its dot and
-      the menu's first lines. <span class="gap">Gap:</span> <code>conch status</code> (<code>src-tauri/crates/hut-server/src/ctl.rs</code>
+      with <code>state</code> (idle / working / done / blocked / error), <code>title</code> and <code>msg</code>, enough for the button's dot
+      and each card's first line. <span class="gap">Gap:</span> <code>conch status</code> (<code>src-tauri/crates/hut-server/src/ctl.rs</code>
       <code>StatusArgs</code>) takes a pane, state, kind, title and msg but no <code>--id</code>, so every report lands in the pane's one
       record; a record per mod needs that flag (e.g. <code>claude/kit-guard</code>, <code>claude/shield</code>, <code>claude/status</code>).</li>
     <li><b>The notch.</b> <code>ui/src/notchModel.js</code> <code>programCards</code> shows every record, so it would have to filter the mods'
       records out, or each mod would also become a notch card.</li>
     <li><b>Cards: a new verb.</b> Timeline rows, meters, process and file lists are more than 7501 carries. Proposed:
       <code>conch mod put &lt;mod&gt; --json</code>, a per-pane snapshot sent through the pane's host (conch-server on a remote one, as
-      <code>conch status</code> is), which the app draws with its own components. In Conch a mod would then stop calling
+      <code>conch status</code> is), which the app draws with its own components; it only has to arrive as <code>claudeModsModel.js</code>
+      <code>setModReports(termId, { conn }, mods)</code>, the shapes listed at the top of that file. In Conch a mod would then stop calling
       <code>$.ui.status</code> and skip its bands, so the "⚠ conch-…:" rows under the prompt go away.</li>
     <li><b>Buttons talking back is the open question.</b> Allow / Deny, Restart / Stop and Use need a path from the app to the mod: a
-      <code>conch mod</code> event the mod's hook polls, or a reply file the host's daemon writes. Collision guard's Allow / Deny is the hard
+      <code>conch mod</code> event the mod's hook polls, or a reply file the host's daemon writes (in /app/ the demo backend's
+      <code>claude_mod_action</code> stands in for it). Collision guard's Allow / Deny is the hard
       case, since the edit waits on the answer.</li>
   </ul>
 </section>
@@ -543,9 +561,6 @@
   const claudeMark = () => `<span class="claude-mark" aria-hidden="true">${CLAUDE_SVG}</span>`;
   const sv = (body, extra = "") => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${body}</svg>`;
   const I = {
-    kit: sv('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>', 'stroke-width="1.8"'),
-    shield: sv('<path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1-8.5 15a12 12 0 0 1-8.5-15a12 12 0 0 0 8.5-3"/><path d="M12 11m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0M12 12v2.5"/>', 'stroke-width="1.8"'),
-    layout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3h2c3.771 0 5.657 0 6.828 1.172S21 7.229 21 11v2c0 3.771 0 5.657-1.172 6.828S16.771 21 13 21h-2c-3.771 0-5.657 0-6.828-1.172S3 16.771 3 13v-2c0-3.771 0-5.657 1.172-6.828S7.229 3 11 3M8.005 16.005v-8"/></svg>',
     pinUp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15s-4.42-6-6-6s-6 6-6 6"/></svg>',
     laptop: sv('<path d="M3 19h18M5 7a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/>'),
     server: sv('<path d="M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm0 8a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm4-7v.01M7 16v.01M11 8h6m-6 8h6"/>'),
@@ -563,7 +578,6 @@
     copy: sv('<path d="M8 10a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2z"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
     use: sv('<path d="M5 12h14M13 6l6 6l-6 6"/>'),
     jump: sv('<path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 10l3 2l-3 2M13 15h3"/>'),
-    timeline: sv('<path d="M5 4v16M5 7h.01M5 12h.01M5 17h.01M9 7h10M9 12h7M9 17h9"/>'),
     restart: sv('<path d="M19.95 11a8 8 0 1 0-.5 4m.5 5v-5h-5"/>'),
     stop: sv('<path d="M6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1z"/>'),
     play: sv('<path d="M7 4v16l13-8z"/>'),
@@ -582,7 +596,7 @@
     mini: { label: "mini", remote: true, claude: true, detail: "hutson@mini", project: "conch", path: "mini:~/code/conch", prompt: "mini ~/c/conch",
       line: "<b>mini (remote)</b>: Claude Code found · mods kept current by conch-server" },
     nas: { label: "nas", remote: true, claude: false, detail: "admin@nas.local", project: "homelab", path: "nas:~/homelab", prompt: "nas ~/homelab",
-      line: "<b>nas (remote)</b>: no Claude Code — no mod icons, no sidebar, no toggle" },
+      line: "<b>nas (remote)</b>: no Claude Code — no Claude button, no cards" },
   };
   const mkSession = (o) => Object.assign({ procs: null, guard: "pending", deny: true, used: null, prompt: "" }, o);
   const S = [
@@ -649,18 +663,15 @@
       <button class="crumb git" title="Switch branch">${I.branch}<span class="br">main</span></button>
       <button class="crumb stats" title="↑2 vs upstream">↑2</button>
     </nav>`;
+    // Claude Code's one button: its state as a dot, how many cards wait on
+    // you as a badge; a click (or ⌥⌘I) opens and closes the card sidebar.
     let mods = "";
     if (hasClaude()) {
       const s = sess();
-      const kitTitle = { on: "kit guard — on", idle: "kit guard — idle (no .jj)", deny: "kit guard — denied a git write" }[st.kit];
-      const sh = shieldCounts();
-      const badge = sh.blocked + sh.masked ? `<span class="badge${sh.blocked ? " err" : ""}">${sh.blocked + sh.masked}</span>` : "";
-      mods = `<div class="tb-cap mods-cap" role="group" aria-label="Claude mods">
-        <button class="door" data-act="menu" data-menu="kit" data-tone="${st.kit}" aria-expanded="${st.menu === "kit"}" title="${kitTitle}">${I.kit}<span class="tone"></span></button>
-        <button class="door" data-act="menu" data-menu="shield" aria-expanded="${st.menu === "shield"}" title="Secret shield — ${sh.blocked} blocked · ${sh.masked} masked">${I.shield}${badge}</button>
-        <button class="door claude-door" data-act="menu" data-menu="claude" data-tone="${s.state}" aria-expanded="${st.menu === "claude"}" title="Claude — ${stateLine(s)}">${claudeMark()}<span class="tone"></span></button>
-        <span class="sep" aria-hidden="true"></span>
-        <button class="door rsb-toggle" data-act="rsb" aria-pressed="${st.rsb}" title="${st.rsb ? "Hide" : "Show"} the mods' sidebar (⌥⌘I)">${I.layout}</button>
+      const needs = needsYou(s);
+      const badge = needs ? `<span class="badge">${needs}</span>` : "";
+      mods = `<div class="tb-cap claude-cap">
+        <button class="door claude-door" data-act="rsb" data-tone="${s.state}" aria-pressed="${st.rsb}" aria-controls="rsb" title="Claude Code — ${stateLine(s)}\n${st.rsb ? "Hide" : "Show"} Claude's cards (⌥⌘I)">${claudeMark()}<span class="tone"></span>${badge}</button>
       </div>`;
     }
     $("tb").innerHTML = `${crumbs}<span class="tb-sp"></span>${mods}
@@ -761,9 +772,9 @@
   function shieldCounts() {
     return { clean: { blocked: 0, masked: 0 }, masked: { blocked: 0, masked: 2 }, blocked: { blocked: 1, masked: 2 } }[st.shield];
   }
-  function card(id, title, count, sum, body, acts = "") {
+  function card(id, title, count, sum, body, acts = "", urgent = false) {
     const folded = st.folded.has(id);
-    return `<section class="card${folded ? " folded" : ""}" data-card="${id}">
+    return `<section class="card${folded ? " folded" : ""}${urgent ? " urgent" : ""}" data-card="${id}">
       <div class="card-h"><button class="fold" data-act="fold" data-card="${id}" aria-expanded="${!folded}"><span class="chev">${I.chev}</span>${title}${count}<span class="sum">${sum}</span></button>${acts}</div>
       <div class="card-b">${body}</div></section>`;
   }
@@ -809,19 +820,53 @@
     const rows = list.map(([k, dir, file, ago]) => `<div class="touch"><span class="rec ${k}">${k}</span><span class="p" title="${dir}${file}"><bdi>${dir}<b>${file}</b></bdi></span><span class="ago">${ago}</span></div>`).join("") || `<div class="empty">Nothing ${{ R: "read", E: "edited", C: "created" }[f]} this turn.</div>`;
     return card("touched", "Touched", `<span class="count">${s.touched.length}</span>`, `${n("E")} edited · ${n("C")} created`, chips + rows);
   }
-  function guardsCard(s) {
-    const items = [];
-    if (s.guard === "pending") items.push(`<div class="guard"><div class="gh">Collision guard<span class="who">now</span></div>
+  function collisionCard(s) {
+    let body;
+    if (s.guard === "pending") body = `<div class="guard"><div class="gh">Edit waits on you<span class="who">now</span></div>
       <p>${st.panes === 2 ? `Panel ${s.n === 1 ? 2 : 1}'s session` : 'Another session ("docs pass", in another tab)'} edited <code>ui/src/panels.js</code> 40 s ago. This one wants to edit it too.</p>
-      <div class="acts"><button class="btn primary" data-act="guard" data-op="allow">Allow</button><button class="btn" data-act="guard" data-op="deny">Deny</button></div></div>`);
-    else if (s.guard) items.push(`<div class="guard done ${s.guard}"><div class="gh">Collision guard<span class="who">just now</span></div>
-      <p>${s.guard === "allow" ? "Allowed: the edit to <code>ui/src/panels.js</code> went ahead." : "Denied: Claude was told the other session has <code>ui/src/panels.js</code> and to wait or ask."}</p></div>`);
-    if (st.kit === "deny") items.push(`<div class="guard deny"><div class="gh">kit guard<span class="who">2m ago</span></div>
-      <p>Denied <code class="was">git commit -am "wip"</code>: this checkout is jj. Use instead:</p>
-      ${cmdBox("guard")}</div>`);
-    const pending = (s.guard === "pending" ? 1 : 0) + (st.kit === "deny" ? 1 : 0);
-    const body = items.join("") || `<div class="empty">Nothing waiting. Collision guard and kit guard ask here.</div>`;
-    return card("guards", "Guards", pending ? `<span class="count ${s.guard === "pending" ? "y" : "r"}">${pending}</span>` : "", pending ? "needs you" : "quiet", body);
+      <div class="acts"><button class="btn primary" data-act="guard" data-op="allow">Allow</button><button class="btn" data-act="guard" data-op="deny">Deny</button></div></div>`;
+    else if (s.guard) body = `<div class="guard done ${s.guard}"><div class="gh">${s.guard === "allow" ? "Allowed" : "Denied"}<span class="who">just now</span></div>
+      <p>${s.guard === "allow" ? "The edit to <code>ui/src/panels.js</code> went ahead." : "Claude was told the other session has <code>ui/src/panels.js</code> and to wait or ask."}</p></div>`;
+    else body = `<div class="empty">Nothing waiting. An edit to a file another agent changed minutes ago pauses here.</div>`;
+    const pending = s.guard === "pending";
+    return card("collision", "Collision guard", pending ? `<span class="count y">1</span>` : "", pending ? "needs you" : "quiet", body, "", pending);
+  }
+  // kit guard: what the bar's icon menu held — state, repo and jj change,
+  // the last deny with its jj command.
+  function kitCard() {
+    const h = host();
+    const repo = `<dt>Repo</dt><dd>${h.project} <span class="mono" style="color:var(--ctp-overlay1)">${h.path}</span></dd>`;
+    const kv = st.kit === "idle"
+      ? `<dl class="kv">${repo}<dt>jj</dt><dd>no .jj in this checkout</dd></dl><div class="mm quiet">kit guard lets git writes through until <code>kit jj adopt</code> makes this checkout jj.</div>`
+      : `<dl class="kv">${repo}<dt>jj change</dt><dd class="mono chg"><b>rz</b>knzzrw <span>· @ on main</span></dd><dt>Lands on</dt><dd class="mono">main <span style="color:var(--ctp-overlay1)">via kit merge</span></dd></dl>`;
+    const deny = st.kit === "deny"
+      ? `<div class="mm"><div class="gh">Denied a git write<span class="who">2m ago · Panel 1</span></div><div style="margin-top:3px">Claude ran <code class="was">git commit -am "wip"</code>. The jj way:</div>${cmdBox("card")}</div>`
+      : st.kit === "on" ? `<div class="mm quiet"><div class="gh">Last deny<span class="who">yesterday 18:02 · Panel 1</span></div><div style="margin-top:3px">Claude ran <code class="was">git rebase main</code>. The jj way:</div>${cmdBox("card", "jj rebase -b @ -o 'trunk()'")}</div>` : "";
+    const sum = { on: "on", idle: "idle · no .jj", deny: "denied a git write" }[st.kit];
+    return card("kit", "kit guard", st.kit === "deny" ? `<span class="count r">1</span>` : "", sum, kv + deny, "", st.kit === "deny");
+  }
+  // Secret shield: blocked and masked as tiles, then what it caught.
+  function shieldCard() {
+    const c = shieldCounts();
+    const ev = [];
+    if (c.blocked) ev.push(`<div class="ev blk">Blocked a read of <code>~/.ssh/id_ed25519</code><div class="meta">Read · 1m ago · Panel 1</div></div>`);
+    if (c.masked) ev.push(`<div class="ev">Masked an AWS access key in <code>.env.local</code><div class="meta">Bash cat · 4m ago · Panel 1</div></div>`,
+      `<div class="ev">Masked a client secret in test output<div class="meta">Bash bun test · 6m ago · Panel 1</div></div>`);
+    const body = `<div class="tiles"><div class="tile"><div class="n${c.blocked ? " r" : ""}">${c.blocked}</div><div class="lb">blocked</div></div><div class="tile"><div class="n${c.masked ? " a" : ""}">${c.masked}</div><div class="lb">masked</div></div></div>
+      ${ev.join("") || `<div class="empty">Nothing caught this session.</div>`}`;
+    const count = c.blocked ? `<span class="count r">${c.blocked}</span>` : c.masked ? `<span class="count">${c.masked}</span>` : "";
+    return card("shield", "Secret shield", count, `${c.blocked} blocked · ${c.masked} masked`, body);
+  }
+  // Claude Code: the session, first — what the Claude icon's menu held.
+  function claudeCard(s) {
+    const [t, a] = lastTool(s);
+    const body = `<span class="pill ${s.state}"><span class="sdot ${s.state}"></span><span data-elapsed="${s.n - 1}">${stateLine(s)}</span></span>
+      <dl class="kv"><dt>${s.state === "done" ? "Last tool" : s.state === "blocked" ? "Waiting on" : "Tool"}</dt><dd><b style="font-weight:600;color:var(--text)">${t}</b> <span class="mono">${a}</span></dd>
+      <dt>Turns</dt><dd>${s.turn} this prompt · ${s.turns} in session</dd>
+      <dt>Session</dt><dd class="mono">${s.id} <span style="color:var(--ctp-overlay1)">· Panel ${s.n} · ${host().label}</span></dd>
+      <dt>Context</dt><dd>${s.usage.ctx}% <div class="mbar"><i style="width:${s.usage.ctx}%"></i></div></dd></dl>
+      <div class="acts"><button class="btn" data-act="jump">${I.jump}Jump to pane</button><button class="btn" data-act="mods">${I.settings}Mods…</button></div>`;
+    return card("claude", `${claudeMark()}Claude Code`, "", `<span data-elapsed="${s.n - 1}">${stateLine(s)}</span>`, body);
   }
   const JJ_CMD = 'jj commit -m "wip"';
   function cmdBox(where, cmd = JJ_CMD) {
@@ -835,8 +880,9 @@
     if (st.sync === "stale") return `<span class="sync-dot stale"></span><span>Mods <code>${VERSION}</code> copied · <b>/reload-plugins</b> to load them</span>`;
     return `<span class="sync-dot"></span><span>Mods <code>${VERSION}</code> · kept current by ${by}</span>`;
   }
-  // Guards that wait on you move up under the Turn; quiet, they sit last.
-  const needsYou = (s) => s.guard === "pending" || st.kit === "deny";
+  // Cards that wait on you (a paused edit, a fresh deny) move up under
+  // Claude's; the button counts them. Quiet, collision guard sits last.
+  const needsYou = (s) => (s.guard === "pending" ? 1 : 0) + (st.kit === "deny" ? 1 : 0);
   function renderRsb() {
     const el = $("rsb");
     if (!hasClaude()) { el.innerHTML = ""; return; }
@@ -844,7 +890,14 @@
     const top = st.panes === 2
       ? `<div class="sess" role="tablist" data-i="${st.focus}">${S.map((x, i) => `<button role="tab" data-act="focus" data-i="${i}" aria-selected="${i === st.focus}" title="Panel ${i + 1} · ${x.title}"><span class="pn">${i + 1}</span>${claudeMark()}<span class="nm">${x.title}</span><span class="sdot ${x.state}"></span></button>`).join("")}</div>`
       : `<div class="sess-one">${claudeMark()}<span class="nm">${s.title}</span><span class="sdot ${s.state}"></span><span class="where">Panel 1</span></div>`;
-    el.innerHTML = `${top}<div class="rsb-scroll">${turnCard(s)}${needsYou(s) ? guardsCard(s) : ""}${usageCard(s)}${procCard(s)}${touchCard(s)}${needsYou(s) ? "" : guardsCard(s)}</div><div class="rsb-foot">${syncLine()}</div>`;
+    const pending = s.guard === "pending", denied = st.kit === "deny";
+    const cards = [
+      claudeCard(s),
+      pending ? collisionCard(s) : "", denied ? kitCard() : "",
+      turnCard(s), denied ? "" : kitCard(), shieldCard(), usageCard(s), procCard(s), touchCard(s),
+      pending ? "" : collisionCard(s),
+    ];
+    el.innerHTML = `${top}<div class="rsb-scroll">${cards.join("")}</div><div class="rsb-foot">${syncLine()}</div>`;
   }
 
   /* ---- menus ---- */
@@ -854,57 +907,18 @@
       <span class="nm">${h.label}</span><span class="det">${h.detail}</span>${h.claude ? `<span class="cc" title="Claude Code found">${claudeMark()}</span>` : ""}</button>`).join("");
     return `${rows}<div class="msep"></div><button class="mitem" style="padding-left:30px">Rename…</button><div class="msep"></div><button class="mitem">+ Connect a server…</button>`;
   }
-  const foot = () => `<div class="mfoot">${syncLine().replace(/<b>|<\/b>/g, "")}</div>`;
-  function kitMenu() {
-    const h = host();
-    const pill = { on: `<span class="pill on"><span class="sdot done"></span>On</span>`, idle: `<span class="pill">Idle · no .jj</span>`, deny: `<span class="pill deny"><span class="sdot error"></span>Denied 1</span>` }[st.kit];
-    const repo = `<dt>Repo</dt><dd>${h.project} <span class="mono" style="color:var(--ctp-overlay1)">${h.path}</span></dd>`;
-    const kv = st.kit === "idle"
-      ? `<dl class="kv">${repo}<dt>jj</dt><dd>no .jj in this checkout</dd></dl><div class="mm quiet">kit guard lets git writes through until <code>kit jj adopt</code> makes this checkout jj.</div>`
-      : `<dl class="kv">${repo}<dt>jj change</dt><dd class="mono chg"><b>rz</b>knzzrw <span>· @ on main</span></dd><dt>Lands on</dt><dd class="mono">main <span style="color:var(--ctp-overlay1)">via kit merge</span></dd></dl>`;
-    const deny = st.kit === "deny"
-      ? `<div class="mm"><div class="gh">Last deny<span class="who">2m ago · Panel 1</span></div><div style="margin-top:3px">Claude ran <code class="was">git commit -am "wip"</code>. The jj way:</div>${cmdBox("menu")}</div>`
-      : st.kit === "on" ? `<div class="mm quiet"><div class="gh">Last deny<span class="who">yesterday 18:02 · Panel 1</span></div><div style="margin-top:3px">Claude ran <code class="was">git rebase main</code>. The jj way:</div>${cmdBox("menu", "jj rebase -b @ -o 'trunk()'")}</div>` : "";
-    return `<div class="mh"><span class="ic">${I.kit}</span><span class="ttl">kit guard</span>${pill}</div>
-      <div class="msub">Keeps Claude's git writes off a jj checkout and names the jj command instead.</div>${kv}${deny}${foot()}`;
-  }
-  function shieldMenu() {
-    const c = shieldCounts();
-    const pill = c.blocked ? `<span class="pill deny"><span class="sdot error"></span>Blocked ${c.blocked}</span>` : `<span class="pill on"><span class="sdot done"></span>Guarding</span>`;
-    const ev = [];
-    if (c.blocked) ev.push(`<div class="ev blk">Blocked a read of <code>~/.ssh/id_ed25519</code><div class="meta">Read · 1m ago · Panel 1</div></div>`);
-    if (c.masked) ev.push(`<div class="ev">Masked an AWS access key in <code>.env.local</code><div class="meta">Bash cat · 4m ago · Panel 1</div></div>`,
-      `<div class="ev">Masked a client secret in test output<div class="meta">Bash bun test · 6m ago · Panel 1</div></div>`);
-    return `<div class="mh"><span class="ic">${I.shield}</span><span class="ttl">Secret shield</span>${pill}</div>
-      <div class="tiles"><div class="tile"><div class="n${c.blocked ? " r" : ""}">${c.blocked}</div><div class="lb">blocked</div></div><div class="tile"><div class="n${c.masked ? " a" : ""}">${c.masked}</div><div class="lb">masked</div></div></div>
-      <div class="mgroup">Recent</div>${ev.join("") || `<div class="ev" style="color:var(--ctp-overlay1)">Nothing caught this session.</div>`}${foot()}`;
-  }
-  function claudeMenu() {
-    const s = sess();
-    const [t, a] = lastTool(s);
-    const pill = `<span class="pill ${s.state}"><span class="sdot ${s.state}"></span><span data-elapsed="${s.n - 1}">${stateLine(s)}</span></span>`;
-    return `<div class="mh">${claudeMark()}<span class="ttl">Claude Code</span>${pill}</div>
-      <dl class="kv"><dt>${s.state === "done" ? "Last tool" : s.state === "blocked" ? "Waiting on" : "Tool"}</dt><dd><b style="font-weight:600;color:var(--text)">${t}</b> <span class="mono">${a}</span></dd>
-      <dt>Turns</dt><dd>${s.turn} this prompt · ${s.turns} in session</dd>
-      <dt>Session</dt><dd class="mono">${s.id} <span style="color:var(--ctp-overlay1)">· Panel ${s.n} · ${host().label}</span></dd>
-      <dt>Context</dt><dd>${s.usage.ctx}% <div class="mbar"><i style="width:${s.usage.ctx}%"></i></div></dd></dl>
-      <div class="msep"></div>
-      <button class="mitem" data-act="jump">${I.jump}Jump to pane<span class="k">Panel ${s.n}</span></button>
-      <button class="mitem" data-act="timeline">${I.timeline}Open timeline<span class="k">⌥⌘I</span></button>${foot()}`;
-  }
-  const MENUS = { host: hostMenu, kit: kitMenu, shield: shieldMenu, claude: claudeMenu };
+  const MENUS = { host: hostMenu };
   function renderMenus() {
     for (const k of Object.keys(MENUS)) {
       const m = $("menu-" + k);
-      const open = st.menu === k && (k === "host" || hasClaude());
+      const open = st.menu === k;
       if (open) {
         m.innerHTML = MENUS[k]();
         const b = win.querySelector(`[data-menu="${k}"]`);
         if (b) {
           const wr = win.getBoundingClientRect(), br = b.getBoundingClientRect();
           m.style.top = `${br.bottom - wr.top + 6}px`;
-          if (k === "host") { m.style.left = `${br.left - wr.left}px`; m.style.right = "auto"; m.style.width = "300px"; }
-          else { m.style.right = `${Math.max(8, wr.right - br.right - 2)}px`; m.style.left = "auto"; }
+          m.style.left = `${br.left - wr.left}px`; m.style.right = "auto"; m.style.width = "300px";
         }
       }
       m.classList.toggle("open", open);
@@ -927,7 +941,7 @@
       seg("sync", "Mods sync", [["current", "Current"], ["updating", "Updating"], ["stale", "Stale"]], off),
       `<div class="ctl"><div class="seg"><button data-ctl="reset">Reset</button></div></div>`,
     ].join("");
-    $("hostline").innerHTML = `${host().line}. Sidebar: <span class="kbd">⌥⌘I</span> or the bar's last button${off ? " (absent here)" : ""}.`;
+    $("hostline").innerHTML = `${host().line}. Cards: the bar's Claude button or <span class="kbd">⌥⌘I</span>${off ? " (absent here)" : ""}.`;
   }
 
   function render() {
@@ -963,6 +977,7 @@
     if (act === "focus") { focusPane(+a.dataset.i); return; }
     if (act === "touch") { st.touchFilter = a.dataset.f; renderRsb(); return; }
     if (act === "guard") { sess().guard = a.dataset.op; renderRsb(); renderTitlebar(); toast(a.dataset.op === "allow" ? "Allowed · the edit went ahead" : "Denied · Claude was told why"); return; }
+    if (act === "mods") { toast("Opens Settings › Claude mods"); return; }
     if (act === "proc") {
       const p = sess().procs.find((x) => x.id === a.dataset.id);
       if (a.dataset.op === "stop") { p.st = "stopped"; toast(`Stopped ${p.cmd}`); }
@@ -986,11 +1001,7 @@
       flash(win.querySelector(`[data-panel="${st.focus}"]`));
       return;
     }
-    if (act === "jump") { st.menu = null; render(); flash(win.querySelector(`[data-panel="${st.panes === 2 ? st.focus : 0}"]`)); return; }
-    if (act === "timeline") {
-      st.menu = null; st.rsb = true; st.folded.delete("turn"); render();
-      const c = $("rsb").querySelector('[data-card="turn"]'); c?.scrollIntoView({ block: "nearest" }); flash(c); return;
-    }
+    if (act === "jump") { flash(win.querySelector(`[data-panel="${st.panes === 2 ? st.focus : 0}"]`)); return; }
   });
   $("ctls").addEventListener("click", (e) => {
     e.stopPropagation(); // the re-render detaches the target; an open menu stays open

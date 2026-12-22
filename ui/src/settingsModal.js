@@ -1559,6 +1559,9 @@ class SettingsModal {
       try {
         const next = await invoke("claude_mods_set", forHost({ name, enabled }, host.conn));
         if (st.host === host) st.state = next;
+        // The Claude button and its cards follow the switch at once
+        // (claudeModsBar.js).
+        window.dispatchEvent(new CustomEvent("claude-mods-state", { detail: { conn: host.conn, state: next } }));
       } catch (e) {
         if (st.host === host) st.state = { ...(st.state ?? {}), error: String(e) };
       }

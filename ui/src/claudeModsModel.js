@@ -1,0 +1,316 @@
+// Conch's Claude Code mods in the app's own chrome (design/claude-mods-chrome.html):
+// one Claude button in the top bar and a sidebar of cards beside the
+// panels, drawn from what the mods in the focused pane report. This module
+// is the data side: the reports per pane, whether anything shows, and each
+// card's contents. Pure apart from the small report store, so the states are
+// testable without a DOM; claudeModsBar.js draws them.
+//
+// The channel. A mod reports a snapshot of itself (`{ id: <plugin name>,
+// …its own fields }`) and a pane's set arrives whole, as `pty://mods/<term>`
+// with `{ gen, now, mods }` (terminals.js wire → setModReports; `now` is
+// the sender's clock, which a demo scene's fast-forward runs ahead). Only the design
+// site's demo backend sends it today (design/app/demo.ts, from the scenes in
+// design/app/mods.ts); the real backend sends nothing, so the real app shows
+// nothing new. A real channel needs the mods to say this through the pane's
+// host, the same way `conch status` reaches pty://status: either OSC 7501
+// records with a per-mod `id` (conch status has no --id yet, hut-server
+// ctl.rs StatusArgs) for the button's state, or a proposed
+// `conch mod put <mod> --json` for the cards' snapshots. Either one only
+// has to land here as setModReports(termId, { conn }, mods).
+//
+// What shows, and when ([modsView]): the pane must have reported, and its
+// host's Claude Code must be installed (claude_mods_list's
+// claude.installed, the same answer Settings › Claude mods reads, for this
+// machine or the pane's server). A mod that's off in Settings › Claude mods
+// (that host's) has no card and no part in the button, whatever it last
+// reported.
+//
+// The report shapes, by mod (times are epoch ms):
+//   conch-status-bridge   { state, kind, detail, title, tool, since, session, turns,
+//                           inTurn, turnAt, marks: [{ at, state, label }], model, version }
+//   conch-kit-guard       { state, repo, path, change, deny: { command, jj, at } | null,
+//                           decisions: [{ command, jj, at }], machines, secrets }
+//   conch-secret-shield   { blocked, masked, alert, events: [{ kind, text, tool, at }] }
+//   conch-collision-guard { pending: { path, by, session, tool, mins, stat } | null,
+//                           last: { verdict, path, by, at } | null }
+//   conch-cache-keeper    { ctx: { usedK, windowK }, limits: [{ label, pct, resets }],
+//                           cache: { coldAt, ttl } | null }
+//   conch-process-dock    { procs: [{ id, cmd, port, pid, status, since }] }
+//   conch-touch-map       { files: [{ path, kinds: [read|edited|created], at, note, bash, count }] }
+//   conch-pane-mentions   { draft, attached: [{ pane, desc, lines }] }
+//   conch-detach          { agent: { id, label, status, last } | null }
+
+/* ---- the store: each pane's latest reports ---- */
+
+/// termId → { conn, mods: [report], skew }
+const panes = new Map();
+
+const changed = () => globalThis.dispatchEvent?.(new CustomEvent("claude-mod-reports"));
+
+/// The pane's mods reported (the whole set; an empty one clears it).
+/// `where.conn` is the pane's host (null: this machine); `now` the
+/// sender's clock (epoch ms), kept as a skew from this one.
+export function setModReports(termId, where, mods, now = null) {
+  const list = Array.isArray(mods) ? mods.filter((m) => m && typeof m.id === "string") : [];
+  if (!list.length && !panes.has(termId)) return;
+  if (!list.length) panes.delete(termId);
+  else panes.set(termId, { conn: where?.conn ?? null, mods: list, skew: Number.isFinite(now) ? now - Date.now() : 0 });
+  changed();
+}
+
+/// The pane is gone.
+export function dropModReports(termId) {
+  if (panes.delete(termId)) changed();
+}
+
+/// What the pane last reported: `{ conn, mods, skew }`, or null.
+export const modReportsOf = (termId) => panes.get(termId) ?? null;
+
+/* ---- the view ---- */
+
+export const MOD = {
+  bridge: "conch-status-bridge",
+  mentions: "conch-pane-mentions",
+  dock: "conch-process-dock",
+  collision: "conch-collision-guard",
+  cache: "conch-cache-keeper",
+  touch: "conch-touch-map",
+  shield: "conch-secret-shield",
+  detach: "conch-detach",
+  kit: "conch-kit-guard",
+};
+
+const STATE_WORD = { idle: "Idle", working: "Working", blocked: "Waiting on you", done: "Done", error: "Error" };
+
+/// "now", "12s", "4m", "2h", "3d" since `at`.
+export function ago(at, now) {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 5) return "now";
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+/// "4m 07s" (or "12s").
+export function elapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+/// m:ss under ten minutes, whole minutes under the hour, then h:mm.
+export function countdown(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  if (s < 600) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}h`;
+}
+
+/// The names of the mods that are on, from claude_mods_list's state; null
+/// while it isn't known.
+export function enabledOf(state) {
+  if (!state || !Array.isArray(state.mods)) return null;
+  return new Set(state.mods.filter((m) => m.enabled).map((m) => m.name));
+}
+
+/// Whether the Claude button and the sidebar exist for a pane: its host has
+/// Claude Code (claude_mods_list's claude.installed — not known yet is no)
+/// and the pane has heard from its mods at all.
+export function modsPresent(state, reports) {
+  return state?.claude?.installed === true && !!reports?.mods?.length;
+}
+
+/// A report from a mod the switches say is off means the switches are
+/// stale (turned on from somewhere else): read them again.
+export function switchesStale(state, reports) {
+  const on = enabledOf(state);
+  return !!on && !!reports?.mods?.some((r) => !on.has(r.id));
+}
+
+const card = (id, mod, title, extra) => ({ id, mod, title, count: null, sum: "", urgent: false, ...extra });
+
+function claudeCard(b, ctx) {
+  if (!b) {
+    return card("claude", MOD.bridge, "Claude Code", {
+      sum: ctx.host,
+      data: { bridge: false, host: ctx.host },
+    });
+  }
+  const state = STATE_WORD[b.state] ? b.state : "idle";
+  const live = state === "working" || state === "blocked";
+  const line = state === "blocked" ? `Waiting on you${b.kind ? ` · ${b.kind}` : ""}`
+    : live ? `${STATE_WORD[state]} · ${elapsed(ctx.now - (b.since ?? ctx.now))}` : STATE_WORD[state];
+  return card("claude", MOD.bridge, b.title && b.title !== "Claude Code" ? b.title : "Claude Code", {
+    sum: line,
+    data: {
+      bridge: true, state, line, detail: b.detail ?? null, tool: b.tool ?? null, turns: b.turns ?? 0,
+      session: b.session ?? null, host: ctx.host, model: b.model ?? null, version: b.version ?? null,
+    },
+  });
+}
+
+function turnCard(b, ctx) {
+  const marks = Array.isArray(b.marks) ? b.marks : [];
+  const rows = marks.map((m, i) => ({
+    state: m.state,
+    label: m.label,
+    at: countdown(Math.max(0, m.at - (b.turnAt ?? m.at))),
+    last: i === marks.length - 1,
+  }));
+  const state = STATE_WORD[b.state] ? b.state : "idle";
+  return card("turn", MOD.bridge, "Turn", {
+    count: b.turns ? { n: b.turns, tone: null } : null,
+    sum: marks.length ? `${marks.length} step${marks.length === 1 ? "" : "s"}` : "no turn yet",
+    data: { title: b.title ?? "", state, rows, inTurn: !!b.inTurn, now: ctx.now },
+  });
+}
+
+function collisionCard(r, ctx) {
+  const p = r.pending ?? null;
+  const last = r.last ?? null;
+  return card("collision", MOD.collision, "Collision guard", {
+    urgent: !!p,
+    count: p ? { n: 1, tone: "y" } : null,
+    sum: p ? "needs you" : "quiet",
+    data: {
+      pending: p,
+      last: last ? { ...last, ago: ago(last.at, ctx.now) } : null,
+    },
+  });
+}
+
+function kitCard(r, ctx) {
+  const decisions = Array.isArray(r.decisions) ? r.decisions : [];
+  const last = r.deny ?? decisions[decisions.length - 1] ?? null;
+  const state = r.deny ? "deny" : r.state === "idle" ? "idle" : "on";
+  return card("kit", MOD.kit, "kit guard", {
+    urgent: !!r.deny,
+    count: r.deny ? { n: 1, tone: "r" } : null,
+    sum: { on: "on", idle: "idle · no .jj", deny: "denied a git write" }[state],
+    data: {
+      state, repo: r.repo ?? "", path: r.path ?? "", change: r.change ?? "",
+      fresh: !!r.deny, last: last ? { ...last, ago: ago(last.at, ctx.now) } : null,
+      machines: r.machines ?? null, secrets: r.secrets ?? null,
+    },
+  });
+}
+
+function shieldCard(r, ctx) {
+  const blocked = r.blocked ?? 0, masked = r.masked ?? 0;
+  const events = (Array.isArray(r.events) ? r.events : []).slice(-4).reverse()
+    .map((e) => ({ kind: e.kind, text: e.text, meta: `${e.tool ?? ""}${e.tool ? " · " : ""}${ago(e.at, ctx.now)}` }));
+  return card("shield", MOD.shield, "Secret shield", {
+    urgent: !!r.alert,
+    count: blocked ? { n: blocked, tone: "r" } : masked ? { n: masked, tone: null } : null,
+    sum: `${blocked} blocked · ${masked} masked`,
+    data: { blocked, masked, alert: r.alert ?? null, events },
+  });
+}
+
+function usageCard(r, ctx) {
+  const used = r.ctx?.usedK ?? 0, win = r.ctx?.windowK || 200;
+  const pct = Math.min(100, Math.round((used / win) * 100));
+  const limits = (Array.isArray(r.limits) ? r.limits : []).map((l) => ({
+    label: l.label, pct: Math.min(100, Math.max(0, Math.round(l.pct ?? 0))), note: l.resets ? `resets ${l.resets}` : "",
+  }));
+  let cache = null;
+  if (r.cache?.coldAt) {
+    const left = Math.max(0, r.cache.coldAt - ctx.now);
+    const ttl = (r.cache.ttl ?? 3600) * 1000;
+    cache = {
+      left: countdown(left),
+      pct: Math.round((left / ttl) * 100),
+      word: left <= 0 ? "cold" : left <= 300_000 ? "cooling" : "warm",
+    };
+  }
+  return card("usage", MOD.cache, "Usage", {
+    sum: `${pct}% context`,
+    data: { ctx: { pct, label: `${used}k / ${win}k · ${pct}%` }, limits, cache },
+  });
+}
+
+const PROC_WORD = { starting: "starting…", ready: "running", stopped: "stopped", exited: "exited" };
+function procsCard(r, ctx) {
+  const procs = (Array.isArray(r.procs) ? r.procs : []).map((p) => ({
+    id: p.id, cmd: p.cmd, port: p.port ? `:${p.port}` : "", pid: p.pid ?? null,
+    status: PROC_WORD[p.status] ? p.status : "ready",
+    word: PROC_WORD[p.status] ?? "running",
+    up: p.status === "ready" && p.since ? `up ${ago(p.since, ctx.now)}` : "",
+  }));
+  const live = procs.filter((p) => p.status === "ready" || p.status === "starting").length;
+  return card("procs", MOD.dock, "Processes", {
+    count: procs.length ? { n: live, tone: null } : null,
+    sum: procs.length ? "process dock" : "none docked",
+    data: { procs },
+  });
+}
+
+const KIND_LETTER = { read: "R", edited: "E", created: "C" };
+function touchedCard(r, ctx) {
+  const files = (Array.isArray(r.files) ? r.files : []).map((f) => {
+    const kinds = new Set(f.kinds ?? []);
+    const kind = kinds.has("created") ? "C" : kinds.has("edited") ? "E" : "R";
+    const cut = f.path.lastIndexOf("/") + 1;
+    return { kind, dir: f.path.slice(0, cut), file: f.path.slice(cut), ago: ago(f.at, ctx.now), at: f.at, note: f.note ?? "" };
+  }).sort((a, b) => b.at - a.at);
+  const n = (k) => files.filter((f) => f.kind === k).length;
+  const filter = ["R", "E", "C"].includes(ctx.touchFilter) ? ctx.touchFilter : "all";
+  return card("touched", MOD.touch, "Touched", {
+    count: files.length ? { n: files.length, tone: null } : null,
+    sum: files.length ? `${n("E")} edited · ${n("C")} created` : "nothing yet",
+    data: {
+      filter,
+      chips: [["all", "All"], ["R", `Read ${n("R")}`], ["E", `Edited ${n("E")}`], ["C", `Created ${n("C")}`]],
+      files: files.filter((f) => filter === "all" || f.kind === filter),
+      total: files.length,
+    },
+  });
+}
+
+function mentionsCard(r) {
+  const attached = Array.isArray(r.attached) ? r.attached : [];
+  return card("mentions", MOD.mentions, "Pane mentions", {
+    count: attached.length ? { n: attached.length, tone: null } : null,
+    sum: r.draft ? `@pane:${r.draft} in the prompt` : attached.length ? "attached" : "none",
+    data: { draft: r.draft ?? null, attached },
+  });
+}
+
+function detachCard(r) {
+  const a = r.agent ?? null;
+  return card("detach", MOD.detach, "Detach", {
+    sum: a ? `${a.id} · ${a.status}` : "in this pane",
+    data: { agent: a },
+  });
+}
+
+/// Everything the Claude button and the sidebar show for one pane, or null
+/// when they don't exist ([modsPresent]). `state` is its host's
+/// claude_mods_list answer, `reports` its modReportsOf, `host` the host's
+/// name as the app says it; `ui` the sidebar's own: `folded` (a Set of card
+/// ids) and `touchFilter`.
+///
+/// Answers `{ tone, label, allOff, needs, cards }`: the button's dot
+/// (status bridge's state; "on" without it), its tooltip, whether every
+/// mod is off, how many cards wait on the person, and the cards in order —
+/// Claude first, then whatever waits on you, Turn, kit guard, the shield,
+/// Usage, Processes, Touched, mentions, detach, and a quiet collision guard
+/// last. Each card is `{ id, mod, title, count, sum, urgent, folded, data }`.
+export function modsView({ state, reports, now = Date.now(), host = "This Mac", ui = {} } = {}) {
+  if (!modsPresent(state, reports)) return null;
+  const on = enabledOf(state) ?? new Set();
+  const by = new Map(reports.mods.filter((r) => on.has(r.id)).map((r) => [r.id, r]));
+  const ctx = { now, host, touchFilter: ui.touchFilter ?? "all" };
+  const b = by.get(MOD.bridge) ?? null;
+  const claude = claudeCard(b, ctx);
+  const rest = [];
+  if (b) rest.push(turnCard(b, ctx));
+  const BUILD = [
+    [MOD.kit, kitCard], [MOD.shield, shieldCard], [MOD.cache, usageCard], [MOD.dock, procsCard],
+    [MOD.touch, touchedCard], [MOD.mentions, mentionsCard], [MOD.detach, detachCard], [MOD.collision, collisionCard],
+  ];
+  for (const [id, make] of BUILD) if (by.has(id)) rest.push(make(by.get(id), ctx));
+  const urgent = rest.filter((c) => c.urgent);
+  const cards = [claude, ...urgent, ...rest.filter((c) => !c.urgent)].map((c) => ({ ...c, folded: !!ui.folded?.has?.(c.id) }));
+  const tone = b ? claude.data.state : "on";
+  const label = b ? `Claude Code — ${claude.data.line}` : `Claude Code on ${host}`;
+  return { tone, label, allOff: on.size === 0 || by.size === 0, needs: urgent.length, cards };
+}

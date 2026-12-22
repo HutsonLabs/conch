@@ -67,6 +67,7 @@ import { barText, countdownFraction } from "./termBar.js";
 import { connLabel } from "./hostPaths.js";
 import { connKey, placeTag } from "./anchors.js";
 import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./programStatus.js";
+import { dropModReports, setModReports } from "./claudeModsModel.js";
 import { el, mkBtn } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { tabClosePrompt, paneBusy } from "./shellSessions.js";
@@ -176,6 +177,12 @@ export function termAt(el) {
 }
 /// The focused shell's backend session key — what session_info is asked about.
 export const activeTermId = () => paneOf(active)?.id ?? null;
+/// The focused shell and its host (`conn` null: this machine), or null:
+/// whose Claude Code the Claude button speaks for (claudeModsBar.js).
+export function activeShellHost() {
+  const pane = paneOf(active);
+  return pane ? { termId: pane.id, conn: pane.conn ?? null } : null;
+}
 
 /// Where the focused shell stands, for the phone's key row and compose line
 /// (mobileUi.js): at a prompt it announced (OSC 133), running something, in
@@ -2466,7 +2473,7 @@ export async function writeToShell(termId, data) {
 /// Wire a shell's output/exit listeners. Separate from makePane because
 /// listen() is async and the caller wants the pane object synchronously.
 async function wire(tab, pane) {
-  const [offOut, offExit, offSize, offStatus, offResync] = await Promise.all([
+  const [offOut, offExit, offSize, offStatus, offMods, offResync] = await Promise.all([
     listen(`pty://output/${pane.id}`, (e) => {
       // A replaced shell's reader may still be draining; its bytes carry the
       // old generation and must not paint into the new shell's screen — even
@@ -2509,6 +2516,13 @@ async function wire(tab, pane) {
       const where = { name: tabTitle(tab), host: placeTag(pane.conn) };
       setProgramStatus(pane.id, where, e.payload.records);
     }),
+    // What its Claude Code mods report, for the Claude button and the card
+    // sidebar (claudeModsModel.js). Only the design site's demo backend
+    // sends it for now; nothing in the real backend does yet.
+    listen(`pty://mods/${pane.id}`, (e) => {
+      if (!pane.gate.passesOutput(e.payload.gen)) return;
+      setModReports(pane.id, { conn: pane.conn }, e.payload.mods, e.payload.now);
+    }),
     // Browser transport only: fired locally after a WS reopen, and when the
     // server says its broadcast ring lapped us. Never fires in the webview.
     listen("ws://resync", () => {
@@ -2520,8 +2534,10 @@ async function wire(tab, pane) {
     offExit();
     offSize();
     offStatus();
+    offMods();
     offResync();
     dropProgramStatus(pane.id);
+    dropModReports(pane.id);
   };
 }
 

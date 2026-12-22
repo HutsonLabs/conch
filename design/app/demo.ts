@@ -31,7 +31,7 @@ import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
 import { homedir } from "node:os";
-import { isLiveCommand, type Look, MODS, modOff, modsMenu, parseModCommand, playLive, playMods, type Player, SNAPSHOT } from "./mods.ts";
+import { idleReports, isLiveCommand, type Look, type ModReport, MODS, modOff, modsMenu, parseModCommand, playLive, playMods, type Player, SNAPSHOT } from "./mods.ts";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
@@ -236,8 +236,17 @@ function runCommand(line: string, cwd: string, off: Set<string> = new Set()): st
 type Shell = {
   id: string; cwd: string; line: string; gen: number; seq: number;
   cols: number; rows: number;
+  /// The host it runs on (pty_spawn's `conn`; null: this Mac): whose mod
+  /// switches its `claude` goes by.
+  conn: { host: string } | null;
   /// A mods scene playing in the pane (mods.ts): it takes the keys until it ends.
   player?: Player | null;
+  /// What its mods last reported to Conch's chrome (`pty://mods/<id>`), and
+  /// that as sent, to send only a change; `skew` how far its clock (a
+  /// scene's fast-forward) ran from the wall's when last sent.
+  reports?: ModReport[];
+  sent?: string;
+  skew?: number;
 };
 
 /* ---- agent sessions: the sidebar's Sessions view ----
@@ -375,8 +384,6 @@ export function backend(ctx: Ctx) {
   const installed = new Set(MODS.filter((m) => m.defaultEnabled).map((m) => m.id));
   // A switch since the demo started: running sessions would need /reload-plugins.
   let reload = false;
-  const offIds = () => new Set(MODS.filter((m) => !modOn.get(m.id)).map((m) => m.id));
-  const isOn = (n: number) => !!modOn.get(MODS[n - 1]?.id);
   const modsState = () => ({
     claude: { installed: true, path: "/usr/local/bin/claude", version: "2.1.353" },
     dir: "/Users/hutson/.conch/claude-mods",
@@ -418,21 +425,60 @@ export function backend(ctx: Ctx) {
       error: null,
     };
   };
+  // A shell's mod switches: its host's (this Mac's, or the server's).
+  const switchesOf = (sh: Shell) => (sh.conn ? serverOf(sh.conn).on : modOn);
+  const onIn = (sh: Shell) => (id: string) => !!switchesOf(sh).get(id);
+  const offIn = (sh: Shell) => new Set(MODS.filter((m) => !onIn(sh)(m.id)).map((m) => m.id));
+  /// The pane's mods report to Conch's chrome: `pty://mods/<id>`, the whole
+  /// set, sent when it changed. What the app's Claude button and card
+  /// sidebar draw (ui/src/claudeModsBar.js); the real channel would be each
+  /// mod's `conch mod put <mod> --json` (or OSC 7501 records with an id).
+  const report = (sh: Shell, mods: ModReport[], now = Date.now()) => {
+    sh.reports = mods;
+    const text = JSON.stringify(mods);
+    const skew = now - Date.now();
+    if (text === sh.sent && Math.abs(skew - (sh.skew ?? 0)) < 1000) return;
+    sh.sent = text;
+    sh.skew = skew;
+    ctx.emit(`pty://mods/${sh.id}`, { gen: sh.gen, now, mods });
+  };
+  /// A switch changed: a shell with no session running has its mods
+  /// report again (one turned on says its at-rest state, one turned off is
+  /// gone); a running session's next draw does it there.
+  const resettle = (conn: { host: string } | null) => {
+    for (const sh of shells.values()) {
+      if (!sh.reports || sh.player || (sh.conn?.host ?? null) !== (conn?.host ?? null)) continue;
+      const on = onIn(sh);
+      const had = new Map(sh.reports.map((r) => [r.id, r]));
+      report(sh, idleReports(on).map((r) => had.get(r.id) ?? r));
+    }
+  };
   function play(sh: Shell, from: number, auto: boolean | "live") {
+    const on = onIn(sh);
+    // A single scene's mods say their at-rest state; status bridge follows
+    // the scene's own 7501 records. The live session reports for itself.
+    if (auto !== "live") report(sh, idleReports(on));
     const io = {
       cols: () => sh.cols,
       rows: () => sh.rows,
       write: (s: string) => out(sh, s),
       delay,
-      status: (records: unknown[]) => ctx.emit(`pty://status/${sh.id}`, { gen: sh.gen, records }),
+      status: (records: unknown[]) => {
+        ctx.emit(`pty://status/${sh.id}`, { gen: sh.gen, records });
+        const rec = (records as { state: string; title: string | null; msg: string | null }[])[0];
+        if (auto === "live" || !rec || !sh.reports) return;
+        report(sh, sh.reports.map((r) => (r.id === "conch-status-bridge" ? { ...r, state: rec.state, title: rec.title, detail: rec.msg, since: Date.now() } : r)));
+      },
+      mods: (mods: ModReport[], now: number) => report(sh, mods, now),
       detach: (row: unknown) => detached.push(row),
       live: (title: string | null, screen: string | null) => {
         live = screen == null ? null : { title, screen, at: Math.floor(Date.now() / 1000) };
       },
     };
+    const isOnHere = (n: number) => on(MODS[n - 1]?.id ?? "");
     const player = auto === "live"
-      ? playLive(io, ctx.look ?? deviceLook(), isOn, (n) => void H.claude_mods_set({ name: MODS[n - 1].id, enabled: !isOn(n) }))
-      : playMods(io, from, auto, isOn);
+      ? playLive(io, ctx.look ?? deviceLook(), isOnHere, (n) => void H.claude_mods_set({ name: MODS[n - 1].id, enabled: !isOnHere(n), conn: sh.conn ?? undefined }))
+      : playMods(io, from, auto, isOnHere);
     sh.player = player;
     player.done
       .catch((e) => console.error("demo: mods scene failed", e))
@@ -491,12 +537,34 @@ export function backend(ctx: Ctx) {
         m.on.set(name, !!enabled);
         m.reload = true;
         if (enabled) m.installed.add(name);
+        resettle(conn);
         return serverModsState(conn);
       }
       modOn.set(name, !!enabled);
       reload = true;
       if (enabled) installed.add(name);
+      resettle(null);
       return modsState();
+    },
+    // A card's button (ui/src/claudeModsBar.js), back to the mod: the
+    // running session takes it, else the pane's last reports change as the
+    // mod would make them. Not a command the real backend has: the cards
+    // only show when something reports, and buttons talking back is the open
+    // question (design/claude-mods-chrome.html's notes).
+    claude_mod_action: ({ termId, mod, action, target = null }) => {
+      const sh = shells.get(termId);
+      if (!sh?.reports) throw `no mods report in ${termId}`;
+      if (!onIn(sh)(mod)) throw `${mod} is off`;
+      if (sh.player?.act?.(mod, action, target)) return true;
+      const change = (fn: (r: any) => ModReport) => report(sh, sh.reports!.map((r) => (r.id === mod ? fn(r) : r)));
+      if (mod === "conch-process-dock") {
+        const status = action === "stop" ? "stopped" : "ready";
+        change((r) => ({ ...r, procs: (r.procs ?? []).map((p: any) => (p.id === target ? { ...p, status, since: Date.now(), pid: status === "ready" ? p.pid + 7 : p.pid } : p)) }));
+      } else if (mod === "conch-collision-guard" && (action === "allow" || action === "deny")) {
+        change((r) => (r.pending ? { ...r, pending: null, last: { verdict: action, path: r.pending.path, by: r.pending.by, at: Date.now() } } : r));
+      } else if (mod === "conch-kit-guard") change((r) => ({ ...r, deny: null }));
+      else return false;
+      return true;
     },
     os_reduce_transparency: () => false,
     gui_windows: () => [],
@@ -593,8 +661,8 @@ export function backend(ctx: Ctx) {
       return { matches, capped: out.length >= 500 };
     },
 
-    pty_spawn: ({ termId, cwd, cols, rows }) => {
-      const sh: Shell = { id: termId, cwd: cwd || REPO, line: "", gen: ++gen, seq: 0, cols: cols || 100, rows: rows || 30 };
+    pty_spawn: ({ termId, cwd, cols, rows, conn }) => {
+      const sh: Shell = { id: termId, cwd: cwd || REPO, line: "", gen: ++gen, seq: 0, cols: cols || 100, rows: rows || 30, conn: conn?.host ? conn : null };
       shells.set(termId, sh);
       setTimeout(() => out(sh, `\x1b[2mConch demo shell · type help\x1b[0m\r\n${PROMPT(sh.cwd)}`), 80);
       return sh.gen;
@@ -616,7 +684,8 @@ export function backend(ctx: Ctx) {
             continue;
           }
           const mod = parseModCommand(line);
-          const off = offIds();
+          const off = offIn(sh);
+          const isOn = (n: number) => onIn(sh)(MODS[n - 1]?.id ?? "");
           // An off mod isn't played: it says where to turn it on. `all`
           // passes over the off ones, and says which.
           const refusal =
@@ -637,6 +706,9 @@ export function backend(ctx: Ctx) {
             continue;
           }
           out(sh, `\r\n${OSC("C")}${refusal ?? runCommand(line, sh.cwd, off)}${OSC("D;0")}${PROMPT(sh.cwd)}`);
+          // `claude mods`: the host's Claude Code and its mods, at rest, in
+          // Conch's chrome (the Claude button, the card sidebar).
+          if (!refusal && /^claude mods$/.test(line.trim().replace(/\s+/g, " "))) report(sh, idleReports(onIn(sh)));
         } else if (ch === "\x7f") {
           if (sh.line) {
             sh.line = sh.line.slice(0, -1);

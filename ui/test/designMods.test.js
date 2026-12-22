@@ -632,3 +632,81 @@ test("claude mods live: 1–9 turn a mod on and off as it plays, the same switch
   w.send("q");
   await w.until(() => prompts(w.text()) === 1, "the shell back");
 }, 30000);
+
+/* ---- what the mods report to Conch's chrome (pty://mods, ui/src/claudeModsModel.js) ---- */
+
+const modReports = (events, term = "t1") => events.filter((e) => e.event === `pty://mods/${term}`).map((e) => e.payload);
+const lastReport = (events, term = "t1") => modReports(events, term).at(-1);
+const reportOf = (payload, id) => payload?.mods.find((r) => r.id === id);
+
+test("claude mods: the mods that are on report at rest to Conch's chrome; off ones say nothing", async () => {
+  const w = world({ allOn: false });
+  w.send("claude mods\r");
+  await w.until(() => modReports(w.events).length > 0, "a report");
+  const r = lastReport(w.events);
+  const on = MODS.filter((m) => m.defaultEnabled).map((m) => m.id);
+  expect(r.mods.map((m) => m.id)).toEqual(on);
+  expect(typeof r.gen).toBe("number");
+  expect(typeof r.now).toBe("number");
+  expect(reportOf(r, "conch-status-bridge")?.state ?? "idle").toBe("idle");
+  // A plain command reports nothing.
+  const n = modReports(w.events).length;
+  w.send("ls\r");
+  await w.until(() => prompts(w.text.t1) === 2, "two prompts");
+  expect(modReports(w.events).length).toBe(n);
+});
+
+test("a switch in Settings takes a mod's report away at once, and brings it back at rest", async () => {
+  const w = world();
+  w.send("claude mods\r");
+  await w.until(() => modReports(w.events).length > 0, "a report");
+  expect(reportOf(lastReport(w.events), "conch-kit-guard")).toBeTruthy();
+  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: false });
+  expect(reportOf(lastReport(w.events), "conch-kit-guard")).toBeUndefined();
+  expect(lastReport(w.events).mods).toHaveLength(MODS.length - 1);
+  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: true });
+  expect(reportOf(lastReport(w.events), "conch-kit-guard")?.state).toBe("on");
+});
+
+test("claude mods live reports each mod's state as the session goes, and a card's button reaches the mod", async () => {
+  const w = await live();
+  const r = lastReport(w.events);
+  expect(r.mods.map((m) => m.id).sort()).toEqual([...NAMES].sort());
+  const bridge = reportOf(r, "conch-status-bridge");
+  expect(bridge.state).toBe("done");
+  expect(bridge.turns).toBeGreaterThanOrEqual(2);
+  expect(bridge.marks.length).toBeGreaterThan(0);
+  // Somewhere along the way it was working, and collision guard paused an edit.
+  expect(modReports(w.events).some((p) => reportOf(p, "conch-status-bridge")?.state === "working")).toBe(true);
+  expect(modReports(w.events).some((p) => reportOf(p, "conch-collision-guard")?.pending?.path?.endsWith("minimap.js"))).toBe(true);
+  expect(reportOf(r, "conch-kit-guard").decisions.at(-1).jj).toContain("jj commit");
+  expect(reportOf(r, "conch-secret-shield").blocked).toBe(1);
+  expect(reportOf(r, "conch-touch-map").files.map((f) => f.path)).toContain("ui/src/minimap.js");
+  expect(reportOf(r, "conch-detach").agent.id).toBe("ag-7f3");
+  expect(reportOf(r, "conch-cache-keeper").cache.coldAt).toBeGreaterThan(0);
+  const dev = reportOf(r, "conch-process-dock").procs[0];
+  expect(dev).toMatchObject({ id: "dev", status: "ready", port: 5173 });
+  // Stop, then start, from the card.
+  expect(await w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-process-dock", action: "stop", target: "dev" })).toBe(true);
+  expect(reportOf(lastReport(w.events), "conch-process-dock").procs[0].status).toBe("stopped");
+  await w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-process-dock", action: "start", target: "dev" });
+  await w.until(() => reportOf(lastReport(w.events), "conch-process-dock").procs[0].status === "ready", "dev running again");
+  // An off mod takes no button.
+  await w.demo.invoke("claude_mods_set", { name: "conch-process-dock", enabled: false });
+  await expect(w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-process-dock", action: "stop", target: "dev" })).rejects.toBeDefined();
+  w.send("q");
+  await w.until(() => prompts(w.text()) === 1, "the shell back");
+}, 30000);
+
+test("a shell on a server goes by that server's switches", async () => {
+  const w = world({ allOn: false });
+  await w.demo.invoke("pty_spawn", { termId: "t2", cwd: null, cols: 100, rows: 30, conn: { host: "studio", user: "hutson" } });
+  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: false });
+  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: true, conn: { host: "studio", user: "hutson" } });
+  await w.demo.invoke("pty_write", { termId: "t2", data: "claude mods\r" });
+  await w.until(() => modReports(w.events, "t2").length > 0, "studio's report");
+  expect(reportOf(lastReport(w.events, "t2"), "conch-kit-guard")).toBeTruthy();
+  w.send("claude mods\r");
+  await w.until(() => modReports(w.events).length > 0, "this Mac's report");
+  expect(reportOf(lastReport(w.events), "conch-kit-guard")).toBeUndefined();
+});
