@@ -202,3 +202,15 @@ test('under a conch without `mod link`, or in no pane of its own, nothing is lin
   await settle(clock)
   expect(link.opened).toEqual([])
 })
+
+test('under an older conch in its pane, it asks again and links once a newer one is there', async ($, on) => {
+  let mods: number | undefined
+  const link = mockLink(on, { panes: () => JSON.stringify([{ id: 'hut_sh_here', pid: 1, here: true, mods }]) })
+  const clock = machine(on, [])
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await settle(clock)
+  expect(link.opened).toEqual([])
+  mods = 1
+  await settle(clock, 31_000)
+  expect(link.opened.length).toBe(1)
+})

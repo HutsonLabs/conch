@@ -90,7 +90,7 @@
 //
 // The CLI (`main_from`) is `hut-server conch …` (or `hut-server th …`), and
 // `conch …` itself when the binary is run under that name, or `th …`, its
-// name before 27.1: every daemon keeps `~/.conch/bin/conch` and
+// name before 27.1: the newest version's daemon keeps `~/.conch/bin/conch` and
 // `~/.conch/bin/th` pointing at itself (`link_th`; the app dir, under its old
 // name `~/.term-hut` on a host set up before 27.1), and holders put that
 // dir first on their shells' PATH (hold.rs), so an agent in a pane on the
@@ -102,6 +102,7 @@
 // that wouldn't start), 80 the pane has no holder, 81 its holder went away
 // (wait: the shell exited before the text showed), 82 protocol mismatch.
 
+use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -132,8 +133,8 @@ pub const PANES: &str = "pane.list";
 /// How long `pane.status` waits for the holder's record to show the report.
 const STATUS_SETTLE: Duration = Duration::from_secs(2);
 
-/// The links, under the app dir (hut_core::app_dir), every daemon points at
-/// its own binary, so the pane CLI is at a fixed place on the host under both
+/// The links, under the app dir (hut_core::app_dir), the newest version's
+/// daemon points at its own binary, so the pane CLI is at a fixed place on the host under both
 /// its names — `conch`, and `th` from before 27.1 (scripts and agents' habits
 /// say `th`, forever); hold puts their dir on each shell's PATH.
 pub const CONCH_LINK: &str = "bin/conch";
@@ -792,20 +793,67 @@ pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sy
     }
 }
 
+/// How often a running daemon looks whether the links are still right.
+const LINK_LOOK: Duration = Duration::from_secs(3);
+
 /// Point [`CONCH_LINK`] and [`TH_LINK`] at this daemon's own binary, as the notch points
 /// `hut-hook` (hut_core::notch::swap_link: an atomic replace, nothing done
-/// when it already points here). Every daemon start does it, so the newest
-/// daemon to start owns the link, and one left at a binary a later install
-/// pruned (#41 keeps only the current, previous and live holders' versions)
-/// is re-pointed by the next start.
+/// when it already points here), unless one works and is a newer version's:
+/// clients of different versions share a host, each with its own daemon, and
+/// the newest version owns the links whichever started last.
 fn link_th() {
     let (Some(home), Ok(exe)) = (std::env::home_dir(), std::env::current_exe()) else { return };
     let dir = hut_core::app_dir::under(&home);
-    for link in [CONCH_LINK, TH_LINK] {
-        if let Err(e) = hut_core::notch::swap_link(&dir.join(link), &exe) {
-            log(Level::Warn, format_args!("{link}: {e}"));
+    let links = [CONCH_LINK, TH_LINK].map(|l| dir.join(l));
+    for link in &links {
+        if !(link.exists() && link_cmp(link) == Some(Ordering::Greater)) {
+            point_link(link, &exe);
         }
     }
+    // Releases through 261222.847 take the links at every start, whatever
+    // they point at, so an older client connecting would leave the host's
+    // panes with its old CLI: taken back while this daemon runs.
+    std::thread::spawn(move || loop {
+        std::thread::sleep(LINK_LOOK);
+        for link in &links {
+            if let Some(why) = link_stale(link) {
+                if point_link(link, &exe) {
+                    log(Level::Info, format_args!("{}: taken back ({why})", link.display()));
+                }
+            }
+        }
+    });
+}
+
+fn point_link(link: &Path, exe: &Path) -> bool {
+    match hut_core::notch::swap_link(link, exe) {
+        Ok(()) => true,
+        Err(e) => {
+            log(Level::Warn, format_args!("{}: {e}", link.display()));
+            false
+        }
+    }
+}
+
+/// How the version `link`'s target is named for compares with this build's.
+fn link_cmp(link: &Path) -> Option<Ordering> {
+    hut_proto::install::binary_version_cmp(&std::fs::read_link(link).ok()?, env!("CARGO_PKG_VERSION"))
+}
+
+/// Why the CLI link `link` should be pointed at this build: it is missing,
+/// leads nowhere, or leads to an older version's server. None for any other
+/// that works (the same or a newer version's, or one whose name carries no
+/// version), and for a file that isn't a link.
+pub fn link_stale(link: &Path) -> Option<String> {
+    let Ok(meta) = std::fs::symlink_metadata(link) else { return Some("none there".into()) };
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let old = std::fs::read_link(link).ok()?;
+    if !link.exists() {
+        return Some(format!("it led nowhere: {}", old.display()));
+    }
+    (link_cmp(link) == Some(Ordering::Less)).then(|| format!("it led to an older version: {}", old.display()))
 }
 
 /// Remove the ctl sockets of daemons whose pid is gone.

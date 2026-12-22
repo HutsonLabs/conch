@@ -18,7 +18,9 @@
 // Pure functions only: the caller runs `uname -sm`, `ls -1` of SERVER_DIR,
 // and `command -v curl wget` and passes the raw output.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -373,14 +375,24 @@ fn argv_version(argv: &str) -> Result<Option<String>, NotAHolder> {
     };
     let version = words[..hold].iter().find_map(|w| {
         let base = w.rsplit('/').next()?;
-        let server = base.strip_prefix(SERVER_PREFIX).or_else(|| base.strip_prefix(LEGACY_SERVER_PREFIX));
-        let v = match server {
-            Some(rest) => rest.split_once('-')?.1,
-            None => base.strip_prefix("hold-")?,
-        };
+        let v = server_name_version(base).or_else(|| base.strip_prefix("hold-"))?;
         parse_version(v).map(|_| v.to_string())
     });
     Ok(version)
+}
+
+/// What follows `conch-server-{channel}-` (or the legacy prefix) in `name`.
+fn server_name_version(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(SERVER_PREFIX).or_else(|| name.strip_prefix(LEGACY_SERVER_PREFIX))?;
+    Some(rest.split_once('-')?.1)
+}
+
+/// How the version in the file name of the installed server binary `binary`
+/// compares with `version`; `None` when the name carries none (the app's
+/// binary, a dev build) or either can't be read.
+pub fn binary_version_cmp(binary: &Path, version: &str) -> Option<Ordering> {
+    let theirs = parse_version(server_name_version(binary.file_name()?.to_str()?)?)?;
+    Some(theirs.cmp(&parse_version(version)?))
 }
 
 /// `26.9.10` → `[26, 9, 10]`; `None` unless every part is a number.

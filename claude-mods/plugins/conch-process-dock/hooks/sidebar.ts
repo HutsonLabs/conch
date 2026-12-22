@@ -34,17 +34,23 @@ export type SidebarOptions = {
 // Reports go out at most this often.
 const SETTLE_MS = 120
 const RETRY_MS = 10_000
+// How soon to ask again when the pane's `conch` is one from before `mod link`.
+const OLD_CONCH_MS = 30_000
 const MAX_CARRY = 64 * 1024
 
 // Whether `conch panes --json` says this process runs in a pane, under a
 // conch that has `mod link`. (An older one may open an unknown word as a file.)
 export function canLink(stdout: string): boolean {
+  return hereRow(stdout)?.mods === 1
+}
+
+function hereRow(stdout: string): { mods?: unknown } | undefined {
   try {
     const rows: unknown = JSON.parse(stdout)
 
-    return Array.isArray(rows) && rows.some((row: { here?: unknown; mods?: unknown } | null) => row?.here === true && row.mods === 1)
+    return Array.isArray(rows) ? rows.find((row: { here?: unknown } | null) => row?.here === true) : undefined
   } catch {
-    return false
+    return undefined
   }
 }
 
@@ -107,8 +113,17 @@ async function run($: Engine, mine: SidebarOptions): Promise<void> {
     // Asked each time: an upgrade under a running session changes the answer.
     const listed = await $.process.run(['conch', 'panes', '--json'], { timeoutMs: 5000 })
 
-    if (listed.exitCode !== 0 || !canLink(listed.stdout)) {
+    if (listed.exitCode !== 0 || hereRow(listed.stdout) === undefined) {
       return
+    }
+
+    if (!canLink(listed.stdout)) {
+      // An older conch: a client on an older release put its own there, and
+      // a newer server or app takes the place back.
+      await new Promise<void>(resolve => {
+        $.clock.after(OLD_CONCH_MS, resolve)
+      })
+      continue
     }
     await hold($, mine).catch(() => undefined)
     child = undefined

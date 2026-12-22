@@ -352,6 +352,10 @@ fn resign_copy(copy: &Path) -> io::Result<()> {
 /// would have copied, which still works until the app is next updated.
 fn hold_exe() -> Result<PathBuf, String> {
     static EXE: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    // At every spawn: an older daemon may have taken the link since.
+    if let (Some(home), Ok(exe)) = (std::env::var_os("HOME"), tauri::utils::platform::current_exe()) {
+        link_conch_cli(Path::new(&home), &exe);
+    }
     EXE.get_or_init(|| {
         // Tauri's path rather than std's (shells::local_tap says why).
         let exe = tauri::utils::platform::current_exe().map_err(|e| e.to_string())?;
@@ -360,7 +364,6 @@ fn hold_exe() -> Result<PathBuf, String> {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return Ok(src);
         };
-        link_conch_cli(&home, &exe);
         let (dest, installed) = match &helper {
             Some(h) => {
                 let dest = signed_hold_bin(&home);
@@ -401,28 +404,22 @@ fn hold_exe() -> Result<PathBuf, String> {
 /// alone had neither, so its panes had no `conch` unless the person ran
 /// `conch install-cli`, and the mods' cards never showed. The app's binary
 /// answers those verbs the same (cli.rs: hut_server::ctl::is_verb), so the
-/// link points at it when there is none or the one there leads nowhere; a
-/// daemon's working link is left to the daemon.
+/// link points at it when there is none, or the one there leads nowhere or
+/// to an older version's server (hut_server::ctl::link_stale); a working link
+/// of the same or a newer version is left to its daemon.
 fn link_conch_cli(home: &Path, exe: &Path) {
+    // One at a time: panes open together, and swap_link stages by pid.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let dir = hut_core::app_dir::under(home);
     for link in [hut_server::ctl::CONCH_LINK, hut_server::ctl::TH_LINK] {
         let path = dir.join(link);
-        if let Some(why) = conch_link_wanted(&path) {
+        if let Some(why) = hut_server::ctl::link_stale(&path) {
             match hut_core::notch::swap_link(&path, exe) {
                 Ok(()) => tracing::info!(link = %path.display(), exe = %exe.display(), "holders: linked the conch CLI ({why})"),
                 Err(e) => tracing::warn!(link = %path.display(), "holders: could not link the conch CLI: {e}"),
             }
         }
-    }
-}
-
-/// Why `link` should be pointed at the app: it is missing, or a link that
-/// leads nowhere. None for anything that works, or a file that isn't a link.
-fn conch_link_wanted(link: &Path) -> Option<&'static str> {
-    match std::fs::symlink_metadata(link) {
-        Err(_) => Some("none there"),
-        Ok(m) if m.file_type().is_symlink() && !link.exists() => Some("the old one led nowhere"),
-        Ok(_) => None,
     }
 }
 
@@ -1272,7 +1269,24 @@ mod tests {
         hut_core::notch::swap_link(&conch, &daemon).unwrap();
         link_conch_cli(h.path(), &app);
         assert_eq!(std::fs::read_link(&conch).unwrap(), daemon);
+        // So does one of the app's own version, or a newer one.
+        let server = |v: &str| {
+            let p = h.path().join(format!("conch-server-stable-{v}"));
+            std::fs::write(&p, "srv").unwrap();
+            p
+        };
+        for v in [env!("CARGO_PKG_VERSION"), "999999.0.0"] {
+            let daemon = server(v);
+            hut_core::notch::swap_link(&conch, &daemon).unwrap();
+            link_conch_cli(h.path(), &app);
+            assert_eq!(std::fs::read_link(&conch).unwrap(), daemon);
+        }
+        // An older version's doesn't, though it works.
+        hut_core::notch::swap_link(&conch, &server("261220.2222.249")).unwrap();
+        link_conch_cli(h.path(), &app);
+        assert_eq!(std::fs::read_link(&conch).unwrap(), app);
         // One that leads nowhere (that daemon's binary pruned): the app's again.
+        hut_core::notch::swap_link(&conch, &daemon).unwrap();
         std::fs::remove_file(&daemon).unwrap();
         link_conch_cli(h.path(), &app);
         assert_eq!(std::fs::read_link(&conch).unwrap(), app);

@@ -12,7 +12,7 @@
 //! targets → Unsupported, detected at Probe before any download".
 
 use hut_proto::install::{
-    asset_url, binary_name, download_url, installed_binary, legacy_binary_name, plan_install, Channel, Downloader,
+    asset_url, binary_name, binary_version_cmp, download_url, installed_binary, legacy_binary_name, plan_install, Channel, Downloader,
     InstallPlan, Probe, Target,
 };
 
@@ -191,4 +191,18 @@ fn asset_urls_take_the_name_they_are_given() {
         "https://hutsonlabs.com/conch/releases/download/v26.12.15/hut-server-stable-26.12.15-x86_64-unknown-linux-musl.gz"
     );
     assert_eq!(asset_url(V, "conch-server-stable-26.9.10-aarch64-apple-darwin.gz"), url("stable", "aarch64-apple-darwin"));
+}
+
+#[test]
+fn an_installed_binarys_version_compares_by_its_name() {
+    use std::cmp::Ordering::*;
+    let cmp = |name: &str| binary_version_cmp(&std::path::Path::new("/h/server").join(name), "261222.847.269");
+    assert_eq!(cmp("conch-server-stable-261220.2222.249"), Some(Less));
+    assert_eq!(cmp("hut-server-stable-26.12.15"), Some(Less));
+    assert_eq!(cmp("conch-server-stable-261222.847.269"), Some(Equal));
+    // By number, not by text.
+    assert_eq!(cmp("conch-server-nightly-261222.1005.1"), Some(Greater));
+    for unversioned in ["term-hut", "conch-server", "conch-server-stable-dev"] {
+        assert_eq!(cmp(unversioned), None, "{unversioned}");
+    }
 }

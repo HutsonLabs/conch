@@ -426,8 +426,8 @@ fn ctl_the_th_link_follows_the_daemon_binary() {
     let _c = Client::connect_as(&home, "ws", "aa", 1);
     assert!(links_to(&home, std::path::Path::new(BIN)), "re-pointed at the running daemon's binary");
 
-    // Another version's daemon starts: the link follows it.
-    let other = home.scratch("bin").join("hut-server-stable-99.0.0");
+    // A newer version's daemon starts: the link follows it.
+    let other = home.scratch("bin").join("conch-server-stable-999999.0.0");
     std::fs::copy(BIN, &other).unwrap();
     let p = home.run_paths("other");
     let mut cmd = home.command_of(&other);
@@ -450,6 +450,40 @@ fn ctl_the_th_link_follows_the_daemon_binary() {
     unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
     let _ = child.wait();
     assert!(ok, "re-pointed at the newer daemon's binary");
+}
+
+/// A client on an older release starts its own daemon, which takes the links
+/// at every start (releases through 261222.847 do): the newer daemon running
+/// takes them back, or the host's panes keep a CLI without `mod link`.
+#[test]
+fn ctl_a_running_daemon_takes_the_links_back_from_an_older_version() {
+    let home = Home::new();
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    let bin = std::path::Path::new(BIN);
+    assert!(links_to(&home, bin));
+    let old = home.scratch("bin").join("conch-server-stable-1.0.0");
+    std::fs::copy(BIN, &old).unwrap();
+    let conch = hut_core::app_dir::under(home.path()).join(ctl::CONCH_LINK);
+    for link in [th_link(&home), conch.clone()] {
+        hut_core::notch::swap_link(&link, &old).unwrap();
+    }
+    assert!(links_to(&home, bin), "th stayed at the older version");
+    assert!(wait_until(WAIT, || std::fs::read_link(&conch).ok().as_deref() == Some(bin)), "conch stayed at the older version");
+}
+
+#[test]
+fn ctl_a_daemon_leaves_a_working_link_to_a_newer_version() {
+    let home = Home::new();
+    let newer = home.scratch("bin").join("conch-server-stable-999999.0.0");
+    std::fs::copy(BIN, &newer).unwrap();
+    let link = th_link(&home);
+    hut_core::notch::swap_link(&link, &newer).unwrap();
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    // Past the start's own linking (before its ctl socket) and a look after it.
+    let ctl_dir = home.data_dir().join("ctl");
+    assert!(wait_until(WAIT, || std::fs::read_dir(&ctl_dir).is_ok_and(|mut d| d.next().is_some())));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(std::fs::read_link(&link).unwrap(), newer);
 }
 
 #[test]

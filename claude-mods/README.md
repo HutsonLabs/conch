@@ -103,7 +103,9 @@ only the source's), so `claude plugin list` says which release a mod is from.
 The mods reach Conch through the `conch` command in the pane's shell (`conch
 panes`, `conch mod link`): holders put `~/.conch/bin` first on its PATH, where
 conch-server's daemon links `conch` to itself and the app links it to its own
-binary when nothing working is there.
+binary when nothing working is there. The newest version on the host keeps the
+link: an older client's server may take it, and the newer one takes it back. A
+mod that finds a `conch` without `mod link` asks again every 30 seconds.
 
 They stay ten plugins rather than one: Claude Code gives each plugin one row
 above the prompt, one status line and one on/off switch, and each mod draws its

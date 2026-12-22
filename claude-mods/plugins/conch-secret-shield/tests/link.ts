@@ -7,7 +7,7 @@
 // into each plugin's tests/link.ts (.devkit.toml [[copy]]).
 import type { On } from 'claude-code'
 
-export function mockLink(on: On, options: { panes?: string } = {}) {
+export function mockLink(on: On, options: { panes?: string | (() => string) } = {}) {
   const reports: Record<string, unknown>[] = []
   const opened: string[][] = []
   const lines: string[] = []
@@ -20,7 +20,7 @@ export function mockLink(on: On, options: { panes?: string } = {}) {
   on('process.run', { argv: 'panes' }, () => ({
     value: {
       exitCode: 0,
-      stdout: options.panes ?? JSON.stringify([{ id: 'hut_sh_here', title: '', cwd: '/w', command: 'zsh', pid: 1, here: true, mods: 1 }]),
+      stdout: (typeof options.panes === 'function' ? options.panes() : options.panes) ?? JSON.stringify([{ id: 'hut_sh_here', title: '', cwd: '/w', command: 'zsh', pid: 1, here: true, mods: 1 }]),
       stderr: '',
       isStdoutTruncated: false,
       isStderrTruncated: false,
