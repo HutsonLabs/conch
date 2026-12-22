@@ -1063,6 +1063,10 @@ mod tests {
         ),
         ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
         (
+            "device_key_public",
+            "THIS install's device public key (src/device_key.rs), from its Keychain or config dir; a browser served by `th web` must not be handed the host's identity",
+        ),
+        (
             "omarchy_theme",
             "THIS Linux desktop's Omarchy palette, for its native window; a browser keeps its own theme (omarchyTheme.js ignores a failed invoke)",
         ),

@@ -30,6 +30,7 @@ pub mod claude_mods;
 mod cli;
 mod complete;
 mod crash;
+mod device_key;
 mod hang;
 #[cfg(target_os = "linux")]
 mod desktop_chrome;
@@ -3152,6 +3153,7 @@ pub fn run() {
             cli::cli_status,
             #[cfg(desktop)]
             cli::cli_install,
+            device_key::device_key_public,
             #[cfg(desktop)]
             kit::kit_info,
             #[cfg(desktop)]

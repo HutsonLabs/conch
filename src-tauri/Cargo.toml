@@ -71,6 +71,10 @@ socket2 = { version = "0.6", features = ["all"] }
 russh-sftp = "2.3.0"
 clap = { version = "4", features = ["derive"] }
 base64 = "0.22"
+# The device key (src/device_key.rs, conch-direct §3 D1): an Ed25519 keypair
+# made on first use from a 32-byte seed. hut-proto holds only the public key's
+# text form; the signing lives here.
+ed25519-dalek = "3"
 if-addrs = "0.13"
 # gitignore-aware walks outside hut-core (lsp_install's workspace language
 # scan); listings and content search get theirs through hut-core.
@@ -121,6 +125,10 @@ axum-server = { version = "0.7", features = ["tls-rustls"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+
+# The device key's seed in the Keychain (src/device_key.rs), macOS and iOS.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+security-framework = "3"
 
 # The sleep/wake notification src/remote/wake.rs retries SSH workspaces on
 # (NSWorkspaceDidWakeNotification), and the Reduce transparency switch
