@@ -13,11 +13,16 @@
   the prompt that the engine prefixes with "⚠ <plugin>:", bands above the
   prompt, and panes docked beside the transcript. Here:
     - the top bar gets one button, Claude Code's mark with its state as a
-      dot; it (or ⌥⌘I) opens and closes a right sidebar of cards. No
-      dropdowns, no other mod icons, no separate toggle;
+      dot (no badge); it (or ⌥⌘I) opens and closes a right sidebar of cards.
+      No dropdowns, no other mod icons, no separate toggle;
     - the cards: Claude Code (the session's state, tool, turns), whatever
       waits on you (moved up under it), Turn, kit guard, Secret shield,
-      Usage, Processes, Touched and Collision guard;
+      Usage, Processes, Touched and Collision guard. They follow the focused
+      tab: another Claude tab shows its session, a shell or editor tab
+      closes the sidebar until a Claude tab is focused again;
+    - each card can be dragged (or moved with ↑/↓ on its grip) to another
+      place and closed with its ✕; the order and the closed cards are kept,
+      and Settings › Claude mods (the tray here) brings a card back;
     - all of it appears only when the focused pane's host has Claude Code
       (this Mac, or a server running conch-server); on a host without it the
       window is exactly today's.
@@ -160,9 +165,6 @@
   [data-tone="blocked"] > .tone { background: var(--yellow); border-color: var(--yellow); }
   [data-tone="working"] > .tone { border-color: var(--peach); animation: pulse 1.2s ease-in-out infinite; }
   @keyframes pulse { 50% { background: var(--peach); } }
-  /* How many cards wait on you (collision guard's pause, kit guard's deny). */
-  .badge { position: absolute; top: -2px; right: -2px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 99px;
-    background: var(--yellow); color: var(--bg); font: 600 9px/14px var(--font-ui); text-align: center; pointer-events: none; }
 
   /* ---- left sidebar (#sidebar), solid ---- */
   .lsb { position: absolute; z-index: 2; left: 0; top: 0; bottom: 0; width: var(--sbw); transition: translate 0.34s var(--sb-ease); }
@@ -226,9 +228,13 @@
     font: 700 10px var(--font-mono); color: var(--subtext); background: #2c2c2c; }
   .panes[data-count="2"] .panel-num { display: flex; }
   .panel.focus .panel-num { color: var(--accent); background: var(--accent-soft); }
-  .ptab { flex: none; width: 176px; height: 26px; margin-right: 2px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px;
-    border-radius: 12px; background: var(--surface); color: var(--text); font-size: 12px; cursor: default; }
-  .panes[data-count="2"] .panel:not(.focus) .ptab { color: var(--ctp-subtext0); }
+  /* Tabs: the front one on --surface, the rest bare until hovered. */
+  .ptab { flex: 0 1 176px; min-width: 72px; height: 26px; margin-right: 2px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px;
+    border-radius: 12px; background: none; color: var(--ctp-subtext0); font-size: 12px; cursor: pointer; }
+  .ptab:hover { background: var(--hover-bg); color: var(--text-alt); }
+  .ptab:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .ptab.active { background: var(--surface); color: var(--text); }
+  .panes[data-count="2"] .panel:not(.focus) .ptab.active { color: var(--ctp-subtext0); }
   .ptab .tab-ic { flex: none; width: 13px; height: 13px; display: flex; align-items: center; margin-right: 1px; }
   .ptab .tab-ic svg { width: 100%; height: auto; max-height: 100%; }
   .ptab .tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -250,6 +256,11 @@
   .t-user { color: var(--ctp-subtext0); background: #2a2a2a; }
   .caret { display: inline-block; width: 8px; height: 17px; vertical-align: -3px; background: var(--text); }
   .cc-prompt { margin-top: 6px; border-top: 1px solid #5a5a5a; border-bottom: 1px solid #5a5a5a; padding: 0 1ch; }
+  /* the editor tab: a file, line numbers in the gutter */
+  .ed { flex: 1; min-height: 0; overflow: hidden; margin-top: 8px; padding: 0 10px 16px 0; font: 12.5px/19px var(--font-mono); white-space: pre; color: var(--text); }
+  .ed .r { display: flex; } .ed .n { flex: none; width: 44px; padding-right: 14px; text-align: right; color: var(--ctp-overlay0); }
+  .ed .r.cur { background: var(--hover-bg); } .ed .r.cur .n { color: var(--text-alt); }
+  .k-kw { color: var(--ctp-mauve); } .k-str { color: var(--ctp-green); } .k-fn { color: var(--ctp-blue); } .k-cm { color: var(--ctp-overlay1); font-style: italic; } .k-num { color: var(--ctp-peach); }
   .cc-ask { margin-top: 6px; border: 1px solid var(--claude); border-radius: 6px; padding: 2px 1ch 4px; white-space: pre-wrap; }
 
   /* ---- the right sidebar: cards ---- */
@@ -257,7 +268,8 @@
     display: flex; flex-direction: column; transition: translate 0.34s var(--sb-ease), visibility 0s linear 0.34s; }
   .win:not([data-rsb="open"]) .rsb { translate: var(--rsbw) 0; visibility: hidden; }
   .win[data-rsb="open"] .rsb { transition: translate 0.34s var(--sb-ease), visibility 0s; }
-  .rsb-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px;
+  .rsb-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+    margin: 0 -8px; padding: 0 8px 8px;
     scrollbar-width: thin; scrollbar-color: #3a3a3a var(--bg-alt); }
   .rsb-foot { flex: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px; border-top: 1px solid var(--edge-alt);
     color: var(--ctp-overlay1); font-size: 10.5px; white-space: nowrap; overflow: hidden; }
@@ -267,27 +279,11 @@
   .rsb-foot b { font-weight: 500; color: var(--ctp-subtext0); }
   .rsb-foot code { font: 10px var(--font-mono); color: var(--ctp-subtext0); }
 
-  /* the session switcher (two Claude panes): the tree tabs' well and thumb */
-  .sess { position: relative; flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 32px; padding: 3px; margin-bottom: 8px;
-    border-radius: var(--well-r); background: var(--well); box-shadow: var(--well-shadow); }
-  .sess::before { content: ""; position: absolute; top: 3px; left: 3px; width: calc((100% - 6px) / 2); height: 26px; border-radius: 7px;
-    background: var(--thumb); box-shadow: var(--thumb-shadow); transition: translate 0.25s var(--sb-ease); }
-  .sess[data-i="1"]::before { translate: 100% 0; }
-  .sess button { position: relative; min-width: 0; height: 26px; border: 0; padding: 0 8px; background: none; border-radius: 7px; cursor: pointer;
-    display: flex; align-items: center; gap: 6px; color: var(--ctp-subtext0); font: 500 12px var(--font-ui); }
-  .sess button[aria-selected="true"] { color: var(--text); }
-  .sess .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sess .pn { flex: none; font: 700 10px var(--font-mono); color: var(--ctp-overlay1); }
-  .sess button[aria-selected="true"] .pn { color: var(--accent); }
   .sdot { flex: none; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--ctp-overlay1); }
   .sdot.done { background: var(--green); border-color: var(--green); }
   .sdot.blocked { background: var(--yellow); border-color: var(--yellow); }
   .sdot.error { background: var(--red); border-color: var(--red); }
   .sdot.working { border-color: var(--peach); animation: pulse 1.2s ease-in-out infinite; }
-  .sess-one { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 4px; margin-bottom: 8px; font-size: 12px; }
-  .sess-one .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-  .sess-one .where { flex: none; color: var(--ctp-overlay1); font-size: 11px; }
-
   .card { flex: none; border-radius: 12px; background: var(--bg); box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--edge); overflow: hidden; }
   .card.flash { animation: flash 0.9s ease; }
   .card.urgent { box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px #5a4d2c; }
@@ -301,9 +297,31 @@
   .card-b .ev::before { left: 4px; }
   .card-b .ev:hover { background: none; }
   .card .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .card-h { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 8px 0 6px; }
+  .card-h { display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 6px 0 2px; touch-action: none; cursor: grab; }
+  /* The grip: drag the header (or this) to move a card; ↑/↓ on it, or
+     ⌥↑/⌥↓ anywhere in the card, move it by keyboard. */
+  .grip { flex: none; width: 14px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--ctp-surface2);
+    display: grid; place-items: center; cursor: grab; }
+  .card-h:hover .grip { color: var(--ctp-overlay1); }
+  .grip:hover, .grip:focus-visible { color: var(--text); background: var(--hover-bg); outline: none; }
+  .grip svg { width: 6px; height: 12px; }
+  /* The card's ✕: hides this card (the mod keeps running). */
+  .card-x { width: 20px; height: 20px; margin-left: 2px; color: var(--ctp-overlay1); }
+  .card-x svg { width: 11px; height: 11px; }
+  .card-x:disabled { color: var(--ctp-surface2); background: none; cursor: default; }
+  /* Lifted while dragged: whole, solid, over the others, following the
+     pointer; the rest slide out of its way and it settles on drop. */
+  .card.dragging { position: relative; z-index: 5; cursor: grabbing; scale: 1.015;
+    box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--border-strong), 0 14px 30px #050505, 0 3px 8px #080808; }
+  .card.dragging .card-h, .card.dragging .grip { cursor: grabbing; }
+  .card.settling { position: relative; z-index: 4; }
+  body.card-dragging, body.card-dragging * { cursor: grabbing !important; }
+  .rsb-empty { padding: 18px 12px; border-radius: 12px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--edge);
+    font-size: 11.5px; line-height: 1.5; color: var(--ctp-overlay2); text-align: center; }
+  .rsb-empty b { color: var(--text-alt); font-weight: 600; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .fold { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 4px; border: 0; background: none;
-    border-radius: 7px; cursor: pointer; color: var(--text); font: 600 12px var(--font-ui); text-align: left; }
+    border-radius: 7px; cursor: inherit; color: var(--text); font: 600 12px var(--font-ui); text-align: left; }
   .fold:hover { background: var(--hover-bg); }
   .fold .chev { width: 12px; height: 12px; color: var(--ctp-overlay1); transition: rotate 0.15s; rotate: 90deg; }
   .card.folded .fold .chev { rotate: 0deg; }
@@ -449,9 +467,19 @@
   .loc-row .cc { flex: none; display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--ctp-overlay1); }
   .loc-row .cc .claude-mark { font-size: 0.625rem; }
 
-  .toast { position: absolute; z-index: 40; left: 50%; bottom: 18px; translate: -50% 0; padding: 7px 12px; border-radius: 9px; background: var(--surface);
-    box-shadow: inset 0 1px 0 #3f3f3f, 0 8px 24px #070707; font-size: 12px; color: var(--text); visibility: hidden; pointer-events: none; }
-  .toast.show { visibility: visible; }
+  /* The app's toast (ui/index.html .toast, ui/src/toast.js): under the bar's
+     right end, --surface with a 3px left edge in its kind's colour; it
+     drops in without a fade. */
+  .toast { position: absolute; z-index: 40; right: 14px; top: 54px; max-width: 22rem; display: flex; align-items: baseline;
+    padding: 7px 12px; border: 1px solid var(--border); border-left-width: 3px; border-radius: 8px; background: var(--surface);
+    box-shadow: 0 8px 24px #070707; font: 11px/1.45 var(--font-ui); color: var(--text-alt); visibility: hidden; pointer-events: none; }
+  .toast.show { visibility: visible; pointer-events: auto; animation: toast-in 0.2s var(--sb-ease); }
+  @keyframes toast-in { from { translate: 0 -10px; } }
+  .toast.ok { border-left-color: var(--green); } .toast.info { border-left-color: var(--accent); }
+  .toast .toast-text { flex: 1; min-width: 0; }
+  .toast .toast-act { flex: none; margin-left: 8px; padding: 0 4px; border: 0; border-radius: 4px; background: none; color: var(--accent);
+    font: 600 11px var(--font-ui); cursor: pointer; }
+  .toast .toast-act:hover { background: var(--bg-alt); }
 
   /* ================= outside the window ================= */
   .tray { margin: 12px 20px 0; padding: 10px 14px 12px; border-radius: 12px; background: #161616; box-shadow: inset 0 0 0 1px #262626; }
@@ -463,6 +491,8 @@
   .seg button:hover { color: var(--text); }
   .seg button[aria-pressed="true"] { background: var(--thumb); box-shadow: var(--thumb-shadow); color: var(--text); }
   .seg button:disabled { color: #4a4a4a; cursor: default; }
+  .seg .none { padding: 0 9px; line-height: 24px; color: #5a5a5a; font-size: 11.5px; }
+  .ctl.flash { animation: flash 0.9s ease; border-radius: 8px; }
   .hostline { margin-top: 8px; font-size: 11.5px; color: var(--ctp-subtext0); }
   .hostline b { color: var(--text); font-weight: 600; }
   .kbd { font: 10.5px var(--font-mono); padding: 1px 5px; border-radius: 4px; background: #262626; color: var(--text-alt); }
@@ -510,10 +540,28 @@
   <h2>How it would work</h2>
   <ul>
     <li><b>One button, a sidebar of cards.</b> The top bar gets Claude Code's mark and nothing else: its dot is status bridge's state
-      (idle hollow, working peach, waiting yellow, done green, error red) and a badge counts the cards that wait on you. A click on it (or
-      <span class="kbd">⌥⌘I</span>) opens and closes the right sidebar, open by default the first time something reports. What the old
-      design's kit guard, shield and Claude menus held are cards now (Claude Code first, then kit guard and Secret shield beside Turn,
-      Usage, Processes, Touched and Collision guard); a paused edit or a fresh deny moves its card up under Claude's. No dropdowns.</li>
+      (idle hollow, working peach, waiting yellow, done green, error red). There is no count badge: what waits on you shows as its card's
+      amber ring, moved up under Claude's. A click on the button (or <span class="kbd">⌥⌘I</span>) opens and closes the right sidebar, open
+      by default the first time something reports. What the old design's kit guard, shield and Claude menus held are cards now (Claude Code
+      first, then kit guard and Secret shield beside Turn, Usage, Processes, Touched and Collision guard). No dropdowns.</li>
+    <li><b>The cards follow the focused tab.</b> No title row or session switcher above them: the sidebar is the focused panel's front tab's.
+      Switching to another Claude Code tab (here "kit release on a jj checkout") shows that session's cards; a tab that isn't a Claude
+      session (the shell, the editor's <code>shield.ts</code>) closes the sidebar, and the next Claude tab opens it again if it was open.
+      On such a tab the button keeps the last Claude session's dot, and a click on it (or <span class="kbd">⌥⌘I</span>) goes back to that tab
+      with its cards. With two panels, focusing a panel is focusing its front tab. In the app this is the active tab's terminal id
+      (<code>claudeModsModel.js</code> already keys reports by pane): a tab is a Claude tab while its pane has mod reports.</li>
+    <li><b>Your order.</b> A card moves by dragging its header (or its grip): it lifts, whole and solid with a shadow, and follows the
+      pointer; the others slide out of its way and it settles into its slot on release (instant moves under
+      <code>prefers-reduced-motion</code>). By keyboard, <span class="kbd">↑</span>/<span class="kbd">↓</span> on the grip or
+      <span class="kbd">⌥↑</span>/<span class="kbd">⌥↓</span> anywhere in a card, announced to a screen reader. The order is kept (here in
+      localStorage; in the app beside the other Claude mods settings) and is one order for every session and host. A card that waits on you
+      still moves up under Claude's until you place it yourself or it's answered.</li>
+    <li><b>Closing a card hides the card; the mod keeps running.</b> The ✕ at a header's right takes that card out of the sidebar and nothing
+      else: the mod's hooks still run (kit guard still denies git writes, the shield still masks, the process dock still keeps its
+      processes) and the button's dot still tracks the session. The first close ever shows a toast, in the app's style, that the card comes
+      back in Settings › Claude mods (a mod's card switch there, which the app already has; here the tray's "Settings › Claude mods" item);
+      never again after. A card that waits on you (a paused edit, a fresh deny) can't be closed until it's answered, and shows even if
+      closed while it waits. Turning a mod off stays where it is today, in Settings › Claude mods.</li>
     <li><b>Built in /app/.</b> The real app has it: <code>ui/src/claudeModsBar.js</code> draws the button (<code>#tb-claude-cap</code>) and the
       cards (<code>#mods-sidebar</code>) from <code>ui/src/claudeModsModel.js</code>, which holds each pane's reports and decides what shows.
       In <a href="/app/" style="color:var(--ctp-lavender)">/app/</a> type <code>claude mods</code> (every mod that's on, at rest),
@@ -581,6 +629,8 @@
     restart: sv('<path d="M19.95 11a8 8 0 1 0-.5 4m.5 5v-5h-5"/>'),
     stop: sv('<path d="M6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1z"/>'),
     play: sv('<path d="M7 4v16l13-8z"/>'),
+    grip: '<svg viewBox="0 0 6 12" fill="currentColor"><circle cx="1.2" cy="1.5" r="1.2"/><circle cx="4.8" cy="1.5" r="1.2"/><circle cx="1.2" cy="6" r="1.2"/><circle cx="4.8" cy="6" r="1.2"/><circle cx="1.2" cy="10.5" r="1.2"/><circle cx="4.8" cy="10.5" r="1.2"/></svg>',
+    tsFile: '<svg viewBox="0 0 16 16"><g fill="none" stroke="var(--vscode-ctp-blue)" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 1.5h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1"/><path d="M4 8.5h4M6 8.5v4.5M12.5 9c-.5-.6-2.5-.9-2.5.4s2.5 1 2.5 2.2-2 1.4-2.8.6"/></g></svg>',
     settings: sv('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h11M19 18h1"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
   };
 
@@ -628,12 +678,35 @@
     { id: "trace", cmd: "kit trace", port: ":4747", pid: 47102, st: "exited", up: 0, code: 1 },
   ];
   S.forEach((s) => (s.procs = PROCS()));
-
-  const st = {
-    host: "local", panes: 1, focus: 0, rsb: true, files: true, sync: "current", kit: "on", shield: "masked",
-    menu: null, folded: new Set(), touchFilter: "all", cache: 252,
+  // The tabs: two Claude Code sessions, a shell and an editor. The cards
+  // follow the focused panel's front tab: a Claude tab shows its session,
+  // any other tab closes the sidebar (it comes back with the next Claude tab).
+  const TABS = {
+    a: { kind: "claude", s: 0 },
+    b: { kind: "claude", s: 1 },
+    sh: { kind: "shell", title: "zsh" },
+    ed: { kind: "editor", title: "shield.ts", path: "claude-mods/plugins/conch-secret-shield/hooks/shield.ts" },
   };
-  const sess = () => S[st.focus];
+  const LAYOUT = { 1: [["a", "b", "sh", "ed"]], 2: [["a", "sh", "ed"], ["b"]] };
+  const tabTitle = (id) => (TABS[id].kind === "claude" ? S[TABS[id].s].title : TABS[id].title);
+
+  // What the person set is kept (localStorage): the cards' order, the ones
+  // they closed, and whether the "bring it back in Settings" hint was shown.
+  const KEY = { order: "conch-design.mods-chrome.order", hidden: "conch-design.mods-chrome.hidden", hint: "conch-design.mods-chrome.close-hint-seen" };
+  const load = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* file:// may refuse */ } };
+  const st = {
+    host: "local", panes: 1, focus: 0, active: ["a"], lastS: 0, rsb: true, files: true, sync: "current", kit: "on", shield: "masked",
+    menu: null, folded: new Set(), touchFilter: "all", cache: 252,
+    order: load(KEY.order, []), hidden: new Set(load(KEY.hidden, [])), unpromote: new Set(),
+  };
+  const activeTab = () => TABS[st.active[st.focus]];
+  // The focused tab's session, or null when it isn't a Claude tab.
+  const sess = () => (hasClaude() && activeTab().kind === "claude" ? S[activeTab().s] : null);
+  // The button's session: the focused one, else the last Claude tab focused.
+  const claudeSess = () => sess() || S[st.lastS];
+  const tabOfSession = (i) => (i === 0 ? "a" : "b");
+  const panelOfTab = (id) => LAYOUT[st.panes].findIndex((tabs) => tabs.includes(id));
   const host = () => HOSTS[st.host];
   const hasClaude = () => host().claude;
   const $ = (id) => document.getElementById(id);
@@ -663,15 +736,15 @@
       <button class="crumb git" title="Switch branch">${I.branch}<span class="br">main</span></button>
       <button class="crumb stats" title="↑2 vs upstream">↑2</button>
     </nav>`;
-    // Claude Code's one button: its state as a dot, how many cards wait on
-    // you as a badge; a click (or ⌥⌘I) opens and closes the card sidebar.
+    // Claude Code's one button: its state as a dot, nothing else; a click
+    // (or ⌥⌘I) opens and closes the card sidebar. On a tab that isn't a
+    // Claude session it shows the last one's state and takes you back to it.
     let mods = "";
     if (hasClaude()) {
-      const s = sess();
-      const needs = needsYou(s);
-      const badge = needs ? `<span class="badge">${needs}</span>` : "";
+      const s = claudeSess(), here = !!sess(), open = here && st.rsb;
+      const what = here ? `${open ? "Hide" : "Show"} Claude's cards (⌥⌘I)` : `Go to "${s.title}" and its cards (⌥⌘I)`;
       mods = `<div class="tb-cap claude-cap">
-        <button class="door claude-door" data-act="rsb" data-tone="${s.state}" aria-pressed="${st.rsb}" aria-controls="rsb" title="Claude Code — ${stateLine(s)}\n${st.rsb ? "Hide" : "Show"} Claude's cards (⌥⌘I)">${claudeMark()}<span class="tone"></span>${badge}</button>
+        <button class="door claude-door" data-act="rsb" data-tone="${s.state}" aria-pressed="${open}" aria-controls="rsb" title="Claude Code — ${stateLine(s)}\n${what}">${claudeMark()}<span class="tone"></span></button>
       </div>`;
     }
     $("tb").innerHTML = `${crumbs}<span class="tb-sp"></span>${mods}
@@ -748,21 +821,49 @@
     const p = `<span class="t-b">~/homelab</span> <span class="t-mag">main</span> <span class="t-b">❯</span>`;
     return `<div class="grow">${L(`<span class="t-dim">Last login: Sun Dec 20 22:14:03 on ttys002</span>`)}${L(`<span class="t-dim">nas</span> ${p} ls`)}${L(`<span class="t-dir">compose</span>  <span class="t-dir">scripts</span>  <span class="t-dir">snapshots</span>  LICENSE  README.md`)}${L(`<span class="t-dim">nas</span> ${p} claude`)}${L(`zsh: command not found: claude`)}${L(`<span class="t-dim">nas</span> ${p} <span class="caret"></span>`)}</div>`;
   }
+  function shellTerm() {
+    const p = `<span class="t-b">~/c/conch</span> <span class="t-mag">main</span> <span class="t-b">❯</span>`;
+    return `<div class="grow">${L(`${p} jj st`)}${L(`Working copy changes:`)}${L(`<span class="t-yel">M</span> claude-mods/plugins/conch-secret-shield/hooks/shield.ts`)}${L(`<span class="t-yel">M</span> claude-mods/plugins/conch-secret-shield/hooks/shield.test.ts`)}${L(`<span class="t-green">A</span> claude-mods/plugins/conch-secret-shield/hooks/fixtures/unmask.txt`)}${L(`Working copy  (@) : <span class="t-mag t-b">rz</span><span class="t-dim">knzzrw</span> <span class="t-blue">8e21c0f4</span> fix(claude-mods): secret shield stops masking test output`)}${L(`Parent commit (@-): <span class="t-mag t-b">lw</span><span class="t-dim">olrlvx</span> <span class="t-blue">6c69b5d6</span> <span class="t-mag">main</span>`)}${L()}${L(`${p} <span class="caret"></span>`)}</div>`;
+  }
+  const EDITOR = [
+    `<span class="k-kw">import</span> { maskSecrets } <span class="k-kw">from</span> <span class="k-str">"../../../shared/conch.ts"</span>;`, "",
+    `<span class="k-cm">// Put back what the engine masked that is plainly not a secret: a word or</span>`,
+    `<span class="k-cm">// a short number after a label ("0 fail", "pass 214").</span>`,
+    `<span class="k-kw">export function</span> <span class="k-fn">unmaskHarmless</span>(masked: <span class="k-kw">string</span>, raw: <span class="k-kw">string</span>): <span class="k-kw">string</span> {`,
+    `  <span class="k-kw">const</span> spans = <span class="k-fn">maskedSpans</span>(masked, raw);`,
+    `  <span class="k-kw">let</span> out = masked;`,
+    `  <span class="k-kw">for</span> (<span class="k-kw">const</span> s <span class="k-kw">of</span> spans.<span class="k-fn">reverse</span>()) {`,
+    `    <span class="k-kw">if</span> (!<span class="k-fn">harmless</span>(s.text, s.before)) <span class="k-kw">continue</span>;`,
+    `    out = out.<span class="k-fn">slice</span>(<span class="k-num">0</span>, s.at) + s.text + out.<span class="k-fn">slice</span>(s.at + s.len);`,
+    `  }`, `  <span class="k-kw">return</span> out;`, `}`, "",
+    `<span class="k-kw">function</span> <span class="k-fn">harmless</span>(text: <span class="k-kw">string</span>, before: <span class="k-kw">string</span>): <span class="k-kw">boolean</span> {`,
+    `  <span class="k-kw">if</span> (<span class="k-str">/^\\d{1,4}$/</span>.<span class="k-fn">test</span>(text)) <span class="k-kw">return</span> <span class="k-str">/(pass|fail|skip|todo)\\s*$/i</span>.<span class="k-fn">test</span>(before);`,
+    `  <span class="k-kw">return</span> <span class="k-str">/^[a-z]{1,12}$/</span>.<span class="k-fn">test</span>(text) &amp;&amp; <span class="k-str">/[:=]\\s*$/</span>.<span class="k-fn">test</span>(before);`, `}`,
+  ];
+  const editorView = () => `<div class="ed">${EDITOR.map((l, i) => `<div class="r${i === 8 ? " cur" : ""}"><span class="n">${i + 41}</span><span>${l || " "}</span></div>`).join("")}</div>`;
   const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  function tabIcon(t) { return t.kind === "claude" ? CLAUDE_SVG : t.kind === "shell" ? I.shell : I.tsFile; }
+  function ptab(i, id, active) {
+    const t = TABS[id], name = tabTitle(id);
+    return `<div class="ptab${active ? " active" : ""}" role="tab" tabindex="0" aria-selected="${active}" data-act="tab" data-panel="${i}" data-tab="${id}" title="${esc(t.path || name)}"><span class="tab-ic">${tabIcon(t)}</span><span class="tab-name">${esc(name)}</span><span class="tab-gstat"></span><button class="tab-x" tabindex="-1">${I.x}</button></div>`;
+  }
   function renderPanes() {
     const nas = !hasClaude();
     const n = nas ? 1 : st.panes;
     const panels = [];
     for (let i = 0; i < n; i++) {
-      const s = S[i];
       const focus = i === st.focus || n === 1;
-      const ic = nas ? I.shell : CLAUDE_SVG;
-      const name = nas ? "Shell 1" : s.title;
+      const tabs = nas
+        ? `<div class="ptab active" title="Shell 1"><span class="tab-ic">${I.shell}</span><span class="tab-name">Shell 1</span><span class="tab-gstat"></span><button class="tab-x" tabindex="-1">${I.x}</button></div>`
+        : LAYOUT[n][i].map((id) => ptab(i, id, id === st.active[i])).join("");
+      const t = nas ? null : TABS[st.active[i]];
+      const body = nas ? `<div class="term top">${nasTerm()}</div>`
+        : t.kind === "claude" ? `<div class="term">${claudeTerm(S[t.s])}</div>`
+        : t.kind === "shell" ? `<div class="term">${shellTerm()}</div>` : editorView();
       panels.push(`<section class="panel${focus ? " focus" : ""}" data-panel="${i}" aria-label="Panel ${i + 1}">
-        <div class="ph"><span class="panel-num">${i + 1}</span>
-          <div class="ptab" title="${name}"><span class="tab-ic">${ic}</span><span class="tab-name">${name}</span><span class="tab-gstat"></span><button class="tab-x" tabindex="-1">${I.x}</button></div>
+        <div class="ph" role="tablist"><span class="panel-num">${i + 1}</span>${tabs}
           <button class="pane-btn" title="New terminal (⌘T)">${I.plus}</button></div>
-        <div class="term${nas ? " top" : ""}">${nas ? nasTerm() : claudeTerm(s)}</div></section>`);
+        ${body}</section>`);
     }
     $("panes").dataset.count = n;
     $("panes").innerHTML = panels.join("");
@@ -772,10 +873,16 @@
   function shieldCounts() {
     return { clean: { blocked: 0, masked: 0 }, masked: { blocked: 0, masked: 2 }, blocked: { blocked: 1, masked: 2 } }[st.shield];
   }
+  // Every card's header: a grip (drag it, or the header; ↑/↓ on it), the
+  // fold, and a ✕ that hides the card. A card that waits on you can't be
+  // closed until it's answered.
   function card(id, title, count, sum, body, acts = "", urgent = false) {
-    const folded = st.folded.has(id);
-    return `<section class="card${folded ? " folded" : ""}${urgent ? " urgent" : ""}" data-card="${id}">
-      <div class="card-h"><button class="fold" data-act="fold" data-card="${id}" aria-expanded="${!folded}"><span class="chev">${I.chev}</span>${title}${count}<span class="sum">${sum}</span></button>${acts}</div>
+    const folded = st.folded.has(id), name = CARD_NAME[id];
+    const x = urgent
+      ? `<button class="hbtn card-x" disabled title="${name} waits on you: answer it first" aria-label="Close ${name} (waits on you)">${I.x}</button>`
+      : `<button class="hbtn card-x" data-act="close-card" data-card="${id}" title="Close this card (the mod keeps running; Settings › Claude mods brings it back)" aria-label="Close ${name}">${I.x}</button>`;
+    return `<section class="card${folded ? " folded" : ""}${urgent ? " urgent" : ""}" data-card="${id}" aria-label="${name}">
+      <div class="card-h"><button class="grip" data-card="${id}" title="Drag to move · ↑/↓ or ⌥↑/⌥↓" aria-label="Move ${name} (up and down arrows)">${I.grip}</button><button class="fold" data-act="fold" data-card="${id}" aria-expanded="${!folded}"><span class="chev">${I.chev}</span>${title}${count}<span class="sum">${sum}</span></button>${acts}${x}</div>
       <div class="card-b">${body}</div></section>`;
   }
   function turnCard(s) {
@@ -823,7 +930,7 @@
   function collisionCard(s) {
     let body;
     if (s.guard === "pending") body = `<div class="guard"><div class="gh">Edit waits on you<span class="who">now</span></div>
-      <p>${st.panes === 2 ? `Panel ${s.n === 1 ? 2 : 1}'s session` : 'Another session ("docs pass", in another tab)'} edited <code>ui/src/panels.js</code> 40 s ago. This one wants to edit it too.</p>
+      <p>The other Claude tab ("${esc(S[s.n === 1 ? 1 : 0].title)}") edited <code>ui/src/panels.js</code> 40 s ago. This one wants to edit it too.</p>
       <div class="acts"><button class="btn primary" data-act="guard" data-op="allow">Allow</button><button class="btn" data-act="guard" data-op="deny">Deny</button></div></div>`;
     else if (s.guard) body = `<div class="guard done ${s.guard}"><div class="gh">${s.guard === "allow" ? "Allowed" : "Denied"}<span class="who">just now</span></div>
       <p>${s.guard === "allow" ? "The edit to <code>ui/src/panels.js</code> went ahead." : "Claude was told the other session has <code>ui/src/panels.js</code> and to wait or ask."}</p></div>`;
@@ -863,7 +970,7 @@
     const body = `<span class="pill ${s.state}"><span class="sdot ${s.state}"></span><span data-elapsed="${s.n - 1}">${stateLine(s)}</span></span>
       <dl class="kv"><dt>${s.state === "done" ? "Last tool" : s.state === "blocked" ? "Waiting on" : "Tool"}</dt><dd><b style="font-weight:600;color:var(--text)">${t}</b> <span class="mono">${a}</span></dd>
       <dt>Turns</dt><dd>${s.turn} this prompt · ${s.turns} in session</dd>
-      <dt>Session</dt><dd class="mono">${s.id} <span style="color:var(--ctp-overlay1)">· Panel ${s.n} · ${host().label}</span></dd>
+      <dt>Session</dt><dd class="mono">${s.id} <span style="color:var(--ctp-overlay1)">· ${st.panes === 2 ? `Panel ${panelOfTab(tabOfSession(s.n - 1)) + 1}` : `tab ${LAYOUT[1][0].indexOf(tabOfSession(s.n - 1)) + 1}`} · ${host().label}</span></dd>
       <dt>Context</dt><dd>${s.usage.ctx}% <div class="mbar"><i style="width:${s.usage.ctx}%"></i></div></dd></dl>
       <div class="acts"><button class="btn" data-act="jump">${I.jump}Jump to pane</button><button class="btn" data-act="mods">${I.settings}Mods…</button></div>`;
     return card("claude", `${claudeMark()}Claude Code`, "", `<span data-elapsed="${s.n - 1}">${stateLine(s)}</span>`, body);
@@ -880,24 +987,49 @@
     if (st.sync === "stale") return `<span class="sync-dot stale"></span><span>Mods <code>${VERSION}</code> copied · <b>/reload-plugins</b> to load them</span>`;
     return `<span class="sync-dot"></span><span>Mods <code>${VERSION}</code> · kept current by ${by}</span>`;
   }
-  // Cards that wait on you (a paused edit, a fresh deny) move up under
-  // Claude's; the button counts them. Quiet, collision guard sits last.
-  const needsYou = (s) => (s.guard === "pending" ? 1 : 0) + (st.kit === "deny" ? 1 : 0);
+  /* ---- the cards' order, and the ones closed ---- */
+  const CARD_IDS = ["claude", "turn", "kit", "shield", "usage", "procs", "touched", "collision"];
+  const CARD_NAME = { claude: "Claude Code", turn: "Turn", kit: "kit guard", shield: "Secret shield", usage: "Usage",
+    procs: "Processes", touched: "Touched", collision: "Collision guard" };
+  const BUILD = { claude: claudeCard, turn: turnCard, kit: kitCard, shield: shieldCard, usage: usageCard, procs: procCard,
+    touched: touchCard, collision: collisionCard };
+  // The person's order (kept), with any card it doesn't name yet at its default place.
+  function baseOrder() {
+    const o = st.order.filter((id) => CARD_IDS.includes(id));
+    CARD_IDS.forEach((id, i) => { if (!o.includes(id)) o.splice(Math.min(i, o.length), 0, id); });
+    return o;
+  }
+  // What waits on you: collision guard's paused edit, kit guard's fresh deny.
+  const urgentIds = (s) => new Set([s.guard === "pending" && "collision", st.kit === "deny" && "kit"].filter(Boolean));
+  // What shows, in order: the person's order without the cards they closed;
+  // a card that waits on you shows even if closed and moves up under
+  // Claude's, unless they've placed it themselves since it started waiting.
+  function shownIds(s) {
+    const urg = urgentIds(s);
+    for (const id of st.unpromote) if (!urg.has(id)) st.unpromote.delete(id);
+    let ids = baseOrder().filter((id) => !st.hidden.has(id) || urg.has(id));
+    const up = ids.filter((id) => urg.has(id) && !st.unpromote.has(id));
+    ids = ids.filter((id) => !up.includes(id));
+    ids.splice(ids.indexOf("claude") + 1, 0, ...up);
+    return ids;
+  }
+  // A new order of the shown cards, written back into the whole order: the
+  // closed ones keep their places, the shown ones fill theirs in the new order.
+  function setShownOrder(shown) {
+    const set = new Set(shown), rest = [...shown];
+    st.order = baseOrder().map((id) => (set.has(id) ? rest.shift() : id));
+    for (const id of urgentIds(sess())) st.unpromote.add(id);
+    save(KEY.order, st.order);
+  }
   function renderRsb() {
     const el = $("rsb");
-    if (!hasClaude()) { el.innerHTML = ""; return; }
+    if (drag && drag.started) { drag.pending = true; return; } // after the drop
     const s = sess();
-    const top = st.panes === 2
-      ? `<div class="sess" role="tablist" data-i="${st.focus}">${S.map((x, i) => `<button role="tab" data-act="focus" data-i="${i}" aria-selected="${i === st.focus}" title="Panel ${i + 1} · ${x.title}"><span class="pn">${i + 1}</span>${claudeMark()}<span class="nm">${x.title}</span><span class="sdot ${x.state}"></span></button>`).join("")}</div>`
-      : `<div class="sess-one">${claudeMark()}<span class="nm">${s.title}</span><span class="sdot ${s.state}"></span><span class="where">Panel 1</span></div>`;
-    const pending = s.guard === "pending", denied = st.kit === "deny";
-    const cards = [
-      claudeCard(s),
-      pending ? collisionCard(s) : "", denied ? kitCard() : "",
-      turnCard(s), denied ? "" : kitCard(), shieldCard(), usageCard(s), procCard(s), touchCard(s),
-      pending ? "" : collisionCard(s),
-    ];
-    el.innerHTML = `${top}<div class="rsb-scroll">${cards.join("")}</div><div class="rsb-foot">${syncLine()}</div>`;
+    if (!s) { el.innerHTML = ""; return; } // no Claude Code here, or not a Claude tab
+    const ids = shownIds(s);
+    const body = ids.length ? ids.map((id) => BUILD[id](s)).join("")
+      : `<div class="rsb-empty"><b>Every card is closed.</b><br>The mods keep running; Settings › Claude mods brings their cards back.</div>`;
+    el.innerHTML = `<div class="rsb-scroll">${body}</div><div class="rsb-foot">${syncLine()}</div><div class="sr" aria-live="polite" id="rsb-live"></div>`;
   }
 
   /* ---- menus ---- */
@@ -929,40 +1061,78 @@
   function seg(key, label, opts, disabled = false) {
     return `<div class="ctl">${label}<div class="seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button data-ctl="${key}" data-v="${v}" aria-pressed="${String(curr(key)) === String(v)}" ${disabled ? "disabled" : ""}>${l}</button>`).join("")}</div></div>`;
   }
-  function curr(k) { return k === "state" ? sess().state : st[k]; }
+  function curr(k) { return k === "state" ? claudeSess().state : st[k]; }
   function renderTray() {
     const off = !hasClaude();
     $("ctls").innerHTML = [
       seg("host", "Host", [["local", "This Mac"], ["mini", "mini (remote)"], ["nas", "nas (remote)"]]),
       seg("panes", "Claude panes", [[1, "One"], [2, "Two"]], off),
-      seg("state", `Claude${st.panes === 2 ? ` (Panel ${st.focus + 1})` : ""}`, [["working", "Working"], ["blocked", "Blocked"], ["done", "Done"], ["error", "Error"]], off),
+      seg("state", `Claude (${claudeSess().n === 1 ? "tab A" : "tab B"})`, [["working", "Working"], ["blocked", "Blocked"], ["done", "Done"], ["error", "Error"]], off),
       seg("kit", "kit guard", [["on", "On"], ["idle", "Idle (no .jj)"], ["deny", "Just denied"]], off),
       seg("shield", "Shield", [["clean", "Clean"], ["masked", "2 masked"], ["blocked", "1 blocked"]], off),
       seg("sync", "Mods sync", [["current", "Current"], ["updating", "Updating"], ["stale", "Stale"]], off),
-      `<div class="ctl"><div class="seg"><button data-ctl="reset">Reset</button></div></div>`,
+      settingsCtl(off),
+      `<div class="ctl"><div class="seg"><button data-ctl="reset" title="Back to the start: also forgets the cards' order, the closed cards and the first-close hint">Reset</button></div></div>`,
     ].join("");
     $("hostline").innerHTML = `${host().line}. Cards: the bar's Claude button or <span class="kbd">⌥⌘I</span>${off ? " (absent here)" : ""}.`;
   }
 
+  // Settings › Claude mods, as far as the mockup needs it: the closed cards,
+  // each with Show (the real pane lists every mod with its card switch).
+  function settingsCtl(off) {
+    const closed = baseOrder().filter((id) => st.hidden.has(id));
+    const btns = closed.length
+      ? closed.map((id) => `<button data-ctl="show" data-v="${id}" title="Show the ${CARD_NAME[id]} card again" ${off ? "disabled" : ""}>Show ${CARD_NAME[id]}</button>`).join("")
+        + (closed.length > 1 ? `<button data-ctl="show-all" ${off ? "disabled" : ""}>Show all</button>` : "")
+      : `<span class="none">no closed cards</span>`;
+    return `<div class="ctl" id="ctl-settings">Settings › Claude mods<div class="seg" role="group" aria-label="Closed cards">${btns}</div></div>`;
+  }
+
   function render() {
-    win.dataset.rsb = hasClaude() && st.rsb ? "open" : "closed";
+    win.dataset.rsb = sess() && st.rsb ? "open" : "closed";
     win.dataset.files = st.files ? "on" : "off";
     renderTitlebar(); renderSidebar(); renderPanes(); renderRsb(); renderMenus(); renderTray();
   }
 
   /* ---- behaviour ---- */
+  // The app's toast: one line under the bar's right end, an optional action.
   let toastT;
-  function toast(msg) {
-    const t = $("toast"); t.textContent = msg; t.classList.add("show");
-    clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 1600);
+  function toast(msg, { kind = "", ms = 1600, act = null } = {}) {
+    const t = $("toast");
+    t.className = `toast${kind ? " " + kind : ""}`;
+    t.innerHTML = `<span class="toast-text">${msg}</span>${act ? `<button class="toast-act" data-toast-act>${act[0]}</button>` : ""}`;
+    if (act) t.querySelector("[data-toast-act]").onclick = (e) => { e.stopPropagation(); t.classList.remove("show"); act[1](); };
+    void t.offsetWidth; t.classList.add("show");
+    clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), ms);
   }
   function flash(el) { if (!el) return; el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
-  function setRsb(open) { if (!hasClaude()) return; st.rsb = open; render(); }
-  function focusPane(i) { if (st.focus === i) return; st.focus = i; render(); }
+  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const say = (msg) => { const l = $("rsb-live"); if (l) l.textContent = msg; };
+
+  // The Claude button and ⌥⌘I: on a Claude tab, open or close the cards; on
+  // any other tab, go back to the last Claude tab with them open.
+  function setRsb(open) {
+    if (!hasClaude()) return;
+    if (!sess()) { selectTab(tabOfSession(st.lastS)); st.rsb = true; render(); return; }
+    st.rsb = open; render();
+  }
+  function focusPane(i) { if (st.focus === i) return; st.focus = i; noteClaude(); render(); }
+  function noteClaude() { const t = activeTab(); if (t.kind === "claude") st.lastS = t.s; }
+  function selectTab(id) { const i = panelOfTab(id); st.focus = i; st.active[i] = id; noteClaude(); }
+  function setPanes(n) {
+    const cur = st.active[st.focus];
+    st.panes = n;
+    st.active = LAYOUT[n].map((tabs) => tabs[0]);
+    selectTab(cur);
+    if (n === 2 && cur !== "b" && st.active[1] !== "b") st.active[1] = "b";
+  }
 
   win.addEventListener("mousedown", (e) => {
+    if (!hasClaude()) return;
+    const t = e.target.closest('[data-act="tab"]');
+    if (t) { if (st.active[st.focus] !== t.dataset.tab) { selectTab(t.dataset.tab); render(); } return; }
     const p = e.target.closest("[data-panel]");
-    if (p && st.panes === 2 && hasClaude()) focusPane(+p.dataset.panel);
+    if (p && st.panes === 2) focusPane(+p.dataset.panel);
   });
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-act]");
@@ -973,8 +1143,9 @@
     if (act === "files") { st.files = !st.files; render(); return; }
     if (act === "rsb") { setRsb(!st.rsb); return; }
     if (act === "host") { st.host = a.dataset.host; st.menu = null; render(); return; }
-    if (act === "fold") { const id = a.dataset.card; st.folded.has(id) ? st.folded.delete(id) : st.folded.add(id); renderRsb(); return; }
-    if (act === "focus") { focusPane(+a.dataset.i); return; }
+    if (act === "fold") { const id = a.dataset.card; st.folded.has(id) ? st.folded.delete(id) : st.folded.add(id); flipRender(renderRsb); return; }
+    if (act === "tab") { if (hasClaude() && st.active[st.focus] !== a.dataset.tab) { selectTab(a.dataset.tab); render(); } return; }
+    if (act === "close-card") { closeCard(a.dataset.card); return; }
     if (act === "touch") { st.touchFilter = a.dataset.f; renderRsb(); return; }
     if (act === "guard") { sess().guard = a.dataset.op; renderRsb(); renderTitlebar(); toast(a.dataset.op === "allow" ? "Allowed · the edit went ahead" : "Denied · Claude was told why"); return; }
     if (act === "mods") { toast("Opens Settings › Claude mods"); return; }
@@ -1001,23 +1172,155 @@
       flash(win.querySelector(`[data-panel="${st.focus}"]`));
       return;
     }
-    if (act === "jump") { flash(win.querySelector(`[data-panel="${st.panes === 2 ? st.focus : 0}"]`)); return; }
+    if (act === "jump") { flash(win.querySelector(`[data-panel="${st.focus}"]`)); return; }
   });
   $("ctls").addEventListener("click", (e) => {
     e.stopPropagation(); // the re-render detaches the target; an open menu stays open
     const b = e.target.closest("[data-ctl]"); if (!b || b.disabled) return;
     const k = b.dataset.ctl, v = b.dataset.v;
-    if (k === "reset") return location.reload();
-    if (k === "state") sess().state = v;
-    else if (k === "panes") { st.panes = +v; if (st.panes === 1) st.focus = 0; }
+    if (k === "reset") { for (const key of Object.values(KEY)) try { localStorage.removeItem(key); } catch { /* */ } return location.reload(); }
+    if (k === "show" || k === "show-all") {
+      if (k === "show") st.hidden.delete(v); else st.hidden.clear();
+      save(KEY.hidden, [...st.hidden]);
+      if (sess() && !st.rsb) st.rsb = true;
+      renderTray(); win.dataset.rsb = sess() && st.rsb ? "open" : "closed"; renderTitlebar();
+      flipRender(renderRsb);
+      if (k === "show") flash($("rsb").querySelector(`.card[data-card="${v}"]`));
+      return;
+    }
+    if (k === "state") claudeSess().state = v;
+    else if (k === "panes") setPanes(+v);
     else st[k] = v;
     render();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && st.menu) { st.menu = null; render(); }
+    const tab = e.target.closest?.('[data-act="tab"]');
+    if (tab && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); if (hasClaude()) { selectTab(tab.dataset.tab); render(); win.querySelector(`[data-tab="${tab.dataset.tab}"]`)?.focus(); } return; }
+    // Moving a card by keyboard: ↑/↓ on its grip, ⌥↑/⌥↓ anywhere in it.
+    const c = e.target.closest?.("#rsb .card");
+    if (c && (e.key === "ArrowUp" || e.key === "ArrowDown") && (e.altKey || e.target.classList.contains("grip"))) {
+      e.preventDefault(); moveCard(c.dataset.card, e.key === "ArrowUp" ? -1 : 1); return;
+    }
     if (e.code === "KeyI" && e.altKey && (e.metaKey || e.ctrlKey)) { e.preventDefault(); setRsb(!st.rsb); }
   });
   window.addEventListener("resize", () => st.menu && renderMenus());
+
+  /* ---- moving and closing cards ---- */
+  // FLIP: note where each card is, change the DOM, then play each from
+  // where it was to where it is now (instant under reduced motion).
+  function play(el, dy) {
+    if (!dy) return;
+    el.style.transition = "none"; el.style.transform = `translateY(${dy}px)`;
+    void el.offsetHeight;
+    if (reduced()) { el.style.transform = ""; el.style.transition = ""; return; }
+    el.style.transition = "transform 0.22s var(--sb-ease)"; el.style.transform = "";
+    el.addEventListener("transitionend", () => { el.style.transition = ""; }, { once: true });
+  }
+  function flipRender(fn) {
+    const before = new Map([...$("rsb").querySelectorAll(".card")].map((c) => [c.dataset.card, c.getBoundingClientRect().top]));
+    fn();
+    for (const c of $("rsb").querySelectorAll(".card")) if (before.has(c.dataset.card)) play(c, before.get(c.dataset.card) - c.getBoundingClientRect().top);
+  }
+  const shownNow = () => [...$("rsb").querySelectorAll(".rsb-scroll > .card")].map((c) => c.dataset.card);
+  function moveCard(id, dir) {
+    const ids = shownNow(), i = ids.indexOf(id), j = i + dir;
+    if (j < 0 || j >= ids.length) { say(`${CARD_NAME[id]} is already ${dir < 0 ? "first" : "last"}`); return; }
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    setShownOrder(ids);
+    flipRender(renderRsb);
+    $("rsb").querySelector(`.card[data-card="${id}"] .grip`)?.focus();
+    say(`${CARD_NAME[id]} moved to ${j + 1} of ${ids.length}`);
+  }
+  function closeCard(id) {
+    const ids = shownNow(), next = ids[ids.indexOf(id) + 1] || ids[ids.indexOf(id) - 1];
+    st.hidden.add(id); save(KEY.hidden, [...st.hidden]);
+    flipRender(renderRsb); renderTray();
+    ($("rsb").querySelector(`.card[data-card="${next}"] .grip`) || $("ctls").querySelector("[data-ctl=show]"))?.focus();
+    say(`${CARD_NAME[id]} card closed`);
+    // The first close ever says where the card went; never again.
+    if (!load(KEY.hint, false)) {
+      save(KEY.hint, true);
+      toast(`${CARD_NAME[id]} closed. The mod keeps running; bring its card back in <b style="color:var(--text);font-weight:600">Settings › Claude mods</b>.`, {
+        kind: "info", ms: 6000,
+        act: ["Settings", () => { const c = $("ctl-settings"); c.scrollIntoView({ block: "center", behavior: reduced() ? "auto" : "smooth" }); flash(c); }],
+      });
+    }
+  }
+
+  // Dragging: press on a card's header and move; past 4px the card lifts and
+  // follows the pointer (whole and solid), the others slide out of its way,
+  // and on release it settles into its slot. The order is kept.
+  let drag = null, eatClick = false;
+  $("rsb").addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || drag) return;
+    const h = e.target.closest(".card-h");
+    if (!h || e.target.closest(".card-x")) return;
+    const card = h.parentElement, list = card.parentElement;
+    drag = { card, list, id: card.dataset.card, pid: e.pointerId, y0: e.clientY, y: e.clientY, s0: list.scrollTop, top0: card.offsetTop, started: false };
+  });
+  function dragPlace() {
+    const { card, list } = drag;
+    const lr = list.getBoundingClientRect();
+    if (drag.y < lr.top + 28) list.scrollTop -= 8; else if (drag.y > lr.bottom - 28) list.scrollTop += 8;
+    const h = card.offsetHeight;
+    const want = Math.max(0, Math.min(list.scrollHeight - h - 8, drag.top0 + (drag.y - drag.y0) + (list.scrollTop - drag.s0)));
+    // Where it would go among the others, laid out as if it weren't there.
+    const others = [...list.querySelectorAll(":scope > .card")].filter((c) => c !== card);
+    let cur = others.findIndex((c) => card.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (cur < 0) cur = others.length;
+    const step = h + 8, mid = want + h / 2;
+    let idx = 0;
+    others.forEach((c, k) => { const top = k >= cur ? c.offsetTop - step : c.offsetTop; if (top + c.offsetHeight / 2 < mid) idx = k + 1; });
+    if (idx !== cur) {
+      const tops = others.map((c) => c.getBoundingClientRect().top);
+      list.insertBefore(card, others[idx] || null);
+      others.forEach((c, k) => play(c, tops[k] - c.getBoundingClientRect().top));
+    }
+    card.style.transform = `translateY(${want - card.offsetTop}px)`;
+  }
+  let dragRaf = 0;
+  const dragLoop = () => { if (!drag || !drag.started) return; dragPlace(); dragRaf = requestAnimationFrame(dragLoop); };
+  window.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.pid) return;
+    drag.y = e.clientY;
+    if (!drag.started) {
+      if (Math.abs(drag.y - drag.y0) < 4) return;
+      drag.started = true;
+      drag.card.classList.add("dragging"); drag.card.style.transition = "none";
+      document.body.classList.add("card-dragging");
+      say(`Moving ${CARD_NAME[drag.id]}`);
+      dragRaf = requestAnimationFrame(dragLoop); // keeps it under the pointer, and scrolls at the edges
+    }
+    e.preventDefault();
+  });
+  function endDrag(e) {
+    if (!drag || e.pointerId !== drag.pid) return;
+    const d = drag; drag = null;
+    cancelAnimationFrame(dragRaf);
+    if (!d.started) return;
+    eatClick = true; setTimeout(() => (eatClick = false), 0); // the release isn't a click on the fold
+    document.body.classList.remove("card-dragging");
+    const { card } = d;
+    card.classList.remove("dragging");
+    card.classList.add("settling");
+    const done = () => { card.classList.remove("settling"); card.style.transition = ""; card.style.transform = ""; if (d.pending) renderRsb(); };
+    if (reduced()) done();
+    else {
+      card.style.transition = "transform 0.24s var(--sb-ease), box-shadow 0.24s, scale 0.24s";
+      card.style.transform = "";
+      let fired = false;
+      const once = () => { if (!fired) { fired = true; done(); } };
+      card.addEventListener("transitionend", (ev) => ev.propertyName === "transform" && once());
+      setTimeout(once, 320);
+    }
+    const ids = shownNow();
+    setShownOrder(ids);
+    say(`${CARD_NAME[d.id]} dropped at ${ids.indexOf(d.id) + 1} of ${ids.length}`);
+  }
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  document.addEventListener("click", (e) => { if (eatClick) { eatClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
 
   // The clock: elapsed time while working, the prompt cache's countdown.
   const SPIN = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
