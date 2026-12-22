@@ -22,7 +22,11 @@
 // - A mutation is never resent blindly (hut_proto::caps): only one the
 //   session says did not run (`conch-server unavailable`, or `hut-server unavailable` from an app before 27.1, i.e. disconnected,
 //   or `not done:`) stays queued. Anything else (refused, timed out,
-//   unverified) is dropped, and the copy asks the host what is true.
+//   unverified) is dropped, and the copy asks the host what is true. A
+//   tab's close is the exception: a holder's id is never used again, so
+//   closing it twice is closing it once. It stays queued (the tab stays off
+//   the screen) until the host's document lacks the tab, sent at most
+//   CLOSE_TRIES times.
 // - Offline: queued ops wait, applied to the cached document, and the copy
 //   is saved with them, so a restart while offline opens what the user
 //   left. On reconnect the copy syncs, then replays them against the
@@ -47,6 +51,7 @@
 // saves `{doc, offline}`.
 import { applyOp, applyChanges, fromV1, leafIdsOf, panelIdsOf, SCHEMA } from "./hostLayout.js";
 
+const CLOSE_TRIES = 3;
 const notRun = (e) => /^((conch|hut)-server unavailable|not done:)/.test(String(e));
 const unsupported = (e) => /unknown command|newer than this build|older than this build/.test(String(e));
 
@@ -222,7 +227,9 @@ export function createLayoutSync({ project, request, store, onView = () => {} })
             keep();
             break;
           }
-          drop(entry);
+          entry.tries = (entry.tries ?? 0) + 1;
+          if (name === "close" && op.leaf != null && entry.tries < CLOSE_TRIES) entry.sent = false;
+          else drop(entry);
           save();
           // Refused, timed out or unverified: what the host has is the answer.
           await sync();

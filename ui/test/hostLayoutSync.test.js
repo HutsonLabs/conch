@@ -296,3 +296,45 @@ test("dependent ops are never pipelined: the next goes out only once the last is
   expect(panesOf(host.doc)).toEqual([[H("aaaaaa")], [H("bbbbbb")], [H("cccccc")]]);
   expect(a.sync.view()).toEqual(host.doc);
 });
+
+test("a tab's close of unknown fate stays closed on screen and is sent again; a refused one gives up", async () => {
+  const host = fakeHost();
+  const a = client(host, "A");
+  await a.sync.sync();
+  await a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" });
+  await a.sync.send({ op: "open", leaf: { pane: H("bbbbbb") }, panel: "pnl_1" });
+  const real = host.request("A");
+  // Lost before it ran, with the host unreachable after.
+  let down = false;
+  let lose = true;
+  a.sync._setRequest(async (cmd, args) => {
+    if (down) throw "conch-server unavailable: no route to host";
+    if (cmd === "layout.close" && lose) {
+      lose = false;
+      down = true;
+      throw "unverified: the server restarted while layout.close was running; check the result before retrying";
+    }
+    return real(cmd, args);
+  });
+  await a.sync.send({ op: "close", leaf: H("bbbbbb") });
+  expect(a.sync.state).toBe("offline");
+  expect(panesOf(a.sync.view())).toEqual([[H("aaaaaa")]]);
+  down = false;
+  await a.sync.sync();
+  await settle();
+  expect(panesOf(host.doc)).toEqual([[H("aaaaaa")]]);
+
+  // A host that always refuses: a few tries, then its word stands.
+  let tries = 0;
+  a.sync._setRequest(async (cmd, args) => {
+    if (cmd === "layout.close") {
+      tries++;
+      throw "disk full";
+    }
+    return real(cmd, args);
+  });
+  await a.sync.send({ op: "close", leaf: H("aaaaaa") });
+  await settle();
+  expect(tries).toBe(3);
+  expect(panesOf(a.sync.view())).toEqual([[H("aaaaaa")]]);
+});

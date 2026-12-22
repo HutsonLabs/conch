@@ -100,7 +100,7 @@ import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId, hostHolds, treeKeys,
 } from "./shellPersist.js";
-import { docView, planReconcile, findPane, parseHolder, panelIdsOf } from "./hostLayout.js";
+import { docView, planReconcile, findPane, parseHolder, panelIdsOf, leafIdsOf } from "./hostLayout.js";
 import { createLayoutSync } from "./hostLayoutSync.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (one per tab)
@@ -566,7 +566,9 @@ function ownShell(tab) {
 /// has to wait for it.
 let restoreRun = null;
 
-/// `${connKey}|${path}` -> { key, conn, path, sync, adopted }
+/// `${connKey}|${path}` -> { key, conn, path, sync, adopted, closed, dismissed }
+/// (closed: holders of the tabs closed before it was adopted; dismissed: pane
+/// keys of the shells let go of on this device only; see layoutClose)
 const layouts = new Map();
 
 const layoutKey = (a) => (a?.connection && a?.path ? `${connKey(a.connection)}|${a.path}` : null);
@@ -588,7 +590,7 @@ function layoutFor(a = anchor) {
   const store = layoutStore(key);
   if (!store.load() && !hostHolds(a.connection)) return null;
   const conn = a.connection;
-  entry = { key, conn, path: a.path, adopted: false };
+  entry = { key, conn, path: a.path, adopted: false, closed: new Set(), dismissed: new Set() };
   entry.sync = createLayoutSync({
     project: a.path,
     request: (cmd, args) => invoke(cmd, { conn, ...args }),
@@ -607,14 +609,28 @@ function activeLayout() {
   return entry?.adopted && entry.sync.managed() ? entry : null;
 }
 
-/// The holder `tab`'s shell runs in on its host.
-const holderOf = (tab) => paneOf(tab)?.holder ?? sessionName(tab.key, myInstallId());
+/// The holder `tab`'s shell runs in on its host: the one the host's layout
+/// names (another device's, maybe), else this install's. Off the tab too, as
+/// a closed tab's pane is gone.
+const holderOf = (tab) => paneOf(tab)?.holder ?? tab.holder ?? sessionName(tab.key, myInstallId());
 
 /// Send a local edit of `tab` to the host's layout.
 function layoutSend(tab, op) {
   const entry = activeLayout();
   if (!entry || !tab || tab.watch || !tab.hosted) return;
   entry.sync.send(op).catch(() => {});
+}
+
+/// `tab` was closed here, to the host. Closed before the workspace took up
+/// its layout (still asking, or the host away), it waits for adoptLayout:
+/// the host's copy may name it, and would bring it back. `keepSession` only
+/// lets go of it on this device: the others keep theirs.
+function layoutClose(tab, { keepSession = false } = {}) {
+  const entry = layouts.get(layoutKey(anchor));
+  if (!entry || tab.watch) return;
+  if (keepSession) entry.dismissed.add(tab.key);
+  else if (activeLayout()) layoutSend(tab, { op: "close", leaf: holderOf(tab) });
+  else entry.closed.add(holderOf(tab));
 }
 
 /// A shell this device just opened, to the host: in the panel panels.js put
@@ -655,6 +671,10 @@ setPanelHost({
 async function adoptLayout(entry, epoch, { atOpen = false } = {}) {
   await entry.sync.sync();
   if (epoch !== anchorEpoch || entry.adopted || !entry.sync.managed()) return;
+  // What was closed here while the host hadn't answered yet.
+  const had = new Set(leafIdsOf(entry.sync.view()));
+  for (const leaf of entry.closed) if (had.has(leaf)) entry.sync.send({ op: "close", leaf }).catch(() => {});
+  entry.closed.clear();
   const shown = docView(entry.sync.view());
   const there = new Set(shown.tabs.map((t) => t.key));
   entry.adopted = true;
@@ -710,6 +730,9 @@ function scheduleReconcile(entry, doc) {
 async function reconcileTabs(doc) {
   const epoch = anchorEpoch;
   const view = docView(doc);
+  const dismissed = layouts.get(layoutKey(anchor))?.dismissed;
+  if (dismissed?.size) view.tabs = view.tabs.filter((t) => !dismissed.has(t.key));
+  const before = tabs.length;
   const own = tabs.filter((t) => !t.watch);
   const plan = planReconcile(own.map((t) => ({ key: t.key, hosted: !!t.hosted })), view);
   const was = active;
@@ -746,6 +769,10 @@ async function reconcileTabs(doc) {
   if (!front) active = null;
   renderStrip();
   applyHostTree(view.tree, { exact: view.exact });
+  // The first shell to come from another device brings the terminal up, and
+  // the last to go takes it down (main.js), as opening or closing it here does.
+  if (panelsEnabled() && !before !== !tabs.length)
+    window.dispatchEvent(new CustomEvent("panel-tabs", { detail: { name: "terminal", count: tabs.length } }));
   fitNow();
   saveTabs();
 }
@@ -2836,7 +2863,7 @@ function closeTabNow(tid, { keepSession = false } = {}) {
       active = null;
       renderStrip();
       saveTabs();
-      layoutSend(tab, { op: "close", leaf: holderOf(tab) });
+      layoutClose(tab, { keepSession });
     }
     window.dispatchEvent(new CustomEvent("hide-panel", { detail: "terminal" }));
     return;
@@ -2844,7 +2871,7 @@ function closeTabNow(tid, { keepSession = false } = {}) {
   const tab = tabs[i];
   destroyTab(tab, { keepSession });
   tabs.splice(i, 1);
-  layoutSend(tab, { op: "close", leaf: holderOf(tab) });
+  layoutClose(tab, { keepSession });
   if (active === tab) {
     active = null;
     activate(tabs[Math.min(i, tabs.length - 1)]);
@@ -3245,10 +3272,13 @@ async function restoreTabs(epoch) {
       await newTab(null, { view: v });
     }
     if (epoch !== anchorEpoch) return;
-    if (!tabs.length) await newTab();
-    else {
+    if (tabs.length) {
       activate(tabs[0]);
       applyHostTree(view.tree, { exact: view.exact });
+    } else if (!panelsEnabled() || !hosted.sync.view().rev) {
+      // The phone always has a tab, and a project never laid out gets its
+      // first. One whose shells were all closed opens without, as it was left.
+      await newTab();
     }
     hosted.sync.sync();
     return;

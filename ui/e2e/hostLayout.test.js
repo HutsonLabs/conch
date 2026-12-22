@@ -44,6 +44,13 @@ function makeHost() {
     for (const op of ["open", "close", "move", "rename", "resize"]) {
       b.on(`layout.${op}`, ({ conn: _c, project: _p, ...fields }) => {
         if (host.down) throw "conch-server unavailable: the connect step failed: no route to host";
+        // The link drops with the request on it: it never ran, but the
+        // client can't know that.
+        if (host.loseNext === op) {
+          host.loseNext = null;
+          host.down = true;
+          throw `unverified: the server restarted while layout.${op} was running; check the result before retrying`;
+        }
         let r;
         try {
           r = applyOp(host.doc, { op, ...fields });
@@ -72,6 +79,7 @@ async function device(host, install, { init, active = "a1", probe = true } = {})
       rev: 1,
     }));
     b.on("fs_list", () => ({ entries: [] }));
+    b.on("fs_read_text", ({ withHash }) => (withHash ? { text: "let a;\n", hash: "h" } : "let a;\n"));
     b.on("resolve_local_dir", () => "/tmp");
     b.on("install_id", () => install);
     b.on("holders_probe_remote", () => {
@@ -194,6 +202,254 @@ describe.skipIf(!ready)("host layout", () => {
     } finally {
       await a.close();
       await b?.close();
+    }
+  }, T);
+
+  /// The shells on a page, by pane key.
+  const keysOf = (ui) => ui.page.evaluate(async () => (await import("/src/uistate.js")).getUiState().termSplits?.["/srv/app"] ?? null);
+  const openTab = (ui) => ui.page.evaluate(async () => { await (await import("/src/terminals.js")).newTab(); });
+  /// Close the shell in `holder` the way the user does.
+  const closeShell = (ui, holder) => ui.page.evaluate(async (k) => {
+    const t = await import("/src/terminals.js");
+    t.focusShell(k);
+    t.closeActiveTab();
+  }, holder.slice(holder.indexOf("_sh_") + 1));
+  const settle = () => new Promise((r) => setTimeout(r, 700));
+  const terminalOn = (ui) => ui.page.evaluate(() => document.body.dataset.terminal === "on");
+  const go = (ui, anchor) => ui.page.evaluate(async (a) => (await import("/src/terminals.js")).setAnchor(a), anchor);
+  const APP = { id: "a1", name: "app", path: ROOT, connection: BOX };
+
+  test("a tab another device opened, closed here, stays closed on both, and its own holder is what ends", async () => {
+    const host = makeHost();
+    const a = await device(host, "aaaa1");
+    let b = null;
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await openTab(a);
+      await until(() => leafIdsOf(host.doc).length === 2);
+      const [first, second] = leafIdsOf(host.doc);
+      b = await device(host, "bbbb2");
+      await until(async () => (await b.xterms()) === 2);
+      await settle();
+
+      // One of two, then the last.
+      await closeShell(b, second);
+      await settle();
+      expect(leafIdsOf(host.doc)).toEqual([first]);
+      expect(await b.xterms()).toBe(1);
+      await until(async () => (await a.xterms()) === 1);
+      await closeShell(b, first);
+      await settle();
+      expect(leafIdsOf(host.doc)).toEqual([]);
+      expect(await b.xterms()).toBe(0);
+      await until(async () => (await a.xterms()) === 0);
+      // The device that only heard of it has no empty terminal left standing.
+      await until(async () => !(await terminalOn(a)));
+      const killed = b.backend.callsOf("pane_kill_remote").flatMap((c) => c.sessions);
+      expect(killed).toContain(first);
+      expect(killed).toContain(second);
+
+      // A shell opened there shows again here.
+      await openTab(b);
+      await until(async () => (await a.xterms()) === 1 && (await terminalOn(a)));
+      expect(a.errors).toEqual([]);
+      expect(b.errors).toEqual([]);
+    } finally {
+      await a.close();
+      await b?.close();
+    }
+  }, T);
+
+  test("every shell closed stays closed: over a reload, and a switch away and back; a new one opens when asked", async () => {
+    const host = makeHost();
+    const a = await device(host, "aaaa1");
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await settle();
+      await closeShell(a, leafIdsOf(host.doc)[0]);
+      await until(() => leafIdsOf(host.doc).length === 0);
+      expect(await a.xterms()).toBe(0);
+
+      await a.page.reload();
+      await settle();
+      await settle();
+      expect(await a.xterms()).toBe(0);
+      expect(leafIdsOf(host.doc)).toEqual([]);
+      expect(await terminalOn(a)).toBe(false);
+
+      await go(a, ELSEWHERE);
+      await go(a, APP);
+      await settle();
+      expect(await keysOf(a)).toEqual([]);
+      expect(leafIdsOf(host.doc)).toEqual([]);
+
+      await a.page.keyboard.press("Meta+T");
+      await until(() => leafIdsOf(host.doc).length === 1);
+      expect(a.errors).toEqual([]);
+    } finally {
+      await a.close();
+    }
+  }, T);
+
+  test("a tab closed while the host is away stays closed over a restart, and once the host is back", async () => {
+    const host = makeHost();
+    let a = await device(host, "aaaa1");
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await openTab(a);
+      await until(() => leafIdsOf(host.doc).length === 2);
+      await settle();
+      const [first, second] = leafIdsOf(host.doc);
+      host.down = true;
+      await closeShell(a, first);
+      await settle();
+      expect(await a.xterms()).toBe(1);
+      const saved = await storage(a);
+      host.backends.clear();
+      await a.close();
+      a = await device(host, "aaaa1", { init: seed(saved), probe: false });
+      await until(async () => (await a.xterms()) === 1);
+      await until(() => a.sessions().length > 0);
+      expect(a.sessions()).toEqual([second]);
+      host.down = false;
+      a.backend.emit("remote://state", { state: "connected", conn: BOX });
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await settle();
+      expect(leafIdsOf(host.doc)).toEqual([second]);
+      expect(await a.xterms()).toBe(1);
+      expect(a.errors).toEqual([]);
+    } finally {
+      await a.close();
+    }
+  }, T);
+
+  test("a close the link dropped on before it ran stays closed, and reaches the host on reconnect", async () => {
+    const host = makeHost();
+    const a = await device(host, "aaaa1");
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await openTab(a);
+      await until(() => leafIdsOf(host.doc).length === 2);
+      await settle();
+      const [first, second] = leafIdsOf(host.doc);
+      const spawns = a.sessions().length;
+      host.loseNext = "close";
+      await closeShell(a, second);
+      await settle();
+      expect(await a.xterms()).toBe(1);
+      expect(a.sessions().length).toBe(spawns);
+      host.down = false;
+      a.backend.emit("remote://state", { state: "connected", conn: BOX });
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await settle();
+      expect(leafIdsOf(host.doc)).toEqual([first]);
+      expect(await a.xterms()).toBe(1);
+      expect(a.errors).toEqual([]);
+    } finally {
+      await a.close();
+    }
+  }, T);
+
+  test("a tab closed before the host's layout was taken up stays closed once it is", async () => {
+    const host = makeHost();
+    let a = await device(host, "aaaa1");
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await openTab(a);
+      await until(() => leafIdsOf(host.doc).length === 2);
+      await settle();
+      const [first, second] = leafIdsOf(host.doc);
+      // Its saved tabs, but no copy of the host's layout, and no answer yet.
+      const saved = await storage(a);
+      const blob = JSON.parse(saved["termhut.ui.v1"]);
+      delete blob.termHostLayouts;
+      saved["termhut.ui.v1"] = JSON.stringify(blob);
+      host.backends.clear();
+      await a.close();
+      host.down = true;
+      a = await device(host, "aaaa1", { init: seed(saved) });
+      await until(async () => (await a.xterms()) === 2);
+      await settle();
+      await closeShell(a, second);
+      host.down = false;
+      a.backend.emit("remote://state", { state: "connected", conn: BOX });
+      await settle();
+      expect(leafIdsOf(host.doc)).toEqual([first]);
+      expect(await a.xterms()).toBe(1);
+      expect(a.errors).toEqual([]);
+    } finally {
+      await a.close();
+    }
+  }, T);
+
+  test("a tab let go of on one device only (keepSession) stays off it, on the others and in the layout", async () => {
+    const host = makeHost();
+    const a = await device(host, "aaaa1");
+    let b = null;
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await openTab(a);
+      await until(() => leafIdsOf(host.doc).length === 2);
+      b = await device(host, "bbbb2");
+      await until(async () => (await b.xterms()) === 2);
+      await settle();
+      const kills = b.backend.callsOf("pane_kill_remote").length;
+      await b.page.evaluate(async () => {
+        const t = await import("/src/terminals.js");
+        t.closeTabQuietly(document.querySelector('.pane-tab[data-tab^="term:"]').dataset.tab.slice(5), { keepSession: true });
+      });
+      // A change elsewhere reconciles B; what it let go of stays gone.
+      await openTab(a);
+      await until(async () => (await b.xterms()) === 2);
+      await settle();
+      expect(await b.xterms()).toBe(2);
+      expect(leafIdsOf(host.doc).length).toBe(3);
+      expect(await a.xterms()).toBe(3);
+      expect(b.backend.callsOf("pane_kill_remote").length).toBe(kills);
+      expect(b.errors).toEqual([]);
+    } finally {
+      await a.close();
+      await b?.close();
+    }
+  }, T);
+
+  test("a project never laid out on the host still opens with a shell", async () => {
+    const host = makeHost();
+    const a = await device(host, "aaaa1");
+    try {
+      await until(async () => (await a.xterms()) === 1);
+      await until(() => leafIdsOf(host.doc).length === 1);
+    } finally {
+      await a.close();
+    }
+  }, T);
+
+  test("files closed in a remote project stay closed over a reload", async () => {
+    const host = makeHost();
+    const a = await device(host, "aaaa1");
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      const files = () => a.page.evaluate(() => [...document.querySelectorAll('.panel:not([hidden]) .pane-tab[data-tab^="editor:"]')].length);
+      for (const f of ["a.js", "b.js"]) {
+        await a.page.evaluate(async (p) => {
+          await (await import("/src/editor.js")).openInEditor(p);
+          window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+        }, `${ROOT}/${f}`);
+      }
+      await until(async () => (await files()) === 2);
+      for (const left of [1, 0]) {
+        await a.page.click('.panel:not([hidden]) .pane-tab[data-tab^="editor:"]');
+        await a.page.click("#editor-host .cm-content");
+        await a.page.keyboard.press("Meta+Shift+W");
+        await until(async () => (await files()) === left);
+        await a.page.reload();
+        await settle();
+        await settle();
+        expect(await files()).toBe(left);
+      }
+      expect(a.errors).toEqual([]);
+    } finally {
+      await a.close();
     }
   }, T);
 });
