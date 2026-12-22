@@ -17,7 +17,8 @@
 // opt-in tailnet listener's setting (tailnet/mod.rs). `service install|
 // uninstall|status` keeps the daemon running across reboots (service.rs).
 // `identity [--json]` prints the server's identity key and direct address
-// (identity.rs).
+// (identity.rs). `doctor [--json] [--fix]` checks the service, the log, the
+// direct port and the identity, and fixes only the service (doctor.rs).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -199,6 +200,26 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DevicesCmd,
     },
+    /// Check this host's server: service status, the daemon's last log
+    /// lines, the direct port's bind state, and the identity key. Exit 0 when
+    /// all pass. `--fix` may start a stopped service, restart a wedged one,
+    /// or reinstall this same version; it never changes the identity or the
+    /// devices.
+    Doctor {
+        /// Print one JSON object instead of a line per check.
+        #[arg(long)]
+        json: bool,
+        /// Apply the allowed fixes, then check again.
+        #[arg(long)]
+        fix: bool,
+        /// Log lines to show.
+        #[arg(long, default_value_t = hut_server::doctor::DEFAULT_LINES)]
+        lines: usize,
+        /// The daemon identifier: finds the log when no service is installed,
+        /// and is what a reinstall installs.
+        #[arg(long)]
+        identifier: Option<String>,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -270,6 +291,7 @@ fn main() -> ExitCode {
             DevicesCmd::List { json } => hut_server::devices::Command::List { json },
             DevicesCmd::Revoke { fingerprint } => hut_server::devices::Command::Revoke { fingerprint },
         }),
+        Cmd::Doctor { json, fix, lines, identifier } => hut_server::doctor::cli(json, fix, lines, identifier),
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

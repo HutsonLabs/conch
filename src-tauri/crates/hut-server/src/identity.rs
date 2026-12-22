@@ -43,6 +43,23 @@ pub fn public_key(data: &Path) -> io::Result<PublicKey> {
         .map_err(|e| io::Error::other(format!("identity key: {e:?}")))
 }
 
+/// The public key already in `data`'s `identity.key`, if there is one. Unlike
+/// `public_key` it never creates the file and never changes its mode, so a
+/// read-only check (`doctor`) can't change the server's identity.
+pub fn existing_public_key(data: &Path) -> io::Result<Option<PublicKey>> {
+    let path = key_path(data);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let seed = parse_seed(&path, &text)?;
+    let pair = Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_| io::Error::other("identity key rejected"))?;
+    let key = PublicKey::new(Algorithm::Ed25519, pair.public_key().as_ref().to_vec())
+        .map_err(|e| io::Error::other(format!("identity key: {e:?}")))?;
+    Ok(Some(key))
+}
+
 /// The seed in `identity.key`, or a new one written with mode 0600 if the file
 /// is absent. Creation is `create_new`, so two first runs can't both win.
 fn load_or_create_seed(data: &Path) -> io::Result<[u8; 32]> {
@@ -76,6 +93,11 @@ fn read_seed(path: &Path) -> io::Result<[u8; 32]> {
     if std::fs::metadata(path)?.permissions().mode() & 0o777 != 0o600 {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
+    parse_seed(path, &text)
+}
+
+/// The seed in a key file's text. The error names the file, never its text.
+fn parse_seed(path: &Path, text: &str) -> io::Result<[u8; 32]> {
     let bytes = STANDARD
         .decode(text.trim())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a base64 key", path.display())))?;

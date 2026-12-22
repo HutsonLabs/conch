@@ -37,6 +37,7 @@ pub mod claude_mods;
 pub mod ctl;
 pub mod daemon;
 pub mod devices;
+pub mod doctor;
 pub mod disclaim;
 pub mod handlers;
 pub mod hold;

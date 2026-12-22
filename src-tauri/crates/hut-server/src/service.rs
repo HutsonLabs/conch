@@ -354,6 +354,22 @@ pub fn account_for_install(euid: u32, sudo_user: Option<&str>) -> Result<String,
 
 // ---- execution (touches the system) ----
 
+/// How the service's queries and commands reach the system. `System` runs
+/// them; `doctor`'s tests substitute a fake, so no test touches a service.
+pub trait Runner {
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<std::process::Output>;
+}
+
+/// The real system: each command is run and its output captured.
+pub struct System;
+
+impl Runner for System {
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<std::process::Output> {
+        Process::new(program).args(args).output()
+    }
+}
+
+
 /// Look up an account by name.
 fn account_by_name(name: &str) -> Result<Account, String> {
     let c = CString::new(name).map_err(|_| format!("bad account name {name:?}"))?;
@@ -475,24 +491,140 @@ pub fn uninstall() -> Result<(), String> {
     Ok(())
 }
 
+/// The account this caller acts for, and whether it is root: root acts for
+/// the `SUDO_USER` account (through `runuser`), anyone else for itself.
+pub fn caller_target(os: Os) -> Result<(Target, bool), String> {
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 {
+        let name = account_for_install(euid, std::env::var("SUDO_USER").ok().as_deref())?;
+        Ok((Target { os, account: account_by_name(&name)? }, true))
+    } else {
+        Ok((Target { os, account: account_by_uid(euid)? }, false))
+    }
+}
+
+/// Whether the service is running. `Wedged` is installed and not running
+/// when it should be: systemd `failed`, `activating`, or a restart loop, or a
+/// loaded LaunchDaemon that isn't running (it has KeepAlive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Running,
+    Stopped,
+    Wedged,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Running => "running",
+            State::Stopped => "stopped",
+            State::Wedged => "wedged",
+        }
+    }
+}
+
+/// What `systemctl --user is-active` printed, as a state.
+pub fn linux_state(active: &str) -> State {
+    match active.trim() {
+        "active" | "reloading" => State::Running,
+        "failed" | "activating" | "auto-restart" | "deactivating" => State::Wedged,
+        _ => State::Stopped,
+    }
+}
+
+/// The service's answer to `status_actions`: whether it is enabled (Linux
+/// only; `None` on macOS) and its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceState {
+    pub enabled: Option<bool>,
+    pub state: State,
+}
+
+/// Run one action and capture its output; `None` if it could not be run.
+/// Only `Run` actions are queries or commands; anything else gives `None`.
+fn run_capture(runner: &dyn Runner, action: &Action) -> Option<std::process::Output> {
+    match action {
+        Action::Run { program, args, .. } => runner.run(program, args).ok(),
+        _ => None,
+    }
+}
+
+/// Ask the system for the service's state, through `status_actions`. A
+/// failing query is an answer (stopped), not an error. Used by `service
+/// status` and by `doctor`.
+pub fn service_state(runner: &dyn Runner, target: &Target, as_root: bool) -> ServiceState {
+    let answers: Vec<Option<std::process::Output>> =
+        status_actions(target, as_root).iter().map(|a| run_capture(runner, a)).collect();
+    let stdout = |o: &Option<std::process::Output>| o.as_ref().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let ok = |o: &Option<std::process::Output>| o.as_ref().is_some_and(|o| o.status.success());
+    match target.os {
+        Os::Linux => ServiceState {
+            enabled: Some(ok(&answers[0])),
+            state: linux_state(&stdout(&answers[1])),
+        },
+        Os::MacOs => {
+            let state = if !ok(&answers[0]) {
+                State::Stopped
+            } else if stdout(&answers[0]).contains("state = running") {
+                State::Running
+            } else {
+                State::Wedged
+            };
+            ServiceState { enabled: None, state }
+        }
+    }
+}
+
+/// Start an installed service that is stopped. Linux: `systemctl --user start`;
+/// macOS: bootstrap the LaunchDaemon (it is not loaded when stopped).
+pub fn start_actions(target: &Target, as_root: bool) -> Vec<Action> {
+    match target.os {
+        Os::Linux => vec![user_systemctl(target, as_root, &["start", UNIT_NAME], true)],
+        Os::MacOs => vec![launchctl(&["bootstrap", "system", &target.service_file().display().to_string()], true)],
+    }
+}
+
+/// Restart a service that is wedged: `systemctl --user restart`, or
+/// `launchctl kickstart -k` on macOS.
+pub fn restart_actions(target: &Target, as_root: bool) -> Vec<Action> {
+    match target.os {
+        Os::Linux => vec![user_systemctl(target, as_root, &["restart", UNIT_NAME], true)],
+        Os::MacOs => vec![launchctl(&["kickstart", "-k", &format!("system/{LABEL}")], true)],
+    }
+}
+
+/// Run a plan of `Run` actions through `runner`, stopping at the first failed
+/// required one. Any other kind of action is refused: this path only starts
+/// and restarts.
+pub fn run_plan(runner: &dyn Runner, plan: &[Action]) -> Result<(), String> {
+    for action in plan {
+        match action {
+            Action::Run { program, args, required } => {
+                let out = runner.run(program, args).map_err(|e| format!("running {program}: {e}"))?;
+                if !out.status.success() && *required {
+                    return Err(format!("{program} {}: {}", args.join(" "), out.status));
+                }
+            }
+            other => return Err(format!("unsupported step in a service plan: {other:?}")),
+        }
+    }
+    Ok(())
+}
+
 /// `conch-server service status`: the service's own report. Root is not
 /// needed when run as the account itself.
 pub fn status() -> Result<(), String> {
     let os = Os::current().ok_or("service status supports Linux and macOS only")?;
-    let euid = unsafe { libc::geteuid() };
-    let (account, as_root) = if euid == 0 {
-        let name = account_for_install(euid, std::env::var("SUDO_USER").ok().as_deref())?;
-        (account_by_name(&name)?, true)
-    } else {
-        (account_by_uid(euid)?, false)
-    };
-    let target = Target { os, account };
+    let (target, as_root) = caller_target(os)?;
     let file = target.service_file();
     eprintln!("conch-server: service file {} {}", file.display(), if file.exists() { "present" } else { "missing" });
-    // Queries only: a failing query is an answer, not an error.
-    for action in status_actions(&target, as_root) {
-        let _ = execute_one(&action);
-    }
+    let st = service_state(&System, &target, as_root);
+    let enabled = match st.enabled {
+        Some(true) => "enabled",
+        Some(false) => "not enabled",
+        None => "loaded when present",
+    };
+    eprintln!("conch-server: service {} ({enabled})", st.state.name());
     Ok(())
 }
 
