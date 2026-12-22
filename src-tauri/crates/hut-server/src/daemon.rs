@@ -158,9 +158,12 @@ pub struct RunArgs {
     pub stdin_socket: PathBuf,
     pub stdout_socket: PathBuf,
     pub stderr_socket: PathBuf,
+    /// Service mode (`run --service`, service.rs): the daemon never exits for
+    /// want of a connection. Sessions of detached clients still age out.
+    pub service: bool,
 }
 
-/// Run the daemon until it idles out; the exit status is the process's.
+/// Run the daemon until it idles out (never, in service mode); the exit status is the process's.
 pub fn run(args: RunArgs) -> ExitCode {
     // The lock comes first: a second daemon must leave everything, the log
     // included, untouched.
@@ -208,7 +211,7 @@ pub fn run(args: RunArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let shared = Shared::new(faults, server_log);
+    let shared = Shared::new(faults, server_log, !args.service);
     // Conch's Claude Code mods, registered with this host's Claude Code in
     // the background (claude_mods.rs): a Claude session in a pane here is
     // this host's Claude Code.
@@ -863,6 +866,8 @@ struct Shared {
     /// How long the daemon (and a detached client's session) lives with
     /// nobody attached.
     idle: Duration,
+    /// Whether the daemon itself exits once nobody has been connected for `idle`.
+    idle_exit: bool,
     clients: Arc<Clients>,
     presence: Arc<Presence>,
     server_log: &'static ServerLog,
@@ -875,7 +880,7 @@ struct Shared {
 type Clients = Mutex<HashMap<ClientId, Arc<Slot>>>;
 
 impl Shared {
-    fn new(faults: Faults, server_log: &'static ServerLog) -> Arc<Shared> {
+    fn new(faults: Faults, server_log: &'static ServerLog, idle_exit: bool) -> Arc<Shared> {
         let backlog = backlog_limit();
         let clients: Arc<Clients> = Arc::default();
         let sink = {
@@ -903,6 +908,7 @@ impl Shared {
             budget: event_budget(),
             silence: silence_limit(),
             idle: idle_timeout(),
+            idle_exit,
             clients,
             presence,
             server_log,
@@ -996,7 +1002,7 @@ fn serve_clients(shared: &Arc<Shared>, listeners: &Listeners) -> ExitCode {
         let live: Vec<ClientId> = lock(&shared.clients).keys().copied().collect();
         listeners.record(&live);
         let idle_for = shared.presence.idle_for();
-        if idle_for.is_some_and(|d| d >= shared.idle) {
+        if shared.idle_exit && idle_for.is_some_and(|d| d >= shared.idle) {
             log(Level::Info, format_args!("no connection for {:?}, exiting", shared.idle));
             return ExitCode::SUCCESS;
         }
@@ -1005,7 +1011,7 @@ fn serve_clients(shared: &Arc<Shared>, listeners: &Listeners) -> ExitCode {
         // detaching doesn't wake this thread).
         let now = Instant::now();
         let mut timeout = DETACHED_TICK;
-        if let Some(d) = idle_for {
+        if let Some(d) = idle_for.filter(|_| shared.idle_exit) {
             timeout = timeout.min(shared.idle - d);
         }
         if let Some(next) = listeners.matching.borrow().next_deadline() {

@@ -14,7 +14,8 @@
 // stdio to one (attach.rs), and `holders` lists them (or prints one's
 // screen). `th` is the pane control agents on the host use (ctl.rs), also
 // run as `th …` through a link named `th`. `tailnet on|off|status` is the
-// opt-in tailnet listener's setting (tailnet/mod.rs).
+// opt-in tailnet listener's setting (tailnet/mod.rs). `service install|
+// uninstall|status` keeps the daemon running across reboots (service.rs).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -33,6 +34,9 @@ struct Cli {
 enum Cmd {
     /// Run the daemon, serving clients over the three Unix sockets.
     Run {
+        /// Service mode (service.rs): never exit for want of a connection.
+        #[arg(long)]
+        service: bool,
         #[arg(long)]
         log_file: PathBuf,
         #[arg(long)]
@@ -174,6 +178,12 @@ enum Cmd {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Keep the server running across reboots, as the account (run it via
+    /// sudo): `install --identifier <id>`, `uninstall`, `status`.
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -234,17 +244,23 @@ fn main() -> ExitCode {
             };
             hut_server::tailnet::cli(cmd, json)
         }
+        Cmd::Service { cmd } => hut_server::service::cli(match cmd {
+            ServiceCmd::Install { identifier } => hut_server::service::install(&identifier),
+            ServiceCmd::Uninstall => hut_server::service::uninstall(),
+            ServiceCmd::Status => hut_server::service::status(),
+        }),
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Cmd::Run { log_file, pid_file, stdin_socket, stdout_socket, stderr_socket } => {
+        Cmd::Run { log_file, pid_file, stdin_socket, stdout_socket, stderr_socket, service } => {
             hut_server::daemon::run(hut_server::daemon::RunArgs {
                 log_file,
                 pid_file,
                 stdin_socket,
                 stdout_socket,
                 stderr_socket,
+                service,
             })
         }
         Cmd::Status { identifier, json } => hut_server::status::run(&identifier, json),
@@ -257,6 +273,22 @@ fn main() -> ExitCode {
             hut_server::proxy::run(&identifier, mode, hut_server::opener::Attempt { generation, client, fresh: !reconnect })
         }
     }
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Install the service for this account, serving `--identifier`'s daemon.
+    /// Run it through sudo; it writes a systemd --user unit and enables
+    /// lingering (Linux), or a LaunchDaemon with UserName (macOS).
+    Install {
+        /// The daemon identifier the app connects to (one per host account and version).
+        #[arg(long)]
+        identifier: String,
+    },
+    /// Stop and remove the service. Lingering and the data stay.
+    Uninstall,
+    /// Say whether the service is installed, enabled and running.
+    Status,
 }
 
 #[derive(Subcommand)]
