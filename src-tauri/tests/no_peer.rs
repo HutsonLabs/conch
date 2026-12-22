@@ -294,7 +294,12 @@ const PEER_WORDS: &[&str] = &["peer", "peers", "pairing", "pairings", "paired", 
 
 /// Identifiers that contain a peer word but belong to the OS or a library:
 /// a socket's other end, not a paired device.
-const FOREIGN_IDENTS: &[&str] = &["peer_addr", "peer_cred"];
+const FOREIGN_IDENTS: &[&str] = &[
+    "peer_addr",
+    "peer_cred",
+    // rustls's error variant (rustls::Error::PeerIncompatible), not a pairing.
+    "PeerIncompatible",
+];
 
 /// `ident` split into lowercase words: at `_`, `-`, and CamelCase humps.
 fn words(ident: &str) -> Vec<String> {
