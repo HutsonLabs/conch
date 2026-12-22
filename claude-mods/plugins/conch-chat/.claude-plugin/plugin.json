@@ -1,0 +1,7 @@
+{
+  "name": "conch-chat",
+  "version": "0.1.0",
+  "description": "Shows this session as a chat in Conch, over the same live Claude Code: messages, tool calls with their diffs, a prompt box, questions and permissions. The terminal stays one click away",
+  "author": { "name": "Conch" },
+  "types": "./types/index.d.ts"
+}

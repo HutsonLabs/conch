@@ -208,6 +208,8 @@ PolyForm Noncommercial; commercial use needs a separate license).
    the agent protocol come from the agent's own CLI, and interactive work goes
    to that CLI's own TUI rather than a rendering of it. Prefer the official
    mechanism over a hand-rolled one, and say so when declining an undocumented
-   surface.
+   surface. One exception: the chat view (the `conch-chat` mod) draws a live
+   Claude Code session as a chat. It is off by default, the session stays the
+   CLI's own TUI underneath, and the terminal is one click away.
 5. **Weight is a feature.** No build step, no framework, small bundle, instant
    launch. Every addition is measured against that.

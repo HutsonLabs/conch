@@ -1,4 +1,4 @@
-// Claude Code mods in the clickable app's demo shell (app/demo.ts): the ten
+// Claude Code mods in the clickable app's demo shell (app/demo.ts): the
 // plugins of TypeScript hooks for Claude Code that ship with Conch, each
 // played as a scene. `claude mods` lists them (an off one dimmed: Settings ›
 // Claude mods turns them on and off, the demo backend's claude_mods_list /
@@ -116,6 +116,7 @@ const LINES: [id: string, line: string][] = [
   ["conch-kit-guard", "what kit's guard says (no git writes in a jj repo), with the jj command, and a SessionStart banner"],
   ["conch-handoff", "a long conversation carries on in a fresh chat by itself, with a saved handoff and its subagents"],
   ["conch-kit-desk", "kit trace pins with Work on this, landings and runs as they go, long replies folded in place"],
+  ["conch-chat", "the session as a chat in Conch's own window, the terminal one click away"],
 ];
 
 type CatalogEntry = { name: string; title: string; description: string; defaultEnabled: boolean };
@@ -1868,6 +1869,22 @@ SCENES.push(async (sc) => {
   sc.finish("The caret takes the accent color");
 });
 
+// 12. chat view: it draws nothing in the terminal. The session goes on as it
+// would without it; Conch's top bar gets Chat / Terminal (ui/src/claudeChat.js,
+// the demo's conversation in chat.ts).
+SCENES.push(async (sc) => {
+  sc.welcome(12);
+  sc.user("the minimap jumps a row when I click near the bottom");
+  sc.start("Fix the minimap's click");
+  sc.tool("Update", "ui/src/minimap.js");
+  sc.out("Updated with 1 addition and 1 removal");
+  sc.tool("Bash", "bun test ui/test/minimap.test.js");
+  await sc.spin("Testing", 1200);
+  sc.out(`${fg(GREEN, "31 pass")} · 0 fail`);
+  sc.say("The offset was one row short. Pick Chat in the top bar to read this as a chat.");
+  sc.finish("Fixed the minimap's click");
+});
+
 /* ---- the menu and the player ---- */
 
 /// The `claude mods` list; a mod in `off` (by id) is dimmed and says so.
@@ -2080,7 +2097,7 @@ const MODE_LINE: Record<string, string> = {
 };
 
 /// Short names for the legend, in MODS order.
-const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit", "handoff", "desk"];
+const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit", "handoff", "desk", "chat"];
 
 /// A mod's pane in the live session; `at` orders them by when they opened.
 type Slot = { view: () => PaneView | null; at: number };
@@ -2401,6 +2418,8 @@ async function liveScene(sc: LiveScene) {
     sc.draw();
     return true;
   });
+  /* -- 12 chat view: nothing of its own in the terminal -- */
+  sc.reports.set("conch-chat", () => ({ ...CHAT_REST }));
 
   /* -- 11 kit desk: one pin left on the design site, main verified a while ago -- */
   let pins = DESK_REST.pins;
@@ -2768,6 +2787,9 @@ const DESK_REST = {
   jobs: [] as Record<string, unknown>[],
 };
 
+/// The chat view's report while no chat is open.
+const CHAT_REST = { v: 1, session: "7d2f0c1e-demo", cwd: "~/code/conch", state: "idle", waitingFor: null, open: false };
+
 /// What the mods that are on report at rest, before a session gives them
 /// anything to say (the demo shell's `claude mods`, a scene's start, a mod
 /// just turned on): status bridge idle, kit guard on in this repo, the
@@ -2791,6 +2813,7 @@ export function idleReports(on: (id: string) => boolean, now = Date.now()): ModR
       ...DESK_REST, pins: DESK_REST.pins.map((p) => ({ ...p, at: now - 240_000 })),
       jobs: [{ kind: "verify", name: "main @ 7d2f61b0", state: "ok", note: "", startedAt: now - 1500_000, finishedAt: now - 1310_000 }],
     },
+    "conch-chat": { ...CHAT_REST },
     "conch-kit-guard": {
       state: "on", repo: "conch", path: "~/code/conch", change: "@ kxryzmor · trunk main", machines: 5, secrets: 16, deny: null,
       decisions: [{ at: now - 20 * 3600_000, command: "git rebase main", jj: "jj rebase -b @ -o 'trunk()'" }],

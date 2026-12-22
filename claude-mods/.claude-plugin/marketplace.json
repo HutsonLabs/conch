@@ -72,6 +72,12 @@
       "source": "./plugins/conch-kit-desk",
       "description": "kit beside the chat: new kit trace pins with Work on this, landings, releases, verifies and kit runs as they go, and long replies folded instead of asked for again. Needs kit",
       "version": "0.1.0"
+    },
+    {
+      "name": "conch-chat",
+      "source": "./plugins/conch-chat",
+      "description": "Shows this session as a chat in Conch, over the same live Claude Code: messages, tool calls with their diffs, a prompt box, questions and permissions. The terminal stays one click away",
+      "version": "0.1.0"
     }
   ]
 }

@@ -18,6 +18,7 @@ the Conch parts stay quiet and the rest still works.
 | `conch-kit-guard` | What kit's guard says about git and jj in a jj repo, shown: a git write (or a jj command that would open an editor) is denied with kit's own reason, the deny row offering the jj command to Use (into the prompt), Copy or Dismiss, and the guard's pane opening on a deny. The rules are kit's alone: the mod asks `kit hook guard --explain` about a command that names git or jj, and lists `--rules` in `/kit-guard`; where kit is too old to say, or in a subagent (whose folder a mod isn't told), kit's own hook decides as ever. Also a session banner of kit machines, secret names and the repo's jj change that folds to a line after a moment or at the first prompt. A no-op where kit is not installed. |
 | `conch-kit-desk` | Off until turned on. kit beside the chat: a new `kit trace` pin is announced with Work on this, which puts it in the prompt to read and send; landings (`kit merge`, the stop hooks' too), `kit release`, `kit verify` and `kit run` show a row while they go and for half a minute after (`kit jobs`); `/kit-desk` opens a pane of pins, jobs and what the session has to work with (release, trace, and the machines and secret names unless `conch-kit-guard` shows them). A reply over kit's length cap is folded where it stands, with Show all, and Claude is not asked to write it again; kit still saves it to `.responses/`. A no-op where kit is not installed, and in `claude -p`. |
 | `conch-handoff` | Off until turned on. Hands a long conversation to a fresh chat with nobody asked: from 300k tokens (or 60% of the window, if that is first) no new subagent starts and the turn may end; a turn still running at 75% is ended between two steps. Claude then writes a handoff, the mod checks it, adds what it counted (messages, files touched, skills, links, tools, running subagents), saves it to `~/.conch/mods/handoff/<project>/` (kept 14 days), starts a fresh chat in the same pane and sends it there. Running subagents move along and report to the new chat. It repeats until `/handoff off`; `/handoff` says where it stands, `/handoff now` does one at once. The numbers are the plugin's options (`start_tokens`, `start_percent`, `latest_percent`, `keep_days`). Only in a terminal session. |
+| `conch-chat` | Off until turned on. The session as a chat in Conch's window: a Chat / Terminal switch in the top bar, the conversation (Markdown, tool calls with their diffs), a prompt box with `/command` and `@file` completion, Stop, Claude's questions, and permissions where the notch answers them. The terminal keeps running underneath. Draws nothing in the terminal itself. |
 
 Panes a mod opens by itself (the timeline on a turn, the dock on a takeover,
 the touch map on its first file, the guard on a deny) are opened unasked:
@@ -67,6 +68,34 @@ the terminal can answer; the card then says so.
 A report carries no secret's value: every text in it goes through
 `$.session.redact` first, a screen attached with `@pane:` is counted and never
 sent, and kit's secrets are a number.
+
+## The chat view
+
+`conch-chat` has no card. While a tab shows its session as a chat
+(ui/src/claudeChat.js), the mod reports the conversation over the same link;
+until then its report is one short line. It opens on the terminal, and stays
+there until the person picks Chat.
+
+- **Rows** come from `$.session.messages`, credentials taken out of each whole
+  text before it is cut. The view says how far it has come, and only later rows
+  are sent, so a long chat costs its last lines. Streaming text goes out word by
+  whole word, at most every 400 ms. Earlier rows and cut text come when asked for.
+- **A prompt** is typed into the pane by Conch, so it is the person's own: the
+  mod says the prompt box is empty with nothing over it, the text goes in as one
+  paste, the mod sees the box hold exactly that, and only then comes Enter. With
+  a draft in the terminal, a dialog up, or shell mode on, nothing is typed and
+  the chat says why. (History search and the ctrl+o transcript look like an idle
+  prompt to a mod; the second look is what catches them.)
+- **A question** (AskUserQuestion) is asked in the chat while every view of the
+  pane is a chat, for up to 15 minutes; otherwise, and when that ends, Claude
+  Code's own dialog asks. **A permission** is answered through the notch's hook,
+  for this session's own request, where the notch's permission prompts are on.
+- **Not in a background session** (`claude agents`): the pane that has one open
+  can move to another under a prompt being typed.
+- **In the terminal only:** other dialogs (`/config`, `/resume`), pasted images,
+  `!` commands, a panel a command draws, and subagents' own
+  conversations. Thinking shows only where Claude Code gives a mod its text:
+  2.1.355 hands over the kept block empty.
 
 ## Panes and names
 

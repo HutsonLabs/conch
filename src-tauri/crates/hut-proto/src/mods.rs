@@ -216,6 +216,20 @@ mod tests {
         }
     }
 
+    /// conch-chat's deepest parts (claude-mods/plugins/conch-chat): a row's
+    /// text and diff, a question's options. Any deeper would arrive as null.
+    #[test]
+    fn a_chats_rows_and_questions_arrive_whole() {
+        let report = json!({
+            "id": "conch-chat",
+            "rows": [{ "n": 0, "rev": 1, "who": "claude", "parts": [{ "k": "tool", "t": ["a\u{2028}b"], "d": ["-x", "+\u{e009}y"] }] }],
+            "ask": { "id": "q", "qs": [{ "q": ["Which?"], "opts": [{ "l": "bun", "d": "" }] }] },
+            "commands": [["context", "Show usage"]],
+            "whole": { "n": 0, "p": 0, "t": ["all"] },
+        });
+        assert_eq!(clean_report("conch-chat", &report), Some(report));
+    }
+
     #[test]
     fn an_action_is_one_short_word_for_one_mod() {
         let act = |action: &str, target: Option<&str>| {

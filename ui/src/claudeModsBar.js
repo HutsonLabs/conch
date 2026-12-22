@@ -49,6 +49,8 @@ import { activeShellHost, focusShell } from "./terminals.js";
 import { focusedKind, showKind } from "./panels.js";
 import { forHost } from "./claudeMods.js";
 import { keepSaying, sayShown } from "./claudeModsSay.js";
+import { chatShown, initClaudeChat, syncChat } from "./claudeChat.js";
+import { CHAT } from "./claudeChatModel.js";
 import {
   CARD_KEYS, CARD_NAME, agentsView, capAction, capState, editWaits, followTab, modReportsOf, modsView, paneViewOf, placedNow, reorder, shownMods, switchesStale,
 } from "./claudeModsModel.js";
@@ -131,7 +133,9 @@ function shownOf(termId) {
   if (!r?.mods?.length) return null;
   const h = hosts.get(hostKey(r.conn));
   if (!h) loadHost(r.conn);
-  return shownMods(h?.state ?? null, r);
+  const mods = shownMods(h?.state ?? null, r);
+  // conch-chat has no card: it is shown while its chat is.
+  return mods && chatShown(termId) ? [...mods, CHAT] : mods;
 }
 
 /// The focused panel's front tab's shell, or null when it shows a file.
@@ -625,6 +629,7 @@ function render() {
   if (!cap || !aside) return;
   const focus = focusNow();
   focusSig = focus ? focus.termId : "";
+  syncChat(focus);
   follow = followTab({ focus, isClaude, last: follow.last });
   const v = follow.session ? viewOf(follow.session) : null;
   current = v;
@@ -946,6 +951,7 @@ export function initClaudeModsBar() {
     capClick();
   }, true);
   window.addEventListener("claude-mod-reports", render);
+  initClaudeChat({ hostState: (conn) => hosts.get(hostKey(conn))?.state ?? null });
   keepSaying(shownOf);
   window.addEventListener("active-terminal-changed", render);
   // Focus moving to another panel (a file, another shell) moves the tab

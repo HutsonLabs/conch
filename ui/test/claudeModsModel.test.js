@@ -312,9 +312,9 @@ describe("what stands in for the terminal", () => {
   const pending = (extra = {}) => ({ path: "a.js", by: "b", tool: "Edit", mins: 1, stat: "+1 −1", diff: ["+ x"], inTerminal: false, ...extra });
   const withPending = (p, on = ALL) => reports(idle(on).mods.map((r) => (r.id === MOD.collision ? { ...r, pending: p } : r)));
 
-  test("every mod that's on has a card, so each may leave the terminal; one without a card here never does", () => {
+  test("every mod that's on has a card, so each may leave the terminal; one without a card here never does (the chat view has none: claudeChat.js)", () => {
     const r = reports([...idle().mods, { id: "conch-from-a-later-release" }]);
-    expect(shownMods(hostState(), r).sort()).toEqual([...ALL].sort());
+    expect(shownMods(hostState(), r).sort()).toEqual(ALL.filter((id) => id !== "conch-chat").sort());
     // Each listed one really is on screen, or in a card that was closed.
     const v = modsView({ state: hostState(), reports: r, now: NOW });
     expect(new Set(v.cards.map((c) => c.mod))).toEqual(new Set(shownMods(hostState(), r)));

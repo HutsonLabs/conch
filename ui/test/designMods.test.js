@@ -47,7 +47,7 @@ const prompts = (s) => s.split("\x1b]133;D;0\x07").length - 1;
 const NAMES = [
   "conch-status-bridge", "conch-pane-mentions", "conch-process-dock", "conch-collision-guard", "conch-cache-keeper",
   "conch-touch-map", "conch-secret-shield", "conch-detach", "conch-kit-guard",
-  "conch-handoff", "conch-kit-desk",
+  "conch-handoff", "conch-kit-desk", "conch-chat",
 ];
 const COUNT = NAMES.length;
 
@@ -522,9 +522,9 @@ test("claude mod all passes over the off ones and says which", async () => {
   await w.until(() => w.text.t1.includes(`mod 8/${COUNT}`), "the last mod that's on");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
-  expect(plainOf(w.text.t1)).toContain("Skipping what's off: Cache keeper, kit guard, Auto handoff, kit desk (Settings → Claude mods)");
+  expect(plainOf(w.text.t1)).toContain("Skipping what's off: Cache keeper, kit guard, Auto handoff, kit desk, Chat view (Settings → Claude mods)");
   for (const n of [1, 2, 3, 4, 6, 7, 8]) expect(w.text.t1).toContain(`mod ${n}/${COUNT}`);
-  for (const n of [5, 9, 10, 11]) expect(w.text.t1).not.toContain(`mod ${n}/${COUNT}`);
+  for (const n of [5, 9, 10, 11, 12]) expect(w.text.t1).not.toContain(`mod ${n}/${COUNT}`);
 }, 30000);
 
 test("^C stops a scene mid-play", async () => {
@@ -615,7 +615,7 @@ test("claude mods live: every mod that's on in one session — placed panes shar
   // This Mac's look: its status line, its mode, the legend.
   expect(w.screen).toContain("~/code/conch main");
   expect(w.screen).toContain("⏵⏵ auto mode on");
-  expect(w.screen).toMatch(/1●bridge .* 9●kit 10●handoff/);
+  expect(w.screen).toMatch(/1●bridge .* 9●kit 10●handoff 11●desk 12●chat/);
   // Each mod acted.
   const all = w.all();
   for (const s of ["@pane:bun", "⧉ pane:bun  5 lines attached", "[ Allow the edit ] [ Deny ]", "Allowed — edited ~/code/conch/ui/src/minimap.js",

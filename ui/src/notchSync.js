@@ -42,6 +42,24 @@ const isFeeder = () => inApp && (ownLabel === "main" || ownLabel == null);
 /// Whether the notch is on: the Sessions poll keeps its fast pace for it.
 export const notchOn = () => started && !!settings().notch;
 
+/// Whether permission prompts are answered through the notch's hook here.
+export const notchAnswers = () => started && approvals();
+
+/// The ask session `sessionId` on `conn`'s host waits on, for a chat over it
+/// (claudeChat.js); `notch-asks` says they changed.
+export function notchAskOf(sessionId, conn) {
+  if (!sessionId || !notchAnswers()) return null;
+  return [...asks.values()].find((a) => a.sessionId === sessionId && a.hostKey === keyOf(conn)) ?? null;
+}
+
+/// Answer one, as the overlay does; false when it was settled already.
+export async function decideAsk(ask, allow) {
+  const ok = await invoke("notch_decide", ask.conn ? { id: ask.id, allow, conn: ask.conn } : { id: ask.id, allow });
+  asks.delete(`${ask.hostKey}|${ask.id}`);
+  push();
+  return ok;
+}
+
 /// Why the notch couldn't be set up, or null.
 export const notchProblem = () => problem;
 
@@ -71,6 +89,7 @@ const slim = (c) => ({
 });
 
 function push() {
+  window.dispatchEvent(new Event("notch-asks"));
   if (!notchOn()) return;
   const payload = {
     cards: cards.map(slim),

@@ -854,6 +854,14 @@
       #claude-btn[data-tone="blocked"] .claude-tone { background: var(--yellow); border-color: var(--yellow); }
       #claude-btn[data-tone="working"] .claude-tone { border-color: var(--ctp-peach); animation: mods-pulse 1.2s ease-in-out infinite; }
       @keyframes mods-pulse { 50% { background: var(--ctp-peach); } }
+      /* Chat / Terminal, a well of two beside it: the one shown is lit. */
+      #tb-chat-cap { -webkit-app-region: no-drag; gap: 0.0625rem; padding: 0 0.1875rem; }
+      #tb-chat-cap[hidden], :is(html.mobile, html.ipad) #tb-chat-cap { display: none; }
+      #tb-chat-cap button { height: 1.625rem; padding: 0 0.5rem; border: 0; border-radius: var(--well-door-r); background: transparent;
+        color: var(--subtext); font: 0.71875rem var(--font-ui); cursor: pointer; }
+      #tb-chat-cap button:hover { color: var(--text); }
+      #tb-chat-cap button[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+      #tb-chat-cap button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
       :is(html.mobile, html.ipad) #tb-claude-cap, :is(html.mobile, html.ipad) #mods-sidebar { display: none !important; }
 
       /* The card sidebar: a column right of the panels, the panels giving it
@@ -4339,6 +4347,12 @@
           <span class="claude-mark" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="1.6em" height="1em" viewBox="0 0 256 161"><path fill="#d97757" d="M223.979 63.79H256v33.087h-32v32.299h-15.861v31.157H192v-31.157h-15.861v31.157H160v-31.157H96v31.157H79.872v-31.157H64v31.157H47.861v-31.157H32v-32.31H0V63.8h32V.333h191.979zM64 63.79h15.872V33.42H64zm112.107 0H192V33.42h-15.893z" /></svg></span>
           <span class="claude-tone" aria-hidden="true"></span>
         </button>
+      </div>
+      <!-- Chat / Terminal for the focused Claude session (claudeChat.js):
+           only while the conch-chat mod, off by default, is on there. -->
+      <div id="tb-chat-cap" class="tb-cap" role="group" aria-label="View of this Claude session" hidden>
+        <button type="button" data-view="chat" aria-pressed="false" title="This session as a chat">Chat</button>
+        <button type="button" data-view="terminal" aria-pressed="true" title="This session's own terminal">Terminal</button>
       </div>
       <!-- The bar's pin (topbar.js): an up chevron while it's pinned, to
            unpin it; a down chevron while it's revealed unpinned, to pin it.

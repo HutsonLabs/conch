@@ -18,7 +18,7 @@
 // seat()), with the light touches a mod gives the app's
 // chrome (the tab's title, progress and marks, program status) and a
 // detached agent in the agents list; the scene shows in the Sessions view.
-// Settings › Claude mods turns the ten on and off here (claude_mods_list /
+// Settings › Claude mods turns the mods on and off here (claude_mods_list /
 // claude_mods_set, in memory, the shape src-tauri's answers), and the
 // shell's `claude mods` and `claude mod <n>` go by the same switches. Its
 // host picker lists This Mac and the connected servers (studio, box), each
@@ -32,6 +32,7 @@ import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
 import { homedir } from "node:os";
 import { idleReports, isLiveCommand, type Look, type ModReport, MODS, modOff, modsMenu, parseModCommand, playLive, playMods, type Player, SNAPSHOT } from "./mods.ts";
+import { DemoChat } from "./chat.ts";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
@@ -227,7 +228,7 @@ function runCommand(line: string, cwd: string, off: Set<string> = new Set()): st
       return CLAUDE;
     case "help":
       return "A demo shell. Try: ls, cat <file>, git status|log|branch|diff, claude, pwd, clear.\r\n" +
-        "Claude Code mods for Conch: claude mods lists the ten, claude mod <n> plays one, claude mod all plays every one that's on, claude mods live runs them together.\r\n";
+        "Claude Code mods for Conch: claude mods lists them, claude mod <n> plays one, claude mod all plays every one that's on, claude mods live runs them together.\r\n";
     default:
       return `${cmd}: not in this demo shell (type help)\r\n`;
   }
@@ -249,6 +250,8 @@ type Shell = {
   reports?: ModReport[];
   sent?: string;
   skew?: number;
+  /// Its chat, once a chat view opened on it (chat.ts).
+  chat?: DemoChat;
 };
 
 /* ---- agent sessions: the sidebar's Sessions view ----
@@ -378,7 +381,7 @@ export function backend(ctx: Ctx) {
   let live: { title: string | null; screen: string; at: number } | null = null;
   // Detached agents a scene started (/detach), for agents_list.
   const detached: unknown[] = [];
-  // Settings › Claude mods: which of the ten are on (each starts at its
+  // Settings › Claude mods: which of the mods are on (each starts at its
   // defaultEnabled, as a first install does), in memory.
   const modOn = new Map(MODS.map((m) => [m.id, m.defaultEnabled]));
   // Installed in Claude Code: the ones a first install turned on, and any
@@ -566,8 +569,12 @@ export function backend(ctx: Ctx) {
       const sh = shells.get(termId);
       if (!sh?.reports) throw `no mods report in ${termId}`;
       if (!onIn(sh)(mod)) throw `${mod} is off`;
-      if (sh.player?.act?.(mod, action, target)) return true;
       const change = (fn: (r: any) => ModReport) => report(sh, sh.reports!.map((r) => (r.id === mod ? fn(r) : r)));
+      if (mod === "conch-chat") {
+        sh.chat ??= new DemoChat((r) => sh.reports && report(sh, sh.reports.map((x) => (x.id === mod ? { id: mod, ...r } : x))), delay);
+        return sh.chat.act(action, target ?? "");
+      }
+      if (sh.player?.act?.(mod, action, target)) return true;
       if (mod === "conch-process-dock") {
         const status = action === "stop" ? "stopped" : "ready";
         change((r) => ({ ...r, procs: (r.procs ?? []).map((p: any) => (p.id === target ? { ...p, status, since: Date.now(), pid: status === "ready" ? p.pid + 7 : p.pid } : p)) }));
@@ -693,6 +700,7 @@ export function backend(ctx: Ctx) {
       const sh = shells.get(termId);
       if (!sh) return null;
       const text = typeof data === "string" ? data : new TextDecoder().decode(new Uint8Array(data ?? []));
+      if (sh.chat?.typed(text)) return null;
       for (const ch of text) {
         const player = sh.player;
         if (player) {

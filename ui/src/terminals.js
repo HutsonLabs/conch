@@ -1668,6 +1668,15 @@ export function persistentPanes() {
   return out;
 }
 
+/// Where a chat over shell `termId` goes (claudeChat.js): its tab's element,
+/// whether this page may type there, and whether the program in it takes
+/// marked pastes. Null when the shell isn't in the workspace on screen.
+export function chatHost(termId) {
+  const found = paneByTermId(termId);
+  if (!found) return null;
+  return { host: found.tab.host, readOnly: found.tab.watch?.mode === "ro", bracketed: !!found.pane.term?.modes?.bracketedPasteMode };
+}
+
 /// Bring a shell forward — its tab in front, the caret in it — for a caller
 /// about to write to it. False when `termId` is gone.
 export function focusShell(termId) {
