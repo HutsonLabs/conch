@@ -981,14 +981,42 @@
         border-radius: 99px; background: var(--accent); }
       .mods-ev.blk::before { background: var(--red); }
       .mods-ev .meta { font-size: 0.625rem; color: var(--ctp-overlay1); }
-      /* Usage meters. */
+      /* Usage (design/claude-mods-chrome.html): three thin rings — prompt
+         cache, context, 5-hour limit, a window not reported left out — then
+         the weekly limit (and any other) as a bar. One hue per meter from the
+         theme's palette, never a status colour at a threshold: cache
+         --ctp-teal, context --ctp-mauve, 5-hour --ctp-peach, weekly
+         --ctp-rosewater; every meter is named in text, so colour is never its
+         only label. Tracks are solid --surface. No legend, gradient or alpha;
+         reduced motion drops the sweeps. */
+      .mods-rings { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.25rem; padding-top: 0.125rem; }
+      .mods-ring { display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
+      .mods-ring .dial { position: relative; width: 3rem; height: 3rem; }
+      .mods-ring svg { display: block; width: 3rem; height: 3rem; transform: rotate(-90deg); }
+      .mods-ring circle { fill: none; stroke-width: 3; }
+      .mods-ring .trk { stroke: var(--surface); }
+      .mods-ring .arc { stroke-linecap: round; transition: stroke-dasharray 0.4s; }
+      .mods-ring[data-m="cache"] .arc { stroke: var(--ctp-teal); transition: stroke-dasharray 1s linear; }
+      .mods-ring[data-m="ctx"] .arc { stroke: var(--ctp-mauve); }
+      .mods-ring[data-m="h5"] .arc { stroke: var(--ctp-peach); }
+      .mods-ring .val { position: absolute; inset: 0; display: grid; place-items: center; font: 500 0.6875rem var(--font-mono);
+        color: var(--text); font-variant-numeric: tabular-nums; }
+      .mods-ring .cap { margin-top: 0.25rem; font-size: 0.6875rem; font-weight: 600; color: var(--text); }
+      .mods-ring .sub { margin-top: 1px; max-width: 100%; font-size: 0.625rem; color: var(--ctp-overlay1);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .mods-rings + .mods-meter { margin-top: 0.625rem; }
+      .mods-meter[data-m] .mods-bar i { background: var(--ctp-overlay2); }
+      .mods-meter[data-m="wk"] .mods-bar i { background: var(--ctp-rosewater); }
+      .mods-meter .mods-note b { font-weight: 500; color: var(--text-alt); }
+      @media (prefers-reduced-motion: reduce) {
+        .mods-ring .arc, .mods-ring[data-m="cache"] .arc, .mods-meter .mods-bar i { transition: none; }
+      }
       .mods-meter + .mods-meter { margin-top: 0.5rem; }
       .mods-meter-row { display: flex; align-items: baseline; gap: 0.375rem; font-size: 0.71875rem; color: var(--text-alt); }
       .mods-meter-row b { font-weight: 600; color: var(--text); }
       .mods-meter-row .v { margin-left: auto; font: 0.6875rem var(--font-mono); color: var(--ctp-subtext0); }
       .mods-bar { position: relative; height: 0.25rem; margin-top: 0.3125rem; border-radius: 2px; background: var(--surface); overflow: hidden; }
-      .mods-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--green); transition: width 0.4s; }
-      .mods-bar i.t-w { background: var(--yellow); } .mods-bar i.t-h { background: var(--red); } .mods-bar i.t-c { background: var(--teal); }
+      .mods-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; transition: width 0.4s; }
       .mods-note { margin-top: 0.1875rem; font-size: 0.65625rem; color: var(--ctp-overlay1); }
       /* Processes. */
       .mods-proc { display: flex; align-items: center; gap: 0.5rem; padding: 0.4375rem 0; border-top: 1px solid var(--glass-edge); }

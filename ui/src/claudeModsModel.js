@@ -33,8 +33,11 @@
 //   conch-secret-shield   { blocked, masked, alert, events: [{ kind, text, tool, at }] }
 //   conch-collision-guard { pending: { path, by, session, tool, mins, stat } | null,
 //                           last: { verdict, path, by, at } | null }
-//   conch-cache-keeper    { ctx: { usedK, windowK }, limits: [{ label, pct, resets }],
+//   conch-cache-keeper    { ctx: { usedK, windowK }, limits: [{ label, pct, resets, kind, at }],
 //                           cache: { coldAt, ttl } | null }
+//                         (a limit's kind is the engine's, five_hour / seven_day / …, else
+//                         its label says which; resets is how its reset reads, "Fri 9:00";
+//                         at, when known, the reset's time, for "in 3d 14h")
 //   conch-process-dock    { procs: [{ id, cmd, port, pid, status, since }] }
 //   conch-touch-map       { files: [{ path, kinds: [read|edited|created], at, note, bash, count }] }
 //   conch-pane-mentions   { draft, attached: [{ pane, desc, lines }] }
@@ -205,26 +208,63 @@ function shieldCard(r, ctx) {
   });
 }
 
+/// A time until, coarse: "3d 14h", "2h 14m", "14m".
+export function until(ms) {
+  const m = Math.max(0, Math.round(ms / 60_000));
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+const ttlWord = (secs) => (secs % 3600 === 0 ? `${secs / 3600}h` : secs % 60 === 0 ? `${secs / 60}m` : `${secs}s`);
+const clampPct = (p) => Math.min(100, Math.max(0, Math.round(p ?? 0)));
+/// Which window a limit is: the engine's kind when the report has one,
+/// else what its label says.
+const windowOf = (l) =>
+  l.kind === "five_hour" || (!l.kind && /^5\s*-?\s*h/i.test(l.label ?? "")) ? "h5"
+    : l.kind === "seven_day" || (!l.kind && /week|^wk\b|^7\s*-?\s*d/i.test(l.label ?? "")) ? "wk"
+      : null;
+
+/// Usage: a ring each for the prompt cache, the context and the 5-hour
+/// limit, then the weekly limit (and any other window) as a bar, each meter
+/// with its ARIA values (now / max / text). A window the engine didn't
+/// report is left out, never shown as zero; a reset with no `at` says only
+/// what `resets` says.
 function usageCard(r, ctx) {
   const used = r.ctx?.usedK ?? 0, win = r.ctx?.windowK || 200;
   const pct = Math.min(100, Math.round((used / win) * 100));
-  const limits = (Array.isArray(r.limits) ? r.limits : []).map((l) => ({
-    label: l.label, pct: Math.min(100, Math.max(0, Math.round(l.pct ?? 0))), note: l.resets ? `resets ${l.resets}` : "",
-  }));
-  let cache = null;
-  if (r.cache?.coldAt) {
-    const left = Math.max(0, r.cache.coldAt - ctx.now);
-    const ttl = (r.cache.ttl ?? 3600) * 1000;
-    cache = {
-      left: countdown(left),
-      pct: Math.round((left / ttl) * 100),
-      word: left <= 0 ? "cold" : left <= 300_000 ? "cooling" : "warm",
+  const limits = (Array.isArray(r.limits) ? r.limits : []).map((l) => {
+    const w = windowOf(l);
+    return {
+      w, label: l.label ?? (w === "h5" ? "5-hour" : w === "wk" ? "Weekly" : l.kind ?? "Limit"), pct: clampPct(l.pct),
+      resets: l.resets ?? "", in: Number.isFinite(l.at) ? until(l.at - ctx.now) : "",
     };
-  }
-  return card("usage", MOD.cache, "Usage", {
-    sum: `${pct}% context`,
-    data: { ctx: { pct, label: `${used}k / ${win}k · ${pct}%` }, limits, cache },
   });
+  const rings = [];
+  if (r.cache?.coldAt) {
+    const ttlS = r.cache.ttl ?? 3600, ttl = ttlS * 1000;
+    const left = Math.max(0, r.cache.coldAt - ctx.now);
+    const word = left <= 0 ? "cold" : left <= Math.min(300_000, ttl / 5) ? "cooling" : "warm";
+    rings.push({
+      m: "cache", cap: "Cache", val: countdown(left), sub: `${word} · ${ttlWord(ttlS)} TTL`,
+      now: Math.min(Math.ceil(left / 1000), ttlS), max: ttlS, pct: Math.min(100, Math.round((left / ttl) * 100)),
+      text: left > 0 ? `${countdown(left)} left of ${ttlWord(ttlS)}` : "cold",
+    });
+  } else {
+    rings.push({ m: "cache", cap: "Cache", val: "—", sub: "no request yet", now: 0, max: 100, pct: 0, text: "cold, no request yet" });
+  }
+  rings.push({ m: "ctx", cap: "Context", val: `${pct}%`, sub: `${used}k / ${win}k`, now: pct, max: 100, pct, text: `${pct}% · ${used}k of ${win}k tokens` });
+  const h5 = limits.find((l) => l.w === "h5");
+  if (h5) {
+    const reset = h5.in ? `resets in ${h5.in}` : h5.resets ? `resets ${h5.resets}` : "";
+    rings.push({ m: "h5", cap: "5-hour", val: `${h5.pct}%`, sub: reset, now: h5.pct, max: 100, pct: h5.pct, text: `${h5.pct}% used${reset ? ` · ${reset}` : ""}` });
+  }
+  const bars = limits.filter((l) => l !== h5).map((l) => {
+    const reset = l.resets ? `resets ${l.resets}${l.in ? `, in ${l.in}` : ""}` : l.in ? `resets in ${l.in}` : "";
+    return { m: l.w ?? "other", label: l.label, pct: l.pct, resets: l.resets, in: l.in, text: `${l.pct}% used${reset ? ` · ${reset}` : ""}` };
+  });
+  const wk = limits.find((l) => l.w === "wk");
+  const sum = [h5 && `5h ${h5.pct}%`, wk && `week ${wk.pct}%`].filter(Boolean).join(" · ") || `${pct}% context`;
+  return card("usage", MOD.cache, "Usage", { sum, data: { rings, bars } });
 }
 
 const PROC_WORD = { starting: "starting…", ready: "running", stopped: "stopped", exited: "exited" };

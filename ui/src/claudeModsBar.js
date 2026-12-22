@@ -187,19 +187,54 @@ function cmdBox(cmd) {
   box.append(el("code", null, cmd), btn("Use", "use", { cmd }, "use"), btn("Copy", "copy", { cmd }, "copy"));
   return box;
 }
-function meter(label, value, pct, tone, note) {
-  const m = div("mods-meter");
-  const row = div("mods-meter-row");
-  row.append(el("b", null, label), el("span", "v", value));
-  const bar = div("mods-bar");
-  const fill = el("i", tone ? `t-${tone}` : null);
-  fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-  bar.appendChild(fill);
-  m.append(row, bar);
-  if (note) m.appendChild(div("mods-note", note));
+// Usage's meters (claudeModsModel.js usageCard): each is role="meter" with
+// its values, the text inside it aria-hidden so it's read once.
+function ariaMeter(e, label, now, max, text) {
+  e.setAttribute("role", "meter");
+  e.setAttribute("aria-label", label);
+  e.setAttribute("aria-valuemin", "0");
+  e.setAttribute("aria-valuemax", String(max));
+  e.setAttribute("aria-valuenow", String(now));
+  e.setAttribute("aria-valuetext", text);
+  return e;
+}
+const RING_LABEL = { cache: "Prompt cache", ctx: "Context", h5: "5-hour limit" };
+/// A thin ring: the arc is a dash on a circle of pathLength 100.
+function ring(r) {
+  const m = ariaMeter(div("mods-ring"), RING_LABEL[r.m] ?? r.cap, r.now, r.max, r.text);
+  m.dataset.m = r.m;
+  const dial = div("dial");
+  const p = Math.max(0, Math.min(100, r.pct));
+  dial.innerHTML = `<svg viewBox="0 0 48 48" aria-hidden="true"><circle class="trk" cx="24" cy="24" r="20"/><circle class="arc" cx="24" cy="24" r="20" pathLength="100" stroke-dasharray="${p} 100"/></svg>`;
+  const val = el("span", "val", r.val);
+  val.setAttribute("aria-hidden", "true");
+  dial.appendChild(val);
+  const cap = div("cap", r.cap), sub = div("sub", r.sub || "\u00a0");
+  cap.setAttribute("aria-hidden", "true");
+  sub.setAttribute("aria-hidden", "true");
+  if (r.sub) sub.title = r.sub;
+  m.append(dial, cap, sub);
   return m;
 }
-const pctTone = (p) => (p >= 85 ? "h" : p >= 60 ? "w" : null);
+/// A limit window as a bar: its %, and the reset spelled out when known.
+function limitBar(l) {
+  const m = div("mods-meter");
+  m.dataset.m = l.m;
+  const row = div("mods-meter-row");
+  row.append(el("b", null, l.label), el("span", "v", `${l.pct}%`));
+  const bar = ariaMeter(div("mods-bar"), `${l.label} limit`, l.pct, 100, l.text);
+  const fill = el("i");
+  fill.style.width = `${Math.max(0, Math.min(100, l.pct))}%`;
+  bar.appendChild(fill);
+  m.append(row, bar);
+  if (l.resets || l.in) {
+    const note = div("mods-note");
+    if (l.resets) note.append("resets ", el("b", null, l.resets), l.in ? ` · in ${l.in}` : "");
+    else note.append(`resets in ${l.in}`);
+    m.appendChild(note);
+  }
+  return m;
+}
 
 const BODY = {
   claude(c, v) {
@@ -310,10 +345,10 @@ const BODY = {
   usage(c) {
     const d = c.data;
     const box = document.createDocumentFragment();
-    box.appendChild(meter("Context", d.ctx.label, d.ctx.pct, pctTone(d.ctx.pct)));
-    for (const l of d.limits) box.appendChild(meter(l.label, `${l.pct}%`, l.pct, pctTone(l.pct), l.note));
-    if (d.cache) box.appendChild(meter("Prompt cache", `${d.cache.left} left`, d.cache.pct, d.cache.word === "warm" ? "c" : "w", `${d.cache.word} · cache keeper pings it before it goes cold`));
-    else box.appendChild(meter("Prompt cache", "cold", 0, null, "no request yet"));
+    const rings = div("mods-rings");
+    for (const r of d.rings) rings.appendChild(ring(r));
+    box.appendChild(rings);
+    for (const l of d.bars) box.appendChild(limitBar(l));
     return box;
   },
   procs(c) {

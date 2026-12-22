@@ -93,16 +93,57 @@ describe("the cards", () => {
     expect(v.cards[1].data.last).toMatchObject({ jj: 'jj commit -m "x"', ago: "1m" });
     expect(v.cards[2].count).toEqual({ n: 1, tone: "y" });
   });
-  test("Usage: context, the limits, the cache's countdown", () => {
+  test("Usage: three rings (cache, context, 5-hour) and the week as a bar, each with its meter values", () => {
+    const H = 3_600_000;
     const v = modsView({
       state: hostState(),
-      reports: live({ [MOD.cache]: { ctx: { usedK: 124, windowK: 200 }, cache: { coldAt: NOW + 252_000, ttl: 3600 } } }),
+      reports: live({ [MOD.cache]: {
+        ctx: { usedK: 124, windowK: 200 },
+        limits: [
+          { kind: "five_hour", label: "5-hour", pct: 41, at: NOW + 2 * H + 14 * 60_000 },
+          { kind: "seven_day", label: "Weekly", pct: 27, resets: "Fri 9:00", at: NOW + 86 * H },
+        ],
+        cache: { coldAt: NOW + 252_000, ttl: 300 },
+      } }),
       now: NOW,
     });
-    const u = v.cards.find((c) => c.id === "usage").data;
-    expect(u.ctx).toEqual({ pct: 62, label: "124k / 200k · 62%" });
-    expect(u.limits[0]).toEqual({ label: "Weekly", pct: 50, note: "resets Fri" });
-    expect(u.cache).toEqual({ left: "4:12", pct: 7, word: "cooling" });
+    const c = v.cards.find((x) => x.id === "usage");
+    expect(c.sum).toBe("5h 41% · week 27%");
+    expect(c.data.rings).toEqual([
+      { m: "cache", cap: "Cache", val: "4:12", sub: "warm · 5m TTL", now: 252, max: 300, pct: 84, text: "4:12 left of 5m" },
+      { m: "ctx", cap: "Context", val: "62%", sub: "124k / 200k", now: 62, max: 100, pct: 62, text: "62% · 124k of 200k tokens" },
+      { m: "h5", cap: "5-hour", val: "41%", sub: "resets in 2h 14m", now: 41, max: 100, pct: 41, text: "41% used · resets in 2h 14m" },
+    ]);
+    expect(c.data.bars).toEqual([
+      { m: "wk", label: "Weekly", pct: 27, resets: "Fri 9:00", in: "3d 14h", text: "27% used · resets Fri 9:00, in 3d 14h" },
+    ]);
+  });
+  test("Usage degrades: no 5-hour window is left out (never a zero), a reset with no time says only its day, no request yet is cold", () => {
+    const v = modsView({
+      state: hostState(),
+      reports: live({ [MOD.cache]: { ctx: { usedK: 38, windowK: 200 }, limits: [{ label: "Weekly", pct: 50, resets: "Fri" }], cache: null } }),
+      now: NOW,
+    });
+    const c = v.cards.find((x) => x.id === "usage");
+    expect(c.sum).toBe("week 50%");
+    expect(c.data.rings.map((r) => r.m)).toEqual(["cache", "ctx"]);
+    expect(c.data.rings[0]).toEqual({ m: "cache", cap: "Cache", val: "—", sub: "no request yet", now: 0, max: 100, pct: 0, text: "cold, no request yet" });
+    expect(c.data.bars).toEqual([{ m: "wk", label: "Weekly", pct: 50, resets: "Fri", in: "", text: "50% used · resets Fri" }]);
+  });
+  test("Usage: the 1h cache cools in its last five minutes and goes cold; a 5-hour reset given as text; no limits at all", () => {
+    const at = (left, limits = []) => modsView({
+      state: hostState(),
+      reports: live({ [MOD.cache]: { ctx: { usedK: 124, windowK: 200 }, limits, cache: { coldAt: NOW + left, ttl: 3600 } } }),
+      now: NOW,
+    }).cards.find((x) => x.id === "usage");
+    expect(at(252_000).data.rings[0]).toMatchObject({ val: "4:12", sub: "cooling · 1h TTL", now: 252, max: 3600, pct: 7, text: "4:12 left of 1h" });
+    expect(at(1_800_000).data.rings[0]).toMatchObject({ val: "30m", sub: "warm · 1h TTL", pct: 50 });
+    expect(at(-5_000).data.rings[0]).toMatchObject({ val: "0:00", sub: "cold · 1h TTL", now: 0, pct: 0, text: "cold" });
+    const u = at(252_000, [{ label: "5h", pct: 12, resets: "14:00" }]);
+    expect(u.data.rings[2]).toMatchObject({ m: "h5", sub: "resets 14:00", text: "12% used · resets 14:00" });
+    expect(u.sum).toBe("5h 12%");
+    expect(at(252_000).sum).toBe("62% context");
+    expect(at(252_000).data.bars).toEqual([]);
   });
   test("Processes, Touched and the shield", () => {
     const v = modsView({
