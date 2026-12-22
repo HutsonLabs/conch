@@ -40,6 +40,11 @@ declare module 'claude-code' {
       isPaneClosed: boolean
       // This session runs in a Conch pane (checked, not inherited).
       isInConch: boolean
+      // A card in Conch's sidebar stands in for the mod's rows and status line.
+      inSidebar: boolean
+      // Turns this session, and the last tool's label.
+      turns: number
+      tool: string
     }
     // Read only: another mod's pane that waits on the person blocks the turn.
     'conch-collision-guard': {

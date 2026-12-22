@@ -24,14 +24,17 @@
 //
 // Nothing here exists unless the focused pane's mods have reported and its
 // host has Claude Code (claudeModsModel.js modsView, which also holds the
-// channel's notes): the real backend reports nothing yet, so the real app
-// is unchanged until it does. The design site's /app/ (design/app/demo.ts)
-// reports from its scenes: `claude mods`, `claude mod <n>`, `claude mods live`.
+// channel's notes). The design site's /app/ (design/app/demo.ts) reports
+// from its scenes: `claude mods`, `claude mod <n>`, `claude mods live`.
 // Settings › Claude mods' switches take a mod's card away at once
 // (settingsModal.js sends claude-mods-state).
 //
-// A card's button goes back to the mod as claude_mod_action (demo backend
-// only: how a button talks back to a mod is the open question).
+// The cards stand in for what the mods draw in the terminal: this page says
+// which ones it draws for each pane (claudeModsSay.js), and those mods then
+// leave their rows, panes and status lines out. So an edit the collision
+// guard holds shows its card whether the sidebar was open or not, unfolded.
+//
+// A card's button goes back to the mod as claude_mod_action.
 import { invoke } from "./tauri.js";
 import { el, div } from "./dom.js";
 import { notify, toast } from "./toast.js";
@@ -43,8 +46,9 @@ import { remoteKey } from "./remoteStatus.js";
 import { activeShellHost, focusShell } from "./terminals.js";
 import { focusedKind, showKind } from "./panels.js";
 import { forHost } from "./claudeMods.js";
+import { keepSaying, sayShown } from "./claudeModsSay.js";
 import {
-  CARD_KEYS, CARD_NAME, capAction, capState, followTab, modReportsOf, modsView, placedNow, reorder, switchesStale,
+  CARD_KEYS, CARD_NAME, capAction, capState, editWaits, followTab, modReportsOf, modsView, placedNow, reorder, shownMods, switchesStale,
 } from "./claudeModsModel.js";
 
 const OPEN_KEY = "claudeModsSidebar";
@@ -112,7 +116,20 @@ function loadHost(conn, force = false) {
   (conn ? invoke("claude_mods_list", forHost({}, conn)) : invoke("claude_mods_list"))
     .then((state) => hosts.set(key, { state, at: Date.now(), loading: false }))
     .catch(() => hosts.set(key, { state: { claude: { installed: false }, mods: [] }, at: Date.now(), loading: false }))
-    .finally(render);
+    .finally(() => {
+      render();
+      sayShown(shownOf);
+    });
+}
+
+/// The mods whose cards this page draws for a pane, or null while its host's
+/// switches aren't known (asked for here: a tab behind another counts too).
+function shownOf(termId) {
+  const r = modReportsOf(termId);
+  if (!r?.mods?.length) return null;
+  const h = hosts.get(hostKey(r.conn));
+  if (!h) loadHost(r.conn);
+  return shownMods(h?.state ?? null, r);
 }
 
 /// The focused panel's front tab's shell, or null when it shows a file.
@@ -283,16 +300,34 @@ const BODY = {
       const p = el("p");
       p.append(document.createTextNode(`'${d.pending.by}' changed `), el("code", null, d.pending.path),
         document.createTextNode(` ${d.pending.mins}m ago. This session wants to edit it too.`));
+      g.append(gh, p);
+      if (Array.isArray(d.pending.diff) && d.pending.diff.length) {
+        const pre = el("pre", "mods-diff");
+        pre.setAttribute("aria-label", "Their change");
+        for (const line of d.pending.diff) {
+          pre.appendChild(el("span", String(line).startsWith("+") ? "add" : String(line).startsWith("-") ? "del" : null, `${line}\n`));
+        }
+        g.appendChild(pre);
+      }
+      if (d.pending.inTerminal) {
+        g.appendChild(div("mods-empty", "Claude Code asks about it in the terminal: answer it there."));
+        return g;
+      }
       const acts = div("mods-acts");
       acts.append(btn("Allow", "act", { mod: c.mod, op: "allow", primary: true }), btn("Deny", "act", { mod: c.mod, op: "deny" }));
-      g.append(gh, p, acts);
+      g.appendChild(acts);
       return g;
     }
     if (d.last) {
       const g = div(`mods-guard done ${d.last.verdict}`);
       const gh = div("gh");
-      gh.append(el("span", null, d.last.verdict === "deny" ? "Denied" : "Allowed"), el("span", "who", d.last.ago));
+      gh.append(el("span", null, d.last.verdict === "deny" ? "Denied" : d.last.verdict === "paused" ? "Paused once" : "Allowed"), el("span", "who", d.last.ago));
       const p = el("p");
+      if (d.last.verdict === "paused") {
+        p.append(el("code", null, d.last.path), document.createTextNode(` was changed by '${d.last.by}'; the retry goes through.`));
+        g.append(gh, p);
+        return g;
+      }
       p.append(document.createTextNode(d.last.verdict === "deny" ? "Left " : "Edited "), el("code", null, d.last.path),
         document.createTextNode(d.last.verdict === "deny" ? ` to '${d.last.by}'.` : ` over '${d.last.by}''s change.`));
       g.append(gh, p);
@@ -313,8 +348,9 @@ const BODY = {
       const gh = div("gh");
       gh.append(el("span", null, d.fresh ? "Denied a git write" : "Last deny"), el("span", "who", d.last.ago));
       const p = el("p");
-      p.append(document.createTextNode("Claude ran "), el("code", "was", d.last.command), document.createTextNode(". The jj way:"));
-      g.append(gh, p, cmdBox(d.last.jj));
+      p.append(document.createTextNode("Claude ran "), el("code", "was", d.last.command), document.createTextNode(d.last.jj ? ". The jj way:" : ` In a jj repo: ${d.last.instead ?? "use jj"}.`));
+      g.append(gh, p);
+      if (d.last.jj) g.appendChild(cmdBox(d.last.jj));
       if (d.fresh) {
         const acts = div("mods-acts");
         acts.appendChild(btn("Dismiss", "act", { mod: c.mod, op: "dismiss" }));
@@ -349,6 +385,51 @@ const BODY = {
     for (const r of d.rings) rings.appendChild(ring(r));
     box.appendChild(rings);
     for (const l of d.bars) box.appendChild(limitBar(l));
+    return box;
+  },
+  handoff(c) {
+    const d = c.data;
+    const box = document.createDocumentFragment();
+    const row = div("mods-meter-row");
+    row.append(el("b", null, d.head), el("span", "v", d.used));
+    box.appendChild(row);
+    if (d.used) {
+      const range = ariaMeter(div("mods-range"), "Context against the handoff range", d.pct, 100, d.used);
+      if (d.band) {
+        const band = el("span", "band");
+        band.style.left = `${d.band.left}%`;
+        band.style.width = `${d.band.width}%`;
+        range.appendChild(band);
+      }
+      const fill = el("i");
+      fill.style.width = `${d.pct}%`;
+      range.appendChild(fill);
+      box.appendChild(range);
+    }
+    if (d.line) box.appendChild(div("mods-note", d.line));
+    if (d.held) box.appendChild(div("mods-note", d.held));
+    if (d.steps.length) {
+      const ul = el("ul", "mods-tl mods-steps");
+      for (const s of d.steps) {
+        const li = el("li", s.state);
+        li.append(el("span", "d"), el("span", "arg", s.label), el("span", "dur", s.state === "working" ? "now" : ""));
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+    if (d.file) {
+      const f = div("mods-file");
+      const p = el("span", "p", d.file);
+      p.title = d.file;
+      f.append(p, el("span", "ago", d.keepDays ? `${d.keepDays} days` : ""));
+      box.appendChild(f);
+    }
+    if (d.acts.length) {
+      const acts = div("mods-acts");
+      const LABEL = { now: "Hand off now", off: "Turn off", on: "Turn on" };
+      for (const op of d.acts) acts.appendChild(btn(LABEL[op], "act", { mod: c.mod, op, primary: op === "on" }));
+      box.appendChild(acts);
+    }
     return box;
   },
   procs(c) {
@@ -402,6 +483,7 @@ const BODY = {
   },
   mentions(c) {
     const d = c.data;
+    if (d.problem && !d.draft) return empty(d.problem);
     if (d.draft) return empty(`@pane:${d.draft} is in the prompt: its screen goes along when it's sent.`);
     if (!d.attached.length) return empty("Type @pane:<name> in Claude's prompt to attach another pane's screen.");
     const box = document.createDocumentFragment();
@@ -512,7 +594,8 @@ function render() {
   }
   cap.hidden = false;
   const b = $("claude-btn");
-  const shown = capState(follow, open).on;
+  const waits = editWaits(modReportsOf(v.termId));
+  const shown = capState(follow, open, waits).on;
   b.dataset.tone = v.tone;
   b.setAttribute("aria-pressed", String(shown));
   cap.dataset.on = String(shown);
@@ -819,6 +902,7 @@ export function initClaudeModsBar() {
     capClick();
   }, true);
   window.addEventListener("claude-mod-reports", render);
+  keepSaying(shownOf);
   window.addEventListener("active-terminal-changed", render);
   // Focus moving to another panel (a file, another shell) moves the tab
   // the cards follow; within the same one it changes nothing.
@@ -846,6 +930,7 @@ export function initClaudeModsBar() {
     const { conn, state } = e.detail ?? {};
     if (state) hosts.set(hostKey(conn ?? null), { state, at: Date.now(), loading: false });
     render();
+    sayShown(shownOf);
   });
   render();
 }

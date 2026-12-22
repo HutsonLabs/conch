@@ -135,9 +135,16 @@ fn client_connected(client: &str) {
 }
 
 fn client_disconnected(app: &AppHandle, client: String) {
-    with_clients(|c| {
+    let terms: Vec<String> = with_clients(|c| {
         c.live.remove(&client);
+        c.owned.get(&client).into_iter().flatten().cloned().collect()
     });
+    // No page draws those tabs' cards now, so their Claude Code mods go back
+    // to the terminal at once; a page that comes back says so again.
+    let state = app.state::<crate::AppState>();
+    for t in terms {
+        crate::set_mods_shown(&state, &t, None);
+    }
     // Grace: a reload/reconnect re-claims the id; only a truly gone client's
     // shells are hung up.
     let app = app.clone();

@@ -717,6 +717,13 @@ test("claude mods live reports each mod's state as the session goes, and a card'
   expect(reportOf(lastReport(w.events), "conch-process-dock").procs[0].status).toBe("stopped");
   await w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-process-dock", action: "start", target: "dev" });
   await w.until(() => reportOf(lastReport(w.events), "conch-process-dock").procs[0].status === "ready", "dev running again");
+  // The page draws the dock's card: the session's terminal leaves it out.
+  const seen = async () => plainOf(await w.demo.invoke("pane_capture", { session: "hut_sh_mods" }));
+  expect(await seen()).toContain("conch-process-dock:");
+  await w.demo.invoke("claude_mods_shown", { termId: "t1", mods: ["conch-process-dock"] });
+  expect(await seen()).not.toContain("conch-process-dock:");
+  await w.demo.invoke("claude_mods_shown", { termId: "t1", mods: [] });
+  expect(await seen()).toContain("conch-process-dock:");
   // An off mod takes no button.
   await w.demo.invoke("claude_mods_set", { name: "conch-process-dock", enabled: false });
   await expect(w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-process-dock", action: "stop", target: "dev" })).rejects.toBeDefined();

@@ -461,7 +461,7 @@ fn hello_advertises_every_cap() {
     // `jj` rides along only where the daemon's host has jj 0.48+ on PATH:
     // this machine's business, not the build's.
     caps.retain(|c| c != "jj");
-    assert_eq!(caps, ["agents", "fs", "git", "layout", "lsp", "search", "term", "watch"], "{:?}", hello.caps);
+    assert_eq!(caps, ["agents", "fs", "git", "layout", "lsp", "mods", "search", "term", "watch"], "{:?}", hello.caps);
 }
 
 // ---------------------------------------------------------------------------

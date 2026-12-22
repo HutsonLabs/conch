@@ -617,7 +617,7 @@
       <code>claude mod &lt;n&gt;</code> or <code>claude mods live</code> (all of them in one session, reporting as it goes) in the terminal;
       Settings › Claude mods takes a mod's card away at once and brings it back; Restart / Stop, Allow / Deny and kit guard's Use / Dismiss
       reach the playing session. The demo backend (<code>design/app/demo.ts</code>) sends the reports as <code>pty://mods/&lt;term&gt;</code>;
-      the real backend sends nothing yet, so the real app shows none of it.</li>
+      in the real app the mods do (below).</li>
     <li><b>Only where Claude Code is.</b> The Claude button and the sidebar (and <span class="kbd">⌥⌘I</span>) exist only
       while the focused pane's host has Claude Code and its mods have reported. On a host without it they are not rendered at all, and the window is today's.
       Detection is per host and already answered by one command, <code>claude_mods_list</code>, whose <code>claude.installed</code>
@@ -632,28 +632,18 @@
       with that host's <code>claude</code>, and installs each default-on mod once (a mod the user turned off stays off). On this Mac the app is
       the sync's owner; where both run on one machine a lock file makes them take turns. A copy sets <code>reload</code>: running sessions
       pick it up after <code>/reload-plugins</code>, which is the footer's "stale" state.</li>
-    <li><b>The button's dot: OSC 7501 records.</b> Program-status records already reach the app per pane
-      (<code>src-tauri/crates/hut-proto/src/program_status.rs</code> → <code>ui/src/programStatus.js</code>): one record per <code>id</code>
-      with <code>state</code> (idle / working / done / blocked / error), <code>title</code> and <code>msg</code>, enough for the button's dot
-      and each card's first line. <span class="gap">Gap:</span> <code>conch status</code> (<code>src-tauri/crates/hut-server/src/ctl.rs</code>
-      <code>StatusArgs</code>) takes a pane, state, kind, title and msg but no <code>--id</code>, so every report lands in the pane's one
-      record; a record per mod needs that flag (e.g. <code>claude/kit-guard</code>, <code>claude/shield</code>, <code>claude/status</code>).</li>
-    <li><b>The notch.</b> <code>ui/src/notchModel.js</code> <code>programCards</code> shows every record, so it would have to filter the mods'
-      records out, or each mod would also become a notch card.</li>
-    <li><b>Cards: a new verb.</b> Timeline rows, meters, process and file lists are more than 7501 carries. Proposed:
-      <code>conch mod put &lt;mod&gt; --json</code>, a per-pane snapshot sent through the pane's host (conch-server on a remote one, as
-      <code>conch status</code> is), which the app draws with its own components; it only has to arrive as <code>claudeModsModel.js</code>
-      <code>setModReports(termId, { conn }, mods)</code>, the shapes listed at the top of that file. In Conch a mod would then stop calling
-      <code>$.ui.status</code> and skip its bands, so the "⚠ conch-…:" rows under the prompt go away.</li>
-    <li><b>Handoff works without this sidebar.</b> <code>conch-handoff</code> ships first with a row above the prompt, a status line entry and
-      <code>/handoff</code>. It keeps everything this card shows in one value (<code>claude-mods/plugins/conch-handoff/types/index.d.ts</code>
-      <code>Handoff</code>: phase, tokens, range, count, files), so the card is that value sent with <code>conch mod put</code>.
-      <span class="gap">Gap:</span> the seven steps are finer than its five phases; Hand off now and Turn off are <code>/handoff now</code> and
-      <code>/handoff off</code>, and need the way back below.</li>
-    <li><b>Buttons talking back is the open question.</b> Allow / Deny, Restart / Stop, Hand off now and Use need a path from the app to the mod: a
-      <code>conch mod</code> event the mod's hook polls, or a reply file the host's daemon writes (in /app/ the demo backend's
-      <code>claude_mod_action</code> stands in for it). Collision guard's Allow / Deny is the hard
-      case, since the edit waits on the answer.</li>
+    <li><b>Reports and buttons: <code>conch mod link</code>.</b> Each mod holds one open for its session (<code>claude-mods/shared/sidebar.ts</code>):
+      reports go in as JSON lines, and out come whether a card stands in for the mod and the card's buttons. The host's conch-server, or the app
+      for its own panes, connects to them (<code>src-tauri/crates/hut-server/src/mods.rs</code>), and a pane's set reaches the page as
+      <code>pty://mods/&lt;term&gt;</code> → <code>claudeModsModel.js</code> <code>setModReports</code>, the shapes listed at the top of that file.</li>
+    <li><b>In the sidebar means not in the terminal.</b> The page says which mods it draws (<code>ui/src/claudeModsSay.js</code>
+      <code>claude_mods_shown</code>), and those leave out their bands, the panes they open by themselves and the "⚠ conch-…:" rows under the
+      prompt. A phone on the same pane, an older Conch or a lost connection puts them back.</li>
+    <li><b>Allow / Deny.</b> The edit waits on the card, moves to the terminal's pane when no window shows it, and back. A closed sidebar opens
+      for it. The card shows the other session's change, which the band kept behind Show diff.</li>
+    <li><b>Handoff.</b> <code>conch-handoff</code>'s report is its one value (<code>claude-mods/plugins/conch-handoff/types/index.d.ts</code>
+      <code>Handoff</code>). The app's card says two steps where this page plays seven, since the mod has five phases, and names the file
+      without this page's Open.</li>
   </ul>
 </section>
 

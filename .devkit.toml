@@ -122,6 +122,89 @@ to = "claude-mods/plugins/conch-kit-guard/hooks/look.ts"
 from = "claude-mods/shared/look.ts"
 to = "claude-mods/plugins/conch-handoff/hooks/look.ts"
 
+# The mods' line to Conch's own chrome (`conch mod link`): one source, a copy in
+# every mod.
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-status-bridge/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-pane-mentions/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-process-dock/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-collision-guard/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-cache-keeper/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-touch-map/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-secret-shield/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-detach/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-kit-guard/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-handoff/hooks/sidebar.ts"
+
+# The mods' tests' stand-in for that link.
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-status-bridge/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-pane-mentions/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-process-dock/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-collision-guard/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-cache-keeper/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-touch-map/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-secret-shield/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-detach/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-kit-guard/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-handoff/tests/link.ts"
+
 # The files a Bash command reads or writes, as the touch map reads them.
 [[copy]]
 from = "claude-mods/plugins/conch-touch-map/hooks/bash.ts"

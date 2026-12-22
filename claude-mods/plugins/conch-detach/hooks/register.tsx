@@ -4,9 +4,13 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { AgentLine, DetachedAgent } from '../types'
 import { conch, conchPane, conchTry, oneLine } from './conch'
 import { INK, clip } from './look'
+import { pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'detach'
 const agent = atom({ plugin: 'conch-detach', key: 'agent' } as const, null)
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-detach', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -165,6 +169,8 @@ async function poll($: Engine): Promise<void> {
           status: statusOf(last),
         },
   )
+  // Said here too: a write from a timer raises no state.set of the mod's own.
+  sidebarChanged()
 
   if (last?.kind === 'done' || last?.kind === 'error') {
     $.ui.toast(`Conch agent ${a.id} ${last.kind === 'done' ? 'finished' : 'stopped on an error'}`)
@@ -198,7 +204,20 @@ async function openPane($: Engine, a: DetachedAgent): Promise<void> {
   await $.ui.open({ id: PANE, title: `${a.id} · following`, focus: true })
 }
 
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const a = await read($, agent)
+
+  return { agent: a === null ? null : { id: a.id, label: a.label, status: a.status, last: a.lines.at(-1)?.text ?? null } }
+}
+
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-detach', key: 'agent' }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
@@ -210,6 +229,16 @@ export const register: Register = on => {
 
     if (a?.isFollowing === true) {
       follow($, true)
+    }
+
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-detach',
+        report: () => card($),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
     }
 
     return started
@@ -292,7 +321,7 @@ export const register: Register = on => {
     carry = ''
     await update($, agent, () => a)
     $.ui.toast(`Moved to Conch agent ${agentId}: it keeps working after you quit`)
-    $.ui.status(`⇱ detached · ${agentId}`)
+    pinStatus($, `⇱ detached · ${agentId}`)
     // The person's /detach: the follow pane opens at any width.
     await openPane($, a).catch(() => undefined)
 
@@ -308,7 +337,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const a = await read($, agent)
 
-    if (a === null || e.props.hasSurvey) {
+    if (a === null || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -343,7 +372,7 @@ export const register: Register = on => {
           role="dismiss"
           onPress={async () => {
             follow($, false)
-            $.ui.status(undefined)
+            pinStatus($, undefined)
             await update($, agent, () => null)
           }}
         />

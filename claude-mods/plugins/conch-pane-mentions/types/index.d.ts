@@ -25,6 +25,8 @@ declare module 'claude-code' {
       problem: string | null
       // The pane the preview shows.
       preview: MentionedPane | null
+      // A card in Conch's sidebar stands in for the mod's rows and status line.
+      inSidebar: boolean
     }
   }
 }

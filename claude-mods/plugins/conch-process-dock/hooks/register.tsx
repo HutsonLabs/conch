@@ -4,6 +4,7 @@ import type { Child, EngineInterface, Register, Timer } from 'claude-code'
 import type { DockProc } from '../types'
 import { DEFAULT_READY, feed, portOf, safeRegex, takeover, uniqueName, urlOf, urlPort } from './dock'
 import { BAND, INK, clip, clock } from './look'
+import { openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'process-dock'
 const KEEP_LINES = 400
@@ -13,6 +14,9 @@ const logs = atom({ plugin: 'conch-process-dock', key: 'logs' } as const, {})
 const selected = atom({ plugin: 'conch-process-dock', key: 'selected' } as const, null)
 const now = atom({ plugin: 'conch-process-dock', key: 'now' } as const, 0)
 const isPaneClosed = atom({ plugin: 'conch-process-dock', key: 'isPaneClosed' } as const, false)
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-process-dock', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -40,7 +44,7 @@ let ticker: Timer | undefined
 // Keeps the status line and the uptime clock in step with the processes.
 async function refreshLive($: Engine): Promise<void> {
   const list = await read($, procs)
-  $.ui.status(statusText(list))
+  pinStatus($, statusText(list))
   const isRunning = list.some(p => p.status === 'starting' || p.status === 'ready')
 
   if (isRunning && ticker === undefined) {
@@ -64,7 +68,7 @@ async function openUnasked($: Engine, name: string): Promise<void> {
     return
   }
   await update($, selected, () => name)
-  await $.ui.open({ id: PANE, title: await paneTitle($) })
+  await openByItself($, { id: PANE, title: await paneTitle($) })
 }
 
 // `dev · bun run dev`: the pane's tab names the process it shows.
@@ -86,6 +90,8 @@ let flushTimer: Timer | undefined
 async function setProc($: Engine, name: string, change: (p: DockProc) => DockProc): Promise<void> {
   const was = (await read($, procs)).find(p => p.name === name)
   const list = await update($, procs, all => all.map(p => (p.name === name ? change(p) : p)))
+  // Said here too: a write from a timer raises no state.set of the mod's own.
+  sidebarChanged()
   const is = list.find(p => p.name === name)
 
   if (was?.status !== is?.status || was?.port !== is?.port) {
@@ -190,6 +196,7 @@ async function start($: Engine, spec: StartSpec): Promise<DockProc> {
   running.set(spec.name, r)
   const started: DockProc = { ...proc, ...(opened.pid === undefined ? {} : { pid: opened.pid }) }
   await update($, procs, list => [...list.filter(p => p.name !== spec.name), started])
+  sidebarChanged()
   await update($, logs, was => ({ ...was, [spec.name]: [] }))
   await refreshLive($)
   void pump($, spec.name, r, safeRegex(readySource))
@@ -305,7 +312,40 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
+async function card($: Engine): Promise<Record<string, unknown>> {
+  return {
+    procs: (await read($, procs)).slice(-12).map(p => ({
+      id: p.name,
+      cmd: clip(p.command, 200),
+      port: p.port ?? null,
+      pid: p.pid ?? null,
+      status: p.status,
+      since: p.startedAt,
+    })),
+  }
+}
+
+// The card's Restart, Stop and Start: on a process the dock lists.
+async function onCard($: Engine, action: string, target: string | undefined): Promise<void> {
+  if (target === undefined || !(await read($, procs)).some(p => p.name === target)) {
+    return
+  }
+
+  if (action === 'stop') {
+    await stop($, target)
+  } else if (action === 'restart' || action === 'start') {
+    await restart($, target)
+  }
+}
+
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-process-dock', key: 'procs' }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'dock', argumentHint: '[name]', description: 'Open the process dock: managed processes and their logs' })
@@ -354,6 +394,17 @@ export const register: Register = on => {
       inputSchema: { type: 'object', properties: named, required: ['name'] },
       isDeferred: false,
     })
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-process-dock',
+        report: () => card($),
+        act: (action, target) => onCard($, action, target),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
+
     // A moment first, for the old load's children to be gone (and their ports free).
     $.clock.after(500, () => {
       void revive($).catch(() => undefined)
@@ -472,6 +523,7 @@ export const register: Register = on => {
       await update($, selected, () => name)
     }
     await update($, isPaneClosed, () => false)
+    paneAsked(PANE)
     // Asked: placed at any width, and `focus` brings its tab to the front.
     const opened = await $.ui.open({ id: PANE, title: await paneTitle($), focus: true })
 
@@ -489,7 +541,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const list = (await read($, procs)).filter(p => p.status !== 'stopped')
 
-    if (list.length === 0 || e.props.hasSurvey) {
+    if (list.length === 0 || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -515,6 +567,7 @@ export const register: Register = on => {
                 plain
                 onPress={async () => {
                   await update($, selected, () => p.name)
+                  paneAsked(PANE)
                   await $.ui.open({ id: PANE, title: await paneTitle($), focus: true })
                 }}
               >

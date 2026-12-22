@@ -86,8 +86,8 @@ export type ModIO = {
   live(title: string | null, screen: string | null): void;
   /// What each mod that's on reports to Conch's chrome now (the Claude
   /// button and the card sidebar, ui/src/claudeModsBar.js): the whole set,
-  /// one per mod, each the snapshot a mod would send with the proposed
-  /// `conch mod put <mod> --json`; `now` is the session's clock as epoch ms
+  /// one per mod, each the snapshot a mod sends through
+  /// `conch mod link` (claude-mods/shared/sidebar.ts); `now` is the session's clock as epoch ms
   /// (a scene's fast-forward runs it ahead of the wall's). Optional: only
   /// the live session and the demo backend's own idle reports use it.
   mods?(reports: ModReport[], now: number): void;
@@ -1857,9 +1857,8 @@ export type Player = {
   key(ch: string): void;
   redraw(): void;
   done: Promise<void>;
-  /// A card's button in Conch's chrome, sent back to the mod (the open
-  /// question of buttons talking back; the demo backend's claude_mod_action
-  /// stands in for it). True when the session took it.
+  /// A card's button in Conch's chrome, back to the mod
+  /// (claude_mod_action). True when the session took it.
   act?(mod: string, action: string, target?: string | null): boolean;
 };
 
@@ -2046,7 +2045,9 @@ class LiveScene extends Scene {
   /// The wall's epoch ms at scene time 0.
   private epoch = Date.now();
 
-  constructor(io: ModIO, ctl: Ctl, public look: Look, public isOn: (id: string) => boolean) {
+  /// `inSidebar`: a card in Conch's sidebar stands in for the mod, so its
+  /// rows, panes and status entry are left out (conch mod link's `shown`).
+  constructor(io: ModIO, ctl: Ctl, public look: Look, public isOn: (id: string) => boolean, public inSidebar: (id: string) => boolean) {
     super(io, ctl);
     this.th = themeOf(look);
   }
@@ -2079,9 +2080,10 @@ class LiveScene extends Scene {
       const r = this.reports.get(id)?.();
       return r ? [{ id, ...r }] : [];
     }), this.wallAt(this.clock));
+    const drawn = ids.filter((id) => !this.inSidebar(id));
     const cols = Math.max(40, this.io.cols());
     const panes: { p: PaneView; at: number; seat: Seat }[] = [];
-    for (const id of ids) {
+    for (const id of drawn) {
       const slot = this.panes.get(id);
       const p = slot?.view();
       if (!slot) continue;
@@ -2095,8 +2097,8 @@ class LiveScene extends Scene {
       panes.push({ p, at: slot.at, seat: where });
     }
     // The bands in plugin-name order; the entries in mod order, a row each.
-    const above = [...ids].sort().flatMap((id) => this.aboves.get(id)?.() ?? []);
-    this.f.entries = new Map(ids.flatMap((id): [string, string][] => {
+    const above = [...drawn].sort().flatMap((id) => this.aboves.get(id)?.() ?? []);
+    this.f.entries = new Map(drawn.flatMap((id): [string, string][] => {
       const e = this.entries.get(id)?.();
       return e === undefined ? [] : [[id, e]];
     }));
@@ -2250,7 +2252,7 @@ async function liveScene(sc: LiveScene) {
     collide === "paused" ? collisionBand(other) : collide === "allowed" && sc.clock - allowedAt < 20 ? [decisionBand(verdict ?? "allow", other)] : [],
   );
   sc.reports.set("conch-collision-guard", () => ({
-    pending: collide === "paused" ? { path: other.path, by: other.title, session: other.session, tool: other.tool, mins: other.mins, stat: diffstat(other) } : null,
+    pending: collide === "paused" ? { path: other.path, by: other.title, session: other.session, tool: other.tool, mins: other.mins, stat: diffstat(other), diff: [...other.summary] } : null,
     last: collide === "allowed" ? { verdict: verdict ?? "allow", path: other.path, by: other.title, at: sc.wallAt(allowedAt) } : null,
   }));
   sc.acts.set("conch-collision-guard", (action) => {
@@ -2334,6 +2336,14 @@ async function liveScene(sc: LiveScene) {
   });
   /* -- 10 auto handoff: far from its range here (60% of a 200k window), it only counts -- */
   sc.entries.set("conch-handoff", () => `⇄ handoff ${ctx}k of 120k`);
+  let handoffOff = false;
+  sc.reports.set("conch-handoff", () => ({ ...HANDOFF_REST, usedK: ctx, isOff: handoffOff }));
+  sc.acts.set("conch-handoff", (action) => {
+    if (action !== "on" && action !== "off") return false;
+    handoffOff = action === "off";
+    sc.draw();
+    return true;
+  });
 
   /// A prompt: what the mods clear on prompt.submit.
   const submitted = () => {
@@ -2614,7 +2624,9 @@ export const isLiveCommand = (line: string) => /^claude mods? live$/.test(line.t
 
 /// Plays the live session until q; 1–9 and 0 call `toggle` (and the screen
 /// follows), r replays it from the start.
-export function playLive(io: ModIO, look: Look, on: (n: number) => boolean, toggle: (n: number) => void): Player {
+export function playLive(
+  io: ModIO, look: Look, on: (n: number) => boolean, toggle: (n: number) => void, inSidebar: (id: string) => boolean = () => false,
+): Player {
   const ctl: Ctl = { stop: false, skip: false, records: [] };
   let scene: LiveScene | null = null;
   let ended: (() => void) | null = null;
@@ -2647,7 +2659,7 @@ export function playLive(io: ModIO, look: Look, on: (n: number) => boolean, togg
         replay = false;
         ctl.skip = false;
         io.write(`${ESC}H${ESC}2J` + osc("9;4;0"));
-        scene = new LiveScene(io, ctl, look, isOn);
+        scene = new LiveScene(io, ctl, look, isOn, inSidebar);
         try {
           await liveScene(scene);
         } catch (e) {
@@ -2677,6 +2689,11 @@ export function playLive(io: ModIO, look: Look, on: (n: number) => boolean, togg
   return { key, redraw: () => scene?.draw(), done: run(), act };
 }
 
+/// Auto handoff's report on a 200k window, far from its range.
+const HANDOFF_REST = {
+  phase: "watching", isOff: false, blocked: null, usedK: 0, windowK: 200, startK: 120, latestK: 150, count: 0, held: 0, file: null, keepDays: 14,
+};
+
 /// What the mods that are on report at rest, before a session gives them
 /// anything to say (the demo shell's `claude mods`, a scene's start, a mod
 /// just turned on): status bridge idle, kit guard on in this repo, the
@@ -2695,6 +2712,7 @@ export function idleReports(on: (id: string) => boolean, now = Date.now()): ModR
     "conch-touch-map": { files: [] },
     "conch-secret-shield": { blocked: 0, masked: 0, alert: null, events: [] },
     "conch-detach": { agent: null },
+    "conch-handoff": { ...HANDOFF_REST },
     "conch-kit-guard": {
       state: "on", repo: "conch", path: "~/code/conch", change: "@ kxryzmor · trunk main", machines: 5, secrets: 16, deny: null,
       decisions: [{ at: now - 20 * 3600_000, command: "git rebase main", jj: "jj rebase -b @ -o 'trunk()'" }],

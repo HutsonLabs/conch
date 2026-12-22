@@ -25,6 +25,8 @@ declare module 'claude-code' {
       decisions: Shaped<KitDecision[]>
       // The person closed the guard's pane: a deny no longer opens it.
       isPaneClosed: boolean
+      // A card in Conch's sidebar stands in for the mod's rows and status line.
+      inSidebar: boolean
     }
   }
 }

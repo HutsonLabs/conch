@@ -295,3 +295,23 @@ fn layout_requests_go_to_the_session_of_an_ssh_workspace_and_move_nothing_else()
         }
     }
 }
+
+// ---- `mods`: what a pane's Claude Code mods report ---------------------------------
+
+#[test]
+fn the_mods_requests_are_routed_to_mods_and_classed() {
+    use hut_proto::caps::{carrier, mods_requests, Carrier, ConnKind, MODS_EVENTS};
+    use hut_proto::mods;
+    assert_eq!(Cap::Mods.name(), "mods");
+    let names: Vec<&str> = mods_requests().iter().map(|c| c.name).collect();
+    assert_eq!(names, [mods::WATCH, mods::ACT]);
+    assert_eq!(MODS_EVENTS, [mods::CHANGED]);
+    for row in mods_requests() {
+        assert_eq!(row.route, Route::Cap(Cap::Mods), "{}", row.name);
+        assert_eq!(command_cap(row.name), Some(row));
+        assert_eq!(carrier(row.name, ConnKind::Ssh), Carrier::Session);
+    }
+    // A watch said twice is one watch; a button pressed once runs once.
+    assert_eq!(after_daemon_restart("mods.watch"), Unacked::Resend);
+    assert_eq!(after_daemon_restart("mods.act"), Unacked::VerifyFirst);
+}

@@ -5,6 +5,7 @@ import type { DraftMention, MentionedPane } from '../types'
 import { conchPanesTry, conchReadTry } from './conch'
 import type { ConchPane } from './conch'
 import { BAND, INK, clip } from './look'
+import { openByItself, paneAsked, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'pane-preview'
 const SCROLLBACK = 200
@@ -14,6 +15,9 @@ const attached = atom({ plugin: 'conch-pane-mentions', key: 'attached' } as cons
 const draft = atom({ plugin: 'conch-pane-mentions', key: 'draft' } as const, [])
 const problem = atom({ plugin: 'conch-pane-mentions', key: 'problem' } as const, null)
 const preview = atom({ plugin: 'conch-pane-mentions', key: 'preview' } as const, null)
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-pane-mentions', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -109,19 +113,20 @@ async function refresh($: Engine): Promise<void> {
 
 // The preview, asked for (a prompt, a command, a press): placed at any width,
 // and with `focus` brought to the front of the pane tabs.
-async function openPreview($: Engine, p: MentionedPane, isFocused: boolean): Promise<boolean> {
+async function openPreview($: Engine, p: MentionedPane, isFocused: boolean): Promise<void> {
   await update($, preview, () => p)
   const isAttached = (await read($, attached)).some(a => a.id === p.id)
-  const opened = await $.ui.open({
-    id: PANE,
-    title: `pane:${p.name} · ${isAttached ? 'attached' : 'preview'}`,
-    ...(isFocused ? { focus: true as const } : {}),
-  })
+  const title = `pane:${p.name} · ${isAttached ? 'attached' : 'preview'}`
+
+  if (isFocused) {
+    paneAsked(PANE)
+    await $.ui.open({ id: PANE, title, focus: true })
+  } else {
+    await openByItself($, { id: PANE, title })
+  }
   refresher ??= $.clock.every(3000, () => {
     void refresh($)
   })
-
-  return opened.isPlaced
 }
 
 // The draft's mentions as chips: what each will attach when the prompt goes.
@@ -157,7 +162,30 @@ async function noteDraft($: Engine, text: string): Promise<void> {
   }
 }
 
+// Names and sizes: never the screen, which goes to the model alone.
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const typed = await read($, draft)
+  const unknown = typed.find(d => d.id === undefined)
+
+  return {
+    draft: typed.find(d => d.id !== undefined)?.name ?? null,
+    attached: (await read($, attached)).slice(0, 12).map(p => ({
+      pane: p.name,
+      desc: clip(describe(p), 160),
+      lines: p.screen.replace(/\s+$/, '').split('\n').length,
+    })),
+    problem: unknown?.detail ?? (await read($, problem)),
+  }
+}
+
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-pane-mentions', key: ['attached', 'draft', 'problem'] }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
@@ -165,6 +193,16 @@ export const register: Register = on => {
       argumentHint: '[pane]',
       description: 'Preview a Conch pane; with no name, list the panes @pane: can attach',
     })
+
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-pane-mentions',
+        report: () => card($),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
 
     return started
   })
@@ -240,7 +278,7 @@ export const register: Register = on => {
 
     if (first !== undefined) {
       // The person sent it: the preview opens at any width.
-      await openPreview($, first, false).catch(() => false)
+      await openPreview($, first, false).catch(() => undefined)
     }
 
     return next({ ...e, context: [...(e.context ?? []), ...found.map(contextBlock)] })
@@ -288,7 +326,7 @@ export const register: Register = on => {
     const list = await read($, attached)
     const trouble = await read($, problem)
 
-    if ((typed.length === 0 && list.length === 0 && trouble === null) || e.props.hasSurvey) {
+    if ((typed.length === 0 && list.length === 0 && trouble === null) || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Button, Text } = $.ui.resolve(e)

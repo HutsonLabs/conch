@@ -61,6 +61,10 @@
 //   `/detach` and a host's new-agent launch work where only conch-server's
 //   `conch` is on PATH (every Conch pane: hold puts ~/.conch/bin first). The
 //   app's own `conch` keeps its own `agent` (cli.rs) and forwards the rest.
+// - `conch mod link <mod>` (likewise no ctl.sock request, and hidden): a
+//   Claude Code mod's line to Conch's own chrome, held open while its
+//   session runs (mods.rs). `conch panes --json`'s `mods: 1`, beside `here`,
+//   says this `conch` has it.
 // - `api.list`: this daemon's methods for `th api list/describe` (api.rs):
 //   these verbs and the cap table's, each with its class, whether this
 //   daemon serves it and a JSON example. It only describes; it runs
@@ -942,6 +946,13 @@ enum Verb {
         #[arg(long)]
         json: bool,
     },
+    /// A Claude Code mod's line to Conch's own chrome (mods.rs). Hidden: only
+    /// the mods run it, once `conch panes --json` says `mods` of their pane.
+    #[command(hide = true)]
+    Mod {
+        #[command(subcommand)]
+        verb: ModVerb,
+    },
     /// Detached agents (`conch agent run`), as the app's CLI spawns them,
     /// for hosts and panes without it. Hidden: the help lists pane verbs.
     #[command(hide = true)]
@@ -955,6 +966,13 @@ enum Verb {
         #[command(subcommand)]
         verb: ApiVerb,
     },
+}
+
+#[derive(Subcommand)]
+enum ModVerb {
+    /// Hold mod NAME's line open: reports in on stdin, whether a card stands
+    /// in for it and the card's buttons out on stdout, a JSON object a line.
+    Link { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1108,11 +1126,14 @@ fn is_mine(pid: u32) -> bool {
     holders::ancestry(std::process::id()).contains(&pid)
 }
 
-/// `here: true` on the row whose shell is in `ancestry` (this process's).
+/// `here: true` on the row whose shell is in `ancestry` (this process's), and
+/// `mods`: this `conch` has `mod link` (a CLI from before it may take an
+/// unknown verb for a file to open, so the mods look here first).
 fn mark_here(list: &mut Value, ancestry: &[u32]) {
     for row in list.as_array_mut().into_iter().flatten() {
         if row["pid"].as_u64().is_some_and(|pid| ancestry.contains(&(pid as u32))) {
             row["here"] = json!(true);
+            row["mods"] = json!(1);
         }
     }
 }
@@ -1143,8 +1164,8 @@ pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 /// its own CLI, read off the parser so a new verb can't be left out.
 pub fn is_verb(name: &str) -> bool {
     use clap::CommandFactory;
-    // A hidden verb (`agent`) is conch-server's own: the app's CLI has its own.
-    !name.starts_with('-') && ThCli::command().get_subcommands().any(|c| c.get_name() == name && !c.is_hide_set())
+    // `agent` is the app CLI's own there; the other hidden verb is not.
+    !name.starts_with('-') && ThCli::command().get_subcommands().any(|c| c.get_name() == name && name != "agent")
 }
 
 /// [`main_from`]'s exit status (0..=255), for a caller that exits itself
@@ -1256,6 +1277,11 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
                 let mut v = call(PANES, json!({}))?;
                 mark_here(&mut v, &holders::ancestry(std::process::id()));
                 Ok(Some(if json { v.to_string() } else { panes_table(&v) }))
+            }
+            Verb::Mod { verb: ModVerb::Link { name } } => {
+                crate::mods::link(&holders, &name, std::io::stdin(), std::io::stdout())
+                    .map_err(|e| CtlError::new(EXIT_USAGE, format!("mod link: {e}")))?;
+                Ok(None)
             }
             Verb::Agent { verb: AgentVerb::Run(a) } => {
                 let host = hut_core::agents::Host::current().map_err(|e| failed(e.to_string()))?;

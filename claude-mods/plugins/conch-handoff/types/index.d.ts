@@ -29,6 +29,8 @@ declare module 'claude-code' {
   interface PluginState {
     'conch-handoff': {
       handoff: Shaped<Handoff>
+      // A card in Conch's sidebar stands in for the mod's rows and status line.
+      inSidebar: boolean
     }
   }
 }

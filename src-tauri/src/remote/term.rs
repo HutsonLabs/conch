@@ -53,7 +53,8 @@
 // - Program status (OSC 7501, #61): `term.status`, the pane's records
 //   whole, goes to the tab as `pty://status` whichever transport carries
 //   the output; only the session says it, so a pane on its channel hears
-//   no change until the session is back.
+//   no change until the session is back. What the pane's Claude Code mods
+//   report (`mods.changed`) goes to it as `pty://mods` likewise (super::mods).
 // - The pane ends (the tab's `pty://exit`) when its shell exits
 //   (`term.exited`, a `gone:` answer, the channel's attach ending), or with
 //   `lost` when neither transport can carry it (the SSH connection is gone).
@@ -76,6 +77,7 @@ use hut_proto::program_status::StatusRecord;
 use hut_proto::term::{self as proto, Output, Resized, Snapshot, Status};
 use serde_json::{json, Value};
 
+use super::mods::ModsWatch;
 use crate::panes::SeqMarks;
 use crate::PtyGrid;
 
@@ -112,6 +114,11 @@ pub(crate) trait Cap: Send + Sync {
     /// How many times the session has connected: a pane the session failed
     /// while still up goes back to it only after a newer connect.
     fn epoch(&self) -> u64;
+    /// Whether the session can say what panes' mods report: `Connected`,
+    /// `mods` negotiated.
+    fn mods_up(&self) -> bool {
+        false
+    }
     /// Run `term.*` request `cmd`, blocking.
     fn request(&self, cmd: &str, args: Value) -> Sent;
 }
@@ -138,6 +145,9 @@ pub(crate) trait Screen: Send + Sync {
     fn size(&self, _cols: u16, _rows: u16) {}
     /// The pane's program status records now (`pty://status/<term>`).
     fn status(&self, _records: &[StatusRecord]) {}
+    /// What the pane's Claude Code mods report, at the host's `now`
+    /// (`pty://mods/<term>`).
+    fn mods(&self, _now: u64, _mods: &[Value]) {}
 }
 
 /// Which transport carries the pane.
@@ -381,6 +391,14 @@ impl TermPane {
                 Ok(s) if !matches!(self.lock().mode, Mode::Ended) => self.screen.status(&s.records),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(pane = %self.pane, "an unreadable term.status: {e}"),
+            }
+            return;
+        }
+        if name == hut_proto::mods::CHANGED {
+            match serde_json::from_value::<hut_proto::mods::Changed>(payload) {
+                Ok(c) if !matches!(self.lock().mode, Mode::Ended) => self.screen.mods(c.now, &c.mods),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(pane = %self.pane, "an unreadable mods.changed: {e}"),
             }
             return;
         }
@@ -808,6 +826,8 @@ pub(crate) struct HostLink {
     connects: AtomicU64,
     /// The panes shown, by pane id; one pane may be in several tabs.
     panes: Mutex<HashMap<String, Vec<Weak<TermPane>>>>,
+    /// The tabs' watches of their panes' mods.
+    mods: Mutex<Vec<Weak<ModsWatch>>>,
 }
 
 fn hosts() -> &'static Mutex<HashMap<String, Arc<HostLink>>> {
@@ -819,7 +839,12 @@ fn host(key: &str) -> Arc<HostLink> {
     lock(hosts())
         .entry(key.to_string())
         .or_insert_with(|| {
-            Arc::new(HostLink { client: Mutex::new(Weak::new()), connects: AtomicU64::new(0), panes: Mutex::default() })
+            Arc::new(HostLink {
+                client: Mutex::new(Weak::new()),
+                connects: AtomicU64::new(0),
+                panes: Mutex::default(),
+                mods: Mutex::default(),
+            })
         })
         .clone()
 }
@@ -849,7 +874,14 @@ impl HostLink {
         }
     }
 
-    /// A `term.*` event, to the panes it names.
+    /// The session's link changed: the mods' watches hear of it.
+    fn poke_mods(&self) {
+        let mut mods = lock(&self.mods);
+        mods.retain(|w| w.strong_count() > 0);
+        mods.iter().filter_map(Weak::upgrade).for_each(|w| w.poke());
+    }
+
+    /// A `term.*` or `mods.*` event, to the panes it names.
     fn deliver(&self, name: &str, payload: Value) {
         let Some(id) = payload.get("pane").and_then(Value::as_str) else { return };
         let tabs: Vec<Arc<TermPane>> =
@@ -872,6 +904,12 @@ impl Cap for HostLink {
 
     fn epoch(&self) -> u64 {
         self.connects.load(Ordering::SeqCst)
+    }
+
+    fn mods_up(&self) -> bool {
+        let Some(client) = lock(&self.client).upgrade() else { return false };
+        client.state() == hut_proto::heartbeat::LinkState::Connected
+            && client.negotiated().is_some_and(|n| n.caps.iter().any(|c| c == hut_proto::caps::Cap::Mods.name()))
     }
 
     fn request(&self, cmd: &str, args: Value) -> Sent {
@@ -904,20 +942,24 @@ pub(crate) fn watch(
                     link.connects.fetch_add(1, Ordering::SeqCst);
                 }
                 link.panes().iter().for_each(|p| p.reconsider());
+                link.poke_mods();
             }
-            "remote://restarted" => link.panes().iter().for_each(|p| p.resume()),
+            "remote://restarted" => {
+                link.panes().iter().for_each(|p| p.resume());
+                link.poke_mods();
+            }
             _ => {}
         }
         emit(name, payload)
     })
 }
 
-/// `conn`'s session's event sink: the `term.*` it pushes go to the host's
+/// `conn`'s session's event sink: the `term.*` and `mods.*` it pushes go to the host's
 /// panes, everything else to `relay`.
 pub(crate) fn tap(conn: &crate::ssh::SshConn, relay: super::session::Emit) -> super::session::Emit {
     let link = host(&conn.key());
     Arc::new(move |name: &str, payload: Value| {
-        if name.starts_with("term.") {
+        if name.starts_with("term.") || name.starts_with("mods.") {
             link.deliver(name, payload)
         } else {
             relay(name, payload)
@@ -951,16 +993,22 @@ pub(crate) fn snapshot(conn: &crate::ssh::SshConn, pane: &str, history: u32) -> 
 pub(crate) struct Registered {
     link: Arc<HostLink>,
     pane: Arc<TermPane>,
+    mods: Arc<ModsWatch>,
 }
 
 impl Registered {
     pub(crate) fn pane(&self) -> &Arc<TermPane> {
         &self.pane
     }
+
+    pub(crate) fn mods(&self) -> &Arc<ModsWatch> {
+        &self.mods
+    }
 }
 
 impl Drop for Registered {
     fn drop(&mut self) {
+        self.mods.end();
         self.link.remove(&self.pane);
         self.pane.shut();
     }
@@ -983,14 +1031,17 @@ pub(crate) fn open_remote(
         exit: format!("pty://exit/{term_id}"),
         size: format!("pty://size/{term_id}"),
         status: format!("pty://status/{term_id}"),
+        mods: format!("pty://mods/{term_id}"),
         gen,
         key: conn.key(),
     });
     let channels = Arc::new(SshChannels { app, conn: conn.clone(), held: held.clone() });
-    let pane = TermPane::new(held.pane.clone(), link.clone(), channels, screen, size);
+    let pane = TermPane::new(held.pane.clone(), link.clone(), channels, screen.clone(), size);
     // Listed before it attaches: the replay may come before the answer.
     link.add(&pane);
-    let shown = Registered { link, pane };
+    let mods = ModsWatch::start(held.pane.clone(), link.clone(), screen);
+    lock(&link.mods).push(Arc::downgrade(&mods));
+    let shown = Registered { link, pane, mods };
     shown.pane.start()?;
     Ok(shown)
 }
@@ -1002,6 +1053,7 @@ struct TabScreen {
     exit: String,
     size: String,
     status: String,
+    mods: String,
     gen: u64,
     key: String,
 }
@@ -1017,6 +1069,10 @@ impl Screen for TabScreen {
 
     fn status(&self, records: &[StatusRecord]) {
         crate::web::emit_all(&self.app, &self.status, json!({ "gen": self.gen, "records": records }));
+    }
+
+    fn mods(&self, now: u64, mods: &[Value]) {
+        crate::web::emit_all(&self.app, &self.mods, json!({ "gen": self.gen, "now": now, "mods": mods }));
     }
 
     fn exit(&self, lost: bool) {
@@ -1097,6 +1153,7 @@ mod tests {
         exits: Mutex<Vec<bool>>,
         sizes: Mutex<Vec<(u16, u16)>>,
         statuses: Mutex<Vec<Vec<StatusRecord>>>,
+        mods: Mutex<Vec<(u64, Vec<Value>)>>,
     }
 
     impl Screen for Tab {
@@ -1108,6 +1165,9 @@ mod tests {
         }
         fn status(&self, records: &[StatusRecord]) {
             lock(&self.statuses).push(records.to_vec());
+        }
+        fn mods(&self, now: u64, mods: &[Value]) {
+            lock(&self.mods).push((now, mods.to_vec()));
         }
         fn exit(&self, lost: bool) {
             lock(&self.exits).push(lost);
@@ -1447,6 +1507,25 @@ mod tests {
         pane.on_cap_event(proto::STATUS, json!({ "pane": "p1", "records": [{ "state": "done" }] }));
         let states: Vec<Vec<State>> = lock(&tab.statuses).iter().map(|r| r.iter().map(|r| r.state).collect()).collect();
         assert_eq!(states, [vec![State::Blocked], vec![State::Done]]);
+    }
+
+    /// What the pane's Claude Code mods report reaches the tab, on either
+    /// transport, and nothing once the pane has ended.
+    #[test]
+    fn term_what_the_panes_mods_report_reaches_the_tab() {
+        let world = World::new();
+        world.up.store(true, Ordering::SeqCst);
+        let (pane, tab) = shown(&world);
+        let said = |n: u64| json!({ "pane": "p1", "now": n, "mods": [{ "id": "conch-a", "n": n }] });
+        pane.on_cap_event(hut_proto::mods::CHANGED, said(1));
+        world.kill_daemon();
+        pane.write(b"x").unwrap();
+        until("the channel", || world.open_channels() == 1);
+        pane.on_cap_event(hut_proto::mods::CHANGED, said(2));
+        pane.shut();
+        pane.on_cap_event(hut_proto::mods::CHANGED, said(3));
+        let got: Vec<u64> = lock(&tab.mods).iter().map(|(now, _)| *now).collect();
+        assert_eq!(got, [1, 2]);
     }
 
     #[test]

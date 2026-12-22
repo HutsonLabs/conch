@@ -229,14 +229,33 @@ impl HoldersDir {
     /// holders, so they too belong to no daemon version, `layouts` next to
     /// `holders` and `.layouts` next to a fallback's `.holders`.
     pub fn layouts_dir(&self) -> PathBuf {
+        self.beside("layouts")
+    }
+
+    /// Where the panes' Claude Code mods listen (`mods`), beside the holders
+    /// likewise. Never longer than the holders' own path, so its sockets fit.
+    pub fn mods_dir(&self) -> PathBuf {
+        self.beside("mods")
+    }
+
+    fn beside(&self, name: &str) -> PathBuf {
         let hidden = self.dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
-        self.dir.with_file_name(if hidden { ".layouts" } else { "layouts" })
+        self.dir.with_file_name(if hidden { format!(".{name}") } else { name.to_string() })
     }
 
     /// Create [`HoldersDir::layouts_dir`] (0700), vetting a shared fallback
     /// root as [`HoldersDir::prepare`] does.
     pub fn prepare_layouts(&self) -> std::io::Result<PathBuf> {
-        let dir = self.layouts_dir();
+        self.prepare_beside(self.layouts_dir())
+    }
+
+    /// Create [`HoldersDir::mods_dir`], as [`HoldersDir::prepare_layouts`]
+    /// does its own.
+    pub fn prepare_mods(&self) -> std::io::Result<PathBuf> {
+        self.prepare_beside(self.mods_dir())
+    }
+
+    fn prepare_beside(&self, dir: PathBuf) -> std::io::Result<PathBuf> {
         match &self.fallback_root {
             None => {
                 if let Some(parent) = dir.parent() {

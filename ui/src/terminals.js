@@ -2544,8 +2544,7 @@ async function wire(tab, pane) {
       setProgramStatus(pane.id, where, e.payload.records);
     }),
     // What its Claude Code mods report, for the Claude button and the card
-    // sidebar (claudeModsModel.js). Only the design site's demo backend
-    // sends it for now; nothing in the real backend does yet.
+    // sidebar (claudeModsModel.js).
     listen(`pty://mods/${pane.id}`, (e) => {
       if (!pane.gate.passesOutput(e.payload.gen)) return;
       setModReports(pane.id, { conn: pane.conn }, e.payload.mods, e.payload.now);

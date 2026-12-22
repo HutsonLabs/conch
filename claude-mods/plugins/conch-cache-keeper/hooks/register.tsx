@@ -3,10 +3,14 @@ import type { EngineInterface, Register, SessionMeasureInput, Timer } from 'clau
 
 import type { Meter } from '../types'
 import { BAND, INK } from './look'
+import { sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'cache-keeper'
 const meter = atom({ plugin: 'conch-cache-keeper', key: 'meter' } as const, null)
 const now = atom({ plugin: 'conch-cache-keeper', key: 'now' } as const, 0)
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-cache-keeper', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -134,7 +138,55 @@ async function arm($: Engine, m: Meter): Promise<void> {
   warnTimer = $.clock.after(Math.max(0, at - t - lead), say)
 }
 
+const CARD_NAMES: Record<string, string> = { five_hour: '5-hour', seven_day: 'Weekly', spend_limit: 'Spend' }
+
+// `Fri 9:00`, where this session runs.
+export function resetWord(at: number): string {
+  const d = new Date(at)
+
+  return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] ?? ''} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+// The card's figures: thousands of tokens, each window the engine reports,
+// and when the cache goes cold (long past for one that is; null while unknown).
+export function cardOf(m: Meter | null): Record<string, unknown> {
+  if (m === null) {
+    return { ctx: { usedK: 0, windowK: 200 }, limits: [], cache: null }
+  }
+  const { context, cache } = m
+  const used = context.tokens ?? ((context.percent ?? 0) * context.window) / 100
+  const coldAt = cache === undefined ? undefined : cache.isWarm ? cache.expiresAt : (cache.expiresAt ?? 1)
+
+  return {
+    ctx: { usedK: Math.round(used / 1000), windowK: Math.round(context.window / 1000) },
+    limits: m.limits
+      .filter(l => Number.isFinite(l.percentUsed))
+      .map(l => {
+        const at = l.resetsAt === undefined ? Number.NaN : Date.parse(l.resetsAt)
+
+        return {
+          kind: l.kind,
+          label: CARD_NAMES[l.kind] ?? l.kind,
+          pct: Math.round(l.percentUsed),
+          ...(Number.isFinite(at) ? { at, resets: resetWord(at) } : {}),
+        }
+      }),
+    cache: cache === undefined || coldAt === undefined ? null : { coldAt, ttl: cache.ttl === '1h' ? 3600 : 300 },
+  }
+}
+
+async function card($: Engine): Promise<Record<string, unknown>> {
+  return cardOf(await read($, meter))
+}
+
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-cache-keeper', key: 'meter' }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
@@ -142,6 +194,16 @@ export const register: Register = on => {
       aliases: ['meters'],
       description: 'Open the usage pane: context, rate limits, cost estimate and the prompt cache',
     })
+
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-cache-keeper',
+        report: () => card($),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
 
     return started
   })
@@ -171,7 +233,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const m = await read($, meter)
 
-    if (m === null || e.props.hasSurvey) {
+    if (m === null || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Text } = $.ui.resolve(e)

@@ -3,11 +3,15 @@ import type { ApiContentBlock, EngineInterface, Register } from 'claude-code'
 
 import type { ShieldEntry } from '../types'
 import { BAND, INK, clip } from './look'
+import { pinStatus, sidebarChanged, startSidebar } from './sidebar'
 import { denyText, leakOf, redactKnown, unmaskHarmless } from './shield'
 
 const PANE = 'secret-shield'
 const log = atom({ plugin: 'conch-secret-shield', key: 'log' } as const, [], { shape: 'log-1' })
 const alert = atom({ plugin: 'conch-secret-shield', key: 'alert' } as const, null)
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-secret-shield', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -80,10 +84,30 @@ export function statusText(list: readonly ShieldEntry[]): string | undefined {
 
 async function note($: Engine, entry: ShieldEntry): Promise<void> {
   const list = await update($, log, all => [...all, entry].slice(-100))
-  $.ui.status(statusText(list))
+  pinStatus($, statusText(list))
+}
+
+// Reasons and kinds only, as the log keeps them: never a value.
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const list = await read($, log)
+  const now = await read($, alert)
+
+  return {
+    blocked: list.filter(x => x.kind === 'deny').length,
+    masked: list.filter(x => x.kind === 'redact').length,
+    alert: now === null ? null : now.detail,
+    events: list.slice(-6).map(x => ({ kind: x.kind === 'deny' ? 'blocked' : 'masked', text: x.detail, tool: x.tool ?? '', at: x.at })),
+  }
 }
 
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-secret-shield', key: ['log', 'alert'] }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
@@ -92,7 +116,17 @@ export const register: Register = on => {
       description: 'Open the secret shield log: denied commands and masked tool output',
     })
     // A reload or a resume keeps the log: the status line says it again.
-    $.ui.status(statusText(await read($, log)))
+    pinStatus($, statusText(await read($, log)))
+
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-secret-shield',
+        report: () => card($),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
 
     return started
   })
@@ -162,7 +196,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const entry = await read($, alert)
 
-    if (entry === null || e.props.hasSurvey) {
+    if (entry === null || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Text } = $.ui.resolve(e)

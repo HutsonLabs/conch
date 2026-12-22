@@ -18,6 +18,8 @@
 // stdio to one holder (`hut-server attach`) and lists them (`holders`).
 // `ctl` is the daemon's `ctl.sock` and `th split/send/read/wait`, which
 // agents in a pane drive panes with; `api` lists every method for `th api`.
+// `mods` carries what those panes' Claude Code mods report to Conch's own
+// chrome, and a card's button back (`conch mod link`, `mods.*`).
 // `claude_mods` registers Conch's Claude Code mods (carried in the binary)
 // with this host's Claude Code when the daemon starts.
 // `tailnet` is the opt-in listener on the host's tailnet addresses that
@@ -36,6 +38,7 @@ pub mod hold;
 pub mod holders;
 pub mod layout;
 pub mod log;
+pub mod mods;
 pub mod opener;
 pub mod paths;
 pub mod pid_file;

@@ -468,6 +468,18 @@ pub(crate) fn pty_spawn_impl(
                                     serde_json::json!({ "gen": my_gen, "records": records }),
                                 )
                             });
+                            // What its Claude Code mods report, for the
+                            // Claude button and its cards
+                            // (ui/src/claudeModsModel.js).
+                            let mods_app = app.clone();
+                            let mods_event = format!("pty://mods/{term_id}");
+                            att.on_mods(move |now, mods| {
+                                web::emit_all(
+                                    &mods_app,
+                                    &mods_event,
+                                    serde_json::json!({ "gen": my_gen, "now": now, "mods": mods }),
+                                )
+                            });
                             att.start(
                                 move |bytes| {
                                     web::emit_all(
@@ -1039,6 +1051,58 @@ fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), 
         }
     };
     backend.resize(panes::PaneIo::Remote(&remote), size)
+}
+
+/// Where a terminal's Claude Code mods are heard: a holder pane's, here or on
+/// a host. Any other terminal has none.
+enum ModsOf {
+    #[cfg(desktop)]
+    Here(Arc<holders::Attachment>),
+    There(Arc<remote::mods::ModsWatch>),
+}
+
+fn mods_of(state: &AppState, term_id: &str) -> Option<ModsOf> {
+    match &state.sessions.lock_unpoisoned().get(term_id)?.kind {
+        #[cfg(desktop)]
+        PtyKind::Holder(att) => Some(ModsOf::Here(att.clone())),
+        PtyKind::Remote(remote) => remote.mods().map(ModsOf::There),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
+
+/// The page draws cards for `mods` of terminal `term_id`'s Claude Code mods,
+/// so those may leave the terminal; with none (a phone) they stay, and null
+/// is a page that doesn't know yet, or is gone.
+#[tauri::command(async)]
+fn claude_mods_shown(state: State<'_, AppState>, term_id: String, mods: Option<Vec<String>>) {
+    set_mods_shown(&state, &term_id, mods);
+}
+
+pub(crate) fn set_mods_shown(state: &AppState, term_id: &str, mods: Option<Vec<String>>) {
+    match mods_of(state, term_id) {
+        #[cfg(desktop)]
+        Some(ModsOf::Here(att)) => att.mods_shown(mods),
+        Some(ModsOf::There(watch)) => watch.shows(mods),
+        None => {}
+    }
+}
+
+/// A card's button, back to its mod in terminal `term_id`'s pane.
+#[tauri::command(async)]
+fn claude_mod_action(
+    state: State<'_, AppState>,
+    term_id: String,
+    r#mod: String,
+    action: String,
+    target: Option<String>,
+) -> Result<bool, String> {
+    match mods_of(&state, &term_id).ok_or("no Claude session is heard in that tab")? {
+        #[cfg(desktop)]
+        ModsOf::Here(att) => att.mods_act(r#mod, action, target)?,
+        ModsOf::There(watch) => watch.act(r#mod, action, target)?,
+    }
+    Ok(true)
 }
 
 /// Newest fs_list token seen per (client, listed path). fs_list echoes its
@@ -3084,6 +3148,8 @@ pub fn run() {
             claude_mods::claude_mods_set,
             pty_spawn,
             pty_write,
+            claude_mods_shown,
+            claude_mod_action,
             pty_resize,
             pty_kill,
             reap_orphans,

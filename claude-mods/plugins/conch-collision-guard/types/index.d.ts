@@ -35,6 +35,8 @@ declare module 'claude-code' {
       shown: CollisionEdit | null
       title: string
       decision: CollisionDecision | null
+      // A card in Conch's sidebar stands in for the band and the pane.
+      inSidebar: boolean
     }
   }
 }

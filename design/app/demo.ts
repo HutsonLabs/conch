@@ -241,6 +241,8 @@ type Shell = {
   conn: { host: string } | null;
   /// A mods scene playing in the pane (mods.ts): it takes the keys until it ends.
   player?: Player | null;
+  /// The mods the page draws a card for here (claude_mods_shown).
+  cards?: string[] | null;
   /// What its mods last reported to Conch's chrome (`pty://mods/<id>`), and
   /// that as sent, to send only a change; `skew` how far its clock (a
   /// scene's fast-forward) ran from the wall's when last sent.
@@ -431,8 +433,8 @@ export function backend(ctx: Ctx) {
   const offIn = (sh: Shell) => new Set(MODS.filter((m) => !onIn(sh)(m.id)).map((m) => m.id));
   /// The pane's mods report to Conch's chrome: `pty://mods/<id>`, the whole
   /// set, sent when it changed. What the app's Claude button and card
-  /// sidebar draw (ui/src/claudeModsBar.js); the real channel would be each
-  /// mod's `conch mod put <mod> --json` (or OSC 7501 records with an id).
+  /// sidebar draw (ui/src/claudeModsBar.js), as each mod's `conch mod link`
+  /// has a real host send it (claudeModsModel.js).
   const report = (sh: Shell, mods: ModReport[], now = Date.now()) => {
     sh.reports = mods;
     const text = JSON.stringify(mods);
@@ -477,7 +479,7 @@ export function backend(ctx: Ctx) {
     };
     const isOnHere = (n: number) => on(MODS[n - 1]?.id ?? "");
     const player = auto === "live"
-      ? playLive(io, ctx.look ?? deviceLook(), isOnHere, (n) => void H.claude_mods_set({ name: MODS[n - 1].id, enabled: !isOnHere(n), conn: sh.conn ?? undefined }))
+      ? playLive(io, ctx.look ?? deviceLook(), isOnHere, (n) => void H.claude_mods_set({ name: MODS[n - 1].id, enabled: !isOnHere(n), conn: sh.conn ?? undefined }), (id) => !!sh.cards?.includes(id))
       : playMods(io, from, auto, isOnHere);
     sh.player = player;
     player.done
@@ -548,9 +550,7 @@ export function backend(ctx: Ctx) {
     },
     // A card's button (ui/src/claudeModsBar.js), back to the mod: the
     // running session takes it, else the pane's last reports change as the
-    // mod would make them. Not a command the real backend has: the cards
-    // only show when something reports, and buttons talking back is the open
-    // question (design/claude-mods-chrome.html's notes).
+    // mod would make them.
     claude_mod_action: ({ termId, mod, action, target = null }) => {
       const sh = shells.get(termId);
       if (!sh?.reports) throw `no mods report in ${termId}`;
@@ -563,8 +563,18 @@ export function backend(ctx: Ctx) {
       } else if (mod === "conch-collision-guard" && (action === "allow" || action === "deny")) {
         change((r) => (r.pending ? { ...r, pending: null, last: { verdict: action, path: r.pending.path, by: r.pending.by, at: Date.now() } } : r));
       } else if (mod === "conch-kit-guard") change((r) => ({ ...r, deny: null }));
+      else if (mod === "conch-handoff" && (action === "on" || action === "off")) change((r) => ({ ...r, isOff: action === "off" }));
       else return false;
       return true;
+    },
+    // The mods the page draws cards for: the live session leaves those out
+    // of its terminal, as the mods themselves do.
+    claude_mods_shown: ({ termId, mods }) => {
+      const sh = shells.get(termId);
+      const was = JSON.stringify(sh?.cards ?? null);
+      if (sh) sh.cards = mods;
+      if (sh && JSON.stringify(mods) !== was) sh.player?.redraw();
+      return null;
     },
     os_reduce_transparency: () => false,
     gui_windows: () => [],

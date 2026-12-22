@@ -17,6 +17,10 @@ import {
   withoutRequest,
 } from './brief'
 import { INK, clip } from './look'
+import { pinStatus, sidebarChanged, startSidebar } from './sidebar'
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-handoff', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -69,6 +73,8 @@ let compactsAt: { window: number; at: number | undefined } | undefined
 
 async function set($: Engine, change: Partial<Handoff>): Promise<void> {
   await update($, handoff, was => ({ ...was, ...change }))
+  // Said here too: a write from a timer raises no state.set of the mod's own.
+  sidebarChanged()
 }
 
 async function status($: Engine): Promise<void> {
@@ -82,7 +88,7 @@ async function status($: Engine): Promise<void> {
         : h.start > 0
           ? `${k(h.tokens)} of ${k(h.start)}${h.count > 0 ? ` · ${h.count} so far` : ''}`
           : undefined
-  $.ui.status(text === undefined ? undefined : `⇄ handoff ${text}`)
+  pinStatus($, text === undefined ? undefined : `⇄ handoff ${text}`)
 }
 
 // Reads the context's fill and starts waiting for the turn's end once it is
@@ -286,6 +292,7 @@ async function finish($: Engine, reply: string, isWhole: boolean): Promise<void>
     count: h.count + 1,
     trail: path === undefined ? h.trail : [...h.trail, path].slice(-50),
   }))
+  sidebarChanged()
   await status($)
 
   // What the person had typed stays theirs to send.
@@ -316,8 +323,69 @@ function later($: Engine, work: () => Promise<void>): void {
   $.clock.after(SETTLE_MS, () => void work().catch((error: unknown) => retryLater($, clip(String(error), 120))))
 }
 
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const now = await read($, handoff)
+  const file = now.trail.at(-1)
+
+  return {
+    phase: now.phase,
+    isOff: now.isOff,
+    blocked: now.blocked ?? null,
+    usedK: Math.round(now.tokens / 1000),
+    windowK: Math.round(now.window / 1000),
+    startK: Math.round(now.start / 1000),
+    latestK: Math.round(now.latest / 1000),
+    count: now.count,
+    held: now.held,
+    file: file === undefined ? null : (file.split('/').pop() ?? file),
+    keepDays: limits.keepDays,
+  }
+}
+
+// `/handoff off`, `on` and `now`, the command's and the card's alike.
+async function turnOff($: Engine): Promise<void> {
+  await set($, { isOff: true, phase: 'watching' })
+  writingTurn = ''
+  await status($)
+}
+
+async function turnOn($: Engine): Promise<Handoff> {
+  await update($, handoff, ({ blocked: _, ...was }) => ({ ...was, isOff: false }))
+
+  return look($)
+}
+
+async function handOffNow($: Engine): Promise<boolean> {
+  const { phase } = await read($, handoff)
+
+  if (phase === 'writing' || phase === 'swapping') {
+    return false
+  }
+  await look($)
+  later($, () => begin($, true))
+
+  return true
+}
+
+async function onCard($: Engine, action: string): Promise<void> {
+  if (action === 'off') {
+    await turnOff($)
+  } else if (action === 'on') {
+    await turnOn($)
+  } else if (action === 'now') {
+    await handOffNow($)
+  }
+}
+
 export const register: Register = (on, options) => {
   limits = limitsOf(options)
+
+  on('state.set', { plugin: 'conch-handoff', key: 'handoff' }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -329,6 +397,17 @@ export const register: Register = (on, options) => {
     // A reload in the middle of one: its timers are gone, so it starts over.
     await update($, handoff, was => ({ ...was, phase: 'watching' as const }))
     await status($)
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-handoff',
+        report: () => card($),
+        act: action => onCard($, action),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
+
     await prune($)
 
     return started
@@ -349,29 +428,20 @@ export const register: Register = (on, options) => {
     const arg = e.args.trim().toLowerCase()
 
     if (arg === 'off') {
-      await set($, { isOff: true, phase: 'watching' })
-      writingTurn = ''
-      await status($)
+      await turnOff($)
 
       return { text: 'Automatic handoff is off for this session. /handoff on turns it back on.' }
     }
 
     if (arg === 'on') {
-      await update($, handoff, ({ blocked: _, ...was }) => ({ ...was, isOff: false }))
-      const h = await look($)
+      const h = await turnOn($)
 
       return { text: `Automatic handoff is on, from ${k(h.start)} tokens.` }
     }
     const h = await read($, handoff)
 
     if (arg === 'now') {
-      if (h.phase === 'writing' || h.phase === 'swapping') {
-        return { text: 'A handoff is already being made.' }
-      }
-      await look($)
-      later($, () => begin($, true))
-
-      return { text: 'Handing off to a fresh chat.' }
+      return { text: (await handOffNow($)) ? 'Handing off to a fresh chat.' : 'A handoff is already being made.' }
     }
 
     if (arg !== '') {
@@ -479,7 +549,7 @@ export const register: Register = (on, options) => {
     // Not `h`: that is what the JSX below compiles to.
     const now = await read($, handoff)
 
-    if (now.phase === 'watching' || e.props.hasSurvey) {
+    if (now.phase === 'watching' || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Text } = $.ui.resolve(e)

@@ -4,6 +4,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { BridgeMark, BridgeState, BridgeStatus } from '../types'
 import { conchPane, conchStatus, oneLine } from './conch'
 import { BAND, INK, clip, clock } from './look'
+import { openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PLUGIN = 'conch-status-bridge'
 const PANE = 'turn'
@@ -17,9 +18,15 @@ const now = atom({ plugin: 'conch-status-bridge', key: 'now' } as const, 0)
 const timeline = atom({ plugin: 'conch-status-bridge', key: 'timeline' } as const, [] as BridgeMark[])
 const turnAt = atom({ plugin: 'conch-status-bridge', key: 'turnAt' } as const, 0)
 const isPaneClosed = atom({ plugin: 'conch-status-bridge', key: 'isPaneClosed' } as const, false)
+// Turns this session, and the last tool: the card's.
+const turns = atom({ plugin: 'conch-status-bridge', key: 'turns' } as const, 0)
+const tool = atom({ plugin: 'conch-status-bridge', key: 'tool' } as const, '')
 const isInConch = atom({ plugin: 'conch-status-bridge', key: 'isInConch' } as const, false)
 // collision-guard's Allow / Deny, waiting on the person (read only).
 const collision = { plugin: 'conch-collision-guard', key: 'pending' } as const
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-status-bridge', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -86,7 +93,7 @@ function send($: Engine, next: BridgeStatus): void {
     return
   }
   lastSent = key
-  $.ui.status(statusLine(next))
+  pinStatus($, statusLine(next))
   queue = queue
     .then(() =>
       conchStatus($, next.state, {
@@ -120,6 +127,8 @@ async function mark($: Engine, s: BridgeStatus): Promise<void> {
 async function set($: Engine, change: (was: BridgeStatus) => BridgeStatus): Promise<void> {
   const next = await update($, status, change)
   await mark($, next)
+  // Said here too: a write from a timer raises no state.set of the mod's own.
+  sidebarChanged()
   send($, next)
 }
 
@@ -161,7 +170,7 @@ async function openUnasked($: Engine): Promise<void> {
   if ((await $.ui.panes()).some(p => p.id === PANE)) {
     return
   }
-  await $.ui.open({ id: PANE, title: PANE_TITLE })
+  await openByItself($, { id: PANE, title: PANE_TITLE })
 }
 
 // collision-guard's pane waits on the person (or stopped waiting).
@@ -178,7 +187,38 @@ async function heldByCollision($: Engine, pending: { path: string } | null): Pro
   }
 }
 
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const s = await read($, status)
+  const marks = await read($, timeline)
+
+  return {
+    state: s.state,
+    kind: s.kind ?? null,
+    detail: s.detail ?? null,
+    title: s.title ?? 'Claude Code',
+    tool: (await read($, tool)) || null,
+    since: s.since,
+    session: (await $.session.id()).slice(0, 8),
+    turns: await read($, turns),
+    inTurn: isInTurn,
+    turnAt: await read($, turnAt),
+    marks: marks.slice(-30).map(m => ({ at: m.at, state: m.state, label: m.label })),
+    model: await $.session.model().catch(() => null),
+    version: await $.session.version().then(
+      v => v.version,
+      () => null,
+    ),
+  }
+}
+
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-status-bridge', key: ['status', 'timeline', 'turnAt', 'turns', 'tool'] }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     const t = await $.clock.now()
@@ -192,6 +232,16 @@ export const register: Register = on => {
     const pane = await conchPane($)
     await update($, isInConch, () => pane !== undefined)
 
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-status-bridge',
+        report: () => card($),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
+
     return started
   })
 
@@ -202,6 +252,7 @@ export const register: Register = on => {
       await update($, now, () => t)
       await update($, turnAt, () => t)
       await update($, timeline, () => [])
+      await update($, turns, n => n + 1)
       await set($, () => ({ state: 'working', title: oneLine(e.text, 60), since: t }))
       tick($, true)
       await openUnasked($).catch(() => undefined)
@@ -215,6 +266,7 @@ export const register: Register = on => {
       return next(e)
     }
     const detail = toolLabel(e as { tool: string } & Record<string, unknown>)
+    await update($, tool, () => detail)
     // The model asking the person a question blocks the turn on them.
     const isQuestion = e.tool === 'AskUserQuestion'
     await set($, was => ({
@@ -291,6 +343,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'turn-timeline' }, async $ => {
     await update($, isPaneClosed, () => false)
+    paneAsked(PANE)
     // Asked: placed at any width, and brought to the front (focus raises it).
     const opened = await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true })
     const s = await read($, status)
@@ -309,7 +362,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const s = await read($, status)
 
-    if (s.state === 'idle' || e.props.hasSurvey) {
+    if (s.state === 'idle' || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Text } = $.ui.resolve(e)

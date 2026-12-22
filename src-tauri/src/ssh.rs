@@ -227,6 +227,15 @@ impl RemotePty {
             RemoteIo::Pane(p) => p.pane().resize(size),
         }
     }
+
+    /// The tab's watch of what the pane's Claude Code mods report: a holder
+    /// pane's (remote::mods).
+    pub(crate) fn mods(&self) -> Option<Arc<crate::remote::mods::ModsWatch>> {
+        match &self.io {
+            RemoteIo::Channel(_) => None,
+            RemoteIo::Pane(p) => Some(p.mods().clone()),
+        }
+    }
 }
 
 /// The write half of a PTY channel (`SshManager::pty_channel`), in the slot

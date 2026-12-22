@@ -796,12 +796,49 @@ pub(crate) struct Attachment {
     resize_owed: Arc<AtomicBool>,
     seq: AtomicU64,
     detached: AtomicBool,
+    /// The tab's watch of what the pane's Claude Code mods report.
+    mods: Mutex<Option<LocalMods>>,
     /// The first connection's read half and state, until `start`.
     first: Mutex<Option<(UnixStream, Painter)>>,
 }
 
 /// Told the holder's size, `(cols, rows)`.
 type SizeFn = Arc<dyn Fn(u16, u16) + Send + Sync>;
+
+/// Told what a pane's Claude Code mods report: this machine's clock (Unix
+/// ms) and the whole set.
+type ModsFn = Arc<dyn Fn(u64, &[serde_json::Value]) + Send + Sync>;
+
+/// A tab's watch of one pane's mods.
+struct LocalMods {
+    hub: Arc<ModsHub>,
+    client: String,
+}
+
+/// One holders dir's watcher (hut_server::mods), and the tabs it tells.
+struct ModsHub {
+    watcher: Arc<hut_server::mods::Watcher>,
+    tabs: Arc<Mutex<Vec<(String, String, ModsFn)>>>,
+}
+
+/// `dir`'s hub: this machine's panes are all in one dir, so in the app there
+/// is one, and one thread looking however many tabs are open.
+fn mods_hub(dir: &HoldersDir) -> Arc<ModsHub> {
+    static HUBS: Mutex<Vec<(PathBuf, Arc<ModsHub>)>> = Mutex::new(Vec::new());
+    let mut hubs = lock(&HUBS);
+    if let Some((_, hub)) = hubs.iter().find(|(d, _)| *d == dir.dir) {
+        return hub.clone();
+    }
+    let tabs: Arc<Mutex<Vec<(String, String, ModsFn)>>> = Arc::default();
+    let told = tabs.clone();
+    let watcher = hut_server::mods::Watcher::new(dir.clone(), move |c| {
+        let tells: Vec<ModsFn> = lock(&told).iter().filter(|(p, ..)| *p == c.pane).map(|(_, _, f)| f.clone()).collect();
+        tells.iter().for_each(|f| f(c.now, &c.mods));
+    });
+    let hub = Arc::new(ModsHub { watcher, tabs });
+    hubs.push((dir.dir.clone(), hub.clone()));
+    hub
+}
 
 /// Told the pane's program status records.
 type StatusFn = Arc<dyn Fn(&[StatusRecord]) + Send + Sync>;
@@ -859,6 +896,7 @@ impl Attachment {
             resize_owed,
             seq: AtomicU64::new(0),
             detached: AtomicBool::new(false),
+            mods: Mutex::new(None),
             first: Mutex::new(Some((reader, painter))),
         }))
     }
@@ -868,6 +906,31 @@ impl Attachment {
     pub(crate) fn on_status(&self, tell: impl Fn(&[StatusRecord]) + Send + Sync + 'static) {
         *lock(&self.on_status) = Some(Arc::new(tell));
         self.check_status();
+    }
+
+    /// Who hears what the pane's Claude Code mods report: the set as it
+    /// stands, and then whenever it changes, until the tab lets go.
+    pub(crate) fn on_mods(&self, tell: impl Fn(u64, &[serde_json::Value]) + Send + Sync + 'static) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let client = format!("tab-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let hub = mods_hub(&self.dir);
+        lock(&hub.tabs).push((self.pane.clone(), client.clone(), Arc::new(tell)));
+        *lock(&self.mods) = Some(LocalMods { hub, client });
+        self.mods_shown(None);
+    }
+
+    /// Say which mods the page draws a card for (None: it doesn't know).
+    pub(crate) fn mods_shown(&self, shows: Option<Vec<String>>) {
+        if let Some(m) = &*lock(&self.mods) {
+            let watch = hut_proto::mods::Watch { pane: self.pane.clone(), client: m.client.clone(), shows, fresh: false, gone: false };
+            m.hub.watcher.watch(watch, None);
+        }
+    }
+
+    /// A card's button, to its mod.
+    pub(crate) fn mods_act(&self, module: String, action: String, target: Option<String>) -> Result<(), String> {
+        let hub = lock(&self.mods).as_ref().map(|m| m.hub.clone()).ok_or("the pane is gone")?;
+        hub.watcher.act(&hut_proto::mods::Act { pane: self.pane.clone(), module, action, target })
     }
 
     /// Read the pane's program status off the holder's record and tell it
@@ -1055,6 +1118,12 @@ impl Attachment {
     /// replaced, or its window reloaded. The reader ends and reports exit.
     pub(crate) fn detach(&self) {
         self.detached.store(true, Ordering::SeqCst);
+        if let Some(m) = lock(&self.mods).take() {
+            lock(&m.hub.tabs).retain(|(_, c, _)| *c != m.client);
+            let watch =
+                hut_proto::mods::Watch { pane: self.pane.clone(), client: m.client, shows: None, fresh: false, gone: true };
+            m.hub.watcher.watch(watch, None);
+        }
         self.out.close();
         let _ = lock(&self.conn).shutdown(std::net::Shutdown::Both);
     }

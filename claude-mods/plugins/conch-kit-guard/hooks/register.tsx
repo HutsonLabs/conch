@@ -4,6 +4,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { KitBanner, KitDecision } from '../types'
 import { RULES, denyText, gitWrites, jjCommand, joinPath, upTheTree } from './guard'
 import { BAND, INK, clip } from './look'
+import { openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PLUGIN = 'conch-kit-guard'
 const PANE = 'kit-guard'
@@ -18,6 +19,9 @@ const decisions = atom({ plugin: 'conch-kit-guard', key: 'decisions' } as const,
   shape: 'decisions-1',
 })
 const isPaneClosed = atom({ plugin: 'conch-kit-guard', key: 'isPaneClosed' } as const, false)
+
+// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
+const inSidebar = atom({ plugin: 'conch-kit-guard', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -135,7 +139,51 @@ async function fold($: Engine): Promise<void> {
   }
 }
 
+const denied = (d: KitDecision) => ({ command: d.command, jj: d.jj ?? null, instead: d.instead ?? null, at: d.at })
+
+// Counts, not names, of what kit keeps.
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const info = await read($, banner)
+  const deny = await read($, lastDeny)
+  const cwd = await $.session.cwd()
+  const list = (await read($, decisions)).filter(d => d.verdict === 'deny')
+
+  return {
+    state: info?.isJj === true ? 'on' : 'idle',
+    repo: cwd.split('/').pop() ?? cwd,
+    path: cwd.replace(/^\/(?:Users|home)\/[^/]+/, '~'),
+    change: info?.change ?? '',
+    machines: info?.machines.length ?? 0,
+    secrets: info?.secrets.length ?? 0,
+    deny: deny === null ? null : denied(deny),
+    decisions: list.slice(-6).map(denied),
+  }
+}
+
+// The card's Use (the jj command into the prompt, for the person to send)
+// and Dismiss.
+async function onCard($: Engine, action: string): Promise<void> {
+  if (action === 'use') {
+    const jj = ((await read($, lastDeny)) ?? (await read($, decisions)).filter(d => d.verdict === 'deny').at(-1))?.jj
+
+    if (jj !== undefined) {
+      await $.prompt.fill({ text: `!${jj}`, mode: 'replace' })
+    }
+  }
+
+  if (action === 'use' || action === 'dismiss') {
+    await update($, lastDeny, () => null)
+  }
+}
+
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-kit-guard', key: ['banner', 'lastDeny', 'decisions'] }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   // Whether kit is on this machine at all; null until session.start knows.
   let isKit: boolean | null = null
   const jjDirs = new Map<string, boolean>()
@@ -164,7 +212,18 @@ export const register: Register = on => {
     }
     await update($, banner, () => info)
     await update($, isFolded, () => false)
-    $.ui.status(isJj ? '⛭ kit guard on' : '⛭ kit guard idle (no .jj)')
+    pinStatus($, isJj ? '⛭ kit guard on' : '⛭ kit guard idle (no .jj)')
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-kit-guard',
+        report: () => card($),
+        act: action => onCard($, action),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
+
     // A moment to read, then a line.
     foldTimer?.cancel()
     foldTimer = $.clock.after(FOLD_MS, () => {
@@ -217,7 +276,7 @@ export const register: Register = on => {
         // The guard's pane opens by itself on a deny (where the terminal has
         // room; narrower, the band's deny row carries it), unless closed.
         if (!(await read($, isPaneClosed))) {
-          await $.ui.open({ id: PANE, title: 'kit guard' }).catch(() => undefined)
+          await openByItself($, { id: PANE, title: 'kit guard' }).catch(() => undefined)
         }
 
         return { deny: denyText(write) }
@@ -242,6 +301,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'kit-guard' }, async $ => {
     await update($, isPaneClosed, () => false)
+    paneAsked(PANE)
     // Asked: placed at any width; `focus` brings its tab to the front.
     const opened = await $.ui.open({ id: PANE, title: 'kit guard', focus: true })
 
@@ -259,7 +319,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const info = await read($, banner)
 
-    if (info === null || e.props.hasSurvey) {
+    if (info === null || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Button, Text } = $.ui.resolve(e)

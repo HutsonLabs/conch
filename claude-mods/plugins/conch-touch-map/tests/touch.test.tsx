@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { mockLink, settle } from './link'
 import type { On } from 'claude-code'
 
 import { bashTouches } from '../hooks/bash'
@@ -24,7 +25,7 @@ const PANE = {
 } as const
 
 function machine(on: On, opened: { id: string; focus?: true }[] = []) {
-  mock.clock(on, { now: 1_000_000 })
+  const clock = mock.clock(on, { now: 1_000_000 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/w' }))
   on('command.register', () => ({ value: { command: 'touch-map' } }))
@@ -42,6 +43,8 @@ function machine(on: On, opened: { id: string; focus?: true }[] = []) {
         ? { result: { type: 'text', file: { filePath: e.file_path, numLines: 318 } } as never }
         : { result: {} },
   )
+
+  return clock
 }
 
 const texts = async (site: { findAll: (q: { type: 'Text' }) => Promise<{ text: string }[]> }) => (await site.findAll({ type: 'Text' })).map(t => t.text)
@@ -135,4 +138,67 @@ test('/touched opens the pane, asked, at the front', async ($, on) => {
   const ran = await $.command.run({ command: 'touch-map', args: '' } as never)
   expect(ran.text).toBe('Touch map opened: 0 read, 0 edited, 0 created.')
   expect(opened).toEqual([{ id: 'touch-map', focus: true }])
+})
+
+test('in Conch\'s sidebar: the card hears of every file, and the terminal draws no row and opens no pane', async ($, on) => {
+  const link = mockLink(on)
+  const opened: { id: string; focus?: true }[] = []
+  const closed: string[] = []
+  on('ui.close', (_, e) => {
+    closed.push(e.id)
+
+    return { value: undefined }
+  })
+  const clock = machine(on, opened)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await settle(clock)
+  expect(link.opened).toEqual([['conch', 'mod', 'link', 'conch-touch-map']])
+  expect(link.reports.at(-1)).toEqual({ total: 0, files: [] })
+
+  // No card yet: the terminal has it all.
+  await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' })
+  await settle(clock)
+  expect(opened).toEqual([{ id: 'touch-map' }])
+  expect(link.reports.at(-1)).toMatchObject({ total: 1, files: [{ path: 'a.ts', kinds: ['read'], count: 1 }] })
+  const row = async () => {
+    const band = await $.ui.mount({ ...SITE, component: 'AbovePrompt', surface: 'terminal' })
+    const found = await band.find({ type: 'Text', text: /R \d/ })
+    await band.unmount()
+
+    return found
+  }
+  expect(await row()).toBeDefined()
+
+  // A card stands in: the row goes, and the pane the mod opened itself.
+  link.shown(true)
+  await settle(clock)
+  expect(await row()).toBeUndefined()
+  expect(closed).toEqual(['touch-map'])
+  await $.tool.call({ tool: 'Read', file_path: '/w/b-sk-abc123.ts' })
+  await settle(clock)
+  expect(link.reports.at(-1)).toMatchObject({ total: 2 })
+  // Nothing that reads as a credential leaves in a report.
+  expect(JSON.stringify(link.reports)).not.toContain('sk-abc123')
+
+  // The person's own ask still opens it.
+  await $.command.run({ command: 'touch-map', args: '' } as never)
+  expect(opened.at(-1)).toEqual({ id: 'touch-map', focus: true })
+
+  // The window goes, or the link does: back in the terminal.
+  link.shown(false)
+  await settle(clock)
+  expect(await row()).toBeDefined()
+  link.shown(true)
+  await settle(clock)
+  link.end()
+  await settle(clock)
+  expect(await row()).toBeDefined()
+})
+
+test('under a conch without `mod link`, or in no pane of its own, nothing is linked', async ($, on) => {
+  const link = mockLink(on, { panes: JSON.stringify([{ id: 'hut_sh_here', pid: 1, here: true }, { id: 'x', pid: 2, mods: 1 }]) })
+  const clock = machine(on, [])
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await settle(clock)
+  expect(link.opened).toEqual([])
 })

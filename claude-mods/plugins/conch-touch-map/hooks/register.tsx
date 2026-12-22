@@ -4,11 +4,14 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Touch, TouchKind } from '../types'
 import { bashTouches } from './bash'
 import { INK, clip } from './look'
+import { openByItself, paneAsked, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'touch-map'
 const files = atom({ plugin: 'conch-touch-map', key: 'files' } as const, [], { shape: 'files-1' })
 const cwd = atom({ plugin: 'conch-touch-map', key: 'cwd' } as const, '')
 const isPaneClosed = atom({ plugin: 'conch-touch-map', key: 'isPaneClosed' } as const, false)
+
+const inSidebar = atom({ plugin: 'conch-touch-map', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 type ToolInput = { tool: string } & Record<string, unknown>
@@ -128,11 +131,38 @@ async function record($: Engine, path: string, kind: TouchKind, note: string, is
   })
 
   if (before.length === 0 && !(await read($, isPaneClosed))) {
-    await $.ui.open({ id: PANE, title: 'Touched' }).catch(() => undefined)
+    await openByItself($, { id: PANE, title: 'Touched' }).catch(() => undefined)
+  }
+}
+
+// The card's list: the files touched last, by the path the person knows.
+const CARD_FILES = 150
+
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const base = await read($, cwd)
+  const list = [...(await read($, files))].sort((a, b) => b.at - a.at)
+
+  return {
+    total: list.length,
+    files: list.slice(0, CARD_FILES).map(t => ({
+      path: relative(t.path, base),
+      kinds: t.kinds,
+      at: t.at,
+      note: t.note ?? '',
+      bash: t.isBash === true,
+      count: t.count,
+    })),
   }
 }
 
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-touch-map', key: 'files' }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await update($, cwd, () => e.cwd)
@@ -141,6 +171,16 @@ export const register: Register = on => {
       aliases: ['touched'],
       description: 'Open the touch map: every file this session read, edited or created',
     })
+
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-touch-map',
+        report: () => card($),
+        onShown: async isShown => {
+          await update($, inSidebar, () => isShown)
+        },
+      })
+    }
 
     return started
   })
@@ -192,6 +232,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'touch-map' }, async $ => {
     await update($, isPaneClosed, () => false)
+    paneAsked(PANE)
     // Asked: placed at any width; `focus` brings its tab to the front.
     const opened = await $.ui.open({ id: PANE, title: 'Touched', focus: true })
     const c = counts(await read($, files))
@@ -212,7 +253,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const list = await read($, files)
 
-    if (list.length === 0 || e.props.hasSurvey) {
+    if (list.length === 0 || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Text } = $.ui.resolve(e)

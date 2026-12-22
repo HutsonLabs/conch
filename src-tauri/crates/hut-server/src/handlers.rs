@@ -87,12 +87,14 @@ use serde::de::DeserializeOwned;
 
 use crate::holders;
 use crate::layout::Layouts;
+use crate::mods::Watcher;
 use crate::paths::{data_dir, private_dir, PathEnv};
 use crate::term::Terms;
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
-pub const SERVED: [Cap; 8] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Agents, Cap::Term, Cap::Layout];
+pub const SERVED: [Cap; 9] =
+    [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Agents, Cap::Term, Cap::Layout, Cap::Mods];
 
 /// Served commands the cap table doesn't list, because their dispatch arm
 /// reads no `conn` (see the module comment).
@@ -164,6 +166,8 @@ pub struct Services {
     terms: Arc<Terms>,
     /// The projects' layouts (`layout.*`).
     layouts: Layouts,
+    /// What the panes' Claude Code mods report (`mods.*`).
+    mods: Arc<Watcher>,
 }
 
 impl Services {
@@ -188,6 +192,14 @@ impl Services {
             installs: Installs::new(sink.clone()),
             terms: Arc::new(Terms::new(holders::holders_dir(), sink.clone())),
             layouts: Layouts::new(holders::holders_dir(), sink.clone()),
+            mods: {
+                let sink = sink.clone();
+                Watcher::new(holders::holders_dir(), move |c| {
+                    if let Ok(v) = serde_json::to_value(c) {
+                        sink.emit(hut_proto::mods::CHANGED, v);
+                    }
+                })
+            },
             notch: notch::Broker::new(sink, move || attached.load(std::sync::atomic::Ordering::SeqCst)),
         }
     }
@@ -602,6 +614,7 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         }
         _ if cmd.starts_with("term.") => s.terms.run(cmd, a.0),
         _ if cmd.starts_with("layout.") => s.layouts.run(cmd, a.0),
+        _ if cmd.starts_with("mods.") => s.mods.run(cmd, a.0),
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
         _ => agent(s, cmd, a),
     }

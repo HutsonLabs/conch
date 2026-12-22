@@ -118,3 +118,58 @@ fn a_local_holder_pane_survives_the_app_quitting_and_comes_back_on_relaunch() {
     let seen = c.painted_until(term, "again-2", Duration::from_secs(20));
     assert!(seen.contains("again-2"), "live after the relaunch: {seen:?}");
 }
+
+/// What a pane's Claude Code mods report reaches the page as `pty://mods`, a
+/// card's button reaches the mod, and the mod leaves the terminal only while
+/// a page draws its card: over the app's own watcher and `th web`'s socket.
+#[test]
+fn a_panes_mods_reach_the_page_and_its_buttons_reach_them() {
+    use serde_json::Value;
+    use std::io::Write;
+    let (pane, term, guard) = ("hut_localit_sh_mods", "t-local-mods", "conch-collision-guard");
+    let app = Daemon::start("lmods", opts(), |_| {});
+    let home = app.home.clone();
+    let dir = holders_dir(&home);
+    let _reap = Reap(dir.clone(), pane);
+    let mut c = app.client();
+    spawn_pane(&mut c, &home, term, pane);
+    // As a mod runs it: the app's own `conch`, a child of the pane's shell.
+    let bin = env!("CARGO_BIN_EXE_conch");
+    type_in(&mut c, term, &format!("mkfifo in; '{bin}' mod link {guard} <in >out 2>err & exec 9>in; echo li''nked\n"));
+    c.painted_until(term, "linked", Duration::from_secs(20));
+
+    let mut input = std::fs::OpenOptions::new().write(true).open(home.join("in")).expect("the link's input");
+    let mut say = |v: Value| writeln!(input, "{}", json!({ "report": v })).unwrap();
+    let out = || std::fs::read_to_string(home.join("out")).unwrap_or_default();
+    let told = |want: &str, within: u64| {
+        let until = std::time::Instant::now() + Duration::from_secs(within);
+        while out().lines().last() != Some(want) {
+            assert!(std::time::Instant::now() < until, "never told {want}: {:?} {:?}", out(), std::fs::read_to_string(home.join("err")));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let event = format!("pty://mods/{term}");
+    let set = |c: &mut WsClient, n: usize| {
+        c.wait_event(Duration::from_secs(10), |e, p| e == event && p["mods"].as_array().is_some_and(|m| m.len() == n))
+            .unwrap_or_else(|| panic!("no pty://mods of {n}"))
+            .1
+    };
+    told(r#"{"shown":false}"#, 10);
+    say(json!({ "pending": { "path": "src/a.rs", "by": "another", "mins": 4 } }));
+    let p = set(&mut c, 1);
+    assert_eq!(p["mods"][0]["id"], guard);
+    assert_eq!(p["mods"][0]["pending"]["path"], "src/a.rs");
+    assert!(p["gen"].as_u64().is_some() && p["now"].as_u64().unwrap() > 1_600_000_000_000);
+    told(r#"{"shown":false}"#, 1);
+
+    c.call("claude_mods_shown", json!({ "termId": term, "mods": [guard] })).unwrap();
+    told(r#"{"shown":true}"#, 5);
+    c.call("claude_mod_action", json!({ "termId": term, "mod": guard, "action": "allow", "target": null })).unwrap();
+    told(r#"{"act":{"action":"allow","target":null}}"#, 5);
+    assert!(c.call("claude_mod_action", json!({ "termId": term, "mod": "conch-detach", "action": "x", "target": null })).is_err());
+
+    // The browser goes: the terminal has the mod again at once, though the
+    // tab's shell is kept for the page to come back to.
+    drop(c);
+    told(r#"{"shown":false}"#, 5);
+}

@@ -464,7 +464,7 @@ fn ctl_th_help_lists_only_the_pane_verbs() {
         for verb in ["split", "send", "read", "wait", "status", "panes", "api"] {
             assert!(help.contains(&format!("  {verb} ")), "{verb} missing:\n{help}");
         }
-        for app in ["web", "sessions", "install-cli", "remote", "agent", "hold", "proxy", "attach", "run"] {
+        for app in ["web", "sessions", "install-cli", "remote", "agent", "mod", "hold", "proxy", "attach", "run"] {
             assert!(!help.contains(&format!("  {app} ")), "{app} listed:\n{help}");
         }
     }
@@ -492,10 +492,11 @@ fn api_list(home: &Home) -> (String, Vec<String>) {
 fn every_row() -> Vec<String> {
     use hut_proto::caps::*;
     let mut want: Vec<&str> = vec![ctl::SPLIT, ctl::SEND, ctl::READ, ctl::WAIT];
-    want.extend(command_caps().iter().chain(term_requests()).chain(layout_requests()).map(|c| c.name));
+    want.extend(command_caps().iter().chain(term_requests()).chain(layout_requests()).chain(mods_requests()).map(|c| c.name));
     want.extend(COMPANIONS);
     want.extend(TERM_EVENTS);
     want.extend(LAYOUT_EVENTS);
+    want.extend(MODS_EVENTS);
     want.into_iter().map(String::from).collect()
 }
 

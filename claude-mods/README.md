@@ -27,6 +27,39 @@ asked, at any width, and brings it to the front (`focus`). Panes the person
 asks for (the preview on a prompt with `@pane:`, the follow pane after
 `/detach`) open at any width.
 
+## In Conch's sidebar
+
+While a Conch window that has the card sidebar shows the session's pane, each
+mod's card there (ui/src/claudeModsBar.js) stands in for what it draws in the
+terminal: its rows above the prompt, its status line entry and the panes it
+opens by itself are left out. Only the drawing moves; denies, masking, the
+journal, handoffs and tools work the same, and a command typed for a pane
+(`/timeline`, `/touched`, `/dock`…) still opens it.
+
+Each mod holds `conch mod link <mod>` open for its session
+(`shared/sidebar.ts`): reports go in as JSON lines, and out come whether a card
+stands in for it (`shown`) and the card's buttons (`act`). The host's
+conch-server, or the app for its own machine's panes, connects to those links
+(src-tauri/crates/hut-server/src/mods.rs; the messages and the rule are
+hut-proto's `mods.rs`), so it works for local panes, over SSH and in `conch
+web`. The terminal has the mod back whenever no window shows its card: outside
+Conch, with an older Conch at either end, on a phone or iPad (also beside a
+desktop on the same pane), and when the window or its connection goes, at once
+where the connection ends and within 15 seconds where it just goes quiet.
+
+An edit collision-guard holds is answered where the person is: on the card
+(which opens the sidebar if it was closed), moving to the terminal's pane if the
+window goes and back when it returns. After 15 minutes on a card the terminal
+asks as well, since the engine lets a tool call's hook wait on anything else for
+only 20. A narrow terminal's question is Claude Code's own dialog, which only
+the terminal can answer; the card then says so.
+
+A report carries no secret's value: every text in it goes through
+`$.session.redact` first, a screen attached with `@pane:` is counted and never
+sent, and kit's secrets are a number.
+
+## Panes and names
+
 The pane a session runs in is the one `conch panes --json` marks `here` (the
 pane whose shell is an ancestor of the `conch` process), not the pane id in the
 environment: a daemon or background job a pane started inherits that id, and
@@ -69,6 +102,10 @@ By hand, from a checkout: `claude --plugin-dir claude-mods/plugins/<mod>`
 (repeat the flag for several), or the two commands above with this folder.
 
 ## Developing
+
+`shared/` holds the files every mod carries a copy of (`.devkit.toml`
+`[[copy]]`): edit them there. `$` may be handed to a function by name only, so
+the helpers are functions, and a mod's callbacks close over `session.start`'s.
 
 Each mod's contract (`types/index.d.ts`) declares the `$.state` values it
 keeps; tests are `tests/*.test.tsx`.

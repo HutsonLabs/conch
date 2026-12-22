@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, Timer } from 'claude-code'
+import type { Child, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { CollisionDecision, CollisionEdit, CollisionPending } from '../types'
 import { BAND, INK, ago, clip } from './look'
+import { isInSidebar, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'collision'
 const WINDOW_MS = 30 * 60_000
@@ -11,11 +12,21 @@ const KEEP_MS = 24 * 60 * 60_000
 const DECISION_MS = 20_000
 // The most diff lines logged to the transcript where no pane can show them.
 const LOG_LINES = 24
+// How long an edit waits on its card, in all, before the terminal asks as
+// well: the engine gives a tool call's hook twenty minutes of such a wait and
+// then runs the call without it, while its own panes and questions wait for
+// ever.
+const CARD_MS = 15 * 60_000
+// The diff's lines on the card.
+const CARD_LINES = 14
 
 const pending = atom({ plugin: 'conch-collision-guard', key: 'pending' } as const, null)
 const shown = atom({ plugin: 'conch-collision-guard', key: 'shown' } as const, null)
 const title = atom({ plugin: 'conch-collision-guard', key: 'title' } as const, '')
 const decision = atom({ plugin: 'conch-collision-guard', key: 'decision' } as const, null)
+
+// A card in Conch's sidebar stands in for the band and the pane.
+const inSidebar = atom({ plugin: 'conch-collision-guard', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 type EditInput = { tool: string } & Record<string, unknown>
@@ -161,11 +172,19 @@ let isInteractive = true
 // Collisions already answered: the other edit's path, session and time.
 const answered = new Set<string>()
 let decisionTimer: Timer | undefined
+// The last decision, for the card (the band's own goes after a while).
+let lastDecision: CollisionDecision | undefined
+// Where the edit that waits is asked about now. `card`: on the card, the
+// child the wait reads its answer from. `pane`: in the terminal's pane.
+// `question`: in the engine's dialog, which only the terminal can answer.
+let asking: { on: 'card'; child: Child } | { on: 'pane'; isLast: boolean } | { on: 'question' } | undefined
 
 // The band says what became of it, for a while (and until the next prompt).
 async function decided($: Engine, p: CollisionPending, verdict: CollisionDecision['verdict']): Promise<void> {
   const at = await $.clock.now()
+  lastDecision = { verdict, path: p.path, other: whoOf(p.other), at }
   await update($, decision, () => ({ verdict, path: p.path, other: whoOf(p.other), at }))
+  sidebarChanged()
   decisionTimer?.cancel()
   decisionTimer = $.clock.after(DECISION_MS, () => {
     void update($, decision, was => (was?.at === at ? null : was))
@@ -186,54 +205,203 @@ function logDiff($: Engine, p: CollisionPending, now: number): void {
   }
 }
 
-// The person's answer: the band's and the pane's buttons close the pane with
-// it. Where the pane can't be placed (a narrow terminal: an open made from a
-// tool call is unasked), the engine's own question asks instead, and its
-// Show diff opens the pane as the person's ask, else logs the diff a line to
-// a row. With nobody to ask (a background session no surface watches):
-// `headless`.
-async function decide($: Engine, p: CollisionPending): Promise<'allow' | 'deny' | 'headless'> {
-  if (!isInteractive && (await $.session.surfaces().catch(() => [])).length === 0) {
-    return 'headless'
-  }
-  const file = p.path.split('/').pop() ?? p.path
-  const opened = await $.ui.open({ id: PANE, title: `Their diff · ${file}`, wait: true, focus: true })
+// The answer given on the card, or `gone` when no card is there to give one
+// (any more, or within the time a wait on it may take). The wait is a read
+// of a held `cat`: what answers writes the word into it.
+async function askCard($: Engine, ms: number): Promise<'allow' | 'deny' | 'gone'> {
+  const { token } = await $.process.open({ argv: ['cat'] })
+  const mine = { on: 'card' as const, child: token }
+  asking = mine
+  const timer = $.clock.after(ms, () => void answerCard($, 'gone').catch(() => undefined))
+  sidebarChanged()
 
-  if (opened.isPlaced) {
-    return opened.value === 'allow' ? 'allow' : 'deny'
+  try {
+    // The card may have gone while the child started.
+    while (isInSidebar()) {
+      const piece = await $.process.read({ token })
+
+      if ('exit' in piece) {
+        return 'gone'
+      }
+      const word = 'text' in piece ? piece.text.trim().split('\n')[0] : ''
+
+      if (word === 'allow' || word === 'deny' || word === 'gone') {
+        return word
+      }
+    }
+
+    return 'gone'
+  } finally {
+    timer.cancel()
+    asking = undefined
+    await $.process.close({ token }).catch(() => undefined)
   }
-  // Left open, the undrawn pane would show up later, answering nothing.
-  await $.ui.close({ id: PANE }).catch(() => undefined)
-  const question = `${file} was changed by ${whoOf(p.other)} ${ago((await $.clock.now()) - p.other.at)}. Edit it anyway?`
+}
+
+async function answerCard($: Engine, word: 'allow' | 'deny' | 'gone'): Promise<void> {
+  if (asking?.on === 'card') {
+    await $.process.send({ token: asking.child, text: `${word}\n` })
+  }
+}
+
+// A card came: a pane asking in the terminal hands over to it. A card went:
+// the terminal asks.
+async function onCardShown($: Engine, isShown: boolean): Promise<void> {
+  await update($, inSidebar, () => isShown)
+
+  if (!isShown) {
+    await answerCard($, 'gone')
+  } else if (asking?.on === 'pane' && !asking.isLast) {
+    await $.ui.close({ id: PANE, value: 'card' })
+  }
+}
+
+// The card's Allow and Deny, wherever the edit is asked about.
+async function onCard($: Engine, action: string): Promise<void> {
+  if (action !== 'allow' && action !== 'deny') {
+    return
+  }
+
+  if (asking?.on === 'card') {
+    await answerCard($, action)
+  } else if (asking?.on === 'pane') {
+    await $.ui.close({ id: PANE, value: action })
+  }
+}
+
+async function card($: Engine): Promise<Record<string, unknown>> {
+  const p = await read($, pending)
+  const now = await $.clock.now()
+
+  return {
+    pending:
+      p === null
+        ? null
+        : {
+            path: p.path,
+            by: p.other.title === '' ? `session ${p.other.session.slice(0, 8)}` : p.other.title,
+            session: p.other.session.slice(0, 8),
+            tool: p.tool,
+            mins: Math.max(0, Math.round((now - p.other.at) / 60_000)),
+            stat: diffstat(p.other.summary),
+            diff: p.other.summary
+              .split('\n')
+              .slice(0, CARD_LINES)
+              .map(line => clip(line, 160)),
+            // The engine's dialog is up: no button can answer that one.
+            inTerminal: asking?.on === 'question',
+          },
+    last:
+      lastDecision === undefined
+        ? null
+        : { verdict: lastDecision.verdict, path: lastDecision.path, by: lastDecision.other.replace(/^'(.*)'$/, '$1'), at: lastDecision.at },
+  }
+}
+
+// The person's answer. On the card while one stands in for the mod, and in
+// the terminal otherwise, moving between them as windows come and go, so an
+// edit never waits where nobody can answer it. In the terminal: the band's
+// and the pane's buttons close the pane with it. Where the pane can't be
+// placed (a narrow terminal: an open made from a tool call is unasked), the
+// engine's own question asks instead, and its Show diff opens the pane as the
+// person's ask, else logs the diff a line to a row. With nobody to ask (a
+// background session no surface watches): `headless`.
+async function decide($: Engine, p: CollisionPending): Promise<'allow' | 'deny' | 'headless'> {
+  const until = (await $.clock.now()) + CARD_MS
+  const file = p.path.split('/').pop() ?? p.path
 
   for (;;) {
-    let answer: string
+    const left = until - (await $.clock.now())
 
-    try {
-      answer = await $.ui.ask(question, { header: 'Collision', options: ['Allow', 'Deny', 'Show diff'] })
-    } catch {
-      return 'deny'
+    if (isInSidebar() && left > 0) {
+      // Without its child there is no waiting on a card: the terminal asks.
+      const said = await askCard($, left).catch(() => 'failed' as const)
+
+      if (said === 'allow' || said === 'deny') {
+        return said
+      }
+
+      if (said === 'gone') {
+        continue
+      }
     }
 
-    if (answer !== 'Show diff') {
-      return answer === 'Allow' ? 'allow' : 'deny'
+    if (!isInteractive && (await $.session.surfaces().catch(() => [])).length === 0) {
+      return 'headless'
     }
-    const diff = await $.ui.open({ id: PANE, title: `Their diff · ${file}`, wait: true, focus: true }).catch(() => undefined)
+    asking = { on: 'pane', isLast: isInSidebar() }
+    const opened = await $.ui.open({ id: PANE, title: `Their diff · ${file}`, wait: true, focus: true }).finally(() => {
+      asking = undefined
+    })
 
-    if (diff?.isPlaced === true && (diff.value === 'allow' || diff.value === 'deny')) {
-      return diff.value
+    if (opened.isPlaced && opened.value === 'card') {
+      continue
     }
 
-    if (diff?.isPlaced !== true) {
-      await $.ui.close({ id: PANE }).catch(() => undefined)
-      logDiff($, p, await $.clock.now())
+    if (opened.isPlaced) {
+      return opened.value === 'allow' ? 'allow' : 'deny'
     }
+    // Left open, the undrawn pane would show up later, answering nothing.
+    await $.ui.close({ id: PANE }).catch(() => undefined)
+
+    return askInDialog($, p, file)
+  }
+}
+
+async function askInDialog($: Engine, p: CollisionPending, file: string): Promise<'allow' | 'deny'> {
+  asking = { on: 'question' }
+  sidebarChanged()
+
+  try {
+    const question = `${file} was changed by ${whoOf(p.other)} ${ago((await $.clock.now()) - p.other.at)}. Edit it anyway?`
+
+    for (;;) {
+      let answer: string
+
+      try {
+        answer = await $.ui.ask(question, { header: 'Collision', options: ['Allow', 'Deny', 'Show diff'] })
+      } catch {
+        return 'deny'
+      }
+
+      if (answer !== 'Show diff') {
+        return answer === 'Allow' ? 'allow' : 'deny'
+      }
+      const diff = await $.ui.open({ id: PANE, title: `Their diff · ${file}`, wait: true, focus: true }).catch(() => undefined)
+
+      if (diff?.isPlaced === true && (diff.value === 'allow' || diff.value === 'deny')) {
+        return diff.value
+      }
+
+      if (diff?.isPlaced !== true) {
+        await $.ui.close({ id: PANE }).catch(() => undefined)
+        logDiff($, p, await $.clock.now())
+      }
+    }
+  } finally {
+    asking = undefined
   }
 }
 
 export const register: Register = on => {
+  on('state.set', { plugin: 'conch-collision-guard', key: ['pending', 'decision'] }, async ($, e, next) => {
+    const done = await next(e)
+    sidebarChanged()
+
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     isInteractive = e.isInteractive
+
+    if (e.isInteractive) {
+      startSidebar($, {
+        mod: 'conch-collision-guard',
+        report: () => card($),
+        act: action => onCard($, action),
+        onShown: isShown => onCardShown($, isShown),
+      })
+    }
 
     return next(e)
   })
@@ -332,7 +500,7 @@ export const register: Register = on => {
     const p = await read($, pending)
     const d = await read($, decision)
 
-    if ((p === null && d === null) || e.props.hasSurvey) {
+    if ((p === null && d === null) || e.props.hasSurvey || (await read($, inSidebar))) {
       return next(e)
     }
     const { Box, Button, Text } = $.ui.resolve(e)

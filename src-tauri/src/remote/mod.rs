@@ -22,6 +22,7 @@
 pub mod doctor;
 pub mod holders;
 pub mod install;
+pub mod mods;
 pub mod session;
 pub mod tailnet;
 pub mod term;

@@ -12,7 +12,8 @@
 // them from this one table. Which carrier an SSH workspace's terminals take
 // depends on whether its server advertises `term` ([`carrier_for`]). The
 // `layout` capability's requests (`layout.*`, `layout.rs`) are the same kind
-// of row: protocol messages, served by the session of an SSH workspace.
+// of row: protocol messages, served by the session of an SSH workspace; so
+// are the `mods` capability's (`mods.*`, `mods.rs`).
 
 /// A capability a `hut-server` advertises in its `Hello`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,9 @@ pub enum Cap {
     /// The host's per-project layout document (`layout.*`, event
     /// [`LAYOUT_EVENTS`]).
     Layout,
+    /// What a pane's Claude Code mods report, and a card's button back to
+    /// them (`mods.*`, event [`MODS_EVENTS`]).
+    Mods,
     /// jj (Jujutsu) 0.48 or newer is installed on the host, so its
     /// snapshots follow jj workspaces (`vcs: "jj"`, a detached HEAD named
     /// by `@-`'s bookmarks). Advertised only when the host's probe passes;
@@ -48,6 +52,7 @@ impl Cap {
             Cap::Agents => "agents",
             Cap::Term => "term",
             Cap::Layout => "layout",
+            Cap::Mods => "mods",
             Cap::Jj => "jj",
         }
     }
@@ -103,10 +108,15 @@ pub fn layout_requests() -> &'static [CommandCap] {
     LAYOUT_REQUESTS
 }
 
+/// The `mods` capability's requests, which no dispatch arm answers.
+pub fn mods_requests() -> &'static [CommandCap] {
+    MODS_REQUESTS
+}
+
 /// The table entry for `cmd`: a `conn`-taking dispatch command, or a
-/// `term.*` or `layout.*` request.
+/// `term.*`, `layout.*` or `mods.*` request.
 pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
-    COMMAND_CAPS.iter().chain(TERM_REQUESTS).chain(LAYOUT_REQUESTS).find(|c| c.name == cmd)
+    COMMAND_CAPS.iter().chain(TERM_REQUESTS).chain(LAYOUT_REQUESTS).chain(MODS_REQUESTS).find(|c| c.name == cmd)
 }
 
 /// The events a `term` server pushes (shapes in `term.rs`): a pane's
@@ -117,6 +127,9 @@ pub const TERM_EVENTS: [&str; 5] = ["term.output", "term.gap", "term.exited", "t
 /// The event a `layout` server pushes (`layout.rs`): a project's layout
 /// changed, with the ops that changed it.
 pub const LAYOUT_EVENTS: [&str; 1] = ["layout.changed"];
+
+/// The event a `mods` server pushes (`mods.rs`): a watched pane's reports.
+pub const MODS_EVENTS: [&str; 1] = ["mods.changed"];
 
 /// Served commands the table doesn't list, because their dispatch arm reads
 /// no `conn`: each acts on what a routed command started (a watch, an
@@ -417,4 +430,12 @@ static LAYOUT_REQUESTS: &[CommandCap] = &[
     mutation("layout.move", On(Layout)),
     mutation("layout.rename", On(Layout)),
     mutation("layout.resize", On(Layout)),
+];
+
+/// The `mods` capability's requests (`mods.rs`). A watch said twice is one
+/// watch, so a lost one is resent; a card's button pressed once must not run
+/// twice.
+static MODS_REQUESTS: &[CommandCap] = &[
+    read("mods.watch", On(Mods)),
+    mutation("mods.act", On(Mods)),
 ];

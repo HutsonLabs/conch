@@ -124,8 +124,10 @@ test('a pane id this process only inherited (a background job) claims no pane', 
   await $.turn.start({ text: 'go', turnId: 't1' })
   await $.turn.complete(complete('ok'))
 
-  // Asked once which pane is ours; told nothing after.
-  expect(runs).toEqual([['conch', 'panes', '--json']])
+  // Asked which pane is ours (for the status, and for the sidebar's link);
+  // told nothing after.
+  expect(runs.length).toBeGreaterThan(0)
+  expect(runs.every(argv => argv.join(' ') === 'conch panes --json')).toBe(true)
   expect(ui.status.at(-1)).toBe('conch ✓ done')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   const text = (await band.findAll({ type: 'Text' })).map(t => t.text).join('')

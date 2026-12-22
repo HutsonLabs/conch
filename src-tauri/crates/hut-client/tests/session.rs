@@ -44,12 +44,13 @@ fn client(host: &FakeHost, caps: &[&str]) -> (Arc<RemoteClient>, Events) {
 /// app's order, and no `pty`: the server's terminal capability served only
 /// paired devices and went with them (coordinator decision 2026-09-26). It
 /// asks for `term`, which carries holder panes only (#48); a legacy pane keeps
-/// its own SSH channel; `layout`, the host's layout document (#58); and `jj`,
+/// its own SSH channel; `layout`, the host's layout document (#58); `mods`, what a pane's Claude Code
+/// mods report; and `jj`,
 /// which a host offers only with a usable jj.
 #[test]
 fn the_apps_hello_asks_for_every_served_cap_and_no_pty() {
     let caps = hut_client::ClientConfig::new("ws").hello.caps;
-    assert_eq!(caps, ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout", "jj"]);
+    assert_eq!(caps, ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout", "mods", "jj"]);
 }
 
 #[tokio::test(start_paused = true)]

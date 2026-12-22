@@ -391,6 +391,17 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "pxWidth")?,
             arg(&a, "pxHeight")?,
         )?),
+        "claude_mods_shown" => {
+            crate::claude_mods_shown(app.state(), arg(&a, "termId")?, arg(&a, "mods")?);
+            Ok(Value::Null)
+        }
+        "claude_mod_action" => j(crate::claude_mod_action(
+            app.state(),
+            arg(&a, "termId")?,
+            arg(&a, "mod")?,
+            arg(&a, "action")?,
+            arg(&a, "target")?,
+        )?),
         "pty_kill" => {
             let term_id: String = arg(&a, "termId")?;
             crate::pty_kill(app.state(), term_id.clone());
