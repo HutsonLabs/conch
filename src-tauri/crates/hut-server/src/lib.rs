@@ -22,6 +22,8 @@
 // chrome, and a card's button back (`conch mod link`, `mods.*`).
 // `claude_mods` registers Conch's Claude Code mods (carried in the binary)
 // with this host's Claude Code when the daemon starts.
+// `identity` is the server's Ed25519 identity key (`identity.key` in the data
+// dir) and what `conch-server identity [--json]` prints about it.
 // `tailnet` is the opt-in listener on the host's tailnet addresses that
 // admits only the host owner's devices (WhoIs through tailscaled) and
 // relays them into the daemon like a proxy.
@@ -36,6 +38,7 @@ pub mod disclaim;
 pub mod handlers;
 pub mod hold;
 pub mod holders;
+pub mod identity;
 pub mod layout;
 pub mod log;
 pub mod mods;

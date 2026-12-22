@@ -1,0 +1,221 @@
+// The server's identity key and `conch-server identity [--json]` (CD5, #74;
+// docs/plans/conch-direct.html §2 and §5). The key is an Ed25519 keypair whose
+// 32-byte seed lives in `identity.key` in the data dir (`paths::data_dir`), made
+// on first use with mode 0600 and reused after that. Only the public key ever
+// leaves this module: the seed is never printed, logged, or put in JSON.
+//
+// `identity --json` prints `hut_proto::identity::IdentityInfo`: the public key,
+// the non-loopback interface addresses (IPv4 first), and the direct port (the
+// configured `remote.tailnet.port`-style setting, default 7488). Nothing here
+// listens on anything.
+
+use std::io::{self, Read, Write};
+use std::net::IpAddr;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use hut_proto::identity::IdentityInfo;
+use hut_proto::keys::{Algorithm, PublicKey};
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{Ed25519KeyPair, KeyPair};
+
+use crate::paths::{self, PathEnv};
+use crate::tailnet::Settings;
+
+/// The key file's name in the data dir (`identity.key`, per hut-proto's identity.rs).
+pub const KEY_FILE: &str = "identity.key";
+
+/// Where the identity key lives under `data`.
+pub fn key_path(data: &Path) -> PathBuf {
+    data.join(KEY_FILE)
+}
+
+/// The server's public identity key, made in `data` on first use and reused
+/// after. A key file that exists but is not a valid seed is an error: it is
+/// never silently replaced, since that would change the server's identity.
+pub fn public_key(data: &Path) -> io::Result<PublicKey> {
+    let seed = load_or_create_seed(data)?;
+    let pair = Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_| io::Error::other("identity key rejected"))?;
+    PublicKey::new(Algorithm::Ed25519, pair.public_key().as_ref().to_vec())
+        .map_err(|e| io::Error::other(format!("identity key: {e:?}")))
+}
+
+/// The seed in `identity.key`, or a new one written with mode 0600 if the file
+/// is absent. Creation is `create_new`, so two first runs can't both win.
+fn load_or_create_seed(data: &Path) -> io::Result<[u8; 32]> {
+    std::fs::create_dir_all(data)?;
+    let path = key_path(data);
+    match read_seed(&path) {
+        Ok(seed) => return Ok(seed),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut seed = [0u8; 32];
+    SystemRandom::new().fill(&mut seed).map_err(|_| io::Error::other("no system randomness"))?;
+    let created = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path);
+    match created {
+        Ok(mut f) => {
+            f.write_all(format!("{}\n", STANDARD.encode(seed)).as_bytes())?;
+            f.sync_all()?;
+            Ok(seed)
+        }
+        // Another first run made it between our read and our create.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read_seed(&path),
+        Err(e) => Err(e),
+    }
+}
+
+/// Read a seed file, tightening its mode to 0600 if something loosened it.
+/// The error names the file, never its contents.
+fn read_seed(path: &Path) -> io::Result<[u8; 32]> {
+    let mut text = String::new();
+    std::fs::File::open(path)?.read_to_string(&mut text)?;
+    if std::fs::metadata(path)?.permissions().mode() & 0o777 != 0o600 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let bytes = STANDARD
+        .decode(text.trim())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a base64 key", path.display())))?;
+    <[u8; 32]>::try_from(bytes.as_slice())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a 32-byte seed", path.display())))
+}
+
+/// The non-loopback addresses among `ips`, as IP literals, IPv4 before IPv6,
+/// each once, in the order given within a family.
+pub fn non_loopback(ips: impl IntoIterator<Item = IpAddr>) -> Vec<String> {
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for ip in ips.into_iter().filter(|ip| !ip.is_loopback()) {
+        let text = ip.to_string();
+        let list = if ip.is_ipv4() { &mut v4 } else { &mut v6 };
+        if !list.contains(&text) {
+            list.push(text);
+        }
+    }
+    v4.extend(v6);
+    v4
+}
+
+/// This host's non-loopback interface addresses.
+pub fn interface_addresses() -> io::Result<Vec<String>> {
+    let ifaces = if_addrs::get_if_addrs()?;
+    Ok(non_loopback(ifaces.into_iter().map(|i| i.ip())))
+}
+
+/// What `identity` reports for `data`, with the addresses given. The port is
+/// the configured direct port, 7488 unless set.
+pub fn info_with(data: &Path, addresses: Vec<String>) -> io::Result<IdentityInfo> {
+    Ok(IdentityInfo { key: public_key(data)?, addresses, port: Settings::load(data).port })
+}
+
+/// `info_with` for this host's real interface addresses.
+pub fn info(data: &Path) -> io::Result<IdentityInfo> {
+    info_with(data, interface_addresses()?)
+}
+
+/// Run `conch-server identity`: JSON (`IdentityInfo`) with `--json`, else
+/// text lines for a person to read. Only the public key and fingerprint are
+/// printed.
+pub fn cli(json: bool) -> ExitCode {
+    let data = paths::data_dir(&PathEnv::from_process());
+    match info(&data) {
+        Ok(info) if json => {
+            println!("{}", info.to_json());
+            ExitCode::SUCCESS
+        }
+        Ok(info) => {
+            println!("key: {}", info.key);
+            println!("fingerprint: {}", info.key.fingerprint());
+            println!("addresses: {}", info.addresses.join(" "));
+            println!("port: {}", info.port);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("conch-server: identity ({}): {e}", key_path(&data).display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_is_created_once_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = public_key(dir.path()).unwrap();
+        let file_before = std::fs::read(key_path(dir.path())).unwrap();
+        let second = public_key(dir.path()).unwrap();
+        assert_eq!(first, second, "a second run must report the same key");
+        assert_eq!(file_before, std::fs::read(key_path(dir.path())).unwrap(), "the seed file must not be rewritten");
+        assert_eq!(first.algorithm(), Algorithm::Ed25519);
+        assert_eq!(first.bytes().len(), 32);
+    }
+
+    #[test]
+    fn key_file_is_mode_0600_and_tightened_when_loosened() {
+        let dir = tempfile::tempdir().unwrap();
+        public_key(dir.path()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&key_path(dir.path())), 0o600);
+
+        std::fs::set_permissions(key_path(dir.path()), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let key = public_key(dir.path()).unwrap();
+        assert_eq!(mode(&key_path(dir.path())), 0o600, "a loosened key file is put back to 0600");
+        assert_eq!(key, public_key(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn corrupt_key_file_is_an_error_and_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(key_path(dir.path()), "not a key\n").unwrap();
+        assert!(public_key(dir.path()).is_err());
+        assert_eq!(std::fs::read_to_string(key_path(dir.path())).unwrap(), "not a key\n");
+    }
+
+    #[test]
+    fn info_json_round_trips_through_hut_proto_and_carries_no_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = info_with(dir.path(), vec!["192.0.2.10".into(), "fd7a::1".into()]).unwrap();
+        assert_eq!(info.port, hut_proto::identity::DEFAULT_PORT);
+
+        let json = info.to_json();
+        let back = IdentityInfo::from_json(&json).unwrap();
+        assert_eq!(back, info);
+
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["addresses", "key", "port"]);
+        assert_eq!(value["port"], 7488);
+
+        // The seed's base64 is in the file and must not be in what's printed.
+        let seed_text = std::fs::read_to_string(key_path(dir.path())).unwrap();
+        assert!(!json.contains(seed_text.trim()), "identity --json must not print the seed");
+    }
+
+    #[test]
+    fn port_is_the_configured_direct_port() {
+        let dir = tempfile::tempdir().unwrap();
+        Settings { on: false, port: 9001 }.save(dir.path()).unwrap();
+        assert_eq!(info_with(dir.path(), vec![]).unwrap().port, 9001);
+    }
+
+    #[test]
+    fn addresses_drop_loopback_put_ipv4_first_and_dedupe() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let got = non_loopback([
+            ip("::1"),
+            ip("2001:db8::1"),
+            ip("127.0.0.1"),
+            ip("192.0.2.10"),
+            ip("192.0.2.10"),
+            ip("fd7a::1"),
+        ]);
+        assert_eq!(got, ["192.0.2.10", "2001:db8::1", "fd7a::1"]);
+    }
+}

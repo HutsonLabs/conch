@@ -35,6 +35,11 @@ base64 = "0.22"
 vt100 = "0.18"
 # `th wait --for <regex>` (ctl.rs); hut-core already builds it.
 regex = "1"
+# The server's identity key (identity.rs): an Ed25519 keypair from a
+# random seed, already in the lockfile through rustls.
+ring = "0.17"
+# The non-loopback interface addresses `identity` reports (identity.rs).
+if-addrs = "0.13"
 
 [dev-dependencies]
 # The scripted holder (hut_proto::hold::fake) that attach is tested against.

@@ -16,6 +16,8 @@
 // run as `th …` through a link named `th`. `tailnet on|off|status` is the
 // opt-in tailnet listener's setting (tailnet/mod.rs). `service install|
 // uninstall|status` keeps the daemon running across reboots (service.rs).
+// `identity [--json]` prints the server's identity key and direct address
+// (identity.rs).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -184,6 +186,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ServiceCmd,
     },
+    /// Print this server's identity: its public key, fingerprint, interface
+    /// addresses and direct port. The key is made on first use.
+    Identity {
+        /// Print a JSON object (hut-proto's IdentityInfo) instead of lines of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -249,6 +258,7 @@ fn main() -> ExitCode {
             ServiceCmd::Uninstall => hut_server::service::uninstall(),
             ServiceCmd::Status => hut_server::service::status(),
         }),
+        Cmd::Identity { json } => hut_server::identity::cli(json),
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
