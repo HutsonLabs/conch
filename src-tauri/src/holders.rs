@@ -360,6 +360,7 @@ fn hold_exe() -> Result<PathBuf, String> {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return Ok(src);
         };
+        link_conch_cli(&home, &exe);
         let (dest, installed) = match &helper {
             Some(h) => {
                 let dest = signed_hold_bin(&home);
@@ -390,6 +391,39 @@ fn hold_exe() -> Result<PathBuf, String> {
         }
     })
     .clone()
+}
+
+/// Make sure a shell in one of this app's panes can run `conch` (the Claude
+/// mods need it: `conch panes`, `conch mod link`, claude-mods/shared/
+/// sidebar.ts): holders put `~/.conch/bin` first on the shell's PATH, and
+/// on a host conch-server runs on, its daemon keeps `bin/conch` and `bin/th`
+/// there pointing at itself (hut_server::ctl::link_th). A Mac with the app
+/// alone had neither, so its panes had no `conch` unless the person ran
+/// `conch install-cli`, and the mods' cards never showed. The app's binary
+/// answers those verbs the same (cli.rs: hut_server::ctl::is_verb), so the
+/// link points at it when there is none or the one there leads nowhere; a
+/// daemon's working link is left to the daemon.
+fn link_conch_cli(home: &Path, exe: &Path) {
+    let dir = hut_core::app_dir::under(home);
+    for link in [hut_server::ctl::CONCH_LINK, hut_server::ctl::TH_LINK] {
+        let path = dir.join(link);
+        if let Some(why) = conch_link_wanted(&path) {
+            match hut_core::notch::swap_link(&path, exe) {
+                Ok(()) => tracing::info!(link = %path.display(), exe = %exe.display(), "holders: linked the conch CLI ({why})"),
+                Err(e) => tracing::warn!(link = %path.display(), "holders: could not link the conch CLI: {e}"),
+            }
+        }
+    }
+}
+
+/// Why `link` should be pointed at the app: it is missing, or a link that
+/// leads nowhere. None for anything that works, or a file that isn't a link.
+fn conch_link_wanted(link: &Path) -> Option<&'static str> {
+    match std::fs::symlink_metadata(link) {
+        Err(_) => Some("none there"),
+        Ok(m) if m.file_type().is_symlink() && !link.exists() => Some("the old one led nowhere"),
+        Ok(_) => None,
+    }
 }
 
 /// Delete the `hold-<version>` copies in `bin` older than this version
@@ -1217,6 +1251,32 @@ mod tests {
     use hut_proto::hold::fake::FakeHolder;
     use hut_proto::hold::Info;
     use std::sync::mpsc;
+
+    // --- The conch CLI link ---
+
+    #[test]
+    fn panes_get_a_conch_when_the_host_has_none_and_a_working_one_is_kept() {
+        let h = tempfile::tempdir().unwrap();
+        let app = h.path().join("Conch.app/Contents/MacOS/term-hut");
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        std::fs::write(&app, "app").unwrap();
+        let dir = hut_core::app_dir::under(h.path());
+        let conch = dir.join(hut_server::ctl::CONCH_LINK);
+        // None there (an app-only Mac): linked, and th with it.
+        link_conch_cli(h.path(), &app);
+        assert_eq!(std::fs::read_link(&conch).unwrap(), app);
+        assert_eq!(std::fs::read_link(dir.join(hut_server::ctl::TH_LINK)).unwrap(), app);
+        // A daemon's working link stays the daemon's.
+        let daemon = h.path().join("conch-server");
+        std::fs::write(&daemon, "srv").unwrap();
+        hut_core::notch::swap_link(&conch, &daemon).unwrap();
+        link_conch_cli(h.path(), &app);
+        assert_eq!(std::fs::read_link(&conch).unwrap(), daemon);
+        // One that leads nowhere (that daemon's binary pruned): the app's again.
+        std::fs::remove_file(&daemon).unwrap();
+        link_conch_cli(h.path(), &app);
+        assert_eq!(std::fs::read_link(&conch).unwrap(), app);
+    }
 
     // --- Painter, against the fake holder's state machine ---
 

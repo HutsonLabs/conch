@@ -214,20 +214,62 @@ pub fn newer(a: &str, b: &str) -> bool {
 }
 
 /// Copy `bundle` over `to`: into a fresh sibling first, then swapped in, so
-/// Claude Code never reads half a marketplace.
-pub fn copy_marketplace(bundle: &Bundle, to: &Path) -> Result<(), String> {
+/// Claude Code never reads half a marketplace. Every mod in the copy carries
+/// `version`, the Conch build's own ([`stamp_versions`]).
+pub fn copy_marketplace(bundle: &Bundle, to: &Path, version: &str) -> Result<(), String> {
     let parent = to.parent().ok_or("no parent dir")?;
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     let tmp = parent.join(format!(".{DIR}.new-{}", std::process::id()));
     let old = parent.join(format!(".{DIR}.old-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     bundle.write_into(&tmp).map_err(|e| format!("copying the Claude mods: {e}"))?;
+    stamp_versions(&tmp, version)?;
     let _ = std::fs::remove_dir_all(&old);
     if to.exists() {
         std::fs::rename(to, &old).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     std::fs::rename(&tmp, to).map_err(|e| format!("{}: {e}", to.display()))?;
     let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Give every mod of the marketplace at `dir` the version `version`: each
+/// `plugins/*/.claude-plugin/plugin.json`, and each entry of
+/// `.claude-plugin/marketplace.json`. The mods ship with Conch and change
+/// with it, so `claude plugin list` names the Conch release a mod came
+/// from, and a Conch update is a mod update to Claude Code too (a mod
+/// whose version never moved stayed at its first copy in Claude Code's
+/// cache wherever it read one).
+pub fn stamp_versions(dir: &Path, version: &str) -> Result<(), String> {
+    let stamp = |path: &Path, edit: &dyn Fn(&mut Value)| -> Result<(), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut doc: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        edit(&mut doc);
+        let out = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
+        std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let v = Value::String(version.to_string());
+    let market = dir.join(".claude-plugin/marketplace.json");
+    if market.is_file() {
+        stamp(&market, &|doc| {
+            for p in doc.get_mut("plugins").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(o) = p.as_object_mut() {
+                    o.insert("version".into(), v.clone());
+                }
+            }
+        })?;
+    }
+    let Ok(plugins) = std::fs::read_dir(dir.join("plugins")) else { return Ok(()) };
+    for entry in plugins.flatten() {
+        let manifest = entry.path().join(".claude-plugin/plugin.json");
+        if manifest.is_file() {
+            stamp(&manifest, &|doc| {
+                if let Some(o) = doc.as_object_mut() {
+                    o.insert("version".into(), v.clone());
+                }
+            })?;
+        }
+    }
     Ok(())
 }
 
@@ -464,7 +506,7 @@ pub fn sync(ctx: &Ctx) -> Result<Synced, String> {
     let dir = stable_dir(&ctx.home);
     let mut st = read_state(&ctx.home);
     if !is_marketplace(&dir) || st.version.as_deref().is_none_or(|v| newer(&ctx.version, v)) {
-        copy_marketplace(bundled, &dir)?;
+        copy_marketplace(bundled, &dir, &ctx.version)?;
         st.version = Some(ctx.version.clone());
         write_state(&ctx.home, &st)?;
         did.copied = true;
@@ -732,6 +774,33 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_gives_every_mod_conchs_version() {
+        let f = Fixture::new();
+        let b = f.root.join("bundle");
+        std::fs::write(b.join(".claude-plugin/marketplace.json"), r#"{"name":"conch","plugins":[{"name":"conch-a","source":"./plugins/conch-a","version":"0.1.0"},{"name":"conch-b","source":"./plugins/conch-b"}]}"#).unwrap();
+        for m in ["conch-a", "conch-b"] {
+            std::fs::create_dir_all(b.join("plugins").join(m).join(".claude-plugin")).unwrap();
+            std::fs::write(b.join("plugins").join(m).join(".claude-plugin/plugin.json"), format!(r#"{{"name":"{m}","version":"0.1.0","description":"d"}}"#)).unwrap();
+        }
+        let ctx = f.ctx("261222.711.266");
+        sync(&ctx).unwrap();
+        let dir = stable_dir(&ctx.home);
+        let read = |p: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join(p)).unwrap()).unwrap();
+        for m in ["conch-a", "conch-b"] {
+            let doc = read(&format!("plugins/{m}/.claude-plugin/plugin.json"));
+            assert_eq!(doc["version"], "261222.711.266", "{m}");
+            assert_eq!(doc["name"], m, "the rest of the manifest stays");
+        }
+        let market = read(".claude-plugin/marketplace.json");
+        assert!(market["plugins"].as_array().unwrap().iter().all(|p| p["version"] == "261222.711.266"), "{market}");
+        assert_eq!(std::fs::read_to_string(b.join("plugins/conch-a/.claude-plugin/plugin.json")).unwrap().contains("0.1.0"), true, "the bundle itself is untouched");
+        // A newer Conch copies again, at its version.
+        let ctx2 = f.ctx("261223.1.267");
+        assert!(sync(&ctx2).unwrap().copied);
+        assert_eq!(read("plugins/conch-a/.claude-plugin/plugin.json")["version"], "261223.1.267");
+    }
+
+    #[test]
     fn a_second_sync_only_looks_and_never_undoes_a_disable() {
         let f = Fixture::new();
         let ctx = f.ctx("1.0");
@@ -801,7 +870,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("plugins/conch-a/hooks/hooks.json")).unwrap(), "{}");
 
         static EVIL: Files = &[(".claude-plugin/marketplace.json", b"{}"), ("../escape", b"x")];
-        let err = copy_marketplace(&Bundle::Embedded(EVIL), &f.root.join("home/x/claude-mods")).unwrap_err();
+        let err = copy_marketplace(&Bundle::Embedded(EVIL), &f.root.join("home/x/claude-mods"), "1.0").unwrap_err();
         assert!(err.contains("not a relative path"), "{err}");
         assert!(!f.root.join("home/x/escape").exists());
     }

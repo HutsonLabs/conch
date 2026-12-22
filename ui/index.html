@@ -862,7 +862,11 @@
          wall must not show through), 12px like a panel, a hairline ring. */
       html:not(.mobile) { --mods-w: 20rem; }
       html:not(.mobile) body[data-mods] #panes { transition: left 0.34s var(--sb-ease), right 0.34s var(--sb-ease); }
-      html:not(.mobile) body[data-mods="open"] #panes { right: calc(var(--mods-w) + 2 * var(--sb-gap)); }
+      /* The cards push the panels left, not over them — a lone panel too,
+         whose flush-right rule (body.panels #panes[data-count="1"]) the
+         second selector outweighs. */
+      html:not(.mobile) body[data-mods="open"] #panes,
+      html:not(.mobile) body.panels[data-mods="open"] #panes[data-count="1"] { right: calc(var(--mods-w) + 2 * var(--sb-gap)); }
       #mods-sidebar { position: fixed; z-index: 3; top: var(--panes-top); right: var(--sb-gap); bottom: var(--sb-gap);
         width: var(--mods-w); display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.75rem; color: var(--text); }
       /* Level with the panels' top: the window's top while an unpinned bar
@@ -3278,6 +3282,21 @@
           inset 0 1px 0 var(--glass-edge); }
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]) #panes[data-count="1"] .panel {
         box-shadow: inset 0 1px 0 var(--glass-rim); }
+      /* Claude's cards open (#mods-sidebar, claudeModsBar.js): the lone
+         panel stops short of them (the right above), so its right side meets
+         glass too: a hairline down it and its top-right corner rounded while
+         the bar is shown, as design/claude-mods-chrome.html's
+         .win[data-rsb="open"] .panes[data-count="1"] .panel. */
+      html:not(.mobile) body.panels[data-mods="open"] #panes[data-count="1"] .panel { border-radius: var(--r-panel) var(--r-panel) 0 0;
+        box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent),
+          inset 1px 1px 0 var(--glass-edge), inset -1px 0 0 var(--glass-edge); }
+      html:not(.mobile) body.panels[data-mods="open"]:not([data-files="on"]) #panes[data-count="1"] .panel { border-radius: 0 var(--r-panel) 0 0;
+        box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent),
+          inset 0 1px 0 var(--glass-edge), inset -1px 0 0 var(--glass-edge); }
+      html:not(.mobile) body.panels[data-mods="open"][data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] .panel {
+        border-radius: 0; box-shadow: inset 0 1px 0 var(--glass-rim), inset 1px 0 0 var(--glass-edge), inset -1px 0 0 var(--glass-edge); }
+      html:not(.mobile) body.panels[data-mods="open"][data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]) #panes[data-count="1"] .panel {
+        box-shadow: inset 0 1px 0 var(--glass-rim), inset -1px 0 0 var(--glass-edge); }
       /* The panels sit on the sidebar's and the bar's surface: in the gaps
          round several panels' cards (or the start screen's card) and beside a lone
          panel, the glass is the sheet's (body::before), not the bare wall.

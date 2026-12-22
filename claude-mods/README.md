@@ -96,7 +96,18 @@ claude plugin install conch-status-bridge@conch   # one per enabled mod
 ```
 
 A marketplace that is a folder is read in place, so a new copy reaches running
-sessions at `/reload-plugins`.
+sessions at `/reload-plugins`. The copy gives every mod the Conch version it
+came with (`plugin.json` and `marketplace.json`; the `0.1.0` in this folder is
+only the source's), so `claude plugin list` says which release a mod is from.
+
+The mods reach Conch through the `conch` command in the pane's shell (`conch
+panes`, `conch mod link`): holders put `~/.conch/bin` first on its PATH, where
+conch-server's daemon links `conch` to itself and the app links it to its own
+binary when nothing working is there.
+
+They stay ten plugins rather than one: Claude Code gives each plugin one row
+above the prompt, one status line and one on/off switch, and each mod draws its
+own row and has its own switch in Settings › Claude mods.
 
 By hand, from a checkout: `claude --plugin-dir claude-mods/plugins/<mod>`
 (repeat the flag for several), or the two commands above with this folder.
