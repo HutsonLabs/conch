@@ -99,7 +99,7 @@ test("the agent row is ⌥⌘T's, on every variant", () => {
 });
 
 test("no project anywhere: the welcome says what a project is and offers the three ways to one", () => {
-  const m = startModel({ anchor: null, anchors: [], appShells: 1, notch: { on: false } });
+  const m = startModel({ anchor: null, anchors: [], appShells: 1 });
   expect(m.title).toBe("Welcome to Conch");
   expect(m.intro).toEqual(WELCOME_LINES);
   expect(m.intro.length).toBeLessThanOrEqual(2);
@@ -109,24 +109,19 @@ test("no project anywhere: the welcome says what a project is and offers the thr
   expect(m.actions[0].label).toBe("Open a folder as a project…");
   expect(m.actions[1].label).toBe("Connect to a server…");
   expect(m.actions[3].meta).toBe("1 shell running");
-  expect(m.notch).toEqual({ on: false });
   expect(m.projects).toEqual([]);
   expect(m.recent).toEqual([]);
 });
 
-test("the welcome lists shells already running, and has no notch row where there is no notch", () => {
+test("the welcome lists shells already running", () => {
   const m = startModel({ anchors: [], localCounts: new Map([["old", 2], ["none", 0]]) });
   expect(m.strays.map((s) => [s.label, s.meta])).toEqual([["old", "2 shells running"]]);
-  expect(m.notch).toBeNull();
 });
 
-test("with a project somewhere the welcome is gone, and so is the notch row", () => {
-  const m = startModel({ anchor: null, anchors: [A], notch: { on: false } });
+test("with a project somewhere the welcome is gone", () => {
+  const m = startModel({ anchor: null, anchors: [A] });
   expect(m.title).toBe("No project open");
   expect(m.intro).toEqual([]);
-  expect(m.notch).toBeNull();
-  const n = startModel({ anchor: A, anchors: [A], notch: { on: true } });
-  expect(n.notch).toBeNull();
 });
 
 test("welcomeDue: a new install with no project, until it has one or the key is spent", () => {

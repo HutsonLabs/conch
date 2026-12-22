@@ -241,7 +241,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         "new_agent_launch" => {
             r#"{"command": "conch agent run --name fix-tests \"Fix the failing tests\"", "prompt": "Fix the failing tests", "promptPath": "~/.term-hut/prompts/fix-tests.md", "writeOnly": false}"#
         }
-        "agents_list" | "notch_hook_remove" => "{}",
+        "agents_list" => "{}",
         "agent_context" => r#"{"cwd": "~/src/app"}"#,
         "claude_trust_status" | "claude_trust_grant" => r#"{"path": "~/src/app"}"#,
         "claude_state" => r#"{"panePids": [4242]}"#,
@@ -252,8 +252,6 @@ pub fn example(name: &str) -> Option<&'static str> {
         "claude_mods_list" => "{}",
         "claude_mods_set" => r#"{"name": "conch-status-bridge", "enabled": true}"#,
         "claude_agent_view_set" => r#"{"off": true}"#,
-        "notch_listen" => r#"{"install": false}"#,
-        "notch_decide" => r#"{"id": "ask-1", "allow": true}"#,
         // ---- the app's own (local only)
         "asset_grant_dir" => r#"{"dir": "~/src/app/site", "conn": {"host": "devbox", "user": null, "port": null}}"#,
         "ssh_probe" => r#"{"conn": {"host": "devbox", "user": null, "port": null}, "trustHostKey": false}"#,

@@ -1,7 +1,7 @@
 // A desktop terminal tab's rename (#23), two ways, the way otty does it:
 //
 //   name    a fixed title. The shell's OSC 0/2 titles keep arriving (and the
-//           pane keeps them — the notch and the agent check read them) but
+//           pane keeps them — the agent check reads them) but
 //           the tab shows the name until it is reset.
 //   prefix  text worn ahead of the live title — `prod: ssh db-01` — so a tab
 //           says where it is and what it is running at once.

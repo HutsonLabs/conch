@@ -79,8 +79,6 @@ export const WELCOME_LINES = [
 ///   projectOf     — anchor → its project name (shellPersist projectFor)
 ///   recent        — recentFiles(...) for this workspace
 ///   editorHasFile — whether the editor has something to show
-///   notch         — { on } where the notch can be switched (the desktop
-///                   app), else null; offered only with no project
 export function startModel({
   anchor = null,
   anchors = [],
@@ -90,7 +88,6 @@ export function startModel({
   projectOf = () => null,
   recent = [],
   editorHasFile = false,
-  notch = null,
 }) {
   const shells = anchor ? (shellsOf(anchor) ?? appShells) : appShells;
   // No project anywhere yet: the welcome — what a project is, and the three
@@ -110,7 +107,6 @@ export function startModel({
       projects: [],
       strays: [...(localCounts ?? [])].filter(([, n]) => n > 0)
         .map(([p, n]) => ({ id: null, label: p, meta: shellLabel(n), shells: n })),
-      notch: notch ? { on: !!notch.on } : null,
     };
   }
   const actions = [
@@ -154,6 +150,5 @@ export function startModel({
     recent: anchor ? recent : [],
     projects: projects.slice(0, 8),
     strays,
-    notch: null,
   };
 }

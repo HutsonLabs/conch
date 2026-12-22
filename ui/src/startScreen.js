@@ -8,8 +8,8 @@
 // startScreenModel.js; this is the DOM and the IO.
 //
 // With no project anywhere it is the welcome instead (main.js shows it at a
-// new install's launch): two lines on what a project is, the ways to one,
-// and the notch's switch — a start screen, not a tour (hints.js's policy).
+// new install's launch): two lines on what a project is, and the ways to one
+// — a start screen, not a tour (hints.js's policy).
 import { div, el } from "./dom.js";
 import {
   activeAnchor,
@@ -24,8 +24,6 @@ import { projectFor, shellCounts, shellsReady } from "./shellPersist.js";
 import { workspaceShellCount } from "./terminals.js";
 import { openInEditor } from "./editor.js";
 import { getUiState } from "./uistate.js";
-import { getSetting, setSettings } from "./settings.js";
-import { hasDesktopShell } from "./platform.js";
 import { recentFiles, startModel } from "./startScreenModel.js";
 
 let root = null;
@@ -73,9 +71,6 @@ const ACTIONS = {
   sessions: () => openSessions(),
 };
 
-/// The notch's switch, where there is a notch to switch (the desktop app).
-const notchState = () => (hasDesktopShell && window.__TAURI__ ? { on: !!getSetting("notch") } : null);
-
 const openSessions = () => window.dispatchEvent(new CustomEvent("sessions-open"));
 
 /// Shell counts for every host an anchor lives on: the local server, plus
@@ -112,7 +107,6 @@ async function render() {
     projectOf: projectFor,
     recent: recentFiles(ui, key),
     editorHasFile: !!ui.editorFiles?.[key]?.file,
-    notch: notchState(),
   };
   // Paint at once with what is known locally, then again with the counts:
   // the screen must never wait on a pane listing (or a remote host) to appear.
@@ -173,34 +167,11 @@ function paint(model) {
       model.strays.map((p) => row({ label: p.label, meta: p.meta, onClick: openSessions })),
     ));
   }
-  if (model.notch) card.appendChild(notchRow(model.notch.on));
   root.appendChild(card);
   if (hadFocus) {
     const rows = root.querySelectorAll(".ss-row");
     (rows[Math.max(0, Math.min(focusIdx, rows.length - 1))] ?? root).focus({ preventScroll: true });
   }
-}
-
-/// The notch, said once where a newcomer reads: what it is, and its switch
-/// (Settings, under Notch, holds the same one). Nothing reaches outside
-/// the window but it — no OS notifications (noFleetNotify.test.js).
-function notchRow(on) {
-  const s = div("ss-section");
-  s.appendChild(el("h2", "ss-heading", "Out of the window"));
-  const r = row({
-    label: "Agents in the notch",
-    meta: "what they're doing, from any app",
-    onClick: () => {
-      setSettings({ notch: !getSetting("notch") });
-      render();
-    },
-  });
-  r.classList.add("ss-switch-row");
-  r.setAttribute("role", "switch");
-  r.setAttribute("aria-checked", String(on));
-  r.appendChild(el("span", "ss-switch" + (on ? " on" : ""), on ? "On" : "Off"));
-  s.appendChild(r);
-  return s;
 }
 
 /// ↑/↓ walk the rows (buttons only — the informational ones are skipped),

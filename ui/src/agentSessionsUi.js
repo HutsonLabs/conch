@@ -31,7 +31,6 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { projectFor, stopSessions } from "./shellPersist.js";
 import { sessionRows, staleTargets } from "./shellSessions.js";
 import { focusShell, newTab, showShell, persistentPanes } from "./terminals.js";
-import { notchCards, notchOn } from "./notchSync.js";
 import { noteSessionCards } from "./autoLandUi.js";
 import {
   STATUS_LABEL, endPrompt, endable, filterCards, groupCards, orderCards, restingCards, waitingCount,
@@ -95,20 +94,17 @@ export function initSessionsView() {
   rootEl.setAttribute("role", "listbox");
   rootEl.setAttribute("aria-label", "Sessions");
   rootEl.addEventListener("keydown", onKey);
-  // The notch's click on a card, and its switch coming on (notchSync.js).
-  window.addEventListener("notch-open-session", (e) => openSessionById(e.detail));
   window.addEventListener("sessions-refresh", () => refreshAgentCards());
   render();
   // One read for every surface (agentStore.js): the sessions in shells and
-  // the detached agents alike; fast while the view or the notch shows them.
+  // the detached agents alike; fast while the view shows them.
   onAgentCards(painted);
-  agentDemand("sessions", notchOn());
 }
 
 /// tree.js setView: the Sessions view came up or went.
 export function showSessionsView(on) {
   shown = on;
-  agentDemand("sessions", on || notchOn());
+  agentDemand("sessions", on);
   if (on) render();
 }
 
@@ -163,9 +159,7 @@ function painted(next, hosts) {
   loaded = true;
   render();
   const shells = sessionOnly(cards);
-  notchCards(orderCards(withNames(shells)), hosts.map((h) => h.conn));
-  // The notch shows them from any app: it wants them as fresh as the view.
-  agentDemand("sessions", shown || notchOn());
+  agentDemand("sessions", shown);
   // An agent that just went idle in a jj workspace lands it (autoLand.js),
   // which watches the detached agents itself.
   noteSessionCards(shells);
@@ -491,12 +485,6 @@ export function select(c) {
   sel = c.id;
   render();
   return bringUp(c, false);
-}
-
-/// The notch's click on a card (notchSync.js): its terminal, as ↵ opens it.
-function openSessionById(id) {
-  const c = cards.find((x) => x.id === id);
-  if (c) openTerminal(c);
 }
 
 /// ↵ / the ask / Open terminal: the same, then the caret in the agent's shell.

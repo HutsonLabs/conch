@@ -2,7 +2,7 @@
 // a Gogh source to Claude's custom-theme JSON, the theme file, and the
 // `theme` setting it switches and puts back.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use hut_core::claude_skin::{self, contrast_hex, Source};
 use serde_json::{json, Value};
@@ -323,13 +323,14 @@ fn invalid_settings_are_never_rewritten() {
 }
 
 #[test]
-fn the_notch_hook_and_the_skin_share_settings_json() {
+fn a_retired_legacy_hook_and_the_skin_share_settings_json() {
     let home = Home::new("shared");
-    write_settings(&home, r#"{ "theme": "dark" }"#);
+    let legacy = r#""hooks": {"PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": "\"$HOME/.term-hut/bin/hut-hook\" hook"}]}]}"#;
+    write_settings(&home, &format!(r#"{{ "theme": "dark", {legacy} }}"#));
     claude_skin::enable(&home.claude(), &home.state(), true).unwrap();
-    hut_core::notch::install_hook(&home.0, Path::new("/bin/echo")).unwrap();
+    hut_core::legacy_hook::retire(&home.0).unwrap();
     claude_skin::enable(&home.claude(), &home.state(), false).unwrap();
-    assert!(hut_core::notch::hook_installed(&home.0));
+    assert!(settings(&home).get("hooks").is_none());
     assert_eq!(settings(&home)["theme"], "dark");
 }
 

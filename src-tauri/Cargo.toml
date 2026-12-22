@@ -141,9 +141,7 @@ block2 = "0.6"
 objc2 = "0.6"
 # The chosen app icon on the Dock (src/app_icon.rs: NSApplication,
 # NSImage, NSUserDefaults).
-# The notch's overlay (src/notch.rs) reads where the notch is (NSScreen) and
-# lifts its window above the menu bar (NSWindow's level).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace", "NSScreen", "NSWindow", "NSResponder", "NSView", "NSControl", "NSButton", "NSApplication", "NSImage", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace", "NSWindow", "NSResponder", "NSView", "NSControl", "NSButton", "NSApplication", "NSImage", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "NSArray", "NSGeometry", "NSUserDefaults", "block2"] }
 # Every family the system can render, for the settings modal's font menus
 # (src/fonts.rs font_families). Already in the graph through tauri.

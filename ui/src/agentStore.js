@@ -1,6 +1,5 @@
 // The one read of "the agents at work" (agentModel.js), shared by every
-// surface that shows them: the Sessions view and the notch
-// (agentSessionsUi.js), the phone's pills and "waiting on you"
+// surface that shows them: the Sessions view (agentSessionsUi.js), the phone's pills and "waiting on you"
 // (mobileUi.js), and ⌘⇧Y's choice of agent (agentReviewUi.js).
 //
 // Each pass reads, per host reached: the pane listing, each agent pane's
@@ -14,7 +13,7 @@
 // and an ended pane's screen is read once, to say what it last said. The
 // desktop and the iPad read as they always have: this install's shells
 // (shellPersist.listSessions) and this machine's background sessions only,
-// so the agent sidebar, the notch, announcements and review are unchanged.
+// so the agent sidebar, announcements and review are unchanged.
 // Each card a project here holds carries the ref the phone opens it by
 // (agentSessions.cardRef).
 // A pane's screen is read again only when it could have changed
@@ -24,9 +23,9 @@
 // subscribers.
 //
 // The pace is the fastest any subscriber asks for (`demand`): the Sessions
-// view up or the notch on is a few seconds, otherwise slower. With the page
-// hidden (window minimized or closed to the tray, app in the background) and
-// the notch off, nothing shows the cards, so the poll parks — no listing, no
+// view up is a few seconds, otherwise slower. With the page hidden (window
+// minimized or closed to the tray, app in the background), nothing shows the
+// cards, so the poll parks — no listing, no
 // `claude_state` `ps -A`, no legacy tmux spawn — until the page shows again.
 import { invoke } from "./tauri.js";
 import { allAnchors, connKey, localLabel, placeTag } from "./anchors.js";
@@ -37,10 +36,9 @@ import { hasLocalMachine, isPhone } from "./platform.js";
 import { remoteStatus } from "./remoteUi.js";
 import { backgroundCards, cardRef, panePid, sessionCards } from "./agentSessions.js";
 import { anchorOfCard, captureSig, detachedCards, passWanted } from "./agentModel.js";
-import { notchOn } from "./notchSync.js";
 
 const pageHidden = () => typeof document !== "undefined" && !!document.hidden;
-const wanted = () => passWanted({ hidden: pageHidden(), notch: notchOn() });
+const wanted = () => passWanted({ hidden: pageHidden() });
 
 const FAST_MS = 4000;
 const SLOW_MS = 10000;
@@ -68,7 +66,7 @@ const capturing = new Map();
 const screensKept = new Map();
 let pass = 0;
 /// A scheduled pass found nothing to show its cards: the poll waits for the
-/// page to show (or the notch to come on) rather than ticking.
+/// page to show rather than ticking.
 let parked = false;
 
 /// The cards as the last pass left them.

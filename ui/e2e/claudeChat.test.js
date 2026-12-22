@@ -180,7 +180,7 @@ describe.skipIf(!ready)("the chat view", () => {
     }
   }, T);
 
-  test("a question is answered here; a permission without the notch, and a dialog, are the terminal's", async () => {
+  test("a question is answered here; a permission and a dialog are the terminal's", async () => {
     const ui = await boot();
     try {
       await openIt(ui);

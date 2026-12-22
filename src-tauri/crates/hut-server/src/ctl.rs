@@ -37,7 +37,7 @@
 //   (hut_proto::program_status): the report is written to the pane's
 //   terminal (its shell's controlling tty), so it reaches the holder as the
 //   pane's own output, and the holder keeps it in its record and every
-//   client (the app's tab and notch, a daemon's clients) hears of it the
+//   client (the app's tab, a daemon's clients) hears of it the
 //   way they hear of any program's. Nothing in holder protocol v1 changes,
 //   so a holder from any release takes it. The reply waits (briefly) for
 //   the holder's record to show the change: `recorded`. `state` `clear`
@@ -767,6 +767,12 @@ fn connect_live(dir: &Path) -> Option<UnixStream> {
 /// be bound, which costs only `th`'s pushes.
 pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) -> Option<PathBuf> {
     link_th();
+    // A PermissionRequest hook an earlier release left in this host's Claude settings.
+    if let Some(home) = std::env::home_dir() {
+        if let Err(e) = hut_core::legacy_hook::retire(&home) {
+            log(Level::Warn, format_args!("legacy hook: {e}"));
+        }
+    }
     let holders = holders::holders_dir();
     let dir = ctl_dir(&holders);
     let prepared = match &holders.fallback_root {
@@ -797,9 +803,9 @@ pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sy
 /// How often a running daemon looks whether the links are still right.
 const LINK_LOOK: Duration = Duration::from_secs(3);
 
-/// Point [`CONCH_LINK`] and [`TH_LINK`] at this daemon's own binary, as the notch points
-/// `hut-hook` (hut_core::notch::swap_link: an atomic replace, nothing done
-/// when it already points here), unless one works and is a newer version's:
+/// Point [`CONCH_LINK`] and [`TH_LINK`] at this daemon's own binary
+/// (hut_core::app_dir::swap_link: an atomic replace, nothing done when it
+/// already points here), unless one works and is a newer version's:
 /// clients of different versions share a host, each with its own daemon, and
 /// the newest version owns the links whichever started last.
 fn link_th() {
@@ -827,7 +833,7 @@ fn link_th() {
 }
 
 fn point_link(link: &Path, exe: &Path) -> bool {
-    match hut_core::notch::swap_link(link, exe) {
+    match hut_core::app_dir::swap_link(link, exe) {
         Ok(()) => true,
         Err(e) => {
             log(Level::Warn, format_args!("{}: {e}", link.display()));
@@ -965,7 +971,7 @@ enum Verb {
         scrollback: u32,
     },
     /// Set this pane's program status, as a program printing OSC 7501 would:
-    /// the tab, the notch and every attached Conch show it. A new shell
+    /// the tab and every attached Conch show it. A new shell
     /// prompt drops working and blocked.
     Status {
         #[arg(value_enum)]

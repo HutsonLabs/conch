@@ -126,7 +126,7 @@ test("⌘⇧Y picks the project's bound agent, else the one that most needs you"
   expect(reviewPick([], anchor, keyOf)).toBe(null);
 });
 
-test("the notch and auto-land get the sessions; the detached agents are auto-land's own poll", () => {
+test("the Sessions view and auto-land get the sessions; the detached agents are auto-land's own poll", () => {
   expect(sessionOnly([{ id: 1 }, { id: 2, detached: true }])).toEqual([{ id: 1 }]);
 });
 
@@ -167,15 +167,12 @@ test("every agent surface reads the one model", () => {
   expect(src("agentTab.js")).toContain('"claude_path"');
 });
 
-test("the agent poll parks while hidden, unless the notch shows the cards", async () => {
+test("the agent poll parks while hidden", async () => {
   const { passWanted } = await import("../src/agentModel.js");
-  expect(passWanted({ hidden: false, notch: false })).toBe(true);
-  expect(passWanted({ hidden: false, notch: true })).toBe(true);
-  expect(passWanted({ hidden: true, notch: true })).toBe(true);
-  expect(passWanted({ hidden: true, notch: false })).toBe(false);
+  expect(passWanted({ hidden: false })).toBe(true);
+  expect(passWanted({ hidden: true })).toBe(false);
   // The store gates its scheduled passes on it and wakes on visibility.
   const store = src("agentStore.js");
   expect(store).toMatch(/if \(wanted\(\)\) load\(\);\s*else parked = true;/);
   expect(store).toMatch(/addEventListener\("visibilitychange"/);
-  expect(store).toMatch(/notch: notchOn\(\)/);
 });

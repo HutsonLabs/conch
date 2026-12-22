@@ -850,7 +850,7 @@ class StatusBridge {
         const L = BRIDGE[s.state];
         const room = Math.max(20, w - 2);
         const clock = s.state === "working" || s.state === "blocked" ? ` · ${mmss(now - s.since)}` : "";
-        const right = `Conch: ${L.tab} · notch · Sessions`;
+        const right = `Conch: ${L.tab} · Sessions`;
         const word = stateWord(s);
         const detail = s.detail === undefined ? "" : ` · ${s.detail}`;
         const showRight = room - right.length - 4 >= word.length + clock.length + 24;
@@ -1201,7 +1201,7 @@ const SCENES: ((sc: Scene) => Promise<void>)[] = [];
 
 // 1. Status bridge: its turn, tool and session-state hooks tell Conch where
 // the turn is (`conch status working|blocked|done`, played here as OSC 7501
-// with the title and 9;4 progress), so the tab, the notch and the Sessions
+// with the title and 9;4 progress), so the tab and the Sessions
 // view know without reading the screen.
 // Pane "Turn timeline": the turn's states as Conch was told them, opened
 // unasked when a turn starts (docked from 144 columns; under that only the
@@ -2582,7 +2582,7 @@ async function liveScene(sc: LiveScene) {
   if (ON("conch-status-bridge")) {
     sc.progress(0);
     sc.notify("Claude is done: fixed the minimap test — 12/12 pass");
-  } else sc.note("status bridge off — the tab, notch and Sessions guess from the screen; no done ring, no progress");
+  } else sc.note("status bridge off — the tab and Sessions guess from the screen; no done ring, no progress");
   await sc.wait(1400);
 
   /* -- commit: kit guard -- */

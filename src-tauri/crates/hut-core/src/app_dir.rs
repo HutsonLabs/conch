@@ -25,6 +25,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::CoreError;
+
 /// The dir's name under `$HOME`.
 pub const NAME: &str = ".conch";
 
@@ -103,6 +105,24 @@ pub fn migrate(home: &Path, holders_live: bool) -> Migration {
     }
     link_legacy(home);
     Migration::Moved
+}
+
+/// `link` pointed at `exe`, swapped in atomically when it points elsewhere
+/// (the `conch` and `th` links the app and hut-server keep on the PATH).
+pub fn swap_link(link: &Path, exe: &Path) -> Result<(), CoreError> {
+    if std::fs::read_link(link).is_ok_and(|t| t == exe) {
+        return Ok(());
+    }
+    let dir = link.parent().expect("a link under $HOME has a parent");
+    std::fs::create_dir_all(dir).map_err(|e| CoreError::Io(format!("{}: {e}", dir.display())))?;
+    let name = link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(exe, &tmp).map_err(|e| CoreError::Io(format!("linking {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, link).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        CoreError::Io(format!("replacing {}: {e}", link.display()))
+    })
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 // Agent control is out of the UI (owner decision 2026-09-26; see "Agent
 // control leaves the UI" in docs/plans/remote-server.md's Coordinator log).
-// One part came back on 2026-10-26: the notch answers Claude Code's
-// permission prompts through its PermissionRequest hook (notch_decide,
-// hut_core::notch), never by typing into the PTY. Another on 2026-11-01
+// One part came back on 2026-10-26: the notch answered Claude Code's
+// permission prompts through its PermissionRequest hook, never by typing
+// into the PTY. The notch was removed on 2026-12-22, and with it that path.
+// Another on 2026-11-01
 // (owner request): the Sessions view ends a session — its card's menu, ⌫,
 // the ⋯ menu's "End finished and idle sessions" — by stopping its tmux shell
 // with shellPersist.stopSessions (tmux_kill, the Shell sessions panel's

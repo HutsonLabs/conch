@@ -233,11 +233,6 @@ enum Cmd {
     },
     /// Print the server version and exit.
     Version,
-    /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
-    /// stdin goes to the notch of every Conch attached to this host, and
-    /// the first answer is printed. Run through ~/.term-hut/bin/hut-hook.
-    #[command(hide = true)]
-    Hook,
 }
 
 fn main() -> ExitCode {
@@ -253,15 +248,6 @@ fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Th { args } | Cmd::Conch { args } => {
             hut_server::ctl::main_from(std::iter::once("conch".into()).chain(args))
-        }
-        Cmd::Hook => {
-            let mut input = String::new();
-            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
-            let home = std::env::home_dir().unwrap_or_default();
-            if let Some(out) = hut_core::notch::run_hook(&home, &input) {
-                println!("{out}");
-            }
-            ExitCode::SUCCESS
         }
         Cmd::Hold { pane, cwd, env, cols, rows, buffer, linger_ms, dir, shell_integration, argv } => {
             let linger = std::time::Duration::from_millis(linger_ms);

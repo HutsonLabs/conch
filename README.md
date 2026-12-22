@@ -81,17 +81,6 @@ has to guess from its bytes.
   tab; the agents ⌘⇧N starts show in Sessions beside the ones in tabs. Nothing
   in the app stops or deletes an agent, and dead agents' directories are
   pruned after 14 days.
-- **The notch shows every agent, from any app.** Settings ▸ Terminal ▸ Notch
-  puts what your agents are doing — on this Mac and every connected server —
-  under the MacBook notch (or the menu bar): a spinner while one works, a
-  pulse when one waits on you, a check when one finishes. Hover or click it
-  for the list; a session opens its terminal. With *Answer permission
-  prompts* on, Claude Code's prompts come up there with Allow and Deny,
-  through a `PermissionRequest` hook Conch keeps in each host's
-  `~/.claude/settings.json` (the hook is `~/.term-hut/bin/hut-hook`, this
-  app on the Mac and conch-server on a host). The terminal's own prompt stays
-  up meanwhile, and whichever you answer first wins. Inspired by
-  [Vibe Notch](https://github.com/farouqaldori/vibe-notch).
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so Conch has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs
@@ -104,9 +93,8 @@ has to guess from its bytes.
   recover it with `git show e4df9d8^:docs/detached-agents.md`.)
 - Permission mode is selectable per agent at launch (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
-  TUI, or in the notch. An unattended agent's prompt reaches the notch too
-  while Conch is running and the notch is on; otherwise nothing answers
-  it (resuming the session would start a second process and leave the
+  TUI. Nothing answers an unattended agent's prompt
+  (resuming the session would start a second process and leave the
   stalled one waiting), so pick a permission mode that won't stall an agent
   nobody is watching. For finer gating, use
   permission modes + `~/.claude/settings.json` allow/deny rules or

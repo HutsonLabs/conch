@@ -904,8 +904,8 @@ impl Shared {
                 }
             }
         };
-        let presence = Arc::new(Presence { flag: Arc::new(AtomicBool::new(false)), state: Mutex::new((0, Instant::now())) });
-        let services = Services::new(Arc::new(sink), presence.flag.clone());
+        let presence = Arc::new(Presence { state: Mutex::new((0, Instant::now())) });
+        let services = Services::new(Arc::new(sink));
         Arc::new(Shared {
             faults,
             services: Arc::new(services),
@@ -1029,10 +1029,8 @@ fn serve_clients(shared: &Arc<Shared>, listeners: &Listeners) -> ExitCode {
 }
 
 /// How many connections are served, and since when none has been: the
-/// idle timer, and the flag the notch's broker asks before it holds a hook
-/// (hut_core::notch).
+/// idle timer.
 struct Presence {
-    flag: Arc<AtomicBool>,
     /// Connections being served, and when the last one ended (or the daemon
     /// started, or a connection was last accepted).
     state: Mutex<(usize, Instant)>,
@@ -1042,7 +1040,6 @@ impl Presence {
     /// Count a connection as served for as long as the guard lives.
     fn attach(self: &Arc<Self>) -> Attached {
         lock(&self.state).0 += 1;
-        self.flag.store(true, Ordering::SeqCst);
         Attached(self.clone())
     }
 
@@ -1070,7 +1067,6 @@ impl Drop for Attached {
         state.0 -= 1;
         if state.0 == 0 {
             state.1 = Instant::now();
-            self.0.flag.store(false, Ordering::SeqCst);
         }
     }
 }

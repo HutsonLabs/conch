@@ -5,8 +5,7 @@
 // nobody to show a ↓ count to — and a hidden stretch longer than the interval
 // is caught up the moment the window shows again.
 //
-// One window fetches: the main one (as the notch's feed, notchSync.js). A
-// second window's commit guard still fetches the repo it's about to commit
+// One window fetches: the main one. A second window's commit guard still fetches the repo it's about to commit
 // to on its own (fetchRepo, pullGuard.js). A browser page or the phone never
 // fetches in the background: the Mac running the app already does, and a
 // phone on cellular has better things to spend its radio on.

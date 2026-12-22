@@ -287,12 +287,12 @@ test("1 status bridge: OSC 7501 working → blocked (permission) → done, with 
   expect(r.dock.body.at(-1).trim()).toBe("✓ done  ·  /timeline · conch-status-bridge");
   expect(dockOf(r.narrow)).toBeNull();
   // The tinted band: the word, the detail clipped to fit, what Conch shows on the right.
-  const band = /^▌✓ done · Fixed: the test now awaits .*… +Conch: tab ✳ · notified · notch · Sessions$/;
+  const band = /^▌✓ done · Fixed: the test now awaits .*… +Conch: tab ✳ · notified · Sessions$/;
   expect(r.above).toMatch(band);
   expect(r.aboveNarrow).toMatch(band);
   expect(r.all).toMatch(/▌● working · Read: minimap\.test\.js · 0:0\d/);
   expect(r.all).toMatch(/▌● working · Grep: requestAnimationFrame · 0:0\d/);
-  expect(r.all).toMatch(/▌◆ blocked · permission · Bash: bun test .* · 0:\d\d +Conch: tab marked · notch · Sessions/);
+  expect(r.all).toMatch(/▌◆ blocked · permission · Bash: bun test .* · 0:\d\d +Conch: tab marked · Sessions/);
   // Its status line entry, a row of its own under the prompt.
   expect(r.all).toContain("  ⚠ conch-status-bridge: conch ○ idle");
   expect(r.all).toContain("  ⚠ conch-status-bridge: conch ◆ blocked · permission");

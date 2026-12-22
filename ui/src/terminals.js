@@ -65,8 +65,7 @@ import { createResizePolicy } from "./resizePolicy.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
 import { barText, countdownFraction } from "./termBar.js";
 import { connLabel } from "./hostPaths.js";
-import { connKey, placeTag } from "./anchors.js";
-import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./programStatus.js";
+import { connKey } from "./anchors.js";
 import { dropModReports, setModReports, setPaneView } from "./claudeModsModel.js";
 import { createJobTeller, createJobWatch, screenRows } from "./claudeJob.js";
 import { el, mkBtn } from "./dom.js";
@@ -1401,11 +1400,7 @@ function makePane(tab, { id, n }) {
     // Typing is using the pane; xterm's own replies (a query's answer, a
     // focus report) are not, or two clients would answer each other's
     // redraws with resizes.
-    if (typedNow(pane)) {
-      claimSize(pane);
-      // Back in the pane: its programs' done and error are seen.
-      seenProgramStatus(id);
-    }
+    if (typedNow(pane)) claimSize(pane);
     inputOf(pane).send(data);
     // Return in a remote shell may be a dev server starting: the Ports watch
     // reads the host's listeners for a while (portsUi.js).
@@ -2530,7 +2525,7 @@ export async function writeToShell(termId, data) {
 /// Wire a shell's output/exit listeners. Separate from makePane because
 /// listen() is async and the caller wants the pane object synchronously.
 async function wire(tab, pane) {
-  const [offOut, offExit, offSize, offStatus, offMods, offResync] = await Promise.all([
+  const [offOut, offExit, offSize, offMods, offResync] = await Promise.all([
     listen(`pty://output/${pane.id}`, (e) => {
       // A replaced shell's reader may still be draining; its bytes carry the
       // old generation and must not paint into the new shell's screen — even
@@ -2567,12 +2562,6 @@ async function wire(tab, pane) {
       if (!pane.gate.passesOutput(e.payload.gen)) return;
       heardSize(pane, e.payload.cols, e.payload.rows);
     }),
-    // Its programs' status (OSC 7501), for the notch (programStatus.js).
-    listen(`pty://status/${pane.id}`, (e) => {
-      if (!pane.gate.passesOutput(e.payload.gen)) return;
-      const where = { name: tabTitle(tab), host: placeTag(pane.conn) };
-      setProgramStatus(pane.id, where, e.payload.records);
-    }),
     // What its Claude Code mods report, for the Claude button and the card
     // sidebar (claudeModsModel.js).
     listen(`pty://mods/${pane.id}`, (e) => {
@@ -2592,10 +2581,8 @@ async function wire(tab, pane) {
     offOut();
     offExit();
     offSize();
-    offStatus();
     offMods();
     offResync();
-    dropProgramStatus(pane.id);
     dropModReports(pane.id);
   };
 }
@@ -3572,8 +3559,6 @@ export function initTerminals() {
   // long-press (tabstrip.js) or a trackpad's secondary click.
   const rename = hasDesktopChrome ? { onRename: (tid) => renameTab(tid, "name"), menu: tabMenu } : {};
   if (hasDesktopChrome) window.addEventListener("term-tab-rename", (e) => renameTab(active?.tid, e.detail));
-  // A program's row in the notch: its shell, in front.
-  window.addEventListener("notch-open-pane", (e) => focusShell(e.detail));
   strip = panelsEnabled()
     ? ownerStrip("term", {
         onSelect: selectTab,

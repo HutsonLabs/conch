@@ -58,7 +58,6 @@ mod lsp;
 mod lsp_install;
 mod nav;
 mod new_agent;
-mod notch;
 mod ports;
 #[cfg(desktop)]
 mod quick;
@@ -459,7 +458,7 @@ pub(crate) fn pty_spawn_impl(
                             let exit_event = format!("pty://exit/{term_id}");
                             let size_event = format!("pty://size/{term_id}");
                             // The pane's program status (OSC 7501), for the
-                            // notch (ui/src/programStatus.js).
+                            // UI (ui/src/programStatus.js).
                             let status_app = app.clone();
                             let status_event = format!("pty://status/{term_id}");
                             att.on_status(move |records| {
@@ -2766,8 +2765,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
 }
 
 /// What the Claude Code processes on this machine are doing, from the CLI's
-/// own files (hut_core::claude_state), for the Sessions sidebar and the
-/// notch. `pane_pids` are the panes' shell pids to resolve to the
+/// own files (hut_core::claude_state), for the Sessions sidebar. `pane_pids` are the panes' shell pids to resolve to the
 /// claude under each. An SSH host's is its hut-server's.
 #[tauri::command(async)]
 fn claude_state(
@@ -2850,13 +2848,6 @@ pub fn run() {
     // and watch spends some, so a few open projects ran the app out ("too
     // many open files"). Before anything else opens a descriptor.
     hut_core::rlimit::raise_fd_limit();
-    // Claude Code's PermissionRequest hook (notch.rs), through
-    // ~/.term-hut/bin/hut-hook: as short-lived as the trampoline, and no
-    // more of the app than hut_core::notch.
-    #[cfg(desktop)]
-    if std::env::args().nth(1).as_deref() == Some("hook") {
-        std::process::exit(notch::hook_main());
-    }
     // A local pane's shell holder (holders.rs), run from the copy of this
     // binary in ~/.term-hut/bin: it lives as long as its shell, so no more of
     // the app than hut_server::hold.
@@ -3024,6 +3015,14 @@ pub fn run() {
             // its bin/ (hut_core::app_dir); first, before anything opens it.
             #[cfg(desktop)]
             holders::move_app_dir();
+            // The PermissionRequest hook an earlier release put in Claude's
+            // settings, and its link: taken out (hut_core::legacy_hook).
+            #[cfg(desktop)]
+            if let Some(home) = std::env::home_dir() {
+                if let Err(e) = hut_core::legacy_hook::retire(&home) {
+                    tracing::warn!("could not retire the old permission hook: {e}");
+                }
+            }
             #[cfg(desktop)]
             cli::ensure_cli_symlink();
             // Conch's Claude Code mods: copied to ~/.conch/claude-mods and
@@ -3093,7 +3092,6 @@ pub fn run() {
             }
             #[cfg(desktop)]
             app.manage(quick::QuickState::default());
-            app.manage(notch::NotchState::default());
             app.manage(complete::CompleteState::default());
             // Freezes get written down while they happen (hang.rs).
             #[cfg(desktop)]
@@ -3205,13 +3203,6 @@ pub fn run() {
             quick::quick_terminal_configure,
             #[cfg(desktop)]
             quick::quick_terminal_hide,
-            #[cfg(desktop)]
-            notch::notch_window_configure,
-            #[cfg(desktop)]
-            notch::notch_window_frame,
-            notch::notch_listen,
-            notch::notch_decide,
-            notch::notch_hook_remove,
             #[cfg(desktop)]
             secure_input::secure_input,
             #[cfg(desktop)]

@@ -55,7 +55,7 @@ export const hasLocalMachine = !isMobile;
 /// ~/.config/conch/config.toml exists to open, watch and reload.
 export const hasConfigFile = !isMobile;
 
-/// System-wide hotkeys and overlays (the quick terminal, the notch) and the
+/// System-wide hotkeys and overlays (the quick terminal) and the
 /// app's own updater: a desktop app's, never an App Store app's.
 export const hasDesktopShell = !isMobile;
 

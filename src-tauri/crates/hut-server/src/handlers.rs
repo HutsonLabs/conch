@@ -74,7 +74,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hut_core::agents::{self, Host, LaunchRequest};
-use hut_core::{agent_context, claude_cli, claude_skin, claude_state, notch};
+use hut_core::{agent_context, claude_cli, claude_skin, claude_state};
 use hut_core::git_watch::{Statuses, Worktrees};
 use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
@@ -160,8 +160,6 @@ pub struct Services {
     worktrees: Worktrees,
     lsp: Lsp,
     installs: Installs,
-    /// The notch's end of this host's PermissionRequest hooks.
-    notch: notch::Broker,
     /// The holder panes' connections (`term.*`).
     terms: Arc<Terms>,
     /// The projects' layouts (`layout.*`).
@@ -172,10 +170,7 @@ pub struct Services {
 
 impl Services {
     /// Nothing started yet; everything started later pushes to `sink`.
-    /// `attached` says whether a client is connected: a notch ask made while
-    /// none is would reach nobody, so the hook is told to let the terminal
-    /// decide.
-    pub fn new(sink: Arc<dyn EventSink>, attached: Arc<std::sync::atomic::AtomicBool>) -> Services {
+    pub fn new(sink: Arc<dyn EventSink>) -> Services {
         // The host's tool environment (its login shell's PATH) is read now,
         // in the background, so the first probe doesn't wait on it.
         hut_core::toolpath::warm();
@@ -200,7 +195,6 @@ impl Services {
                     }
                 })
             },
-            notch: notch::Broker::new(sink, move || attached.load(std::sync::atomic::Ordering::SeqCst)),
         }
     }
 }
@@ -616,7 +610,7 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         _ if cmd.starts_with("layout.") => s.layouts.run(cmd, a.0),
         _ if cmd.starts_with("mods.") => s.mods.run(cmd, a.0),
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
-        _ => agent(s, cmd, a),
+        _ => agent(cmd, a),
     }
 }
 
@@ -725,7 +719,7 @@ fn document_request(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteEr
 }
 
 /// The `agents` commands, on this host's `$HOME` and `$PATH`.
-fn agent(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
+fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
     let host = || Host::current().map_err(failed);
     match cmd {
         "new_agent_launch" => {
@@ -764,19 +758,6 @@ fn agent(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let pids: Vec<u32> = a.get::<Option<Vec<u32>>>("panePids")?.unwrap_or_default();
             reply(Ok(claude_state::claude_state(&home()?, &pids)))
         }
-        // The notch (hut_core::notch): this daemon's broker for the host's
-        // hooks, with the hook pointed at this binary when `install` asks.
-        "notch_listen" => {
-            let home = home()?;
-            s.notch.listen(&home).map_err(failed)?;
-            if a.get::<Option<bool>>("install")?.unwrap_or(false) {
-                let exe = std::env::current_exe().map_err(|e| failed(CoreError::Io(e.to_string())))?;
-                notch::install_hook(&home, &exe).map_err(failed)?;
-            }
-            Ok(json!({ "asks": s.notch.asks(), "installed": notch::hook_installed(&home) }))
-        }
-        "notch_decide" => Ok(json!(s.notch.decide(&a.get::<String>("id")?, a.get("allow")?))),
-        "notch_hook_remove" => done(notch::remove_hook(&home()?)),
         _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
     }
 }

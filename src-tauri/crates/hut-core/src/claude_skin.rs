@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::{atomic, notch, CoreError};
+use crate::{atomic, json_edit, CoreError};
 
 /// The theme's slug: the file is `themes/conch.json`, the setting `custom:conch`.
 pub const SLUG: &str = "conch";
@@ -432,14 +432,14 @@ pub fn enable(claude_dir: &Path, state: &Path, on: bool) -> Result<(), CoreError
         // Remember first, then write (both under the settings lock): a crash
         // between leaves a memory of the old value and settings unchanged,
         // which `off` handles.
-        notch::edit_json_file(&settings, true, |text| {
+        json_edit::edit_json_file(&settings, true, |text| {
             let (previous, new) = settings_with_skin(text)?;
             write_state(state, &Remembered { previous })?;
             Ok(new)
         })
     } else {
         let Some(r) = remembered else { return Ok(()) };
-        notch::edit_json_file(&settings, false, |t| settings_without_skin(t, r.previous.as_ref()))?;
+        json_edit::edit_json_file(&settings, false, |t| settings_without_skin(t, r.previous.as_ref()))?;
         match std::fs::remove_file(state) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(CoreError::Io(format!("removing {}: {e}", state.display())))

@@ -465,7 +465,7 @@ fn ctl_a_running_daemon_takes_the_links_back_from_an_older_version() {
     std::fs::copy(BIN, &old).unwrap();
     let conch = hut_core::app_dir::under(home.path()).join(ctl::CONCH_LINK);
     for link in [th_link(&home), conch.clone()] {
-        hut_core::notch::swap_link(&link, &old).unwrap();
+        hut_core::app_dir::swap_link(&link, &old).unwrap();
     }
     assert!(links_to(&home, bin), "th stayed at the older version");
     assert!(wait_until(WAIT, || std::fs::read_link(&conch).ok().as_deref() == Some(bin)), "conch stayed at the older version");
@@ -477,7 +477,7 @@ fn ctl_a_daemon_leaves_a_working_link_to_a_newer_version() {
     let newer = home.scratch("bin").join("conch-server-stable-999999.0.0");
     std::fs::copy(BIN, &newer).unwrap();
     let link = th_link(&home);
-    hut_core::notch::swap_link(&link, &newer).unwrap();
+    hut_core::app_dir::swap_link(&link, &newer).unwrap();
     let _c = Client::connect_as(&home, "ws", "aa", 1);
     // Past the start's own linking (before its ctl socket) and a look after it.
     let ctl_dir = home.data_dir().join("ctl");

@@ -15,7 +15,7 @@
 // only the first, while ⌘⇧Y review, the phone's pills and its "waiting on
 // you" read only the second. Here both become the same card (the Sessions
 // view's shape, agentSessions.js), so every surface reads one list:
-// the Sessions view, the notch, the phone's project and server rows, and
+// the Sessions view, the phone's project and server rows, and
 // ⌘⇧Y, which reviews a session's edits through local history's credit of
 // its transcript (hut_core::history, `claude:<sessionId>`) exactly as it
 // reviews a detached agent's.
@@ -170,14 +170,13 @@ export function reviewPick(cards, anchor, keyOf) {
   return [...here].sort((a, b) => (RANK[a.status] ?? 9) - (RANK[b.status] ?? 9) || (b.activity ?? 0) - (a.activity ?? 0))[0] ?? null;
 }
 
-/// The cards the notch and auto-land go by: the sessions (auto-land polls
-/// the detached agents itself; the notch shows terminals to answer in).
+/// The sessions: the cards that are not detached agents (auto-land polls the
+/// detached agents itself).
 export const sessionOnly = (cards) => (cards ?? []).filter((c) => !c.detached);
 
 /// Is a scheduled pass of the agent poll (agentStore.js) worth running?
-/// Only while something can show its cards: the page, or the notch, which
-/// shows them over any app. Hidden with the notch off, the poll parks.
-export const passWanted = ({ hidden, notch }) => !hidden || !!notch;
+/// Only while the page shows its cards: hidden, the poll parks.
+export const passWanted = ({ hidden }) => !hidden;
 
 /// Should a pane's screen be read again? Only when something could have
 /// changed it since the last read: its open tab here (in the workspace in

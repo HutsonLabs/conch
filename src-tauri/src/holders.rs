@@ -415,7 +415,7 @@ fn link_conch_cli(home: &Path, exe: &Path) {
     for link in [hut_server::ctl::CONCH_LINK, hut_server::ctl::TH_LINK] {
         let path = dir.join(link);
         if let Some(why) = hut_server::ctl::link_stale(&path) {
-            match hut_core::notch::swap_link(&path, exe) {
+            match hut_core::app_dir::swap_link(&path, exe) {
                 Ok(()) => tracing::info!(link = %path.display(), exe = %exe.display(), "holders: linked the conch CLI ({why})"),
                 Err(e) => tracing::warn!(link = %path.display(), "holders: could not link the conch CLI: {e}"),
             }
@@ -1304,7 +1304,7 @@ mod tests {
         // A daemon's working link stays the daemon's.
         let daemon = h.path().join("conch-server");
         std::fs::write(&daemon, "srv").unwrap();
-        hut_core::notch::swap_link(&conch, &daemon).unwrap();
+        hut_core::app_dir::swap_link(&conch, &daemon).unwrap();
         link_conch_cli(h.path(), &app);
         assert_eq!(std::fs::read_link(&conch).unwrap(), daemon);
         // So does one of the app's own version, or a newer one.
@@ -1315,16 +1315,16 @@ mod tests {
         };
         for v in [env!("CARGO_PKG_VERSION"), "999999.0.0"] {
             let daemon = server(v);
-            hut_core::notch::swap_link(&conch, &daemon).unwrap();
+            hut_core::app_dir::swap_link(&conch, &daemon).unwrap();
             link_conch_cli(h.path(), &app);
             assert_eq!(std::fs::read_link(&conch).unwrap(), daemon);
         }
         // An older version's doesn't, though it works.
-        hut_core::notch::swap_link(&conch, &server("261220.2222.249")).unwrap();
+        hut_core::app_dir::swap_link(&conch, &server("261220.2222.249")).unwrap();
         link_conch_cli(h.path(), &app);
         assert_eq!(std::fs::read_link(&conch).unwrap(), app);
         // One that leads nowhere (that daemon's binary pruned): the app's again.
-        hut_core::notch::swap_link(&conch, &daemon).unwrap();
+        hut_core::app_dir::swap_link(&conch, &daemon).unwrap();
         std::fs::remove_file(&daemon).unwrap();
         link_conch_cli(h.path(), &app);
         assert_eq!(std::fs::read_link(&conch).unwrap(), app);

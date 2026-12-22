@@ -29,11 +29,11 @@
 //! What agent launching, ⌘⇧Y review, `th agent run` and the remaining
 //! routed commands use is pinned as kept.
 //!
-//! One part came back on 2026-10-26: the notch answers Claude Code's
-//! permission prompts through its PermissionRequest hook (`notch_decide`,
-//! `hut_core::notch`), with the terminal's own prompt up meanwhile. The old
-//! answer path (`agent_answer_permission`, keystrokes into the PTY) stays
-//! gone with stop and delete.
+//! One part came back on 2026-10-26: the notch answered Claude Code's
+//! permission prompts through its PermissionRequest hook. The notch was
+//! removed (2026-12-22), and with it that answer path; the old one
+//! (`agent_answer_permission`, keystrokes into the PTY) stays gone with stop
+//! and delete.
 //!
 //! Ending a session came back to the UI on 2026-11-01 (owner request), but
 //! not through these: the Sessions view stops an agent's tmux shell with

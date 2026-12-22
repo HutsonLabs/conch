@@ -134,7 +134,7 @@ export function placeLabel(conn) {
 }
 
 /// How a list of places tags one: its name, else its address (connLabel),
-/// else this machine's label — for the lists (sessions, the notch) where an
+/// else this machine's label — for the lists (sessions) where an
 /// unnamed server has always read as user@host:port.
 export function placeTag(conn) {
   return serverName(conn) || (conn ? connLabel(conn) : localLabel());

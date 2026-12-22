@@ -121,19 +121,14 @@ export const inTerminal = (why) => !["empty", "question", "readonly"].includes(w
 /* ---- what waits on the person ---- */
 
 /// What the session waits on, for the banner over the prompt box: null, or
-/// `{ kind, text }`; kind "ask" (the chat's own question), "permission" (an
-/// ask the notch's hook holds, `ask`), or "terminal" (only it can answer).
-export function waitOf(r, ask, { notch = false } = {}) {
+/// `{ kind, text }`; kind "ask" (the chat's own question), or "terminal" (only
+/// the terminal can answer).
+export function waitOf(r) {
   if (!r) return null;
   if (r.ask) return { kind: "ask" };
   if (r.state !== "waiting") return null;
   if (r.waitingFor === "permission prompt") {
-    if (ask) return { kind: "permission", ask };
-    return {
-      kind: "terminal",
-      text: notch ? "Claude Code asks for a permission in the terminal."
-        : "Claude Code asks for a permission in the terminal. With the notch and its permission prompts on in Settings, you can answer here.",
-    };
+    return { kind: "terminal", text: "Claude Code asks for a permission in the terminal." };
   }
   if (r.waitingFor === "input needed") return { kind: "terminal", text: "Claude asks a question in the terminal." };
   return { kind: "terminal", text: "Claude Code has a dialog open in the terminal." };

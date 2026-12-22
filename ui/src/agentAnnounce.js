@@ -1,5 +1,5 @@
 // Agent state changes, said out loud. The Sessions view, the tab icons and
-// the notch show an agent coming to wait on you or finishing; a screen reader
+// show an agent coming to wait on you or finishing; a screen reader
 // user sees none of them. Every pass of the shared agent read (agentStore.js)
 // is compared with the last, and a card that has just moved to waiting,
 // finished or error is announced through a11y.js's polite live region —

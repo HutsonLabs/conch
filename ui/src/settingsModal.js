@@ -46,7 +46,6 @@ import { FAMILIES, countLabel, previewGate, themeMatches, toggleFamily } from ".
 import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
-import { notchProblem } from "./notchSync.js";
 import { claudeSkinStatus, onClaudeSkinStatus, skinPayload } from "./claudeSkin.js";
 import {
   APP_ICON_IDS, DEFAULT_APP_ICON, appIconArt, appIconChoosable, appIconName, appIconShown, appIconValue, restyles,
@@ -378,20 +377,7 @@ export const SECTIONS = [
               hint: "Put it away when you click into another window." },
           ]
         : [] },
-      // GUI only: the overlay is a native window. Inspired by Vibe Notch.
-      { title: "Notch", fields: window.__TAURI__
-        ? [
-            { key: "notch", type: "toggle", label: "Agents in the notch", desktop: true,
-              hint: "What your agents are doing — on this Mac and your servers — under the " +
-                "notch (or the menu bar), from any app. Click it for the list.",
-              warn: () => notchProblem() },
-            { key: "notchApprovals", type: "toggle", label: "Answer permission prompts", desktop: true,
-              hint: "Allow or deny Claude Code's prompts from the notch. Adds a PermissionRequest " +
-                "hook to ~/.claude/settings.json here and on each server; the terminal's prompt " +
-                "stays up, and whichever you answer first wins." },
-          ]
-        : [] },
-      // Claude Code wears the app's theme (claudeSkin.js). The phone has no
+            // Claude Code wears the app's theme (claudeSkin.js). The phone has no
       // machine of its own for Claude Code to run on.
       { title: "Claude Code", fields: [
         { key: "claudeSkin", type: "claudeSkin", label: "Match Claude Code to your theme", desktop: true,
@@ -540,8 +526,8 @@ export const SECTIONS = [
     icon: ICONS.claudeMods,
     desktop: true,
     blurb:
-      "Plugins for Claude Code that Conch ships: they let a Claude session drive its tab and " +
-      "notch, see other panes, run processes in a dock, and guard what it touches. Each is a " +
+      "Plugins for Claude Code that Conch ships: they let a Claude session drive its tab, " +
+      "see other panes, run processes in a dock, and guard what it touches. Each is a " +
       "Claude Code plugin from the conch marketplace, on for every session on this machine.",
     groups: [
       { title: "Mods", fields: [

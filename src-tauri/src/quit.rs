@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn with_no_joined_window_the_quit_goes_at_once() {
         let q = QuitState::default();
-        let (_, out) = q.start(After::Exit(0), &live(&["main", "notch"])).unwrap();
+        let (_, out) = q.start(After::Exit(0), &live(&["main", "quick"])).unwrap();
         assert_eq!(out, Outcome::Go(After::Exit(0)));
         assert!(q.approved(), "the exit this triggers must pass");
     }
@@ -395,7 +395,7 @@ mod tests {
         q.join("main");
         q.join("win-2");
         q.join("win-closed");
-        let (id, out) = q.start(After::Exit(0), &live(&["main", "win-2", "notch"])).unwrap();
+        let (id, out) = q.start(After::Exit(0), &live(&["main", "win-2", "quick"])).unwrap();
         assert_eq!(out, Outcome::Pending);
         assert!(!q.approved());
         assert_eq!(q.ready(id, "main"), Outcome::Pending);

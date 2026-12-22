@@ -94,7 +94,6 @@ import { openSettings } from "./settingsModal.js";
 import { initRemoteUi, remoteStatus } from "./remoteUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
 import { initQuickTerminal } from "./quickSync.js";
-import { initNotch } from "./notchSync.js";
 import { initClaudeSkin } from "./claudeSkin.js";
 import { setModHostSource } from "./claudeMods.js";
 import { initAppIcon } from "./appIconSync.js";
@@ -669,7 +668,6 @@ async function bootstrap() {
     // The app store updates a phone; a quick terminal is a desktop hotkey.
     initUpdate(); // update pill left of ⌘P; a no-op in the browser
     initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
-    initNotch(); // the notch overlay's feed (notchSync.js); a no-op in the browser
     // Claude Code in the app's theme (claudeSkin.js), here and on each SSH
     // host as it connects: the main window (or a `th web` page) does it.
     if (!inApp || ownLabel === "main" || ownLabel == null) {

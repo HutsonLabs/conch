@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities of every GUI window: main, the win-<n> windows File ▸ New Window opens, and the quick terminal (quick.rs) and the notch (notch.rs)",
-  "windows": ["main", "win-*", "quick", "notch"],
+  "description": "Capabilities of every GUI window: main, the win-<n> windows File ▸ New Window opens, and the quick terminal (quick.rs)",
+  "windows": ["main", "win-*", "quick"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

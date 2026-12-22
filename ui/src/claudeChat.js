@@ -14,9 +14,8 @@
 // the mod sees that the box holds it, and only then comes the Enter. So a
 // draft in the terminal is never touched, and Enter never lands in a dialog.
 //
-// A permission is answered through the notch's hook (notchSync.js), for this
-// session's own ask, and only where that hook is on; a question through the
-// mod itself, which asks here only while every view of the pane is a chat.
+// A permission is answered in the terminal; a question through the mod
+// itself, which asks here only while every view of the pane is a chat.
 //
 // claudeModsBar.js calls syncChat as the focus and the reports move, and
 // counts the mod as shown while its chat is (chatShown).
@@ -26,7 +25,6 @@ import { announce } from "./a11y.js";
 import { renderMarkdown } from "./markdown.js";
 import { chatHost, focusShell, writeToShell } from "./terminals.js";
 import { modReportsOf } from "./claudeModsModel.js";
-import { decideAsk, notchAskOf, notchAnswers } from "./notchSync.js";
 import {
   ACT_MAX, CHAT, OWN_MAX, WHY, answerJson, asPaste, boxHash, cleanPrompt, complete, completing, inTerminal, matchCommands, mergeReport, newChat,
   rowsOf, stateLine, waitOf,
@@ -427,43 +425,20 @@ const toTerminal = (chat, label = "Answer in the terminal") => {
 };
 
 function drawWait(chat) {
-  const conn = modReportsOf(chat.termId)?.conn ?? null;
-  const w = waitOf(chat.report, notchAskOf(chat.report?.session, conn), { notch: notchAnswers() });
-  const key = JSON.stringify(w?.kind === "ask" ? ["ask", chat.report.ask.id] : w?.kind === "permission" ? ["p", w.ask.id] : w);
+  const w = waitOf(chat.report);
+  const key = JSON.stringify(w?.kind === "ask" ? ["ask", chat.report.ask.id] : w);
   if (key === chat.waitKey) return;
   chat.waitKey = key;
   chat.wait.replaceChildren();
   if (!w) return;
   if (w.kind === "ask") chat.wait.appendChild(askEl(chat, chat.report.ask));
-  else if (w.kind === "permission") chat.wait.appendChild(permissionEl(chat, w.ask));
   else {
     const g = div("mods-guard");
     g.append(el("p", null, w.text), toTerminal(chat));
     chat.wait.appendChild(g);
   }
-  announce(w.kind === "ask" ? "Claude asks a question" : w.kind === "permission" ? `Claude asks to use ${w.ask.tool}` : w.text);
+  announce(w.kind === "ask" ? "Claude asks a question" : w.text);
   if (chat.atEnd) chat.log.scrollTop = chat.log.scrollHeight;
-}
-
-/// Allow / Deny, for this session's ask that the notch's hook holds.
-function permissionEl(chat, ask) {
-  const g = div("mods-guard");
-  const h = div("gh");
-  h.appendChild(el("span", null, `${ask.tool || "A tool"} waits on you`));
-  g.appendChild(h);
-  if (ask.target) g.appendChild(el("pre", "out", ask.target));
-  if (ask.description && ask.description !== ask.target) g.appendChild(el("p", null, ask.description));
-  const acts = div("mods-acts");
-  const answer = (allow) => async () => {
-    for (const b of acts.children) b.disabled = true;
-    if (!(await decideAsk(ask, allow).catch(() => false))) say(chat, null, "That was already answered.");
-  };
-  const yes = el("button", "mods-btn primary", "Allow"), no = el("button", "mods-btn", "Deny");
-  yes.addEventListener("click", answer(true));
-  no.addEventListener("click", answer(false));
-  acts.append(yes, no, toTerminal(chat, "More choices in the terminal"));
-  g.appendChild(acts);
-  return g;
 }
 
 /// Claude's question: its options, or the person's own words.
@@ -712,9 +687,6 @@ export function initClaudeChat({ hostState }) {
     if (!b || !focus) return;
     if (b.dataset.view === "chat") openChat(focus.termId);
     else if (chatShown(focus.termId)) openTerminal(focus.termId);
-  });
-  window.addEventListener("notch-asks", () => {
-    for (const chat of chats.values()) if (chat.box) drawWait(chat);
   });
   // A tab brought to the front puts the keyboard in its terminal; under a
   // chat that is out of reach, so the prompt box has it.

@@ -929,11 +929,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "font_faces" => j(crate::fonts::font_faces(arg(&a, "family")?)),
         "font_families" => j(crate::fonts::font_families()),
         "claude_state" => j(crate::claude_state(arg(&a, "panePids")?, arg(&a, "conn")?)?),
-        // The notch's broker and hook (notch.rs); an SSH host's are its
-        // hut-server's. The overlay window itself is native-only.
-        "notch_listen" => j(crate::notch::notch_listen(app.clone(), arg(&a, "install")?, arg(&a, "conn")?)?),
-        "notch_decide" => j(crate::notch::notch_decide(app.clone(), arg(&a, "id")?, arg(&a, "allow")?, arg(&a, "conn")?)?),
-        "notch_hook_remove" => j(crate::notch::notch_hook_remove(arg(&a, "conn")?)?),
         "serve_status" => Ok(super::serve_status(app.clone())),
         "workspace_load" => j(crate::workspace::workspace_load(app.clone(), app.state())?),
         "workspace_update" => j(crate::workspace::workspace_update(
@@ -1124,8 +1119,6 @@ mod tests {
         ),
         ("quick_terminal_configure", "a global hotkey on THIS machine, for the native quick terminal window"),
         ("quick_terminal_hide", "hides the native quick terminal window (quick.rs)"),
-        ("notch_window_configure", "builds or destroys THIS machine's native notch overlay window (notch.rs)"),
-        ("notch_window_frame", "sizes and places the native notch overlay on THIS machine's screen (notch.rs)"),
         (
             "clipboard_write",
             "THIS machine's clipboard via pbcopy/wl-copy; a browser's copy lands on the browser's machine (clipboard.js)",

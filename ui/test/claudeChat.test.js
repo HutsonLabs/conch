@@ -105,16 +105,12 @@ describe("a prompt", () => {
 
 describe("what waits on the person", () => {
   const ask = { id: "1", tool: "Bash" };
-  test("a question here, a permission only by this session's own ask, all else in the terminal", () => {
+  test("a question here, everything else in the terminal", () => {
     expect(waitOf({ state: "busy" })).toBeNull();
     expect(waitOf({ state: "busy", ask: { id: "q" } }).kind).toBe("ask");
     const p = { state: "waiting", waitingFor: "permission prompt" };
-    expect(waitOf(p, ask)).toEqual({ kind: "permission", ask });
-    expect(waitOf(p, null, { notch: false }).text).toContain("With the notch");
-    expect(waitOf(p, null, { notch: true })).toEqual({ kind: "terminal", text: "Claude Code asks for a permission in the terminal." });
-    // An ask the notch still holds after the session moved on isn't offered.
-    expect(waitOf({ state: "busy" }, ask)).toBeNull();
-    expect(waitOf({ state: "waiting", waitingFor: "dialog open" }, ask).kind).toBe("terminal");
+    expect(waitOf(p)).toEqual({ kind: "terminal", text: "Claude Code asks for a permission in the terminal." });
+    expect(waitOf({ state: "waiting", waitingFor: "dialog open" }).kind).toBe("terminal");
   });
   test("a question is answered whole or not at all", () => {
     const qs = [{}, {}];

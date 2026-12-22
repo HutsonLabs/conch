@@ -372,7 +372,7 @@ export const register: Register = on => {
     const isConch = await read($, isInConch)
     const room = Math.max(20, e.props.bodyColumns - 2)
     const clockText = s.state === 'working' || s.state === 'blocked' ? ` · ${elapsed(t - s.since)}` : ''
-    const right = isConch ? `Conch: ${look.tab} · notch · Sessions` : ''
+    const right = isConch ? `Conch: ${look.tab} · Sessions` : ''
     const word = stateWord(s)
     const detail = s.detail === undefined ? '' : ` · ${s.detail}`
     const showRight = right !== '' && room - right.length - 4 >= word.length + clockText.length + 24

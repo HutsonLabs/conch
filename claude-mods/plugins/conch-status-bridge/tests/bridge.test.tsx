@@ -87,7 +87,7 @@ test('a turn drives the pane status, the band, the status line and the timeline'
   const text = (await band.findAll({ type: 'Text' })).map(t => t.text).join('')
   expect(text).toContain('working · Bash: npm test')
   expect(text).toContain('0:00')
-  expect(text).toContain('Conch: tab ◐ · notch · Sessions')
+  expect(text).toContain('Conch: tab ◐ · Sessions')
   expect((await band.find({ type: 'Box' }))?.props.backgroundColor).toBe('#2e2a14')
   await band.unmount()
 

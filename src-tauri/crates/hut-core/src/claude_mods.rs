@@ -757,7 +757,7 @@ fn set_agent_view(ctx: &Ctx, off: bool, managed: &Path) -> Result<(), String> {
     if let Some(by) = agent_view(ctx, managed).elsewhere {
         return Err(format!("Claude's agent view is set by {by}"));
     }
-    crate::notch::edit_json_file(&ctx.home.join(".claude/settings.json"), off, |text| settings_with_agent_view(text, off))
+    crate::json_edit::edit_json_file(&ctx.home.join(".claude/settings.json"), off, |text| settings_with_agent_view(text, off))
         .map_err(|e| e.to_string())
 }
 

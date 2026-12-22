@@ -51,11 +51,9 @@
 //   `lsp://apply-edit`, the WorkspaceEdit a language server asks the window
 //   to apply: it also names its host as `conn`, so an edit that arrives
 //   after the user switched workspaces still lands on that host's files.
-//   The notch's `notch://ask` and `notch://gone` name it too: the answer
-//   goes back to the host whose hook asked. A host's `layout.changed`
-//   (#58, its per-project layout document) reaches the window as
-//   `layout://changed`, its payload plus `conn`; the window's `layout.*`
-//   requests ride the session like any served command (`Sessions::route`
+//   A host's `layout.changed` (#58, its per-project layout document) reaches
+//   the window as `layout://changed`, its payload plus `conn`; the window's
+//   `layout.*` requests ride the session like any served command (`Sessions::route`
 //   sends them by their cap; no dispatch arm answers them).
 //   Any other name a host sends is dropped: the app's own events
 //   (`remote://*`, `file://open`, …) and terminal output are
@@ -1488,8 +1486,7 @@ fn relay(conn: &SshConn, emit: Emit) -> Emit {
             tracing::warn!(host = %conn.host, event = name, "dropped an event that is not a namespace the server pushes");
             return;
         }
-        // A notch ask is answered on the host that holds its hook.
-        if name == "lsp://apply-edit" || name.starts_with("notch://") {
+        if name == "lsp://apply-edit" {
             if let Some(edit) = payload.as_object_mut() {
                 edit.insert("conn".into(), conn_json(&conn));
             }
@@ -1525,7 +1522,7 @@ fn hosted_server_key(key: &str, conn: &SshConn) -> String {
 /// host's `conn` (ui/src/hostLayoutSync.js).
 const LAYOUT_CHANGED: &str = "layout://changed";
 
-const SERVER_EVENT_NAMESPACES: [&str; 5] =["fs://", "git://", "lsp://", "worktree://", "notch://"];
+const SERVER_EVENT_NAMESPACES: [&str; 4] = ["fs://", "git://", "lsp://", "worktree://"];
 
 /// Whether an event a host's server pushed is one to re-emit: named under
 /// one of [`SERVER_EVENT_NAMESPACES`].
