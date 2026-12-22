@@ -207,8 +207,15 @@ fn route(s: TcpStream, routes: &HashMap<String, PathBuf>) {
             Sni::Name(name) => {
                 let up = routes.get(&name).and_then(|p| UnixStream::connect(p).ok());
                 match up {
-                    Some(u) => {
-                        let _ = pass_fd(&u, s.as_raw_fd());
+                    Some(mut u) => {
+                        if pass_fd(&u, s.as_raw_fd()).is_ok() {
+                            // Keep our copy of the socket open until the daemon
+                            // confirms it holds the fd. Dropping it right after
+                            // sendmsg let the daemon read EOF before the
+                            // ClientHello (seen under parallel load on macOS).
+                            let mut ack = [0u8; 1];
+                            let _ = u.read_exact(&mut ack);
+                        }
                     }
                     None => {
                         // Alert, FIN, then drain the ClientHello that is still
@@ -247,8 +254,9 @@ fn start_front(routes: HashMap<String, PathBuf>) -> u16 {
 fn start_daemon(account: &'static str, sock: &Path) {
     let listener = UnixListener::bind(sock).unwrap();
     thread::spawn(move || {
-        for up in listener.incoming().flatten() {
+        for mut up in listener.incoming().flatten() {
             let Ok(mut tcp) = recv_fd(&up) else { continue };
+            let _ = up.write_all(b"k"); // ack: the front may now drop its copy
             let reply = (|| -> io::Result<String> {
                 let mut hdr = [0u8; 5];
                 tcp.read_exact(&mut hdr)?;
