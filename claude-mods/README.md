@@ -47,6 +47,15 @@ Conch, with an older Conch at either end, on a phone or iPad (also beside a
 desktop on the same pane), and when the window or its connection goes, at once
 where the connection ends and within 15 seconds where it just goes quiet.
 
+A session in `claude agents` runs under Claude Code's own daemon, in no pane.
+Its mods link by its job instead (`conch mod link <mod> --job <id>`, once
+`conch panes --json` says `jobs: 1`), and one of them writes a dim
+`conch:<job id>` at the start of the session's status line. The page reads it
+off the pane that has the session open (ui/src/claudeJob.js) and shows that
+session's cards; on the list of agents it says to open one. `conch-detach` has
+no card there: the session is detached already. Settings › Claude mods can also
+turn the agent view off on a host (Claude Code's `disableAgentView`).
+
 An edit collision-guard holds is answered where the person is: on the card
 (which opens the sidebar if it was closed), moving to the terminal's pane if the
 window goes and back when it returns. After 15 minutes on a card the terminal
