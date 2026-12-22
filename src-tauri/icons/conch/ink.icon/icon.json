@@ -3,8 +3,8 @@
     {
       "value": {
         "linear-gradient": [
-          "srgb:0.16863,0.16863,0.18824,1.00000",
-          "srgb:0.04706,0.04706,0.05490,1.00000"
+          "srgb:0.95686,0.95686,0.96078,1.00000",
+          "srgb:0.95686,0.95686,0.96078,1.00000"
         ],
         "orientation": {
           "start": {
@@ -84,6 +84,31 @@
             {
               "appearance": "dark",
               "value": false
+            },
+            {
+              "appearance": "tinted",
+              "value": true
+            }
+          ]
+        },
+        {
+          "name": "glyph-mono",
+          "image-name": "glyph-mono.svg",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          },
+          "hidden-specializations": [
+            {
+              "value": true
+            },
+            {
+              "appearance": "dark",
+              "value": true
             },
             {
               "appearance": "tinted",

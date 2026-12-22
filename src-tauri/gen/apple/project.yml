@@ -73,7 +73,7 @@ targets:
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: midnight
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "ink lagoon sunset shallows abyss pearl coral kelp terminal driftwood mist"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "ink lagoon sunset shallows lilac rose coral kelp driftwood ember pine sky lemon clay bubblegum polar"
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         ENABLE_BITCODE: false
         ARCHS: [arm64]

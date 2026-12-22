@@ -25,13 +25,18 @@
 		C04C1C0DE000000000000202 /* lagoon.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000102 /* lagoon.icon */; };
 		C04C1C0DE000000000000203 /* sunset.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000103 /* sunset.icon */; };
 		C04C1C0DE000000000000204 /* shallows.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000104 /* shallows.icon */; };
-		C04C1C0DE000000000000205 /* abyss.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000105 /* abyss.icon */; };
-		C04C1C0DE000000000000206 /* pearl.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000106 /* pearl.icon */; };
+		C04C1C0DE000000000000205 /* lilac.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000105 /* lilac.icon */; };
+		C04C1C0DE000000000000206 /* rose.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000106 /* rose.icon */; };
 		C04C1C0DE000000000000207 /* coral.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000107 /* coral.icon */; };
 		C04C1C0DE000000000000208 /* kelp.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000108 /* kelp.icon */; };
-		C04C1C0DE000000000000209 /* terminal.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000109 /* terminal.icon */; };
-		C04C1C0DE000000000000210 /* driftwood.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000110 /* driftwood.icon */; };
-		C04C1C0DE000000000000211 /* mist.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000111 /* mist.icon */; };
+		C04C1C0DE000000000000209 /* driftwood.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000109 /* driftwood.icon */; };
+		C04C1C0DE000000000000210 /* ember.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000110 /* ember.icon */; };
+		C04C1C0DE000000000000211 /* pine.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000111 /* pine.icon */; };
+		C04C1C0DE000000000000212 /* sky.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000112 /* sky.icon */; };
+		C04C1C0DE000000000000213 /* lemon.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000113 /* lemon.icon */; };
+		C04C1C0DE000000000000214 /* clay.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000114 /* clay.icon */; };
+		C04C1C0DE000000000000215 /* bubblegum.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000115 /* bubblegum.icon */; };
+		C04C1C0DE000000000000216 /* polar.icon in Resources */ = {isa = PBXBuildFile; fileRef = C04C1C0DE000000000000116 /* polar.icon */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -92,13 +97,18 @@
 		C04C1C0DE000000000000102 /* lagoon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = lagoon.icon; sourceTree = "<group>"; };
 		C04C1C0DE000000000000103 /* sunset.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = sunset.icon; sourceTree = "<group>"; };
 		C04C1C0DE000000000000104 /* shallows.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = shallows.icon; sourceTree = "<group>"; };
-		C04C1C0DE000000000000105 /* abyss.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = abyss.icon; sourceTree = "<group>"; };
-		C04C1C0DE000000000000106 /* pearl.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = pearl.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000105 /* lilac.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = lilac.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000106 /* rose.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = rose.icon; sourceTree = "<group>"; };
 		C04C1C0DE000000000000107 /* coral.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = coral.icon; sourceTree = "<group>"; };
 		C04C1C0DE000000000000108 /* kelp.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = kelp.icon; sourceTree = "<group>"; };
-		C04C1C0DE000000000000109 /* terminal.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = terminal.icon; sourceTree = "<group>"; };
-		C04C1C0DE000000000000110 /* driftwood.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = driftwood.icon; sourceTree = "<group>"; };
-		C04C1C0DE000000000000111 /* mist.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = mist.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000109 /* driftwood.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = driftwood.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000110 /* ember.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = ember.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000111 /* pine.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = pine.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000112 /* sky.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = sky.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000113 /* lemon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = lemon.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000114 /* clay.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = clay.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000115 /* bubblegum.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = bubblegum.icon; sourceTree = "<group>"; };
+		C04C1C0DE000000000000116 /* polar.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = polar.icon; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -268,13 +278,18 @@
 				C04C1C0DE000000000000102 /* lagoon.icon */,
 				C04C1C0DE000000000000103 /* sunset.icon */,
 				C04C1C0DE000000000000104 /* shallows.icon */,
-				C04C1C0DE000000000000105 /* abyss.icon */,
-				C04C1C0DE000000000000106 /* pearl.icon */,
+				C04C1C0DE000000000000105 /* lilac.icon */,
+				C04C1C0DE000000000000106 /* rose.icon */,
 				C04C1C0DE000000000000107 /* coral.icon */,
 				C04C1C0DE000000000000108 /* kelp.icon */,
-				C04C1C0DE000000000000109 /* terminal.icon */,
-				C04C1C0DE000000000000110 /* driftwood.icon */,
-				C04C1C0DE000000000000111 /* mist.icon */,
+				C04C1C0DE000000000000109 /* driftwood.icon */,
+				C04C1C0DE000000000000110 /* ember.icon */,
+				C04C1C0DE000000000000111 /* pine.icon */,
+				C04C1C0DE000000000000112 /* sky.icon */,
+				C04C1C0DE000000000000113 /* lemon.icon */,
+				C04C1C0DE000000000000114 /* clay.icon */,
+				C04C1C0DE000000000000115 /* bubblegum.icon */,
+				C04C1C0DE000000000000116 /* polar.icon */,
 			);
 			name = AppIcons;
 			path = ../../icons/conch;
@@ -350,13 +365,18 @@
 				C04C1C0DE000000000000202 /* lagoon.icon in Resources */,
 				C04C1C0DE000000000000203 /* sunset.icon in Resources */,
 				C04C1C0DE000000000000204 /* shallows.icon in Resources */,
-				C04C1C0DE000000000000205 /* abyss.icon in Resources */,
-				C04C1C0DE000000000000206 /* pearl.icon in Resources */,
+				C04C1C0DE000000000000205 /* lilac.icon in Resources */,
+				C04C1C0DE000000000000206 /* rose.icon in Resources */,
 				C04C1C0DE000000000000207 /* coral.icon in Resources */,
 				C04C1C0DE000000000000208 /* kelp.icon in Resources */,
-				C04C1C0DE000000000000209 /* terminal.icon in Resources */,
-				C04C1C0DE000000000000210 /* driftwood.icon in Resources */,
-				C04C1C0DE000000000000211 /* mist.icon in Resources */,
+				C04C1C0DE000000000000209 /* driftwood.icon in Resources */,
+				C04C1C0DE000000000000210 /* ember.icon in Resources */,
+				C04C1C0DE000000000000211 /* pine.icon in Resources */,
+				C04C1C0DE000000000000212 /* sky.icon in Resources */,
+				C04C1C0DE000000000000213 /* lemon.icon in Resources */,
+				C04C1C0DE000000000000214 /* clay.icon in Resources */,
+				C04C1C0DE000000000000215 /* bubblegum.icon in Resources */,
+				C04C1C0DE000000000000216 /* polar.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -524,7 +544,7 @@
 				ARCHS = (
 					arm64,
 				);
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "ink lagoon sunset shallows abyss pearl coral kelp terminal driftwood mist";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "ink lagoon sunset shallows lilac rose coral kelp driftwood ember pine sky lemon clay bubblegum polar";
 				ASSETCATALOG_COMPILER_APPICON_NAME = midnight;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = "conch_iOS/conch_iOS.entitlements";
@@ -558,7 +578,7 @@
 				ARCHS = (
 					arm64,
 				);
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "ink lagoon sunset shallows abyss pearl coral kelp terminal driftwood mist";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "ink lagoon sunset shallows lilac rose coral kelp driftwood ember pine sky lemon clay bubblegum polar";
 				ASSETCATALOG_COMPILER_APPICON_NAME = midnight;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = "conch_iOS/conch_iOS.entitlements";

@@ -2,15 +2,18 @@
 // for its home-screen icon, and what a stored `appIcon` means (Settings ›
 // Appearance › App icon). Pure: the push to Rust is appIconSync.js.
 
-/// The icons, the default first (app_icon.rs ICONS). Each tile's picture is
+/// The icons, the default first (app_icon.rs ICONS): the Repos app's colour
+/// set (scripts/conch-icons.py VARIANTS). Each tile's picture is
 /// ui/icons/app-icons/<id>.png (scripts/render-app-icons.sh).
 export const APP_ICON_IDS = [
-  "midnight", "ink", "lagoon", "sunset", "shallows", "abyss",
-  "pearl", "coral", "kelp", "terminal", "driftwood", "mist",
+  "midnight", "ink", "lagoon", "sunset", "shallows", "lilac", "rose", "coral", "kelp",
+  "driftwood", "ember", "pine", "sky", "lemon", "clay", "bubblegum", "polar",
 ];
 export const DEFAULT_APP_ICON = "midnight";
 
-export const appIconName = (id) => id.charAt(0).toUpperCase() + id.slice(1);
+/// The name a tile shows: the id capitalized, but for the two-word ones.
+const NAMES = { bubblegum: "Bubble Gum" };
+export const appIconName = (id) => NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
 export const appIconArt = (id) => `icons/app-icons/${id}.png`;
 
 /// The tile a stored value lights: the default for "" and for an id no

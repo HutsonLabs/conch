@@ -33,8 +33,9 @@ Site: ≈88 files, almost all under `site/termhut/`, `design/termhut/`, `worker/
 4. **`hut`-prefixed internals are out of scope** (`hut_core::`, `HUT_PANE`, `hut_sh_*` pane IDs,
    `hutasset:`, `/__hut/stop`, `hut-hook`, `hut-tap`, `/tmp/hut-<uid>`). They're invisible or would
    orphan live holders for no user benefit. Listed in §10 for a later decision.
-5. Historical design files stay as they are: `design/term.hut-icon-atlas.html`,
-   `design/editor-names-r2.md`, `design/pull-guard.html`, `responses/`.
+5. Historical design files stay as they are: `design/editor-names-r2.md`,
+   `design/pull-guard.html`, `responses/`. (The icon atlas was the exception: it is now
+   `design/conch-icon-atlas.html`, regenerated from ui/ by `scripts/conch-icon-atlas.ts`.)
 
 ## 1. Decisions to make before slice 3 (recommendations first)
 

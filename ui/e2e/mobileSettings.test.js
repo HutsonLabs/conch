@@ -190,7 +190,7 @@ describe.skipIf(!ready)("the iPhone's Settings tab", () => {
     }
   }, T);
 
-  test("settings B in the iOS app: twelve App icon tiles, Midnight chosen; a tap chooses another and tells iOS", async () => {
+  test("settings B in the iOS app: seventeen App icon tiles, Midnight chosen; a tap chooses another and tells iOS", async () => {
     // The iOS shell's mark (lib.rs sets it before any page script runs).
     const ui = await openSettingsTab({ init: [() => { window.__HUT_MOBILE__ = "ios"; }] });
     try {
@@ -198,7 +198,8 @@ describe.skipIf(!ready)("the iPhone's Settings tab", () => {
       expect(await ui.page.$$eval(".m-sset", (els) => els.map((e) => e.dataset.group))).toEqual(["theme", "appIcon", "termText", "fonts"]);
       expect(await ui.page.textContent(`${GROUP("appIcon")} .m-sset-head`)).toBe("App icon");
       expect(await texts(ui, ".m-appicon-name")).toEqual([
-        "Midnight", "Ink", "Lagoon", "Sunset", "Shallows", "Abyss", "Pearl", "Coral", "Kelp", "Terminal", "Driftwood", "Mist",
+        "Midnight", "Ink", "Lagoon", "Sunset", "Shallows", "Lilac", "Rose", "Coral", "Kelp",
+        "Driftwood", "Ember", "Pine", "Sky", "Lemon", "Clay", "Bubble Gum", "Polar",
       ]);
       // Every tile's picture loads.
       await ui.page.waitForFunction(() => [...document.querySelectorAll(".m-appicon img")].every((i) => i.complete && i.naturalWidth > 0));

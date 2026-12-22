@@ -11,11 +11,11 @@ import {
 
 const UI = join(import.meta.dir, "..");
 
-test("the twelve icons, Midnight first, the same list as app_icon.rs", () => {
-  expect(APP_ICON_IDS).toHaveLength(12);
+test("the seventeen icons, Midnight first, the same list as app_icon.rs", () => {
+  expect(APP_ICON_IDS).toHaveLength(17);
   expect(APP_ICON_IDS[0]).toBe(DEFAULT_APP_ICON);
   const rust = readFileSync(join(UI, "../src-tauri/src/app_icon.rs"), "utf8");
-  const list = rust.match(/pub const ICONS: \[&str; 12\] = \[([^\]]*)\]/)[1];
+  const list = rust.match(/pub const ICONS: \[&str; 17\] = \[([^\]]*)\]/)[1];
   expect([...list.matchAll(/"([a-z]+)"/g)].map((m) => m[1])).toEqual(APP_ICON_IDS);
 });
 
@@ -57,9 +57,26 @@ test("every tile has its picture", () => {
   for (const id of APP_ICON_IDS) expect(existsSync(join(UI, appIconArt(id)))).toBe(true);
 });
 
-test("names are the ids capitalized", () => {
+test("names are the ids capitalized, Bubble Gum aside", () => {
   expect(appIconName("midnight")).toBe("Midnight");
   expect(appIconName("driftwood")).toBe("Driftwood");
+  expect(appIconName("bubblegum")).toBe("Bubble Gum");
+});
+
+test("the set is the Repos app's: its seventeen colour variants, in its order", () => {
+  const meta = JSON.parse(readFileSync(join(UI, "../src-tauri/icons/conch/variants.json"), "utf8"));
+  expect(["midnight", ...meta.map((v) => v.id).filter((id) => id !== "midnight")]).toEqual(APP_ICON_IDS);
+  for (const v of meta) expect(appIconName(v.id)).toBe(v.name);
+  // Every one has its Icon Composer document and its Dock pictures.
+  for (const id of APP_ICON_IDS) {
+    expect(existsSync(join(UI, `../src-tauri/icons/conch/${id}.icon/icon.json`))).toBe(true);
+    for (const r of ["default", "dark"]) expect(existsSync(join(UI, `../src-tauri/icons/app-icons/${id}-${r}.png`))).toBe(true);
+  }
+});
+
+test("the iOS app offers the same alternates (gen/apple/project.yml)", () => {
+  const yml = readFileSync(join(UI, "../src-tauri/gen/apple/project.yml"), "utf8");
+  expect(yml.match(/ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "([^"]*)"/)[1].split(" ")).toEqual(APP_ICON_IDS.slice(1));
 });
 
 test("the default is stored as '' and an unknown id lights the default", () => {
@@ -67,7 +84,8 @@ test("the default is stored as '' and an unknown id lights the default", () => {
   expect(appIconValue("midnight")).toBe("");
   expect(appIconValue("coral")).toBe("coral");
   expect(appIconShown("")).toBe("midnight");
-  expect(appIconShown("ember")).toBe("midnight");
+  expect(appIconShown("mist")).toBe("midnight"); // no longer offered
+  expect(appIconShown("ember")).toBe("ember");
   expect(appIconShown("kelp")).toBe("kelp");
 });
 

@@ -87,6 +87,31 @@
             },
             {
               "appearance": "tinted",
+              "value": true
+            }
+          ]
+        },
+        {
+          "name": "glyph-mono",
+          "image-name": "glyph-mono.svg",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          },
+          "hidden-specializations": [
+            {
+              "value": true
+            },
+            {
+              "appearance": "dark",
+              "value": true
+            },
+            {
+              "appearance": "tinted",
               "value": false
             }
           ]

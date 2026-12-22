@@ -23,7 +23,7 @@ tr.row td:first-child{border-radius:12px 0 0 12px}tr.row td:last-child{border-ra
 </style>
 
 <h1>Conch: macOS app icons</h1>
-<p class=sub>Twelve Icon Composer documents (<code>src-tauri/icons/conch/*.icon</code>, written by <code>scripts/conch-icons.py</code>). Each one is a gradient ground plus the outline glyph as a glass layer, which Icon Composer lifts with a lit rim and a soft shadow. Dark has its own near-black ground with the glyph in the icon's colour. Clear and Tinted are what macOS makes from the same document. Every image is drawn by <code>ictool</code> (<code>scripts/render-app-icons.sh</code>), so it matches what macOS 27 shows. Pick one in Settings › Appearance › App icon.</p>
+<p class=sub>Seventeen Icon Composer documents (<code>src-tauri/icons/conch/*.icon</code>, written by <code>scripts/conch-icons.py</code>) in the Repos app's colourways (<code>~/code/repos/design system/gomboc-appicon.html</code>): the same names, grounds, inks and order, with Conch's own glyph. Each one is a ground (a gradient, but Ink's plain white and Driftwood's plain amber) plus the outline glyph as a glass layer, which Icon Composer lifts with a lit rim and a soft shadow. Dark has its own near-black ground with the glyph in the icon's dark ink (Lagoon's, Shallows', Pine's and Clay's take their ground's gradient). Clear and Tinted use one white glyph for every icon (macOS greys a coloured glyph by its brightness), so they match across all seventeen. Every image is drawn by <code>ictool</code> (<code>scripts/render-app-icons.sh</code>), so it matches what macOS 27 shows. Pick one in Settings › Appearance › App icon (the Mac's Dock, the iPhone's and iPad's home screen).</p>
 
 <div class=bar>
   <span>Page</span><div class=seg id=page><button data-v=dark class=on>Dark</button><button data-v=light>Light</button></div>
@@ -38,17 +38,22 @@ tr.row td:first-child{border-radius:12px 0 0 12px}tr.row td:last-child{border-ra
 <script>
 const ICONS = [
   ["midnight", "Midnight", "coral on navy", true],
-  ["ink", "Ink", "white on graphite"],
+  ["ink", "Ink", "graphite on white"],
   ["lagoon", "Lagoon", "sand on deep teal"],
   ["sunset", "Sunset", "white on dusk"],
   ["shallows", "Shallows", "white on sea glass"],
-  ["abyss", "Abyss", "nacre on deep violet"],
-  ["pearl", "Pearl", "shell red on pearl"],
+  ["lilac", "Lilac", "plum on lilac"],
+  ["rose", "Rose", "rose red on cream"],
   ["coral", "Coral", "navy on coral"],
   ["kelp", "Kelp", "forest on mint"],
-  ["terminal", "Terminal", "phosphor green"],
-  ["driftwood", "Driftwood", "amber on brown"],
-  ["mist", "Mist", "deep nacre on pale"],
+  ["driftwood", "Driftwood", "brown on amber"],
+  ["ember", "Ember", "cream on crimson"],
+  ["pine", "Pine", "gold on pine"],
+  ["sky", "Sky", "navy on pale sky"],
+  ["lemon", "Lemon", "olive on lemon"],
+  ["clay", "Clay", "cream on terracotta"],
+  ["bubblegum", "Bubble Gum", "white on fuchsia"],
+  ["polar", "Polar", "white on cobalt"],
 ];
 const src = (id, r) => `assets/conch-appicons/${id}-${r}.png`;
 let mode = "Dark";

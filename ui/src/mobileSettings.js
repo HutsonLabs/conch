@@ -316,7 +316,7 @@ function themeSection(sources) {
   return section({ id: "theme", title: "Theme", foot: FOOT }, seg, grid, all);
 }
 
-/// The home screen's icon: the twelve Conch icons as tiles, styled as the
+/// The home screen's icon: the seventeen Conch icons as tiles, styled as the
 /// theme grid is (a ring, a check and a bold name on the chosen one). The
 /// choice is the setting `appIcon`; appIconSync.js hands it to iOS. Only in
 /// the iOS app (appIcons.js appIconPlatform).

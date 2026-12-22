@@ -1,9 +1,10 @@
 """Writes the Conch app icons as Icon Composer documents.
 
 Glyph: the outline path (path7-1) of design/conch.svg with its group transform
-baked in, centred on a 1024pt canvas. Each variant: a gradient background, the
-glyph as a glass layer (Icon Composer lifts it: specular, shadow), and a Dark
-appearance with a near-black ground and the glyph in the variant's colour.
+baked in, centred on a 1024pt canvas. Each variant (the Repos app's colour set,
+VARIANTS): a gradient background, the glyph as a glass layer (Icon Composer
+lifts it: specular, shadow), a Dark appearance with a near-black ground and the
+glyph in the variant's dark ink, and a white glyph for Clear and Tinted.
   python3 -I scripts/conch-icons.py   # writes src-tauri/icons/conch
 
 Also the flat drawings of the default (Midnight) for everywhere Icon Composer
@@ -88,20 +89,31 @@ def grad(stops, top=0.0, bottom=0.85):
 
 DARK_BG = grad(["#2a2a2e", "#0a0a0b"], 0.0, 0.9)
 
-# id, name, background stops, glyph ink, dark glyph ink
+# id, name, background stops, glyph ink, dark glyph ink: the Repos app's
+# seventeen colour variants, in its order (~/code/repos/"design system"/
+# tools/gomboc-appicons.py, which began as this set: Terminal and Mist dropped,
+# Abyss recoloured as Lilac, Pearl renamed Rose, Ink's Default graphite on
+# white, Driftwood's brown on amber, Lagoon's, Shallows', Pine's and Clay's
+# Dark glyphs in their own ground's gradient, and Ember, Pine, Sky, Lemon,
+# Clay, Bubble Gum and Polar new). A solid ground is two equal stops.
 VARIANTS = [
-    ("ink", "Ink", ["#2b2b30", "#0c0c0e"], "#f4f4f5", "#f2f2f4"),
+    ("ink", "Ink", ["#f4f4f5", "#f4f4f5"], ["#2b2b30", "#0c0c0e"], "#f2f2f4"),
     ("midnight", "Midnight", ["#1e3a8a", "#0b1530"], "#ffb4a2", ["#ffd0bf", "#ff7a62"]),
-    ("lagoon", "Lagoon", ["#14958a", "#053b3b"], "#f6e2bd", ["#f6e2bd", "#e0b56f"]),
+    ("lagoon", "Lagoon", ["#14958a", "#053b3b"], "#f6e2bd", ["#14958a", "#053b3b"]),
     ("sunset", "Sunset", ["#ff9a62", "#c2346b"], "#ffffff", ["#ffb36b", "#ff6a5b", "#e0457e"]),
-    ("shallows", "Shallows", ["#7fe3f2", "#1f8fc4"], "#ffffff", ["#a9fff0", "#1fb6c9"]),
-    ("abyss", "Abyss", ["#3b1d5e", "#14061f"], ["#ff9ec7", "#ffcf8a", "#9df3e1"], ["#ffb3d1", "#ffd59a", "#a6f2e2", "#a7b8ff"]),
-    ("pearl", "Pearl", ["#fffaf0", "#efe0c4"], "#8b0909", ["#ff6b5a", "#b3150f"]),
+    ("shallows", "Shallows", ["#7fe3f2", "#1f8fc4"], "#ffffff", ["#7fe3f2", "#1f8fc4"]),
+    ("lilac", "Lilac", ["#ece2ff", "#b7a2ee"], "#33135c", ["#ddd0ff", "#9479ec"]),
+    ("rose", "Rose", ["#fffaf0", "#efe0c4"], "#8b0909", ["#ff6b5a", "#b3150f"]),
     ("coral", "Coral", ["#ffb19a", "#ff6f8a"], "#1b1f4a", ["#ffc2ae", "#ff6f8a"]),
     ("kelp", "Kelp", ["#c9f0a0", "#5fbf8f"], "#0f3b2b", ["#c9f0a0", "#5fbf8f"]),
-    ("terminal", "Terminal", ["#1f2522", "#080a09"], "#3cff8f", "#3cff8f"),
-    ("driftwood", "Driftwood", ["#5a3a22", "#24160d"], "#ffbf5e", ["#ffe08a", "#ff9e3d"]),
-    ("mist", "Mist", ["#eef3ff", "#cfdcf3"], ["#6b5bd6", "#c0548f", "#e0794d"], ["#a99cff", "#f08cc0", "#ffb08a"]),
+    ("driftwood", "Driftwood", ["#ffbf5e", "#ffbf5e"], ["#5a3a22", "#24160d"], ["#ffe08a", "#ff9e3d"]),
+    ("ember", "Ember", ["#c8323a", "#6e0f1f"], "#ffe3c4", ["#ffc46b", "#e83a2a"]),
+    ("pine", "Pine", ["#1f5b3f", "#0b2a1d"], "#f2c94c", ["#1f5b3f", "#0b2a1d"]),
+    ("sky", "Sky", ["#dff1ff", "#8fc4f2"], "#14325c", ["#bfe3ff", "#5aa6ec"]),
+    ("lemon", "Lemon", ["#fff36b", "#f5d016"], "#26351a", ["#fff36b", "#f2c80c"]),
+    ("clay", "Clay", ["#d77a50", "#8f3a1d"], "#fff3e6", ["#d77a50", "#8f3a1d"]),
+    ("bubblegum", "Bubble Gum", ["#ff4fb0", "#c0127e"], "#ffffff", ["#ff8ccf", "#e0218f"]),
+    ("polar", "Polar", ["#3b6dff", "#1534c2"], "#ffffff", ["#6f9bff", "#2a55f0"]),
 ]
 
 DEFAULT = "midnight"
@@ -127,20 +139,25 @@ def flat_svg(bg, ink, *, tile=True, ground=True, glyph=True, glyph_scale=1.0, si
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}"><defs>{defs}</defs>{body}</svg>\n'
 
 POS = {"scale": 1, "translation-in-points": [0, 0]}
-def layer(name, image, light):
-    """light=True: the Default glyph, hidden in Dark and Tinted; else the Dark
-    glyph, shown only there. Tinted (which Clear is drawn from too) gets the
-    Dark glyph because macOS makes those from the glyph's brightness, and a
-    dark glyph on a pale ground (Pearl, Coral, Kelp, Mist) would vanish."""
+MONO = "#ffffff"     # the one symbol every icon shows in Clear and Tinted (as Repos')
+def layer(name, image, shown):
+    """A glass layer shown only in the appearances named in shown (of
+    "light", "dark", "tinted"; Clear is drawn from the tinted appearance).
+    Tinted gets a plain white glyph: macOS makes the Clear and Tinted symbols
+    from the brightness of that appearance's layers, so a coloured ink there
+    (Lagoon's and Pine's dark teal and green, Rose's red) would give every
+    icon a different grey, or none."""
     return {"name": name, "image-name": image, "glass": True, "position": POS,
-            "hidden-specializations": [{"value": not light}, {"appearance": "dark", "value": light},
-                                       {"appearance": "tinted", "value": light}]}
+            "hidden-specializations": [{"value": "light" not in shown},
+                                       {"appearance": "dark", "value": "dark" not in shown},
+                                       {"appearance": "tinted", "value": "tinted" not in shown}]}
 
 def document(bg, ink, dark_ink):
     return {
         "fill-specializations": [{"value": grad(bg)}, {"appearance": "dark", "value": DARK_BG}],
         "groups": [{
-            "layers": [layer("glyph", "glyph.svg", True), layer("glyph-dark", "glyph-dark.svg", False)],
+            "layers": [layer("glyph", "glyph.svg", {"light"}), layer("glyph-dark", "glyph-dark.svg", {"dark"}),
+                       layer("glyph-mono", "glyph-mono.svg", {"tinted"})],
             "position": POS,
             "shadow": {"kind": "neutral", "opacity": 0.5},
             "translucency": {"enabled": True, "value": 0.3},
@@ -154,6 +171,10 @@ if __name__ == "__main__":
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "conch-outline.svg"), "w") as fh:
         fh.write(glyph_svg("#000"))
+    ids = {v[0] for v in VARIANTS}
+    for name in os.listdir(out):   # documents of icons no longer offered
+        if name.endswith(".icon") and name[:-5] not in ids:
+            shutil.rmtree(os.path.join(out, name))
     meta = []
     for k, (vid, name, bg, ink, dark) in enumerate(VARIANTS):
         doc = os.path.join(out, f"{vid}.icon")
@@ -161,6 +182,7 @@ if __name__ == "__main__":
         os.makedirs(os.path.join(doc, "Assets"))
         with open(os.path.join(doc, "Assets", "glyph.svg"), "w") as fh: fh.write(glyph_svg(ink))
         with open(os.path.join(doc, "Assets", "glyph-dark.svg"), "w") as fh: fh.write(glyph_svg(dark))
+        with open(os.path.join(doc, "Assets", "glyph-mono.svg"), "w") as fh: fh.write(glyph_svg(MONO))
         with open(os.path.join(doc, "icon.json"), "w") as fh: json.dump(document(bg, ink, dark), fh, indent=2)
         meta.append({"id": vid, "name": name, "ground": bg, "ink": ink})
     with open(os.path.join(out, "variants.json"), "w") as fh: json.dump(meta, fh, indent=2)

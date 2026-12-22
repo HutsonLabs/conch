@@ -22,27 +22,33 @@
 // icon back (nil), which follows the style, and the settings row says so.
 //
 // iOS has the API macOS lacks. The app is built with every .icon document
-// (gen/apple/project.yml): Midnight as the primary icon, the other eleven as
+// (gen/apple/project.yml): Midnight as the primary icon, the other sixteen as
 // alternate icons, so each keeps its real Dark, Clear and Tinted appearances.
 // Choosing one is UIApplication.setAlternateIconName (nil for Midnight); iOS
 // keeps the choice and restyles it itself, so there is nothing to save or
 // apply again here.
 
-/// The icons offered, the default first. Display names are the ids
-/// capitalized (ui/src/appIcons.js keeps the same list).
-pub const ICONS: [&str; 12] = [
+/// The icons offered, the default first: the Repos app's colour set
+/// (scripts/conch-icons.py VARIANTS). Display names are the ids capitalized,
+/// Bubble Gum aside (ui/src/appIcons.js keeps the same list and the names).
+pub const ICONS: [&str; 17] = [
     "midnight",
     "ink",
     "lagoon",
     "sunset",
     "shallows",
-    "abyss",
-    "pearl",
+    "lilac",
+    "rose",
     "coral",
     "kelp",
-    "terminal",
     "driftwood",
-    "mist",
+    "ember",
+    "pine",
+    "sky",
+    "lemon",
+    "clay",
+    "bubblegum",
+    "polar",
 ];
 
 /// The icon the app is built with: choosing it is choosing the bundle's own.
@@ -365,7 +371,7 @@ mod tests {
     #[test]
     fn ids_settle() {
         assert_eq!(settle("lagoon"), "lagoon");
-        assert_eq!(settle("mist"), "mist");
+        assert_eq!(settle("bubblegum"), "bubblegum");
         assert_eq!(settle(""), "");
         assert_eq!(
             settle("midnight"),
@@ -373,9 +379,9 @@ mod tests {
             "the default is the bundle's own icon"
         );
         assert_eq!(
-            settle("ember"),
+            settle("mist"),
             "",
-            "an unknown id settles to the app's own"
+            "an id no longer offered (or never) settles to the app's own"
         );
         assert_eq!(settle("../midnight"), "");
     }

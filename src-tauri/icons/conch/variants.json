@@ -3,10 +3,13 @@
     "id": "ink",
     "name": "Ink",
     "ground": [
+      "#f4f4f5",
+      "#f4f4f5"
+    ],
+    "ink": [
       "#2b2b30",
       "#0c0c0e"
-    ],
-    "ink": "#f4f4f5"
+    ]
   },
   {
     "id": "midnight",
@@ -45,21 +48,17 @@
     "ink": "#ffffff"
   },
   {
-    "id": "abyss",
-    "name": "Abyss",
+    "id": "lilac",
+    "name": "Lilac",
     "ground": [
-      "#3b1d5e",
-      "#14061f"
+      "#ece2ff",
+      "#b7a2ee"
     ],
-    "ink": [
-      "#ff9ec7",
-      "#ffcf8a",
-      "#9df3e1"
-    ]
+    "ink": "#33135c"
   },
   {
-    "id": "pearl",
-    "name": "Pearl",
+    "id": "rose",
+    "name": "Rose",
     "ground": [
       "#fffaf0",
       "#efe0c4"
@@ -85,34 +84,78 @@
     "ink": "#0f3b2b"
   },
   {
-    "id": "terminal",
-    "name": "Terminal",
-    "ground": [
-      "#1f2522",
-      "#080a09"
-    ],
-    "ink": "#3cff8f"
-  },
-  {
     "id": "driftwood",
     "name": "Driftwood",
     "ground": [
-      "#5a3a22",
-      "#24160d"
-    ],
-    "ink": "#ffbf5e"
-  },
-  {
-    "id": "mist",
-    "name": "Mist",
-    "ground": [
-      "#eef3ff",
-      "#cfdcf3"
+      "#ffbf5e",
+      "#ffbf5e"
     ],
     "ink": [
-      "#6b5bd6",
-      "#c0548f",
-      "#e0794d"
+      "#5a3a22",
+      "#24160d"
     ]
+  },
+  {
+    "id": "ember",
+    "name": "Ember",
+    "ground": [
+      "#c8323a",
+      "#6e0f1f"
+    ],
+    "ink": "#ffe3c4"
+  },
+  {
+    "id": "pine",
+    "name": "Pine",
+    "ground": [
+      "#1f5b3f",
+      "#0b2a1d"
+    ],
+    "ink": "#f2c94c"
+  },
+  {
+    "id": "sky",
+    "name": "Sky",
+    "ground": [
+      "#dff1ff",
+      "#8fc4f2"
+    ],
+    "ink": "#14325c"
+  },
+  {
+    "id": "lemon",
+    "name": "Lemon",
+    "ground": [
+      "#fff36b",
+      "#f5d016"
+    ],
+    "ink": "#26351a"
+  },
+  {
+    "id": "clay",
+    "name": "Clay",
+    "ground": [
+      "#d77a50",
+      "#8f3a1d"
+    ],
+    "ink": "#fff3e6"
+  },
+  {
+    "id": "bubblegum",
+    "name": "Bubble Gum",
+    "ground": [
+      "#ff4fb0",
+      "#c0127e"
+    ],
+    "ink": "#ffffff"
+  },
+  {
+    "id": "polar",
+    "name": "Polar",
+    "ground": [
+      "#3b6dff",
+      "#1534c2"
+    ],
+    "ink": "#ffffff"
   }
 ]
