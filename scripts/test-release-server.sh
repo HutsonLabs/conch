@@ -234,6 +234,9 @@ publish_fixture() {
   mkdir -p "$root/scripts/lib"
   echo "# stub: the scratch copy may run anywhere" > "$root/scripts/lib/runner-only.sh"
   cp "$ROOT/scripts/latest-json-linux.sh" "$root/scripts/latest-json-linux.sh"
+  # What publish-release.sh runs on latest.json before it goes up (every
+  # URL it names answers; the fixture's curl stub answers them).
+  cp "$ROOT/scripts/latest-json-check.sh" "$root/scripts/latest-json-check.sh"
   # The install scripts, published under their names and their old ones.
   mkdir -p "$root/scripts/wsl"
   cp "$ROOT/scripts/conch-install.sh" "$root/scripts/"
@@ -325,6 +328,8 @@ case "\$url" in
   */releases/7/assets)       echo '[]' ;;
   */releases/7)              echo '{"draft": false, "html_url": "https://github.com/x/releases/tag/v$PV"}' ;;
   https://uploads.github.com/*) echo '{"name": "f", "size": 1}' ;;
+  # latest-json-check.sh's one-byte GET of each URL latest.json names.
+  https://hutsonlabs.com/conch/releases/download/v$PV/*) ;;
   *)                         exit 22 ;;
 esac
 EOF

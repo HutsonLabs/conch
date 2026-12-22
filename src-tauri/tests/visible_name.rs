@@ -22,9 +22,6 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, &str)] = &[
     // Theme cards read an author of "term.hut" (themes saved before 27.1) as the app's own.
     ("ui/src/settingsModal.js", r#"["Conch", "term.hut"].includes(src.author)"#),
-    // The phone's empty-state example: a server with a *project* named term.hut (the repo).
-    ("ui/src/mobileNowModel.js", r#"name: "term.hut", sub: "a project""#),
-    ("ui/src/mobileNowModel.js", "has the project term.hut on branch main"),
     // The config file's directory through 26.12.15, moved to ~/.config/conch at launch.
     ("src-tauri/src/config.rs", r#"const LEGACY_DIR: &str = "term.hut";"#),
     // How a Flatpak `th` script written before 27.1 is recognised as ours.
