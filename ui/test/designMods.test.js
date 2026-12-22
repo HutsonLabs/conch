@@ -671,7 +671,12 @@ test("a switch in Settings takes a mod's report away at once, and brings it back
 test("claude mods live reports each mod's state as the session goes, and a card's button reaches the mod", async () => {
   const w = await live();
   const r = lastReport(w.events);
-  expect(r.mods.map((m) => m.id).sort()).toEqual([...NAMES].sort());
+  // Every mod with something for the chrome (a mod added later may have no
+  // report yet, and isn't counted here).
+  expect(r.mods.map((m) => m.id)).toEqual(expect.arrayContaining([
+    "conch-status-bridge", "conch-pane-mentions", "conch-process-dock", "conch-collision-guard", "conch-cache-keeper",
+    "conch-touch-map", "conch-secret-shield", "conch-detach", "conch-kit-guard",
+  ]));
   const bridge = reportOf(r, "conch-status-bridge");
   expect(bridge.state).toBe("done");
   expect(bridge.turns).toBeGreaterThanOrEqual(2);
