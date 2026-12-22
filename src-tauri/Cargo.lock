@@ -2566,9 +2566,12 @@ dependencies = [
  "hut-proto",
  "hut-server",
  "libc",
+ "rcgen",
+ "rustls",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
 ]

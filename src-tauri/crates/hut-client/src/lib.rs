@@ -23,6 +23,7 @@
 // so tests can pause time and step through minutes of outage instantly.
 
 pub mod client;
+pub mod direct;
 pub mod mem;
 pub mod tailnet;
 pub mod transport;
