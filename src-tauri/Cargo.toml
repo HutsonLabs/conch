@@ -173,3 +173,7 @@ hut-proto = { path = "crates/hut-proto", features = ["fake"] }
 # its sockets. Both already in the graph through hut-server.
 vt100 = "0.18"
 tempfile = "3"
+# The PQ-only TLS spike (tests/pq_tls_spike.rs, plan conch-direct §3 D2, issue #70):
+# rustls with the aws-lc-rs provider, and rcgen for the pinned self-signed certs.
+rustls = "0.23.43"
+rcgen = "0.14"
