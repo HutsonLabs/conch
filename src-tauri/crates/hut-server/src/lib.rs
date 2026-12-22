@@ -22,6 +22,8 @@
 // chrome, and a card's button back (`conch mod link`, `mods.*`).
 // `claude_mods` registers Conch's Claude Code mods (carried in the binary)
 // with this host's Claude Code when the daemon starts.
+// `devices` is `conch-server devices add|list|revoke`: the authorized_devices
+// file in the data dir, written atomically at 0600 (CD6).
 // `identity` is the server's Ed25519 identity key (`identity.key` in the data
 // dir) and what `conch-server identity [--json]` prints about it.
 // `tailnet` is the opt-in listener on the host's tailnet addresses that
@@ -34,6 +36,7 @@ pub mod attempt;
 pub mod claude_mods;
 pub mod ctl;
 pub mod daemon;
+pub mod devices;
 pub mod disclaim;
 pub mod handlers;
 pub mod hold;

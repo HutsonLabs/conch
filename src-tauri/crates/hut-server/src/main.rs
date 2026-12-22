@@ -193,6 +193,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// The devices admitted to this account (`authorized_devices` in the data
+    /// dir): `add <public-key>`, `list`, `revoke <fingerprint>`.
+    Devices {
+        #[command(subcommand)]
+        cmd: DevicesCmd,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -259,6 +265,11 @@ fn main() -> ExitCode {
             ServiceCmd::Status => hut_server::service::status(),
         }),
         Cmd::Identity { json } => hut_server::identity::cli(json),
+        Cmd::Devices { cmd } => hut_server::devices::cli(match cmd {
+            DevicesCmd::Add { public_key, label, how } => hut_server::devices::Command::Add { key: public_key, label, how },
+            DevicesCmd::List { json } => hut_server::devices::Command::List { json },
+            DevicesCmd::Revoke { fingerprint } => hut_server::devices::Command::Revoke { fingerprint },
+        }),
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -299,6 +310,29 @@ enum ServiceCmd {
     Uninstall,
     /// Say whether the service is installed, enabled and running.
     Status,
+}
+
+#[derive(Subcommand)]
+enum DevicesCmd {
+    /// Admit a device by its public key (`ed25519:<base64>`).
+    Add {
+        /// The device's public key, as `ed25519:<base64>`.
+        public_key: String,
+        /// A name for the device (default "device"); may hold spaces.
+        #[arg(long)]
+        label: Option<String>,
+        /// How the device proves itself: KEY (default) or PASSWORD.
+        #[arg(long, default_value = "KEY")]
+        how: String,
+    },
+    /// List the admitted devices.
+    List {
+        /// Print a JSON object ({"devices": [...]}) instead of lines of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke the device with this fingerprint (`ed25519:SHA256:<base64>`).
+    Revoke { fingerprint: String },
 }
 
 #[derive(Subcommand)]
