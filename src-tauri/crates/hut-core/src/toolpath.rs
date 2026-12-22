@@ -65,6 +65,8 @@ use crate::sync::{unpoisoned, LockExt};
 pub const TOOL_VARS: &[&str] = &[
     "PATH",
     "HOME",
+    // Read, not used, by hut_core::claude_mods (agent_view).
+    "CLAUDE_CODE_DISABLE_AGENT_VIEW",
     "BUN_INSTALL",
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",

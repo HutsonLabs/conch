@@ -4,7 +4,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { AgentLine, DetachedAgent } from '../types'
 import { conch, conchPane, conchTry, oneLine } from './conch'
 import { INK, clip } from './look'
-import { pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'detach'
 const agent = atom({ plugin: 'conch-detach', key: 'agent' } as const, null)
@@ -211,6 +211,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 }
 
 export const register: Register = on => {
+  drawBeacon(on)
   on('state.set', { plugin: 'conch-detach', key: 'agent' }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()
@@ -234,6 +235,8 @@ export const register: Register = on => {
     if (e.isInteractive) {
       startSidebar($, {
         mod: 'conch-detach',
+        // A background session is detached already.
+        isForegroundOnly: true,
         report: () => card($),
         onShown: async isShown => {
           await update($, inSidebar, () => isShown)

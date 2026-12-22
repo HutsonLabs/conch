@@ -473,11 +473,11 @@ pub(crate) fn pty_spawn_impl(
                             // (ui/src/claudeModsModel.js).
                             let mods_app = app.clone();
                             let mods_event = format!("pty://mods/{term_id}");
-                            att.on_mods(move |now, mods| {
+                            att.on_mods(move |now, job, mods| {
                                 web::emit_all(
                                     &mods_app,
                                     &mods_event,
-                                    serde_json::json!({ "gen": my_gen, "now": now, "mods": mods }),
+                                    serde_json::json!({ "gen": my_gen, "now": now, "job": job, "mods": mods }),
                                 )
                             });
                             att.start(
@@ -1086,6 +1086,24 @@ pub(crate) fn set_mods_shown(state: &AppState, term_id: &str, mods: Option<Vec<S
         Some(ModsOf::There(watch)) => watch.shows(mods),
         None => {}
     }
+}
+
+/// Terminal `term_id` shows background session `job` now (`claude agents`;
+/// the page reads the id off its screen, ui/src/claudeJob.js), so its cards
+/// are that session's; None: no such session, the pane's own mods again.
+/// False when the terminal has no pane to hear mods in (yet).
+#[tauri::command(async)]
+fn claude_mods_viewing(state: State<'_, AppState>, term_id: String, job: Option<String>) -> Result<bool, String> {
+    if job.as_deref().is_some_and(|j| hut_proto::mods::job_pane(j).is_none()) {
+        return Err("not a background session's id".into());
+    }
+    match mods_of(&state, &term_id) {
+        #[cfg(desktop)]
+        Some(ModsOf::Here(att)) => att.mods_viewing(job),
+        Some(ModsOf::There(watch)) => watch.viewing(job),
+        None => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// A card's button, back to its mod in terminal `term_id`'s pane.
@@ -3146,9 +3164,11 @@ pub fn run() {
             claude_mods::claude_mods_list,
             #[cfg(desktop)]
             claude_mods::claude_mods_set,
+            claude_mods::claude_agent_view_set,
             pty_spawn,
             pty_write,
             claude_mods_shown,
+            claude_mods_viewing,
             claude_mod_action,
             pty_resize,
             pty_kill,

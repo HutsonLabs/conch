@@ -837,19 +837,32 @@ pub(crate) struct Attachment {
 type SizeFn = Arc<dyn Fn(u16, u16) + Send + Sync>;
 
 /// Told what a pane's Claude Code mods report: this machine's clock (Unix
-/// ms) and the whole set.
-type ModsFn = Arc<dyn Fn(u64, &[serde_json::Value]) + Send + Sync>;
+/// ms), the background session they are of if the pane shows one, and the
+/// whole set.
+type ModsFn = Arc<dyn Fn(u64, Option<&str>, &[serde_json::Value]) + Send + Sync>;
 
 /// A tab's watch of one pane's mods.
 struct LocalMods {
     hub: Arc<ModsHub>,
     client: String,
+    /// The background session the pane shows, whose mods are watched instead
+    /// (hut_proto::mods::job_pane), and the mods the page draws.
+    job: Option<String>,
+    shows: Option<Vec<String>>,
+}
+
+/// A tab that watches: what (a pane, or a job), its client name, and how it
+/// is told.
+struct ModsTab {
+    of: String,
+    client: String,
+    tell: ModsFn,
 }
 
 /// One holders dir's watcher (hut_server::mods), and the tabs it tells.
 struct ModsHub {
     watcher: Arc<hut_server::mods::Watcher>,
-    tabs: Arc<Mutex<Vec<(String, String, ModsFn)>>>,
+    tabs: Arc<Mutex<Vec<ModsTab>>>,
 }
 
 /// `dir`'s hub: this machine's panes are all in one dir, so in the app there
@@ -860,11 +873,12 @@ fn mods_hub(dir: &HoldersDir) -> Arc<ModsHub> {
     if let Some((_, hub)) = hubs.iter().find(|(d, _)| *d == dir.dir) {
         return hub.clone();
     }
-    let tabs: Arc<Mutex<Vec<(String, String, ModsFn)>>> = Arc::default();
+    let tabs: Arc<Mutex<Vec<ModsTab>>> = Arc::default();
     let told = tabs.clone();
     let watcher = hut_server::mods::Watcher::new(dir.clone(), move |c| {
-        let tells: Vec<ModsFn> = lock(&told).iter().filter(|(p, ..)| *p == c.pane).map(|(_, _, f)| f.clone()).collect();
-        tells.iter().for_each(|f| f(c.now, &c.mods));
+        let tells: Vec<ModsFn> = lock(&told).iter().filter(|t| t.of == c.pane).map(|t| t.tell.clone()).collect();
+        let job = c.pane.strip_prefix("job:");
+        tells.iter().for_each(|f| f(c.now, job, &c.mods));
     });
     let hub = Arc::new(ModsHub { watcher, tabs });
     hubs.push((dir.dir.clone(), hub.clone()));
@@ -941,27 +955,53 @@ impl Attachment {
 
     /// Who hears what the pane's Claude Code mods report: the set as it
     /// stands, and then whenever it changes, until the tab lets go.
-    pub(crate) fn on_mods(&self, tell: impl Fn(u64, &[serde_json::Value]) + Send + Sync + 'static) {
+    pub(crate) fn on_mods(&self, tell: impl Fn(u64, Option<&str>, &[serde_json::Value]) + Send + Sync + 'static) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let client = format!("tab-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let hub = mods_hub(&self.dir);
-        lock(&hub.tabs).push((self.pane.clone(), client.clone(), Arc::new(tell)));
-        *lock(&self.mods) = Some(LocalMods { hub, client });
+        lock(&hub.tabs).push(ModsTab { of: self.pane.clone(), client: client.clone(), tell: Arc::new(tell) });
+        *lock(&self.mods) = Some(LocalMods { hub, client, job: None, shows: None });
         self.mods_shown(None);
     }
 
     /// Say which mods the page draws a card for (None: it doesn't know).
     pub(crate) fn mods_shown(&self, shows: Option<Vec<String>>) {
-        if let Some(m) = &*lock(&self.mods) {
-            let watch = hut_proto::mods::Watch { pane: self.pane.clone(), client: m.client.clone(), shows, fresh: false, gone: false };
-            m.hub.watcher.watch(watch, None);
+        if let Some(m) = &mut *lock(&self.mods) {
+            m.shows = shows;
+            self.watch_mods(m, false, false);
         }
+    }
+
+    /// The pane shows background session `job` (None: none, its own): that
+    /// session's mods are heard in place of the pane's.
+    pub(crate) fn mods_viewing(&self, job: Option<String>) {
+        if let Some(m) = &mut *lock(&self.mods) {
+            if m.job == job {
+                return;
+            }
+            self.watch_mods(m, false, true);
+            m.job = job;
+            let of = self.mods_of(m);
+            lock(&m.hub.tabs).iter_mut().filter(|t| t.client == m.client).for_each(|t| t.of.clone_from(&of));
+            self.watch_mods(m, true, false);
+        }
+    }
+
+    /// What tab `m` watches: the job the pane shows, else the pane.
+    fn mods_of(&self, m: &LocalMods) -> String {
+        m.job.as_deref().and_then(hut_proto::mods::job_pane).unwrap_or_else(|| self.pane.clone())
+    }
+
+    fn watch_mods(&self, m: &LocalMods, fresh: bool, gone: bool) {
+        let shows = m.shows.clone();
+        let watch = hut_proto::mods::Watch { pane: self.mods_of(m), client: m.client.clone(), shows, fresh, gone };
+        m.hub.watcher.watch(watch, None);
     }
 
     /// A card's button, to its mod.
     pub(crate) fn mods_act(&self, module: String, action: String, target: Option<String>) -> Result<(), String> {
-        let hub = lock(&self.mods).as_ref().map(|m| m.hub.clone()).ok_or("the pane is gone")?;
-        hub.watcher.act(&hut_proto::mods::Act { pane: self.pane.clone(), module, action, target })
+        let (hub, pane) = lock(&self.mods).as_ref().map(|m| (m.hub.clone(), self.mods_of(m))).ok_or("the pane is gone")?;
+        hub.watcher.act(&hut_proto::mods::Act { pane, module, action, target })
     }
 
     /// Read the pane's program status off the holder's record and tell it
@@ -1150,10 +1190,8 @@ impl Attachment {
     pub(crate) fn detach(&self) {
         self.detached.store(true, Ordering::SeqCst);
         if let Some(m) = lock(&self.mods).take() {
-            lock(&m.hub.tabs).retain(|(_, c, _)| *c != m.client);
-            let watch =
-                hut_proto::mods::Watch { pane: self.pane.clone(), client: m.client, shows: None, fresh: false, gone: true };
-            m.hub.watcher.watch(watch, None);
+            lock(&m.hub.tabs).retain(|t| t.client != m.client);
+            self.watch_mods(&m, false, true);
         }
         self.out.close();
         let _ = lock(&self.conn).shutdown(std::net::Shutdown::Both);

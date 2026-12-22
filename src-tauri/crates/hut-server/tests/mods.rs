@@ -8,7 +8,8 @@
 //!   or a daemon that dies puts it back in the terminal.
 //! - A card's button reaches that mod and no other.
 //! - A session that ends takes its reports with it.
-//! - A process in no pane gets no link.
+//! - A process in no pane gets no link, but a background session's (`--job`)
+//!   is watched and acted on by its job, apart from every pane.
 
 mod support;
 
@@ -221,4 +222,125 @@ fn a_process_in_no_pane_gets_no_link() {
     let o = cmd.args(["conch", "mod", "link", GUARD]).env("HUT_PANE", PANE).stdin(Stdio::null()).output().unwrap();
     assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(o.stdout.is_empty());
+}
+
+const JOB: &str = "d7fe4c93";
+
+/// Kills the links it holds on drop.
+struct Links(Vec<std::process::Child>);
+
+impl Drop for Links {
+    fn drop(&mut self) {
+        for c in &mut self.0 {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Links for `names` of background job `job`, held as its session's mods do:
+/// by processes in no pane, whatever pane the environment names.
+fn job_with(home: &Home, job: &str, names: &[&str]) -> (Links, Vec<Mod>) {
+    let dir = home.scratch(&format!("job-{job}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut links = Links(Vec::new());
+    let mods = names
+        .iter()
+        .map(|n| {
+            let out = dir.join(format!("{n}.out"));
+            let mut cmd = home.command();
+            cmd.args(["conch", "mod", "link", n, "--job", job]).env("HUT_PANE", PANE);
+            let mut child = cmd.stdin(Stdio::piped()).stdout(std::fs::File::create(&out).unwrap()).spawn().unwrap();
+            let input = std::os::fd::OwnedFd::from(child.stdin.take().unwrap()).into();
+            links.0.push(child);
+            let m = Mod { input, out };
+            m.until_shown(false, WAIT);
+            m
+        })
+        .collect();
+    (links, mods)
+}
+
+fn watch_of(c: &mut Client, of: &str, client: &str, shows: Option<&[&str]>) {
+    c.ok("mods.watch", json!({ "pane": of, "client": client, "shows": shows, "fresh": true }));
+}
+
+/// The next set told for `of` that has `n` reports.
+fn set_of(c: &mut Client, of: &str, n: usize) -> Vec<Value> {
+    let e = c
+        .wait_event(WAIT, |e| {
+            e.name == "mods.changed" && e.payload["pane"] == of && e.payload["mods"].as_array().unwrap().len() == n
+        })
+        .unwrap_or_else(|| panic!("no set of {n} for {of}"));
+    e.payload["mods"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_background_sessions_mods_are_watched_by_its_job() {
+    let home = Home::new();
+    let _h = holders(&home);
+    let mut c = Client::connect_as(&home, "ws", MAC, 1);
+    let mut of_pane = pane_with(&home, &mut c, PANE, &[GUARD]);
+    let (_l1, mut one) = job_with(&home, JOB, &[GUARD, SHIELD]);
+    let (_l2, mut two) = job_with(&home, "0a1b2c3d", &[GUARD]);
+    of_pane[0].report(json!({ "of": "pane" }));
+    one[0].report(json!({ "of": "one" }));
+    two[0].report(json!({ "of": "two" }));
+
+    // Two tabs, each on its own session; neither hears the pane's, though
+    // both sessions inherited its name.
+    let (a, b) = (format!("job:{JOB}"), "job:0a1b2c3d");
+    watch_of(&mut c, &a, "tab-1", Some(&[GUARD]));
+    assert_eq!(set_of(&mut c, &a, 1)[0]["of"], "one");
+    watch_of(&mut c, b, "tab-2", Some(&[GUARD]));
+    assert_eq!(set_of(&mut c, b, 1)[0]["of"], "two");
+    one[0].until_shown(true, WAIT);
+    two[0].until_shown(true, WAIT);
+    assert_eq!(of_pane[0].shown(), Some(false));
+
+    // A button goes to the session its tab shows, and no other.
+    c.ok("mods.act", json!({ "pane": a, "mod": GUARD, "action": "allow", "target": null }));
+    assert!(wait_until(WAIT, || one[0].acts().len() == 1));
+    assert!(two[0].acts().is_empty() && of_pane[0].acts().is_empty());
+
+    // A second tab on the first session, with no card for it: one no is a no.
+    watch_of(&mut c, &a, "tab-3", Some(&[]));
+    one[0].until_shown(false, WAIT);
+    c.ok("mods.watch", json!({ "pane": a, "client": "tab-3", "gone": true }));
+    one[0].until_shown(true, WAIT);
+
+    // The tab goes back to the list: the session's mods draw again, and a
+    // session nobody watches takes no button.
+    c.ok("mods.watch", json!({ "pane": a, "client": "tab-1", "gone": true }));
+    one[0].until_shown(false, WAIT);
+    for of in [a.as_str(), "job:ffffffff", "job:../../x"] {
+        let id = c.send(request_with("mods.act", &json!({ "pane": of, "mod": GUARD, "action": "allow" })));
+        let reply = c.wait_reply(id, WAIT);
+        assert!(reply_result("mods.act", reply).is_err(), "{of}");
+    }
+    assert_eq!(one[0].acts().len(), 1);
+}
+
+#[test]
+fn one_of_a_jobs_mods_has_the_beacon_and_hands_it_on() {
+    let home = Home::new();
+    let _h = holders(&home);
+    let (mut links, mods) = job_with(&home, JOB, &[GUARD, SHIELD]);
+    let has = |m: &Mod| m.lines().iter().rev().find_map(|l| l["beacon"].as_bool()).unwrap_or(false);
+    assert!(wait_until(WAIT, || has(&mods[0]) != has(&mods[1])), "one has it");
+    let first = usize::from(has(&mods[1]));
+    links.0[first].kill().unwrap();
+    links.0[first].wait().unwrap();
+    assert!(wait_until(WAIT, || has(&mods[1 - first])), "the other takes it over");
+}
+
+#[test]
+fn a_job_link_needs_a_jobs_id() {
+    let home = Home::new();
+    let _h = holders(&home);
+    for bad in ["", "xyz", "../../etc", "D7FE4C93", "d7fe4c93a"] {
+        let mut cmd = home.command();
+        let o = cmd.args(["conch", "mod", "link", GUARD, "--job", bad]).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{bad:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
 }

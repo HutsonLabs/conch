@@ -8,7 +8,9 @@
 // remote::term's tap, to the tab's `pty://mods`. While the session is down
 // the tab is given an empty set: its cards could neither change nor answer,
 // and the host, no longer hearing the watch, has the mods draw in the
-// terminal again. A server without the `mods` capability is never asked.
+// terminal again. While the pane shows a background session (`viewing`, what
+// the page read off its screen) the watch is of that job's links
+// (`hut_proto::mods::job_pane`) and not the pane's. A server without the `mods` capability is never asked.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -18,6 +20,8 @@ use hut_proto::mods::{self, Act, Watch};
 use super::term::{Cap, Screen, Sent};
 
 struct State {
+    /// The background session the pane shows.
+    job: Option<String>,
     shows: Option<Vec<String>>,
     ended: bool,
     /// Bumped by whatever wants the next `mods.watch` said now.
@@ -51,7 +55,7 @@ impl ModsWatch {
             client: client_name(),
             cap,
             screen,
-            state: Mutex::new(State { shows: None, ended: false, turn: 0 }),
+            state: Mutex::new(State { job: None, shows: None, ended: false, turn: 0 }),
             wake: Condvar::new(),
         });
         let run = me.clone();
@@ -77,6 +81,27 @@ impl ModsWatch {
         }
     }
 
+    /// The pane shows background session `job` (None: none, its own).
+    pub(crate) fn viewing(&self, job: Option<String>) {
+        if self.lock().job != job {
+            self.change(|st| st.job = job);
+        }
+    }
+
+    /// What the watch is of: the job the pane shows, else the pane.
+    fn target(&self, job: Option<&str>) -> String {
+        job.and_then(mods::job_pane).unwrap_or_else(|| self.pane.clone())
+    }
+
+    /// The host's word on a pane or a job: the tab's, if it is what the tab
+    /// watches now.
+    pub(crate) fn heard(&self, c: &mods::Changed) {
+        let st = self.lock();
+        if !st.ended && self.target(st.job.as_deref()) == c.pane {
+            self.screen.mods(c.now, st.job.as_deref(), &c.mods);
+        }
+    }
+
     /// The session's link changed.
     pub(crate) fn poke(&self) {
         self.change(|_| {});
@@ -92,7 +117,7 @@ impl ModsWatch {
         if !self.cap.mods_up() {
             return Err("the host isn't connected".into());
         }
-        let act = Act { pane: self.pane.clone(), module, action, target };
+        let act = Act { pane: self.target(self.lock().job.as_deref()), module, action, target };
         match self.cap.request(mods::ACT, serde_json::to_value(act).map_err(|e| e.to_string())?) {
             Sent::Done(_) => Ok(()),
             Sent::NotRun(why) | Sent::Failed(why) => Err(why),
@@ -100,31 +125,38 @@ impl ModsWatch {
         }
     }
 
-    fn say(&self, shows: Option<Vec<String>>, fresh: bool, gone: bool) -> bool {
-        let w = Watch { pane: self.pane.clone(), client: self.client.clone(), shows, fresh, gone };
+    fn say(&self, pane: &str, shows: Option<Vec<String>>, fresh: bool, gone: bool) -> bool {
+        let w = Watch { pane: pane.into(), client: self.client.clone(), shows, fresh, gone };
         serde_json::to_value(w).is_ok_and(|v| matches!(self.cap.request(mods::WATCH, v), Sent::Done(_)))
     }
 
     fn run(&self) {
-        // The connection the watch was last said on, while it stands.
-        let mut on: Option<u64> = None;
+        // The connection the watch was last said on, while it stands, and
+        // what it was of.
+        let mut on: Option<(u64, String)> = None;
         loop {
-            let (shows, ended, turn) = {
+            let (job, shows, ended, turn) = {
                 let st = self.lock();
-                (st.shows.clone(), st.ended, st.turn)
+                (st.job.clone(), st.shows.clone(), st.ended, st.turn)
             };
             if ended {
-                if on.is_some() && self.cap.mods_up() {
-                    self.say(None, false, true);
+                if let Some((_, was)) = on.filter(|_| self.cap.mods_up()) {
+                    self.say(&was, None, false, true);
                 }
                 return;
             }
-            let epoch = self.cap.epoch();
-            let said = self.cap.mods_up() && self.say(shows, on != Some(epoch), false);
+            let now = (self.cap.epoch(), self.target(job.as_deref()));
+            // Another session on the screen: the last one's mods are let go.
+            if let Some((_, was)) = on.take_if(|(_, was)| *was != now.1) {
+                if self.cap.mods_up() {
+                    self.say(&was, None, false, true);
+                }
+            }
+            let said = self.cap.mods_up() && self.say(&now.1, shows, on.as_ref() != Some(&now), false);
             if said {
-                on = Some(epoch);
+                on = Some(now);
             } else if on.take().is_some() {
-                self.screen.mods(0, &[]);
+                self.screen.mods(0, job.as_deref(), &[]);
             }
             let st = self.lock();
             let _ = self.wake.wait_timeout_while(st, mods::RENEW, |st| st.turn == turn);
@@ -177,7 +209,7 @@ mod tests {
     impl Screen for Tab {
         fn output(&self, _: &[u8]) {}
         fn exit(&self, _: bool) {}
-        fn mods(&self, _: u64, mods: &[Value]) {
+        fn mods(&self, _: u64, _: Option<&str>, mods: &[Value]) {
             self.0.lock().unwrap().push(mods.to_vec());
         }
     }
@@ -220,6 +252,38 @@ mod tests {
 
         w.end();
         wait_for("the end", || host.last()["gone"] == true);
+    }
+
+    #[test]
+    fn a_watch_moves_to_the_session_on_the_screen_and_back() {
+        let (host, tab) = (Arc::new(Host::default()), Arc::new(Tab::default()));
+        host.up.store(true, Ordering::SeqCst);
+        let w = ModsWatch::start("p1".into(), host.clone(), tab.clone());
+        w.shows(Some(vec!["conch-a".into()]));
+        wait_for("the pane's watch", || host.last()["shows"] == json!(["conch-a"]));
+        let of = |pane: &str, n: u64| mods::Changed { pane: pane.into(), now: n, mods: vec![json!({ "id": "conch-a", "n": n })] };
+
+        w.viewing(Some("d7fe4c93".into()));
+        wait_for("the job's watch", || host.last()["pane"] == "job:d7fe4c93");
+        assert_eq!((&host.last()["fresh"], &host.last()["shows"]), (&json!(true), &json!(["conch-a"])));
+        let said = host.got.lock().unwrap().clone();
+        let (_, gone) = &said[said.len() - 2];
+        assert_eq!((&gone["pane"], &gone["gone"]), (&json!("p1"), &json!(true)), "the pane's was let go first");
+        // Only what is on the screen is heard, and acted on.
+        w.heard(&of("p1", 1));
+        w.heard(&of("job:00000000", 2));
+        w.heard(&of("job:d7fe4c93", 3));
+        assert_eq!(*tab.0.lock().unwrap(), [vec![json!({ "id": "conch-a", "n": 3 })]]);
+        w.act("conch-a".into(), "allow".into(), None).unwrap();
+        assert_eq!(host.last()["pane"], "job:d7fe4c93");
+
+        w.viewing(None);
+        wait_for("the pane's again", || host.last()["pane"] == "p1" && host.last()["fresh"] == true);
+        w.end();
+        wait_for("the end", || host.last()["gone"] == true);
+        assert_eq!(host.last()["pane"], "p1");
+        w.heard(&of("p1", 4));
+        assert_eq!(tab.0.lock().unwrap().len(), 1, "nothing once the tab has ended");
     }
 
     #[test]

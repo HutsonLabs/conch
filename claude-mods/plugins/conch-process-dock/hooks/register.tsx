@@ -4,7 +4,7 @@ import type { Child, EngineInterface, Register, Timer } from 'claude-code'
 import type { DockProc } from '../types'
 import { DEFAULT_READY, feed, portOf, safeRegex, takeover, uniqueName, urlOf, urlPort } from './dock'
 import { BAND, INK, clip, clock } from './look'
-import { openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'process-dock'
 const KEEP_LINES = 400
@@ -339,6 +339,7 @@ async function onCard($: Engine, action: string, target: string | undefined): Pr
 }
 
 export const register: Register = on => {
+  drawBeacon(on)
   on('state.set', { plugin: 'conch-process-dock', key: 'procs' }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

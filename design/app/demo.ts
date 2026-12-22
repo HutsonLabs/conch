@@ -386,6 +386,8 @@ export function backend(ctx: Ctx) {
   const installed = new Set(MODS.filter((m) => m.defaultEnabled).map((m) => m.id));
   // A switch since the demo started: running sessions would need /reload-plugins.
   let reload = false;
+  // The hosts whose Claude agent view is off (null: this Mac).
+  const agentViewOff = new Set<string | null>();
   const modsState = () => ({
     claude: { installed: true, path: "/usr/local/bin/claude", version: "2.1.353" },
     dir: "/Users/hutson/.conch/claude-mods",
@@ -395,6 +397,7 @@ export function backend(ctx: Ctx) {
       name: m.id, title: m.name, description: m.description, defaultEnabled: m.defaultEnabled,
       enabled: !!modOn.get(m.id), installed: installed.has(m.id),
     })),
+    agentView: { off: agentViewOff.has(null), elsewhere: null },
     error: null,
   });
   // A server's own mods (`conn`): each connected server's Claude Code has
@@ -424,6 +427,7 @@ export function backend(ctx: Ctx) {
         name: x.id, title: x.name, description: x.description, defaultEnabled: x.defaultEnabled,
         enabled: !!m.on.get(x.id), installed: m.installed.has(x.id),
       })),
+      agentView: { off: agentViewOff.has(conn.host), elsewhere: null },
       error: null,
     };
   };
@@ -548,6 +552,13 @@ export function backend(ctx: Ctx) {
       resettle(null);
       return modsState();
     },
+    claude_agent_view_set: ({ off, conn }) => {
+      if (conn && WORLD.serverOf(conn)?.state !== "connected") throw `${conn.host} is reached through its conch-server session, and it isn't connected`;
+      agentViewOff[off ? "add" : "delete"](conn?.host ?? null);
+      return conn ? serverModsState(conn) : modsState();
+    },
+    // No scene plays `claude agents`, so no pane shows another session.
+    claude_mods_viewing: ({ job }) => job === null,
     // A card's button (ui/src/claudeModsBar.js), back to the mod: the
     // running session takes it, else the pane's last reports change as the
     // mod would make them.

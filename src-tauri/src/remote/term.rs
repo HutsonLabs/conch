@@ -146,8 +146,8 @@ pub(crate) trait Screen: Send + Sync {
     /// The pane's program status records now (`pty://status/<term>`).
     fn status(&self, _records: &[StatusRecord]) {}
     /// What the pane's Claude Code mods report, at the host's `now`
-    /// (`pty://mods/<term>`).
-    fn mods(&self, _now: u64, _mods: &[Value]) {}
+    /// (`pty://mods/<term>`): background session `job`'s while it shows one.
+    fn mods(&self, _now: u64, _job: Option<&str>, _mods: &[Value]) {}
 }
 
 /// Which transport carries the pane.
@@ -391,14 +391,6 @@ impl TermPane {
                 Ok(s) if !matches!(self.lock().mode, Mode::Ended) => self.screen.status(&s.records),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(pane = %self.pane, "an unreadable term.status: {e}"),
-            }
-            return;
-        }
-        if name == hut_proto::mods::CHANGED {
-            match serde_json::from_value::<hut_proto::mods::Changed>(payload) {
-                Ok(c) if !matches!(self.lock().mode, Mode::Ended) => self.screen.mods(c.now, &c.mods),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(pane = %self.pane, "an unreadable mods.changed: {e}"),
             }
             return;
         }
@@ -881,8 +873,17 @@ impl HostLink {
         mods.iter().filter_map(Weak::upgrade).for_each(|w| w.poke());
     }
 
-    /// A `term.*` or `mods.*` event, to the panes it names.
+    /// A `term.*` event, to the panes it names; `mods.changed`, to the tabs
+    /// that watch what it names (a pane, or the session one shows).
     fn deliver(&self, name: &str, payload: Value) {
+        if name == hut_proto::mods::CHANGED {
+            let watches: Vec<Arc<ModsWatch>> = lock(&self.mods).iter().filter_map(Weak::upgrade).collect();
+            match serde_json::from_value::<hut_proto::mods::Changed>(payload) {
+                Ok(c) => watches.iter().for_each(|w| w.heard(&c)),
+                Err(e) => tracing::warn!("an unreadable mods.changed: {e}"),
+            }
+            return;
+        }
         let Some(id) = payload.get("pane").and_then(Value::as_str) else { return };
         let tabs: Vec<Arc<TermPane>> =
             lock(&self.panes).get(id).into_iter().flatten().filter_map(Weak::upgrade).collect();
@@ -1039,8 +1040,13 @@ pub(crate) fn open_remote(
     let pane = TermPane::new(held.pane.clone(), link.clone(), channels, screen.clone(), size);
     // Listed before it attaches: the replay may come before the answer.
     link.add(&pane);
-    let mods = ModsWatch::start(held.pane.clone(), link.clone(), screen);
-    lock(&link.mods).push(Arc::downgrade(&mods));
+    let mods = {
+        // Listed before an answer to its first watch can come.
+        let mut listed = lock(&link.mods);
+        let mods = ModsWatch::start(held.pane.clone(), link.clone(), screen);
+        listed.push(Arc::downgrade(&mods));
+        mods
+    };
     let shown = Registered { link, pane, mods };
     shown.pane.start()?;
     Ok(shown)
@@ -1071,8 +1077,8 @@ impl Screen for TabScreen {
         crate::web::emit_all(&self.app, &self.status, json!({ "gen": self.gen, "records": records }));
     }
 
-    fn mods(&self, now: u64, mods: &[Value]) {
-        crate::web::emit_all(&self.app, &self.mods, json!({ "gen": self.gen, "now": now, "mods": mods }));
+    fn mods(&self, now: u64, job: Option<&str>, mods: &[Value]) {
+        crate::web::emit_all(&self.app, &self.mods, json!({ "gen": self.gen, "now": now, "job": job, "mods": mods }));
     }
 
     fn exit(&self, lost: bool) {
@@ -1153,7 +1159,6 @@ mod tests {
         exits: Mutex<Vec<bool>>,
         sizes: Mutex<Vec<(u16, u16)>>,
         statuses: Mutex<Vec<Vec<StatusRecord>>>,
-        mods: Mutex<Vec<(u64, Vec<Value>)>>,
     }
 
     impl Screen for Tab {
@@ -1165,9 +1170,6 @@ mod tests {
         }
         fn status(&self, records: &[StatusRecord]) {
             lock(&self.statuses).push(records.to_vec());
-        }
-        fn mods(&self, now: u64, mods: &[Value]) {
-            lock(&self.mods).push((now, mods.to_vec()));
         }
         fn exit(&self, lost: bool) {
             lock(&self.exits).push(lost);
@@ -1507,25 +1509,6 @@ mod tests {
         pane.on_cap_event(proto::STATUS, json!({ "pane": "p1", "records": [{ "state": "done" }] }));
         let states: Vec<Vec<State>> = lock(&tab.statuses).iter().map(|r| r.iter().map(|r| r.state).collect()).collect();
         assert_eq!(states, [vec![State::Blocked], vec![State::Done]]);
-    }
-
-    /// What the pane's Claude Code mods report reaches the tab, on either
-    /// transport, and nothing once the pane has ended.
-    #[test]
-    fn term_what_the_panes_mods_report_reaches_the_tab() {
-        let world = World::new();
-        world.up.store(true, Ordering::SeqCst);
-        let (pane, tab) = shown(&world);
-        let said = |n: u64| json!({ "pane": "p1", "now": n, "mods": [{ "id": "conch-a", "n": n }] });
-        pane.on_cap_event(hut_proto::mods::CHANGED, said(1));
-        world.kill_daemon();
-        pane.write(b"x").unwrap();
-        until("the channel", || world.open_channels() == 1);
-        pane.on_cap_event(hut_proto::mods::CHANGED, said(2));
-        pane.shut();
-        pane.on_cap_event(hut_proto::mods::CHANGED, said(3));
-        let got: Vec<u64> = lock(&tab.mods).iter().map(|(now, _)| *now).collect();
-        assert_eq!(got, [1, 2]);
     }
 
     #[test]

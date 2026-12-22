@@ -119,6 +119,48 @@ fn a_local_holder_pane_survives_the_app_quitting_and_comes_back_on_relaunch() {
     assert!(seen.contains("again-2"), "live after the relaunch: {seen:?}");
 }
 
+/// A pane that shows a background Claude session (`claude agents`) hears that
+/// session's mods in place of its own, and its card's buttons reach them;
+/// back at the list it hears its own again.
+#[test]
+fn a_pane_that_shows_a_background_session_hears_its_mods() {
+    use serde_json::Value;
+    let (pane, term, guard) = ("hut_localit_sh_jobs", "t-local-jobs", "conch-collision-guard");
+    let app = Daemon::start("ljobs", opts(), |_| {});
+    let home = app.home.clone();
+    let dir = holders_dir(&home);
+    let _reap = Reap(dir.clone(), pane);
+    let mut c = app.client();
+    spawn_pane(&mut c, &home, term, pane);
+    let bin = env!("CARGO_BIN_EXE_conch");
+    // The pane's own session, and a background one under its job.
+    let hold = |f: &str, more: &str| {
+        format!("mkfifo {f}.in; '{bin}' mod link {guard} {more} <{f}.in >{f}.out 2>{f}.err & exec {}>{f}.in; echo '{{\"report\":{{\"of\":\"{f}\"}}}}' >{f}.in; ", if more.is_empty() { 8 } else { 9 })
+    };
+    type_in(&mut c, term, &format!("{}{}echo li''nked\n", hold("own", ""), hold("bg", "--job d7fe4c93")));
+    c.painted_until(term, "linked", Duration::from_secs(20));
+    let event = format!("pty://mods/{term}");
+    let set = |c: &mut WsClient, job: Value, of: &str| {
+        let want = |p: &Value| p["job"] == job && p["mods"].as_array().is_some_and(|m| m.len() == 1 && m[0]["of"] == of);
+        c.wait_event(Duration::from_secs(10), |e, p| e == event && want(p)).unwrap_or_else(|| panic!("no pty://mods of {of}"));
+    };
+    set(&mut c, Value::Null, "own");
+    assert!(c.call("claude_mods_viewing", json!({ "termId": term, "job": "../../x" })).is_err());
+    assert_eq!(c.call("claude_mods_viewing", json!({ "termId": "t-none", "job": "d7fe4c93" })).unwrap(), false);
+    assert_eq!(c.call("claude_mods_viewing", json!({ "termId": term, "job": "d7fe4c93" })).unwrap(), true);
+    set(&mut c, json!("d7fe4c93"), "bg");
+    c.call("claude_mod_action", json!({ "termId": term, "mod": guard, "action": "allow", "target": null })).unwrap();
+    let read = |f: &str| std::fs::read_to_string(home.join(f)).unwrap_or_default();
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !read("bg.out").contains(r#""action":"allow""#) {
+        assert!(std::time::Instant::now() < until, "the button never came: {:?} {:?}", read("bg.out"), read("bg.err"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!read("own.out").contains("allow"));
+    c.call("claude_mods_viewing", json!({ "termId": term, "job": null })).unwrap();
+    set(&mut c, Value::Null, "own");
+}
+
 /// What a pane's Claude Code mods report reaches the page as `pty://mods`, a
 /// card's button reaches the mod, and the mod leaves the terminal only while
 /// a page draws its card: over the app's own watcher and `th web`'s socket.

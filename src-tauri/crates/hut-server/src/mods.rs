@@ -11,6 +11,11 @@
 //   mod, and `{"act": {"action", "target"}}` for a card's button. The socket
 //   goes with the process: a session that ends, however it ends, takes its
 //   reports with it, and nothing is left on disk to be stale.
+//   `--job <id>` is a background session's (`claude agents`), which runs in
+//   no pane: its links go by the job (`hut_proto::mods::job_pane`), and one
+//   of them is told `{"beacon": true}`, whose mod then writes the job's id in
+//   the session's status line, so the pane that has it open can say which it
+//   is.
 // - [`Watcher`] is a viewer: the daemon's, for its clients (`mods.*`), and
 //   the app's, for its own machine's panes. While a pane is watched it is
 //   connected to that pane's links, and tells the pane's whole set whenever
@@ -54,6 +59,11 @@ const LOOK: Duration = Duration::from_millis(500);
 /// The least time between two reports a link passes on: a mod that floods
 /// waits on its own pipe.
 const REPORT_GAP: Duration = Duration::from_millis(50);
+
+/// How often a job's links look which of them has the beacon, and how long
+/// the first look waits for the session's other mods.
+const BEACON_LOOK: Duration = Duration::from_secs(2);
+const BEACON_FIRST: Duration = Duration::from_millis(500);
 
 /// How long an end may take to accept a line before it is hung up on.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
@@ -229,17 +239,39 @@ fn reap_stale(dir: &Path) {
     }
 }
 
-/// `conch mod link <name>`: serve mod `name`'s reports, read from `input`,
-/// until `input` ends. Err says why it couldn't start.
-pub fn link(holders: &HoldersDir, name: &str, input: impl Read, output: impl Write + Send + 'static) -> Result<(), String> {
+/// Whether link `pid` is the one of pane or job `tag`'s that has the beacon:
+/// the lowest pid of those that run.
+fn has_beacon(dir: &Path, tag: &str, pid: u32) -> bool {
+    let alive = |p: u32| {
+        (unsafe { libc::kill(p as libc::pid_t, 0) }) == 0
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    };
+    !std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.strip_prefix(tag)?.starts_with('-').then(|| sock_pid(&name))?
+        })
+        .any(|p| p < pid && alive(p))
+}
+
+/// `conch mod link <name> [--job <id>]`: serve mod `name`'s reports, read
+/// from `input`, until `input` ends. Err says why it couldn't start.
+pub fn link(holders: &HoldersDir, name: &str, job: Option<&str>, input: impl Read, output: impl Write + Send + 'static) -> Result<(), String> {
     if !is_name(name) {
         return Err(format!("{name:?} is no mod's name"));
     }
-    let pane = own_pane(holders).ok_or("this process runs in no Conch pane")?;
+    let pane = match job {
+        Some(id) => mods::job_pane(id).ok_or_else(|| format!("{id:?} is no background session's id"))?,
+        None => own_pane(holders).ok_or("this process runs in no Conch pane")?,
+    };
+    let tag = pane_tag(&pane);
     let dir = holders.prepare_mods().map_err(|e| format!("the mods dir: {e}"))?;
     reap_stale(&dir);
     let pid = std::process::id();
-    let path = dir.join(format!("{}-{pid}.sock", pane_tag(&pane)));
+    let path = dir.join(format!("{tag}-{pid}.sock"));
     let staging = dir.join(format!(".{pid}"));
     let _ = std::fs::remove_file(&staging);
     let listener = UnixListener::bind(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
@@ -265,6 +297,22 @@ pub fn link(holders: &HoldersDir, name: &str, input: impl Read, output: impl Wri
             for conn in listener.incoming().flatten() {
                 let link = link.clone();
                 std::thread::spawn(move || link.serve(conn));
+            }
+        });
+    }
+    if job.is_some() {
+        let link = Arc::downgrade(&link);
+        std::thread::spawn(move || {
+            let mut said = false;
+            std::thread::sleep(BEACON_FIRST);
+            while let Some(link) = link.upgrade() {
+                let has = has_beacon(&dir, &tag, pid);
+                if has != said {
+                    said = has;
+                    link.say(&json!({ "beacon": has }));
+                }
+                drop(link);
+                std::thread::sleep(BEACON_LOOK);
             }
         });
     }

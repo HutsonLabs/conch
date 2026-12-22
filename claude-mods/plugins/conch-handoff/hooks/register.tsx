@@ -17,7 +17,7 @@ import {
   withoutRequest,
 } from './brief'
 import { INK, clip } from './look'
-import { pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 // A card in Conch's sidebar stands in for the mod's rows, panes and status line.
 const inSidebar = atom({ plugin: 'conch-handoff', key: 'inSidebar' } as const, false)
@@ -378,6 +378,7 @@ async function onCard($: Engine, action: string): Promise<void> {
 }
 
 export const register: Register = (on, options) => {
+  drawBeacon(on)
   limits = limitsOf(options)
 
   on('state.set', { plugin: 'conch-handoff', key: 'handoff' }, async ($, e, next) => {

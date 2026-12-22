@@ -757,6 +757,9 @@ fn agent(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let enabled: bool = a.get("enabled")?;
             Ok(json!(hut_core::claude_mods::set_cmd(crate::claude_mods::ctx().as_ref(), &name, enabled)))
         }
+        "claude_agent_view_set" => {
+            Ok(json!(hut_core::claude_mods::agent_view_set_cmd(crate::claude_mods::ctx().as_ref(), a.get("off")?)))
+        }
         "claude_state" => {
             let pids: Vec<u32> = a.get::<Option<Vec<u32>>>("panePids")?.unwrap_or_default();
             reply(Ok(claude_state::claude_state(&home()?, &pids)))

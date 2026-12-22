@@ -35,7 +35,9 @@
 //!
 //! It all goes through the `claude` CLI (`claude plugin … --json`), found on
 //! the host's login PATH ([`crate::claude_cli::find_claude`]); with no
-//! `claude`, nothing runs. Settings' two commands, `claude_mods_list` and
+//! `claude`, nothing runs. The one setting written directly is the agent
+//! view's switch ([`set_agent_view`]), which the CLI has no command for.
+//! Settings' two commands, `claude_mods_list` and
 //! `claude_mods_set`, answer the same [`ModsState`] from [`list`] and [`set`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +50,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::CoreError;
 
 /// The marketplace's name, in Claude Code's `<plugin>@conch` ids.
 pub const MARKETPLACE: &str = "conch";
@@ -578,7 +582,19 @@ pub struct ModsState {
     /// it up after `/reload-plugins` or a restart.
     pub reload: bool,
     pub mods: Vec<ModRow>,
+    /// `claude agents` on this host; an older conch-server says nothing.
+    #[serde(rename = "agentView")]
+    pub agent_view: AgentView,
     pub error: Option<String>,
+}
+
+/// Whether Claude Code's agent view (`claude agents`) is off on a host.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct AgentView {
+    pub off: bool,
+    /// What sets it, where that isn't the person's own settings file: no
+    /// switch of ours changes it.
+    pub elsewhere: Option<String>,
 }
 
 impl ModsState {
@@ -590,6 +606,7 @@ impl ModsState {
             bundled: false,
             reload: false,
             mods: vec![],
+            agent_view: AgentView::default(),
             error: Some(why.into()),
         }
     }
@@ -635,6 +652,7 @@ pub fn list(ctx: &Ctx, error: Option<String>) -> ModsState {
         bundled: ctx.bundled.as_ref().is_some_and(Bundle::is_marketplace),
         reload: CHANGED.load(Ordering::Relaxed),
         mods,
+        agent_view: agent_view(ctx, Path::new(MANAGED)),
         error: error.or(list_error),
     }
 }
@@ -669,6 +687,87 @@ pub fn set(ctx: &Ctx, name: &str, enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+// --- the agent view --------------------------------------------------------------------
+
+/// Claude Code's setting that turns `claude agents` off, and the variable
+/// that does the same
+/// (https://code.claude.com/docs/en/agent-view.md#turn-off-agent-view).
+const AGENT_VIEW_KEY: &str = "disableAgentView";
+const AGENT_VIEW_VAR: &str = "CLAUDE_CODE_DISABLE_AGENT_VIEW";
+
+/// Where an administrator's Claude Code settings are.
+#[cfg(target_os = "macos")]
+const MANAGED: &str = "/Library/Application Support/ClaudeCode";
+#[cfg(not(target_os = "macos"))]
+const MANAGED: &str = "/etc/claude-code";
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// Whether the agent view is off for `ctx`, and what says so: `managed`'s
+/// settings, then the variable (the login shell's, or the settings' `env`),
+/// then the person's settings, which alone the switch writes.
+fn agent_view(ctx: &Ctx, managed: &Path) -> AgentView {
+    let mut files = vec![managed.join("managed-settings.json")];
+    let mut more: Vec<PathBuf> =
+        std::fs::read_dir(managed.join("managed-settings.d")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    more.sort();
+    files.extend(more.into_iter().filter(|p| p.extension().is_some_and(|x| x == "json")));
+    // The last one that says anything holds.
+    let by_admin = files.iter().rev().find_map(|p| read_json(p)?.get(AGENT_VIEW_KEY)?.as_bool());
+    if let Some(off) = by_admin {
+        return AgentView { off, elsewhere: Some("this host's managed Claude Code settings".into()) };
+    }
+    let own = read_json(&ctx.home.join(".claude/settings.json")).unwrap_or_default();
+    let set = |v: &str| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off");
+    let in_env = ctx.env.iter().any(|(k, v)| k == AGENT_VIEW_VAR && set(v));
+    if in_env || own["env"][AGENT_VIEW_VAR].as_str().is_some_and(set) {
+        return AgentView { off: true, elsewhere: Some(AGENT_VIEW_VAR.into()) };
+    }
+    AgentView { off: own[AGENT_VIEW_KEY] == true, elsewhere: None }
+}
+
+/// `text` (settings.json) with the agent view off, or on, which is Claude
+/// Code's default, so the key goes; None when it already is so.
+fn settings_with_agent_view(text: &str, off: bool) -> Result<Option<String>, CoreError> {
+    let refuse = |why: String| CoreError::Refused(format!("refusing to modify ~/.claude/settings.json: {why}"));
+    let mut root: Value = if text.trim().is_empty() {
+        Value::Object(Default::default())
+    } else {
+        serde_json::from_str(text).map_err(|e| refuse(format!("existing content is not valid JSON ({e})")))?
+    };
+    let obj = root.as_object_mut().ok_or_else(|| refuse("top level is not a JSON object".into()))?;
+    if (obj.get(AGENT_VIEW_KEY) == Some(&Value::Bool(true))) == off {
+        return Ok(None);
+    }
+    if off {
+        obj.insert(AGENT_VIEW_KEY.into(), Value::Bool(true));
+    } else {
+        obj.remove(AGENT_VIEW_KEY);
+    }
+    serde_json::to_string_pretty(&root).map(|t| Some(t + "\n")).map_err(|e| CoreError::Io(e.to_string()))
+}
+
+/// Turn the agent view off or back on in the person's own settings.
+fn set_agent_view(ctx: &Ctx, off: bool, managed: &Path) -> Result<(), String> {
+    if ctx.claude.is_none() {
+        return Err("Claude Code isn't installed".into());
+    }
+    if let Some(by) = agent_view(ctx, managed).elsewhere {
+        return Err(format!("Claude's agent view is set by {by}"));
+    }
+    crate::notch::edit_json_file(&ctx.home.join(".claude/settings.json"), off, |text| settings_with_agent_view(text, off))
+        .map_err(|e| e.to_string())
+}
+
+/// `claude_agent_view_set`: the switch, then the state.
+pub fn agent_view_set_cmd(ctx: Option<&Ctx>, off: bool) -> ModsState {
+    let Some(ctx) = ctx else { return list_cmd(None) };
+    let error = set_agent_view(ctx, off, Path::new(MANAGED)).err();
+    list(ctx, error)
+}
+
 /// `claude_mods_list` for `ctx` (None: no HOME).
 pub fn list_cmd(ctx: Option<&Ctx>) -> ModsState {
     match ctx {
@@ -694,6 +793,60 @@ mod tests {
     /// answers it, its state in files under `$FAKE`, every call in
     /// `$FAKE/calls.log`. hut-server's tests/claude_mods.rs uses the same one.
     pub const FAKE_CLAUDE: &str = include_str!("../tests/fake_claude.sh");
+
+    #[test]
+    fn the_agent_view_switch_writes_one_key_and_leaves_the_rest() {
+        let f = Fixture::new();
+        let (ctx, admin) = (f.ctx("1.0.0"), f.root.join("managed"));
+        let file = ctx.home.join(".claude/settings.json");
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(agent_view(&ctx, &admin), AgentView::default());
+        // On already, and no file: none is made.
+        set_agent_view(&ctx, false, &admin).unwrap();
+        assert!(!file.exists());
+
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let before = serde_json::json!({ "theme": "dark", "hooks": { "Stop": [] }, "env": { "A": "1" } });
+        std::fs::write(&file, before.to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        set_agent_view(&ctx, true, &admin).unwrap();
+        let mut want = before.clone();
+        want["disableAgentView"] = true.into();
+        assert_eq!(read(), want);
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(agent_view(&ctx, &admin), AgentView { off: true, elsewhere: None });
+        set_agent_view(&ctx, false, &admin).unwrap();
+        assert_eq!(read(), before);
+
+        // A file we can't read as JSON is left as it is.
+        std::fs::write(&file, "{ // mine\n}").unwrap();
+        assert!(set_agent_view(&ctx, true, &admin).unwrap_err().contains("not valid JSON"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ // mine\n}");
+    }
+
+    #[test]
+    fn an_agent_view_set_elsewhere_is_not_ours_to_switch() {
+        let f = Fixture::new();
+        let (mut ctx, admin) = (f.ctx("1.0.0"), f.root.join("managed"));
+        let file = ctx.home.join(".claude/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let by_var = AgentView { off: true, elsewhere: Some("CLAUDE_CODE_DISABLE_AGENT_VIEW".into()) };
+        std::fs::write(&file, r#"{"env":{"CLAUDE_CODE_DISABLE_AGENT_VIEW":"1"}}"#).unwrap();
+        assert_eq!(agent_view(&ctx, &admin), by_var);
+        std::fs::write(&file, "{}").unwrap();
+        ctx.env.push(("CLAUDE_CODE_DISABLE_AGENT_VIEW".into(), "0".into()));
+        assert_eq!(agent_view(&ctx, &admin), AgentView::default());
+        ctx.env.last_mut().unwrap().1 = "1".into();
+        assert_eq!(agent_view(&ctx, &admin), by_var);
+        assert!(set_agent_view(&ctx, false, &admin).unwrap_err().contains("CLAUDE_CODE_DISABLE_AGENT_VIEW"));
+        // An administrator's word comes first, whichever it is.
+        std::fs::create_dir_all(admin.join("managed-settings.d")).unwrap();
+        std::fs::write(admin.join("managed-settings.json"), r#"{"disableAgentView":true}"#).unwrap();
+        std::fs::write(admin.join("managed-settings.d/10.json"), r#"{"disableAgentView":false}"#).unwrap();
+        let v = agent_view(&ctx, &admin);
+        assert!(!v.off && v.elsewhere.unwrap().contains("managed"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    }
 
     struct Fixture {
         _tmp: tempfile::TempDir,

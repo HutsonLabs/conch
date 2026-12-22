@@ -5,7 +5,7 @@ import type { DraftMention, MentionedPane } from '../types'
 import { conchPanesTry, conchReadTry } from './conch'
 import type { ConchPane } from './conch'
 import { BAND, INK, clip } from './look'
-import { openByItself, paneAsked, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, openByItself, paneAsked, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'pane-preview'
 const SCROLLBACK = 200
@@ -179,6 +179,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 }
 
 export const register: Register = on => {
+  drawBeacon(on)
   on('state.set', { plugin: 'conch-pane-mentions', key: ['attached', 'draft', 'problem'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

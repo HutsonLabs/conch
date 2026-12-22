@@ -8,10 +8,15 @@
 // shown: outside Conch, under a Conch without `mod link`, while no window
 // shows the pane, while a phone does, and from the moment the link ends.
 //
+// A background session (`claude agents`) runs under Claude Code's daemon, in no
+// pane. Its links go by its job (`--job`), and one of its mods, whichever the
+// links pick, writes `conch:<job>` at the start of the status line: how the pane
+// that has the session open knows it (ui/src/claudeJob.js).
+//
 // The source of truth is claude-mods/shared/sidebar.ts; kit copies it
 // verbatim into each plugin's hooks/sidebar.ts (.devkit.toml [[copy]]), since
 // a plugin may import only its own files.
-import type { Child, EngineInterface, PaneOpenArgs, Timer } from 'claude-code'
+import type { Child, EngineInterface, On, PaneOpenArgs, Timer } from 'claude-code'
 
 type Engine = EngineInterface
 
@@ -29,6 +34,8 @@ export type SidebarOptions = {
   // A card started or stopped standing in for the mod: it keeps this in its
   // own state, so its bands draw again.
   onShown: (isShown: boolean) => Promise<void>
+  // No card in a background session: there is nothing for it to do there.
+  isForegroundOnly?: boolean
 }
 
 // Reports go out at most this often.
@@ -44,6 +51,14 @@ export function canLink(stdout: string): boolean {
   return hereRow(stdout)?.mods === 1
 }
 
+function isList(stdout: string): boolean {
+  try {
+    return Array.isArray(JSON.parse(stdout))
+  } catch {
+    return false
+  }
+}
+
 function hereRow(stdout: string): { mods?: unknown } | undefined {
   try {
     const rows: unknown = JSON.parse(stdout)
@@ -54,16 +69,36 @@ function hereRow(stdout: string): { mods?: unknown } | undefined {
   }
 }
 
-export type LinkLine = { shown?: boolean; act?: { action: string; target?: string } }
+// Whether that conch links a background session's mods (`mod link --job`).
+export function canLinkJob(stdout: string): boolean {
+  try {
+    const rows: unknown = JSON.parse(stdout)
+
+    return Array.isArray(rows) && rows.some((row: { jobs?: unknown } | null) => row?.jobs === 1)
+  } catch {
+    return false
+  }
+}
+
+// The job of a background session. A `claude` started from a shell in one
+// inherits its folder, but not the kind.
+export function jobOf(kind: string | undefined, dir: string | undefined): string | undefined {
+  const id = dir?.split('/').pop()
+
+  return kind === 'bg' && id !== undefined && /^[0-9a-f]{8}$/.test(id) ? id : undefined
+}
+
+export type LinkLine = { shown?: boolean; beacon?: boolean; act?: { action: string; target?: string } }
 
 export function parseLine(line: string): LinkLine {
   try {
-    const v = JSON.parse(line) as { shown?: unknown; act?: { action?: unknown; target?: unknown } }
+    const v = JSON.parse(line) as { shown?: unknown; beacon?: unknown; act?: { action?: unknown; target?: unknown } }
     const action = v.act?.action
     const target = v.act?.target
 
     return {
       ...(typeof v.shown === 'boolean' ? { shown: v.shown } : {}),
+      ...(typeof v.beacon === 'boolean' ? { beacon: v.beacon } : {}),
       ...(typeof action === 'string' ? { act: { action, ...(typeof target === 'string' ? { target } : {}) } } : {}),
     }
   } catch {
@@ -75,6 +110,9 @@ let options: SidebarOptions | undefined
 let child: Child | undefined
 let shown = false
 let sent = ''
+// This background session's job, and whether this mod writes it on screen.
+let job: string | undefined
+let hasBeacon = false
 let timer: Timer | undefined
 // Arms the next report, by the session's own `$`: a timer made in a hook goes
 // with that hook's dispatch.
@@ -97,15 +135,44 @@ export function startSidebar($: Engine, mine: SidebarOptions): void {
   }
 }
 
+// The session's job at the start of its status line, from this mod when the
+// links picked it: dim text, since Claude Code draws no link where a session's
+// environment names no terminal, and a daemon's names none. Stays while cards
+// stand in, for the next pane that opens the session.
+export function drawBeacon(on: On): void {
+  on('ui.render', { component: 'StatusLine' }, ($, e, next) => {
+    if (!hasBeacon || job === undefined) {
+      return next(e)
+    }
+    const mark = `\u001b[2mconch:${job}\u001b[22m`
+    const { text } = e.props
+
+    return next({ ...e, props: { ...e.props, text: text === null || text === '' ? mark : `${mark} ${text}` } })
+  })
+}
+
+function setBeacon($: Engine, has: boolean): void {
+  if (has !== hasBeacon) {
+    hasBeacon = has
+    $.ui.invalidate('ui.render')
+  }
+}
+
 async function run($: Engine, mine: SidebarOptions): Promise<void> {
   arm = () =>
     $.clock.after(SETTLE_MS, () => {
       timer = undefined
       void publish($).catch(() => undefined)
     })
+  job = jobOf(await $.env.get('CLAUDE_CODE_SESSION_KIND'), await $.env.get('CLAUDE_JOB_DIR'))
+
+  if (job !== undefined && mine.isForegroundOnly === true) {
+    return
+  }
   const pane = (await $.env.get('CONCH_PANE_ID')) || (await $.env.get('HUT_PANE'))
 
-  if (pane === undefined || pane === '') {
+  // A background session's is only inherited, or missing: any pane may show it.
+  if (job === undefined && (pane === undefined || pane === '')) {
     return
   }
 
@@ -113,11 +180,11 @@ async function run($: Engine, mine: SidebarOptions): Promise<void> {
     // Asked each time: an upgrade under a running session changes the answer.
     const listed = await $.process.run(['conch', 'panes', '--json'], { timeoutMs: 5000 })
 
-    if (listed.exitCode !== 0 || hereRow(listed.stdout) === undefined) {
+    if (listed.exitCode !== 0 || (job === undefined ? hereRow(listed.stdout) === undefined : !isList(listed.stdout))) {
       return
     }
 
-    if (!canLink(listed.stdout)) {
+    if (!(job === undefined ? canLink(listed.stdout) : canLinkJob(listed.stdout))) {
       // An older conch: a client on an older release put its own there, and
       // a newer server or app takes the place back.
       await new Promise<void>(resolve => {
@@ -127,6 +194,7 @@ async function run($: Engine, mine: SidebarOptions): Promise<void> {
     }
     await hold($, mine).catch(() => undefined)
     child = undefined
+    setBeacon($, false)
     await show($, mine, false)
     // It ended under a session still running.
     await new Promise<void>(resolve => {
@@ -137,7 +205,7 @@ async function run($: Engine, mine: SidebarOptions): Promise<void> {
 
 // One link, until it ends.
 async function hold($: Engine, mine: SidebarOptions): Promise<void> {
-  const { token } = await $.process.open({ argv: ['conch', 'mod', 'link', mine.mod] })
+  const { token } = await $.process.open({ argv: ['conch', 'mod', 'link', mine.mod, ...(job === undefined ? [] : ['--job', job])] })
   child = token
   sent = ''
   sidebarChanged()
@@ -161,6 +229,10 @@ async function hold($: Engine, mine: SidebarOptions): Promise<void> {
 
       if (said.shown !== undefined) {
         await show($, mine, said.shown)
+      }
+
+      if (said.beacon !== undefined) {
+        setBeacon($, said.beacon)
       }
 
       if (said.act !== undefined) {

@@ -26,6 +26,8 @@
 // host has Claude Code (claudeModsModel.js modsView, which also holds the
 // channel's notes). The design site's /app/ (design/app/demo.ts) reports
 // from its scenes: `claude mods`, `claude mod <n>`, `claude mods live`.
+// A tab that shows Claude's list of agents (`claude agents`) says to open one:
+// each has cards of its own, which show while its tab has it open.
 // Settings › Claude mods' switches take a mod's card away at once
 // (settingsModal.js sends claude-mods-state).
 //
@@ -48,7 +50,7 @@ import { focusedKind, showKind } from "./panels.js";
 import { forHost } from "./claudeMods.js";
 import { keepSaying, sayShown } from "./claudeModsSay.js";
 import {
-  CARD_KEYS, CARD_NAME, capAction, capState, editWaits, followTab, modReportsOf, modsView, placedNow, reorder, shownMods, switchesStale,
+  CARD_KEYS, CARD_NAME, agentsView, capAction, capState, editWaits, followTab, modReportsOf, modsView, paneViewOf, placedNow, reorder, shownMods, switchesStale,
 } from "./claudeModsModel.js";
 
 const OPEN_KEY = "claudeModsSidebar";
@@ -138,11 +140,11 @@ function focusNow() {
   return activeShellHost();
 }
 
-/// Whether a pane is a Claude session: its mods report, and its host isn't
-/// known to lack Claude Code.
+/// Whether a pane is a Claude session: its mods report, or it shows Claude's
+/// agents or one of them, and its host isn't known to lack Claude Code.
 function isClaude(termId) {
-  const r = modReportsOf(termId);
-  if (!r?.mods?.length) return false;
+  const r = modReportsOf(termId) ?? paneViewOf(termId);
+  if (!r || (r.mods && !r.mods.length)) return false;
   return hosts.get(hostKey(r.conn))?.state?.claude?.installed !== false;
 }
 
@@ -150,12 +152,17 @@ function isClaude(termId) {
 /// time that pane has something to show.
 function viewOf(at) {
   const reports = at ? modReportsOf(at.termId) : null;
-  if (!at || !reports?.mods?.length) return null;
+  const pane = at ? paneViewOf(at.termId) : null;
+  if (!reports?.mods?.length && !pane) return null;
   const key = hostKey(at.conn);
   const h = hosts.get(key);
   if (!h) {
     loadHost(at.conn);
     return null;
+  }
+  if (!reports?.mods?.length) {
+    const view = agentsView({ state: h.state, view: pane, host: placeLabel(at.conn) });
+    return view && { ...view, termId: at.termId, conn: at.conn, state: h.state };
   }
   if (h.state && switchesStale(h.state, reports) && Date.now() - staleAt > 2000) {
     staleAt = Date.now();
@@ -564,6 +571,13 @@ function noneEl() {
   return box;
 }
 
+/// In place of the cards: what the tab shows instead (agentsView's note).
+function noteEl(note) {
+  const box = div("mods-none");
+  box.append(el("b", null, note.title), document.createElement("br"), document.createTextNode(note.text));
+  return box;
+}
+
 function footEl(v) {
   const f = div("mods-foot");
   const by = v.conn ? `conch-server on ${placeLabel(v.conn)}` : "the app";
@@ -617,7 +631,7 @@ function render() {
   const scroll = aside.querySelector(".mods-scroll")?.scrollTop ?? 0;
   const list = div("mods-scroll");
   for (const c of v.cards) list.appendChild(cardEl(c, v));
-  if (!v.cards.length) list.appendChild(noneEl());
+  if (!v.cards.length) list.appendChild(v.note ? noteEl(v.note) : noneEl());
   aside.replaceChildren(list, footEl(v));
   list.scrollTop = scroll;
   if (had) aside.querySelector(had)?.focus();

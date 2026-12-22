@@ -105,6 +105,11 @@ pub fn set_now(name: &str, enabled: bool, conn: Option<&SshConn>) -> Result<Mods
     Ok(hut_core::claude_mods::set_cmd(ctx().as_ref(), name, enabled))
 }
 
+pub fn agent_view_set_now(off: bool, conn: Option<&SshConn>) -> Result<ModsState, String> {
+    crate::remote::local_only(conn)?;
+    Ok(hut_core::claude_mods::agent_view_set_cmd(ctx().as_ref(), off))
+}
+
 /// Settings › Claude mods: the host's Claude Code, the mods and whether each
 /// is on. `conn`: an SSH host's, answered by its conch-server.
 #[tauri::command]
@@ -117,6 +122,13 @@ pub async fn claude_mods_list(conn: Option<SshConn>) -> Result<ModsState, String
 #[tauri::command]
 pub async fn claude_mods_set(name: String, enabled: bool, conn: Option<SshConn>) -> Result<ModsState, String> {
     tauri::async_runtime::spawn_blocking(move || set_now(&name, enabled, conn.as_ref())).await.map_err(|e| e.to_string())?
+}
+
+/// Turn Claude Code's agent view (`claude agents`) off or back on for the
+/// host; answers the new state.
+#[tauri::command]
+pub async fn claude_agent_view_set(off: bool, conn: Option<SshConn>) -> Result<ModsState, String> {
+    tauri::async_runtime::spawn_blocking(move || agent_view_set_now(off, conn.as_ref())).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -139,5 +151,6 @@ mod tests {
         let conn = SshConn { host: "devbox".into(), user: None, port: None };
         assert!(list_now(Some(&conn)).unwrap_err().contains("conch-server session"));
         assert!(set_now("conch-status-bridge", false, Some(&conn)).unwrap_err().contains("conch-server session"));
+        assert!(agent_view_set_now(true, Some(&conn)).unwrap_err().contains("conch-server session"));
     }
 }

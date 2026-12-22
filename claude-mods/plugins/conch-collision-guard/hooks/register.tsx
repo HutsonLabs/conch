@@ -3,7 +3,7 @@ import type { Child, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { CollisionDecision, CollisionEdit, CollisionPending } from '../types'
 import { BAND, INK, ago, clip } from './look'
-import { isInSidebar, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, isInSidebar, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'collision'
 const WINDOW_MS = 30 * 60_000
@@ -384,6 +384,7 @@ async function askInDialog($: Engine, p: CollisionPending, file: string): Promis
 }
 
 export const register: Register = on => {
+  drawBeacon(on)
   on('state.set', { plugin: 'conch-collision-guard', key: ['pending', 'decision'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

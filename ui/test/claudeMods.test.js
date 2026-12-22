@@ -2,7 +2,7 @@
 // note, from the state claude_mods_list / claude_mods_set answer
 // (src-tauri/src/claude_mods.rs, and the demo backend's design/app/demo.ts).
 import { describe, expect, test } from "bun:test";
-import { RELOAD_NOTE, claudeLine, footer, forHost, modHosts, modRows } from "../src/claudeMods.js";
+import { agentViewRow, RELOAD_NOTE, claudeLine, footer, forHost, modHosts, modRows } from "../src/claudeMods.js";
 
 const mods = [
   { name: "conch-status-bridge", title: "Status bridge", description: "Claude's turn drives the tab",
@@ -120,5 +120,24 @@ describe("claudeLine on a server", () => {
     expect(line.tone).toBe("warn");
     expect(line.text).toContain("isn't installed on studio");
     expect(claudeLine(state({ claude: { installed: false } })).text).toContain("on this machine");
+  });
+});
+
+describe("Claude's agent view", () => {
+  const host = (agentView, installed = true) => ({ claude: { installed }, mods: [], ...(agentView ? { agentView } : {}) });
+  test("on unless the host's settings turn it off", () => {
+    expect(agentViewRow(host({ off: false, elsewhere: null }))).toMatchObject({ checked: true, disabled: false });
+    expect(agentViewRow(host({ off: true, elsewhere: null }))).toMatchObject({ checked: false, disabled: false });
+  });
+  test("set by something else, it says by what and can't be switched", () => {
+    const r = agentViewRow(host({ off: true, elsewhere: "CLAUDE_CODE_DISABLE_AGENT_VIEW" }));
+    expect(r).toMatchObject({ checked: false, disabled: true });
+    expect(r.description).toContain("Turned off by CLAUDE_CODE_DISABLE_AGENT_VIEW");
+  });
+  test("no row from an older server or without Claude Code; in flight it shows where it is going", () => {
+    expect(agentViewRow(host(null))).toBeNull();
+    expect(agentViewRow(host({ off: false }, false))).toBeNull();
+    expect(agentViewRow(host({ off: false }), { agentView: false })).toMatchObject({ checked: false, disabled: true });
+    expect(agentViewRow(host({ off: true }), { name: "conch-a", enabled: true })).toMatchObject({ checked: false, disabled: true });
   });
 });

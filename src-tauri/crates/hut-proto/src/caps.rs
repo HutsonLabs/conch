@@ -366,6 +366,8 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // mods lists and switches them on the host it picks.
     read("claude_mods_list", On(Agents)),
     mutation("claude_mods_set", On(Agents)),
+    // Claude Code's agent view off or on, in the host's Claude settings.
+    mutation("claude_agent_view_set", On(Agents)),
     // What the host's Claude Code sessions are doing (hut_core::claude_state),
     // for the Sessions sidebar and the notch.
     read("claude_state", On(Agents)),

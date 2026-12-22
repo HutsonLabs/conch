@@ -55,7 +55,7 @@ import { appIconStyle } from "./appIconSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
 import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
-import { claudeLine, footer as modsFooter, forHost, modHostsNow, modRows } from "./claudeMods.js";
+import { agentViewRow, claudeLine, footer as modsFooter, forHost, modHostsNow, modRows } from "./claudeMods.js";
 import { CARD_KEYS, hiddenCards } from "./claudeModsModel.js";
 
 /// Why matching Claude Code does nothing on this machine, or null.
@@ -674,7 +674,7 @@ const SYNONYMS = {
   editorTabSize: "tab spaces",
   topbarCrumbs: "location path breadcrumbs",
   sidebarTabs: "files git sessions switcher tree changes agents",
-  claudeMods: "claude mods plugins marketplace hooks reload-plugins",
+  claudeMods: "claude mods plugins marketplace hooks reload-plugins agents agent view",
 };
 // Every theme the picker can show: Default, then Gogh's once the catalog
 // has landed (it starts loading when the modal opens; a search typed before
@@ -1522,7 +1522,10 @@ class SettingsModal {
       headHint.className = "settings-hint" + (line.tone || st.state?.error ? " settings-warn" : "");
       head.title = st.state?.claude?.path ?? "";
       list.replaceChildren();
-      for (const r of modRows(st.state, st.busy)) {
+      const agents = agentViewRow(st.state, st.busy);
+      const rows = modRows(st.state, st.busy).map((r) => ({ ...r, flip: (on) => toggle(r.name, on) }));
+      if (agents) rows.push({ ...agents, name: "agentView", flip: agentView });
+      for (const r of rows) {
         const row = div("settings-row");
         row.dataset.key = `claudeMods.${r.name}`;
         const text = div("settings-text");
@@ -1540,7 +1543,7 @@ class SettingsModal {
         input.checked = r.checked;
         input.disabled = r.disabled;
         label.htmlFor = input.id;
-        input.addEventListener("change", () => toggle(r.name, input.checked));
+        input.addEventListener("change", () => r.flip(input.checked));
         wrap.appendChild(input);
         row.append(text, wrap);
         list.appendChild(row);
@@ -1550,12 +1553,15 @@ class SettingsModal {
       noteText.textContent = foot?.text ?? "";
       noteText.className = "settings-hint" + (foot?.tone ? " settings-mods-changed" : "");
     };
-    const toggle = async (name, enabled) => {
-      st.busy = { name, enabled };
+    const toggle = (name, enabled) => change({ name, enabled }, "claude_mods_set", { name, enabled });
+    // `claude agents` on that host: Claude Code's own setting.
+    const agentView = (on) => change({ agentView: on }, "claude_agent_view_set", { off: !on });
+    const change = async (busy, cmd, args) => {
+      st.busy = busy;
       paint();
       const host = st.host;
       try {
-        const next = await invoke("claude_mods_set", forHost({ name, enabled }, host.conn));
+        const next = await invoke(cmd, forHost(args, host.conn));
         if (st.host === host) st.state = next;
         // The Claude button and its cards follow the switch at once
         // (claudeModsBar.js).

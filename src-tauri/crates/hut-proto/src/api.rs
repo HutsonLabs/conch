@@ -251,6 +251,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         "claude_skin_enable" => r#"{"on": true}"#,
         "claude_mods_list" => "{}",
         "claude_mods_set" => r#"{"name": "conch-status-bridge", "enabled": true}"#,
+        "claude_agent_view_set" => r#"{"off": true}"#,
         "notch_listen" => r#"{"install": false}"#,
         "notch_decide" => r#"{"id": "ask-1", "allow": true}"#,
         // ---- the app's own (local only)

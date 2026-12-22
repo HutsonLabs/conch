@@ -6,6 +6,10 @@
 // sidebar's, so with one panel the cards covered the terminal. On
 // harness.js's fake backend, through the page's own CSS. Its right side
 // then meets glass, so it rounds there and draws a hairline as its left does.
+//
+// And a tab that runs `claude agents`: which session it shows is read off
+// the real terminal's screen (claudeJob.js), the backend is told, and the
+// cards are that session's.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
 
@@ -15,7 +19,13 @@ if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing — skippi
 
 const T = 60_000;
 
-async function boot() {
+const enc = (s) => [...new TextEncoder().encode(s)];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, f) {
+  for (const end = Date.now() + 5000; !(await f()); await sleep(25)) if (Date.now() > end) throw new Error(`timed out: ${what}`);
+}
+
+async function boot(more = () => {}) {
   let pid = 0;
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
@@ -24,6 +34,7 @@ async function boot() {
     b.on("fs_list", () => ({ entries: [], capped: false, total: 0 }));
     b.on("pty_spawn", () => ++pid);
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
+    more(b);
   });
   ui.page.setDefaultTimeout(5000);
   await ui.page.waitForSelector(".panel:not([hidden])");
@@ -63,6 +74,82 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
       expect(shut.corner).toBe(0);
       const again = await boxes(ui.page, false);
       expect(again.panes.right).toBe(again.width);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a tab on `claude agents` shows the open agent's cards, and asks for one on the list", async () => {
+    const MODS = ["conch-touch-map", "conch-kit-guard"];
+    const agentView = { off: false, elsewhere: null };
+    const state = () => ({ claude: { installed: true, version: "2.1.355" }, dir: "/m", bundled: true, reload: false, error: null, agentView,
+      mods: MODS.map((name) => ({ name, title: name, description: "", defaultEnabled: true, enabled: true, installed: true })) });
+    const ui = await boot((b) => {
+      b.on("claude_mods_list", state);
+      b.on("claude_mods_viewing", () => true);
+    });
+    try {
+      await until("the shell", () => ui.backend.callsOf("pty_spawn").length === 1);
+      const id = ui.backend.callsOf("pty_spawn")[0].termId;
+      const out = (t) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(t) });
+      const mods = (job, total) => ui.backend.emit(`pty://mods/${id}`, { gen: 1, now: Date.now(), job,
+        mods: [{ id: "conch-touch-map", total, files: [{ path: `${job ?? "own"}.rs`, kinds: ["read"], at: Date.now(), count: 1 }] }] });
+      const text = () => ui.page.$eval("#mods-sidebar", (a) => (a.hidden ? null : a.textContent));
+      const viewing = () => ui.backend.callsOf("claude_mods_viewing").map((c) => c.job);
+      const session = (job) => `\x1b[2J\x1b[H❯ hi\r\n\r\n❯ \r\n  \x1b[2mconch:${job}\x1b[22m ~/code main\r\n`;
+      const list = "\x1b]0;\x07\x1b]0;claude agents\x07\x1b[?1049h\x1b[2J\x1b[HWorking 2\r\n";
+
+      out(list);
+      await until("the list's note", async () => (await text())?.includes("Open an agent to see its cards."));
+      out(session("d7fe4c93"));
+      await until("the job told", () => viewing().at(-1) === "d7fe4c93");
+      // The pane's own set, late: not this agent's.
+      mods(null, 9);
+      mods("d7fe4c93", 1);
+      await until("its cards", async () => (await text())?.includes("d7fe4c93.rs"));
+      expect(await text()).not.toContain("own.rs");
+
+      // Another agent, straight from the first; then the list, at once.
+      out(session("0a1b2c3d"));
+      await until("the other job", () => viewing().at(-1) === "0a1b2c3d");
+      mods("d7fe4c93", 2);
+      mods("0a1b2c3d", 1);
+      await until("the other's cards", async () => (await text())?.includes("0a1b2c3d.rs"));
+      expect(await text()).not.toContain("d7fe4c93.rs");
+      out(list);
+      await until("the list again", async () => (await text())?.includes("Open an agent") && !(await text()).includes("0a1b2c3d.rs"));
+      expect(viewing().at(-1)).toBeNull();
+
+      // Back at the shell: no Claude here.
+      out("\x1b[?1049l\x1b]0;\x07\x1b]133;A\x07$ ");
+      await until("no sidebar", async () => (await text()) === null);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Settings › Claude mods turns the agent view off and on, on the host's own answer", async () => {
+    const agentView = { off: false, elsewhere: null };
+    const state = () => ({ claude: { installed: true, version: "2.1.355" }, dir: "/m", bundled: true, reload: false, error: null, agentView, mods: [] });
+    const ui = await boot((b) => {
+      b.on("claude_mods_list", state);
+      b.on("claude_agent_view_set", ({ off }) => { agentView.off = off; return state(); });
+    });
+    try {
+      const { page, backend } = ui;
+      await page.click("#settings-btn");
+      await page.click("#set-tab-claudeMods");
+      await page.waitForSelector("#set-claudeMods-agentView");
+      const on = () => page.$eval("#set-claudeMods-agentView", (i) => i.checked && !i.disabled);
+      expect(await on()).toBe(true);
+      await page.click("#set-claudeMods-agentView");
+      await until("the switch", () => backend.callsOf("claude_agent_view_set").length === 1);
+      await until("off", async () => !(await on()));
+      await page.click("#set-claudeMods-agentView");
+      await until("on", on);
+      expect(backend.callsOf("claude_agent_view_set")).toEqual([{ off: true }, { off: false }]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

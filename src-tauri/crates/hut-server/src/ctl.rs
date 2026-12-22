@@ -64,7 +64,8 @@
 // - `conch mod link <mod>` (likewise no ctl.sock request, and hidden): a
 //   Claude Code mod's line to Conch's own chrome, held open while its
 //   session runs (mods.rs). `conch panes --json`'s `mods: 1`, beside `here`,
-//   says this `conch` has it.
+//   says this `conch` has it, and `jobs: 1` on every row that it takes
+//   `--job <id>`, for a background session (`claude agents`), in no pane.
 // - `api.list`: this daemon's methods for `th api list/describe` (api.rs):
 //   these verbs and the cap table's, each with its class, whether this
 //   daemon serves it and a JSON example. It only describes; it runs
@@ -1020,7 +1021,13 @@ enum Verb {
 enum ModVerb {
     /// Hold mod NAME's line open: reports in on stdin, whether a card stands
     /// in for it and the card's buttons out on stdout, a JSON object a line.
-    Link { name: String },
+    Link {
+        name: String,
+        /// The mod's session is background job JOB's (`claude agents`), which
+        /// runs in no pane.
+        #[arg(long)]
+        job: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1176,9 +1183,11 @@ fn is_mine(pid: u32) -> bool {
 
 /// `here: true` on the row whose shell is in `ancestry` (this process's), and
 /// `mods`: this `conch` has `mod link` (a CLI from before it may take an
-/// unknown verb for a file to open, so the mods look here first).
+/// unknown verb for a file to open, so the mods look here first). `jobs`, on
+/// every row since a background session is in none: `mod link` takes `--job`.
 fn mark_here(list: &mut Value, ancestry: &[u32]) {
     for row in list.as_array_mut().into_iter().flatten() {
+        row["jobs"] = json!(1);
         if row["pid"].as_u64().is_some_and(|pid| ancestry.contains(&(pid as u32))) {
             row["here"] = json!(true);
             row["mods"] = json!(1);
@@ -1326,8 +1335,8 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
                 mark_here(&mut v, &holders::ancestry(std::process::id()));
                 Ok(Some(if json { v.to_string() } else { panes_table(&v) }))
             }
-            Verb::Mod { verb: ModVerb::Link { name } } => {
-                crate::mods::link(&holders, &name, std::io::stdin(), std::io::stdout())
+            Verb::Mod { verb: ModVerb::Link { name, job } } => {
+                crate::mods::link(&holders, &name, job.as_deref(), std::io::stdin(), std::io::stdout())
                     .map_err(|e| CtlError::new(EXIT_USAGE, format!("mod link: {e}")))?;
                 Ok(None)
             }
@@ -1377,6 +1386,7 @@ mod tests {
         let mut list = json!([{ "id": "hut_a_sh_one", "pid": 10 }, { "id": "hut_a_sh_two", "pid": 20 }, { "id": "x" }]);
         mark_here(&mut list, &[99, 20, 7]);
         assert_eq!(list[1]["here"], true);
+        assert!(list.as_array().unwrap().iter().all(|r| r["jobs"] == 1), "which pane or none, it takes --job");
         assert!(list[0].get("here").is_none() && list[2].get("here").is_none());
         assert!(pane_is(&list[0], "hut_a_sh_one") && pane_is(&list[0], "sh_one") && !pane_is(&list[0], "sh_two"));
         assert!(!pane_is(&list[0], "one"), "a bare tail is no pane key");

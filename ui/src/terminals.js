@@ -67,7 +67,8 @@ import { barText, countdownFraction } from "./termBar.js";
 import { connLabel } from "./hostPaths.js";
 import { connKey, placeTag } from "./anchors.js";
 import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./programStatus.js";
-import { dropModReports, setModReports } from "./claudeModsModel.js";
+import { dropModReports, setModReports, setPaneView } from "./claudeModsModel.js";
+import { createJobTeller, createJobWatch, screenRows } from "./claudeJob.js";
 import { el, mkBtn } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { tabClosePrompt } from "./shellSessions.js";
@@ -1109,6 +1110,21 @@ function makePane(tab, { id, n }) {
     pane.outSeq = (pane.outSeq ?? 0) + 1;
     pane.snapDirty = true;
   });
+  // The background Claude session on the screen, whose mods' cards show
+  // (claudeJob.js).
+  pane.job = createJobWatch({
+    rows: () => screenRows(term),
+    onChange: (view) => {
+      setPaneView(id, { conn: pane.conn }, view);
+      pane.tellJob();
+    },
+  });
+  pane.tellJob = createJobTeller({ termId: id, current: () => pane.job.view.job, invoke });
+  term.onWriteParsed(() => pane.job.wrote());
+  term.parser.registerEscHandler({ final: "c" }, () => {
+    pane.job.reset();
+    return false; // xterm resets
+  });
   // Command blocks (blockView.js): the chips, the sticky header, selection
   // and folds over this pane's spans. The actions live below, by the spans.
   pane.blocks = createBlockView({
@@ -1140,6 +1156,7 @@ function makePane(tab, { id, n }) {
   // (termTitle.js) tells an agent TUI from a shell.
   term.onTitleChange((raw) => {
     pane.rawTitle = raw;
+    pane.job.title(raw);
     setTitle(pane, tab, cleanTitle(raw) || `Shell ${n}`);
   });
   search.onDidChangeResults((r) => {
@@ -1420,7 +1437,10 @@ function handleOsc133(pane, kind, rest) {
   // .line correct as scrollback trims. registerMarker can return undefined
   // (disposed terminal) — cmdSpans treats that as "line unknown".
   const mark = pane.term.registerMarker(0) ?? null;
-  if (kind === "A") pane.spans.promptStart(mark);
+  if (kind === "A") {
+    pane.job.prompt();
+    pane.spans.promptStart(mark);
+  }
   else if (kind === "B") {
     // B lands where the prompt ends and typing begins. The marker records the
     // line; the column is only available now, from the live cursor — and
@@ -2370,6 +2390,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // buffer that was just reset — none of them survive into the new shell.
   pane.spans.reset();
   pane.blocks.reset();
+  pane.job.reset();
   pane.trim?.reset();
   pane.trimMark?.dispose();
   pane.trimMark = null;
@@ -2547,6 +2568,9 @@ async function wire(tab, pane) {
     // sidebar (claudeModsModel.js).
     listen(`pty://mods/${pane.id}`, (e) => {
       if (!pane.gate.passesOutput(e.payload.gen)) return;
+      const job = e.payload.job ?? null;
+      // Of what the pane showed before, or a backend that hasn't heard.
+      if (job !== pane.job.view.job) return void pane.tellJob();
       setModReports(pane.id, { conn: pane.conn }, e.payload.mods, e.payload.now);
     }),
     // Browser transport only: fired locally after a WS reopen, and when the
@@ -2803,6 +2827,7 @@ function destroyPane(pane, { keepSession = false } = {}) {
   pane.webgl?.dispose();
   pane.blocks?.dispose();
   secure.closed(pane);
+  pane.job.end();
   pane.term.dispose();
   pane.host.remove();
 }

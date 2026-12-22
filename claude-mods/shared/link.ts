@@ -7,7 +7,7 @@
 // into each plugin's tests/link.ts (.devkit.toml [[copy]]).
 import type { On } from 'claude-code'
 
-export function mockLink(on: On, options: { panes?: string | (() => string) } = {}) {
+export function mockLink(on: On, options: { panes?: string | (() => string); job?: string } = {}) {
   const reports: Record<string, unknown>[] = []
   const opened: string[][] = []
   const lines: string[] = []
@@ -17,6 +17,9 @@ export function mockLink(on: On, options: { panes?: string | (() => string) } = 
   // Matched by what they run, so a test's own mocks of the same calls stand
   // beside them (an array matches by any element).
   on('env.get', { name: 'CONCH_PANE_ID' }, () => ({ value: 'sh_here' }))
+  // `job`: a background session's.
+  on('env.get', { name: 'CLAUDE_CODE_SESSION_KIND' }, () => ({ value: options.job === undefined ? undefined : 'bg' }))
+  on('env.get', { name: 'CLAUDE_JOB_DIR' }, () => ({ value: options.job === undefined ? undefined : `/h/.claude/jobs/${options.job}` }))
   on('process.run', { argv: 'panes' }, () => ({
     value: {
       exitCode: 0,
@@ -60,6 +63,7 @@ export function mockLink(on: On, options: { panes?: string | (() => string) } = 
     opened,
     shown: (isShown: boolean) => say({ shown: isShown }),
     act: (action: string, target?: string) => say({ act: { action, target: target ?? null } }),
+    beacon: (has: boolean) => say({ beacon: has }),
     end: () => {
       isEnded = true
       wake?.()

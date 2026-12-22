@@ -7,7 +7,8 @@
 // The state, from `claude_mods_list` and `claude_mods_set`:
 //   { claude: { installed, path, version }, dir, bundled, reload,
 //     mods: [{ name, title, description, defaultEnabled, enabled, installed }],
-//     error }
+//     agentView: { off, elsewhere }, error }
+// (`agentView` missing: an older conch-server.)
 //
 // Each host has its own: a Claude session in a pane runs on the pane's host,
 // with that host's Claude Code and its mods. Both commands take a `conn`,
@@ -100,6 +101,24 @@ export function modRows(state, busy = null) {
       defaultEnabled: !!m.defaultEnabled,
     };
   });
+}
+
+/// The row for Claude Code's agent view (`claude agents`), a switch of
+/// Claude's own settings on that host; null where the host can't say. What
+/// something else sets there (`elsewhere`) isn't the switch's to change.
+export function agentViewRow(state, busy = null) {
+  const v = state?.agentView;
+  if (!state?.claude?.installed || !v) return null;
+  const moving = busy?.agentView !== undefined;
+  const on = moving ? busy.agentView : !v.off;
+  return {
+    title: "Claude's agent view",
+    description: v.elsewhere
+      ? `Turned ${v.off ? "off" : "on"} by ${v.elsewhere}, so it can't be changed here.`
+      : "The list `claude agents` opens. Conch's cards work for the agents in it too, so turn it off only if you'd rather not use it: that hides `claude agents`, in Claude sessions started from then on.",
+    checked: on,
+    disabled: !!v.elsewhere || !!busy,
+  };
 }
 
 /// The note under the list: the reload advice, louder once something has

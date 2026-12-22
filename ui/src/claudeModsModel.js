@@ -16,6 +16,10 @@
 // button (claude_mod_action). Everything in a report is a pane's program's
 // word: it is drawn as text and never as markup.
 //
+// A pane that shows a background session (`claude agents`; claudeJob.js reads
+// which, [setPaneView]) has that session's reports in place of its own, and
+// while it shows the list of them, none ([agentsView]).
+//
 // What shows, and when ([modsView]): the pane must have reported, and its
 // host's Claude Code must be installed (claude_mods_list's
 // claude.installed, the same answer Settings › Claude mods reads, for this
@@ -64,8 +68,26 @@ export function setModReports(termId, where, mods, now = null) {
 
 /// The pane is gone.
 export function dropModReports(termId) {
-  if (panes.delete(termId)) changed();
+  const had = views.delete(termId);
+  if (panes.delete(termId) || had) changed();
 }
+
+/// termId → { conn, job, list }: the panes that show a background session
+/// (`job`, its id) or Claude's list of them.
+const views = new Map();
+
+/// What the pane shows changed (claudeJob.js): the reports were the last
+/// one's.
+export function setPaneView(termId, where, { job = null, list = false } = {}) {
+  if (job || list) views.set(termId, { conn: where?.conn ?? null, job, list });
+  else views.delete(termId);
+  panes.delete(termId);
+  changed();
+}
+
+/// `{ conn, job, list }` of a pane that shows a background session or the
+/// list, or null.
+export const paneViewOf = (termId) => views.get(termId) ?? null;
 
 /// What the pane last reported: `{ conn, mods, skew }`, or null.
 export const modReportsOf = (termId) => panes.get(termId) ?? null;
@@ -473,6 +495,18 @@ export function shownMods(state, reports) {
   const has = new Set(Object.values(MOD));
   return reports.mods.map((r) => r.id)
     .filter((id) => has.has(id) && (on.has(id) || (id === MOD.collision && editWaits(reports))));
+}
+
+/// [modsView]'s answer for a pane with no reports of its own to show: `view`
+/// ([paneViewOf]) is Claude's list of agents, or an agent whose mods haven't
+/// reported yet. No cards, and a `note` in their place. Null where there
+/// would be none anyway: no Claude Code on the host, or every mod off.
+export function agentsView({ state, view, host = "This Mac" } = {}) {
+  if (!view || state?.claude?.installed !== true || !enabledOf(state)?.size) return null;
+  const note = view.list
+    ? { title: "Open an agent to see its cards.", text: "This tab shows Claude's list of agents, and each agent has cards of its own." }
+    : { title: "Reading this agent's cards…", text: "They show once its mods report." };
+  return { tone: "on", label: `Claude agents on ${host}`, allOff: false, needs: 0, urgentIds: [], closed: [], cards: [], note };
 }
 
 /// Everything the Claude button and the sidebar show for one pane, or null

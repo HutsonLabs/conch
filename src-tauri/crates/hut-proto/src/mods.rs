@@ -16,6 +16,15 @@
 // - `mods.act{pane, mod, action, target}`: a card's button, to that mod.
 //   Answered once the mod's link has it.
 //
+// A Claude session `claude agents` runs is in no pane: Claude Code's own
+// daemon hosts it, and a pane shows it while `claude agents` or `claude
+// attach` has it open. Its mods' links are under its job's name instead of a
+// pane's, `job:<id>` ([`job_pane`]), and a viewer whose pane shows that job
+// (the page reads the id off the screen, ui/src/claudeJob.js) watches and
+// acts on that name as it would the pane's. So a server or an app from
+// before jobs needs nothing: one never hears the name, the other finds no
+// link by it.
+//
 // A mod leaves the terminal only while a card stands in for it: [`shown`].
 // Everything in a report comes from a program in a pane, so it is checked
 // and cut down ([`clean_report`]) wherever it crosses from one process to
@@ -86,6 +95,13 @@ pub fn is_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.starts_with('-')
+}
+
+/// What the links of background job `id` are watched as, in a message's
+/// `pane`; None when `id` is no job's (Claude Code's are 8 hex digits). No
+/// pane's id has a colon.
+pub fn job_pane(id: &str) -> Option<String> {
+    (id.len() == 8 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| format!("job:{id}"))
 }
 
 /// Whether an action or its target can be sent on: short, one line, no
@@ -189,6 +205,14 @@ mod tests {
         assert_eq!(clean_report("conch-a", &json!([1])), None);
         for bad in ["", "A", "../x", "a b", "-a"] {
             assert_eq!(clean_report(bad, &json!({})), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_job_is_eight_hex_digits() {
+        assert_eq!(job_pane("d7fe4c93").as_deref(), Some("job:d7fe4c93"));
+        for bad in ["", "d7fe4c9", "d7fe4c931", "D7FE4C93", "d7fe4c9g", "../../ab", "d7fe4c9\n", "é7fe4c9"] {
+            assert_eq!(job_pane(bad), None, "{bad:?}");
         }
     }
 

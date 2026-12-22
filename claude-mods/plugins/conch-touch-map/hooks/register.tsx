@@ -4,7 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Touch, TouchKind } from '../types'
 import { bashTouches } from './bash'
 import { INK, clip } from './look'
-import { openByItself, paneAsked, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, openByItself, paneAsked, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'touch-map'
 const files = atom({ plugin: 'conch-touch-map', key: 'files' } as const, [], { shape: 'files-1' })
@@ -156,6 +156,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 }
 
 export const register: Register = on => {
+  drawBeacon(on)
   on('state.set', { plugin: 'conch-touch-map', key: 'files' }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

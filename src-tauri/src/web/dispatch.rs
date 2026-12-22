@@ -395,6 +395,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             crate::claude_mods_shown(app.state(), arg(&a, "termId")?, arg(&a, "mods")?);
             Ok(Value::Null)
         }
+        "claude_mods_viewing" => j(crate::claude_mods_viewing(app.state(), arg(&a, "termId")?, arg(&a, "job")?)?),
         "claude_mod_action" => j(crate::claude_mod_action(
             app.state(),
             arg(&a, "termId")?,
@@ -451,6 +452,10 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "claude_mods_set" => j(crate::claude_mods::set_now(
             &arg::<String>(&a, "name")?,
             arg(&a, "enabled")?,
+            arg::<Option<SshConn>>(&a, "conn")?.as_ref(),
+        )?),
+        "claude_agent_view_set" => j(crate::claude_mods::agent_view_set_now(
+            arg(&a, "off")?,
             arg::<Option<SshConn>>(&a, "conn")?.as_ref(),
         )?),
         "session_info" => j(crate::session_info(app.state(), arg(&a, "termId")?)?),

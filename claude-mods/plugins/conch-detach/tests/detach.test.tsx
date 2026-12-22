@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { agentIdOf, progressOf, resumePrompt } from '../hooks/register'
+import { mockLink, settle } from './link'
 
 const BAND = {
   plugin: 'conch-detach',
@@ -171,4 +172,14 @@ test('Open, pressed in a Conch pane, opens the agent in a new Conch pane', async
   const split = runs.find(r => r[1] === 'split')
   expect(split?.slice(0, 5)).toEqual(['conch', 'split', '--', 'sh', '-c'])
   expect(split?.at(-1)).toBe('/h/.conch/agents/ag-7f3/out.ndjson')
+})
+
+test('a background session gets no detach card: it is detached already', async ($, on) => {
+  const link = mockLink(on, { job: 'd7fe4c93', panes: JSON.stringify([{ id: 'x', pid: 1, jobs: 1 }]) })
+  const clock = mock.clock(on, { now: 1_000_000 })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: { command: 'detach' } }))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await settle(clock)
+  expect(link.opened).toEqual([])
 })

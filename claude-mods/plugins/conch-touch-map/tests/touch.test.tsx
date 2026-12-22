@@ -214,3 +214,52 @@ test('under an older conch in its pane, it asks again and links once a newer one
   await settle(clock, 31_000)
   expect(link.opened.length).toBe(1)
 })
+
+const STATUS = { ...SITE, component: 'StatusLine', surface: 'terminal' } as const
+
+test('a background session links by its job, in no pane, and writes its id in the status line while it has the beacon', async ($, on) => {
+  const seen: (string | null)[] = []
+  on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
+    seen.push(e.props.text)
+
+    return next(e)
+  })
+  let jobs: number | undefined
+  const link = mockLink(on, { job: 'd7fe4c93', panes: () => JSON.stringify([{ id: 'hut_sh_other', pid: 1, jobs }]) })
+  const clock = machine(on, [])
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await settle(clock)
+  // A conch from before `--job` is never given it.
+  expect(link.opened).toEqual([])
+  jobs = 1
+  await settle(clock, 31_000)
+  expect(link.opened).toEqual([['conch', 'mod', 'link', 'conch-touch-map', '--job', 'd7fe4c93']])
+
+  const line = async () => {
+    seen.length = 0
+    const row = await $.ui.mount({ ...STATUS, props: { text: '~/w main', isManaged: false, isWorking: false } } as never)
+    await row.unmount()
+
+    return seen.at(-1)
+  }
+  expect(await line()).toBe('~/w main')
+  link.beacon(true)
+  await settle(clock)
+  expect(await line()).toBe('\u001b[2mconch:d7fe4c93\u001b[22m ~/w main')
+  // Cards or none: the next pane to open it reads it too.
+  link.shown(true)
+  await settle(clock)
+  expect(await line()).toContain('conch:d7fe4c93')
+  link.end()
+  await settle(clock)
+  expect(await line()).toBe('~/w main')
+})
+
+test('a session in a pane never writes an id', async ($, on) => {
+  const link = mockLink(on)
+  const clock = machine(on, [])
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  link.beacon(true)
+  await settle(clock)
+  expect(link.opened).toEqual([['conch', 'mod', 'link', 'conch-touch-map']])
+})

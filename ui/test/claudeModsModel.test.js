@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   CARD_IDS, MOD, ago, baseOrder, capAction, capState, countdown, dropModReports, elapsed, enabledOf, followTab, hiddenCards, modReportsOf,
-  modsPresent, modsView, placedNow, reorder, reportingPanes, setModReports, shownMods, switchesStale, editWaits,
+  agentsView, modsPresent, modsView, paneViewOf, placedNow, reorder, reportingPanes, setModReports, setPaneView, shownMods, switchesStale, editWaits,
 } from "../src/claudeModsModel.js";
 import { idleReports, MODS } from "../../design/app/mods.ts";
 
@@ -381,4 +381,35 @@ test("an old report, or a broken one, never breaks a card", () => {
   const junk = ALL.map((id) => ({ id, files: "x", procs: 3, limits: {}, marks: null, events: 1, attached: 0, decisions: "", state: 9, phase: {}, pending: null }));
   expect(() => modsView({ state: hostState(), reports: reports(junk), now: NOW })).not.toThrow();
   expect(modsView({ state: hostState(), reports: reports(ALL.map((id) => ({ id }))), now: NOW }).cards.length).toBeGreaterThan(5);
+});
+
+describe("a pane that shows Claude's agents", () => {
+  const view = (v) => ({ conn: null, job: null, list: false, ...v });
+  test("the list asks for an agent to be opened, with no cards", () => {
+    const v = agentsView({ state: hostState(), view: view({ list: true }), host: "studio" });
+    expect(v.cards).toEqual([]);
+    expect(v.note.title).toBe("Open an agent to see its cards.");
+    expect(v.label).toBe("Claude agents on studio");
+  });
+  test("an agent just opened is being read", () => {
+    expect(agentsView({ state: hostState(), view: view({ job: "d7fe4c93" }) }).note.title).toBe("Reading this agent's cards…");
+  });
+  test("nothing where there would be no cards: no Claude Code, every mod off, a host not asked yet", () => {
+    const list = view({ list: true });
+    expect(agentsView({ state: hostState(ALL, false), view: list })).toBeNull();
+    expect(agentsView({ state: hostState([]), view: list })).toBeNull();
+    expect(agentsView({ state: null, view: list })).toBeNull();
+    expect(agentsView({ state: hostState(), view: null })).toBeNull();
+  });
+  test("what the pane showed before goes with it, and the pane with its tab", () => {
+    setModReports("t-ag", { conn: null }, [{ id: MOD.kit }]);
+    setPaneView("t-ag", { conn: null }, { job: "d7fe4c93" });
+    expect(modReportsOf("t-ag")).toBeNull();
+    expect(paneViewOf("t-ag")).toEqual({ conn: null, job: "d7fe4c93", list: false });
+    setModReports("t-ag", { conn: null }, [{ id: MOD.kit }]);
+    setPaneView("t-ag", { conn: null }, { list: true });
+    expect(modReportsOf("t-ag")).toBeNull();
+    dropModReports("t-ag");
+    expect(paneViewOf("t-ag")).toBeNull();
+  });
 });
