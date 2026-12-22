@@ -70,7 +70,7 @@ import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./progra
 import { dropModReports, setModReports } from "./claudeModsModel.js";
 import { el, mkBtn } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
-import { tabClosePrompt, paneBusy } from "./shellSessions.js";
+import { tabClosePrompt } from "./shellSessions.js";
 import { trackOption, optionIsMeta, isShiftEnter, ALT_ENTER } from "./termKeys.js";
 import { TabStrip } from "./tabstrip.js";
 import {
@@ -2787,22 +2787,21 @@ function destroyTab(tab, opts) {
   tab.host.remove();
 }
 
-/// Close a tab: kill its shell, drop its listeners and xterm. Closing the
-/// last tab closes the terminal PANEL as well — the pane would have nothing
-/// to show. Whether its shells go with it is the termCloseLastTab setting
-/// (lastTabEnds): kept, they run on (in their holders, beyond the app too), the start
-/// screen counts them and ⌘1 brings the tab back as it was; ended, the
-/// workspace is left with no tabs and the panel opens a fresh one the next
-/// time it shows (ensureTab).
+/// Close a tab: kill its shell, drop its listeners and xterm. In the panels
+/// every tab closes the same way, the last one too: one with a command or an
+/// agent running asks first (shellSessions.js tabClosePrompt; never, with
+/// Settings › Terminal › Ask before closing a busy tab off), then its
+/// shells end. The last tab's going closes the terminal panel as well — the
+/// pane would have nothing to show — and the workspace stays without shells
+/// until one is asked for (⌘T, or ⌘1 via ensureTab), across a restart too
+/// (restoreTabs). Nothing is left running out of sight to come back later.
 ///
-/// Any other tab ends its shells outright, so one with a command or an agent
-/// running asks first (shellSessions.js tabClosePrompt) — the same "running
-/// or agent" test the last tab's "idle" mode spares a shell by.
+/// On the phone the terminal never hides, so its last tab stays as it is.
 export async function closeTab(tid) {
   const tab = tabs.find((t) => t.tid === tid);
   if (!tab) return;
-  if (tabs.length >= 2) {
-    const ask = tabClosePrompt(closeFacts(tab), `“${tabTitle(tab)}”`);
+  if (tabs.length >= 2 || panelsEnabled()) {
+    const ask = tabClosePrompt(closeFacts(tab), `“${tabTitle(tab)}”`, { confirm: settings().termConfirmClose !== false });
     if (ask && !(await confirmDialog(ask))) return;
   }
   closeTabNow(tid);
@@ -2817,7 +2816,7 @@ export function closeTabQuietly(tid, { keepSession = false } = {}) {
   closeTabNow(tid, { keepSession });
 }
 
-/// The facts tabClosePrompt and lastTabEnds read off a tab's panes.
+/// The facts tabClosePrompt reads off a tab's panes.
 const closeFacts = (tab) =>
   [...tab.panes.values()].map((p) => {
     const run = p.spans?.running() ?? null;
@@ -2831,7 +2830,7 @@ function closeTabNow(tid, { keepSession = false } = {}) {
   if (tabs.length < 2) {
     const tab = tabs[i];
     // The phone never hides its terminal, so there the tab stays.
-    if (panelsEnabled() && lastTabEnds(settings().termCloseLastTab, tab)) {
+    if (panelsEnabled()) {
       destroyTab(tab, { keepSession });
       tabs = [];
       active = null;
@@ -2857,15 +2856,6 @@ function closeTabNow(tid, { keepSession = false } = {}) {
 
 export function closeActiveTab() {
   if (active) closeTab(active.tid);
-}
-
-/// Does closing the last tab end its shell? "keep" never, "always" always,
-/// "idle" (the default) when it sits at its prompt: no command running, no
-/// agent.
-function lastTabEnds(mode, tab) {
-  if (mode === "always") return true;
-  if (mode === "keep") return false;
-  return !closeFacts(tab).some(paneBusy);
 }
 
 /// The terminal panel came up: a workspace whose last tab closed with its
@@ -3264,6 +3254,13 @@ async function restoreTabs(epoch) {
     return;
   }
   const stored = storedTabs();
+  // Every shell of this workspace was closed (an empty saved list, not a
+  // missing one): it opens without one, as it was left. The phone always has
+  // a tab.
+  if (!stored.length && panelsEnabled() && Array.isArray(getUiState().termSplits?.[treeKey()])) {
+    if (hosted) adoptLayout(hosted, epoch, { atOpen: true });
+    return;
+  }
   for (const [n, { key, label }] of stored.entries()) {
     if (epoch !== anchorEpoch) return; // a newer switch owns the pane now
     if (totalShells() >= MAX_SHELLS) {
@@ -3398,6 +3395,9 @@ export async function setAnchor(next) {
   // it's on screen, though — focusing a hidden xterm would swallow the
   // keystrokes meant for the pane the user is actually looking at.
   if (isVisible()) paneOf(active)?.term.focus();
+  // In the panels the terminal shows exactly when it holds tabs (main.js).
+  if (panelsEnabled())
+    window.dispatchEvent(new CustomEvent("panel-tabs", { detail: { name: "terminal", count: tabs.length } }));
   crumb(`switch ${epoch} done`);
 }
 

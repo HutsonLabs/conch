@@ -39,11 +39,20 @@ test("the chip's × and the phone's Remove project ask first, and no confirm say
   for (const f of ["anchors.js", "mobileUi.js"]) expect(code(f)).not.toContain("Nothing on the server is deleted");
 });
 
-test("closing any tab but the last asks when a command or an agent is running", () => {
+test("closing any tab, the last one too in the panels, asks when a command or an agent is running", () => {
   const b = body(terms, "closeTab");
+  expect(b).toContain("tabs.length >= 2 || panelsEnabled()");
   expect(b).toContain("tabClosePrompt(closeFacts(tab)");
+  expect(b).toContain("confirm: settings().termConfirmClose !== false");
   expect(b).toContain("await confirmDialog(ask)");
-  expect(body(terms, "lastTabEnds")).toContain("closeFacts(tab).some(paneBusy)");
+  // and then it ends, rather than hiding to come back later
+  expect(body(terms, "closeTabNow")).toMatch(/if \(panelsEnabled\(\)\) \{\s*destroyTab\(tab/);
+  expect(terms).not.toContain("termCloseLastTab");
+});
+
+test("a workspace whose shells were all closed reopens without one", () => {
+  const b = body(terms, "restoreTabs");
+  expect(b).toContain("!stored.length && panelsEnabled() && Array.isArray(getUiState().termSplits?.[treeKey()])");
 });
 
 test("a lost WebGL context is disposed and retried, as the quick terminal does", () => {

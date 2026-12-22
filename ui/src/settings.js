@@ -213,10 +213,10 @@ export const DEFAULTS = {
   // The background cleanup: shells at a prompt that no tab shows, quiet this
   // many hours, are stopped without asking. 0 = off; agents are never touched.
   sessionsAutoStopHours: 0,
-  // Closing the last terminal tab (terminals.js closeTab): "idle" ends its
-  // shells when they sit at a prompt and keeps them otherwise, "keep" always
-  // keeps them running in their holders (the old behavior), "always" ends them.
-  termCloseLastTab: "idle",
+  // Closing a terminal tab whose shell runs a command or an agent asks first
+  // (terminals.js closeTab, shellSessions.js tabClosePrompt); off, it just
+  // ends. Every tab alike, the last one too.
+  termConfirmClose: true,
   // ⌘F find bar toggles (findBar.js) — one set for the terminal and the editor
   // bars both. Persisted like any other preference so the bar reopens the way
   // it was left.

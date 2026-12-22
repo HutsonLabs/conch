@@ -218,20 +218,22 @@ export function serverForgetPrompt(label, n) {
   };
 }
 
-/// Closing a tab ends its shell — every tab but the last, which
-/// termCloseLastTab decides (terminals.js lastTabEnds). A shell with a command
-/// or an agent running asks first, by the same "running or agent" test the
-/// last tab uses; one at its prompt closes at once, as it always has. A
-/// watched shell (another device's) only detaches, so it never asks.
+/// Closing a tab ends its shell — every tab alike, the last one too
+/// (terminals.js closeTab). A shell with a command or an agent running asks
+/// first (unless termConfirmClose is off); one at its prompt closes at once,
+/// as it always has. A watched shell
+/// (another device's) only detaches, so it never asks.
 ///
 /// `panes` are plain facts, one per shell in the tab:
 ///   { watch, running, command, agent } — running: a command is running
 ///   (OSC 133), command: its name if known, agent: the pane listing's
 ///   foreground program (terminals.js pollCommands).
 /// Returns the confirm to show, or null for "close without asking".
+/// `confirm`: the termConfirmClose setting — off, no tab ever asks.
 export const paneBusy = (p) => !!(p?.running || p?.agent);
 
-export function tabClosePrompt(panes, label) {
+export function tabClosePrompt(panes, label, { confirm = true } = {}) {
+  if (!confirm) return null;
   const busy = (panes ?? []).filter((p) => !p.watch && paneBusy(p));
   if (!busy.length) return null;
   const names = [...new Set(busy.map((p) => p.agent || p.command).filter(Boolean))];

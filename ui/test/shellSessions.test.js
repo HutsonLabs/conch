@@ -252,6 +252,13 @@ test("closing a tab whose shell is at its prompt doesn't ask", () => {
   expect(tabClosePrompt([], "“zsh”")).toBeNull();
 });
 
+test("with termConfirmClose off, no tab asks, busy or not", () => {
+  const busy = [{ running: true, command: "make" }, { agent: "claude" }];
+  expect(tabClosePrompt(busy, "“x”", { confirm: false })).toBeNull();
+  expect(tabClosePrompt(busy, "“x”", { confirm: true })).not.toBeNull();
+  expect(tabClosePrompt(busy, "“x”")).not.toBeNull(); // on unless told otherwise
+});
+
 test("closing a tab running an agent or a command asks, naming it", () => {
   const ask = tabClosePrompt([{ running: false, agent: "claude" }], "“api”");
   expect(ask.title).toBe("Close “api”?");

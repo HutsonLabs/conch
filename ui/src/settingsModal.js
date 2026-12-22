@@ -347,16 +347,11 @@ export const SECTIONS = [
           step: 1000, unit: "lines" },
       ] },
       { title: "Persistent shells", fields: [
+        { key: "termConfirmClose", type: "toggle", label: "Ask before closing a busy tab",
+          hint: "Off: closing a tab ends its shell straight away, even with a command or an agent running in it." },
         { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,
-          hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
-        { key: "termCloseLastTab", type: "select", label: "Closing the last tab",
-          options: [
-            ["idle", "ends its shell if at a prompt"],
-            ["keep", "keeps its shell running"],
-            ["always", "ends its shell"],
-          ],
-          hint: "Other tabs end their shells (asking first when one is running something). A kept shell lives on — the start screen " +
-            "counts it and ⌘⇧U lists it." },
+          hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up. " +
+            "Closing a tab, the last one too, ends its shell." },
       ] },
       { title: "Idle sessions", fields: [
         { key: "sessionsIdleMinutes", type: "number", label: "Idle after", min: 5, max: 1440, step: 5,

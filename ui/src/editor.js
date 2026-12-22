@@ -2330,23 +2330,26 @@ function paintPathLabel() {
 }
 
 // --- Per-workspace open-file memory ---
-// Each anchor (workspace) remembers its own open file + caret, under
-// editorFiles: { [anchorPath]: { file, cursor } } ("" = no anchor active), and
-// the rest of its open tabs under editorOpen: { [anchorPath]: [path, …] }.
-// Switching anchors swaps the pane to that workspace's set. The two keys are
-// separate because editorFiles predates tabs and still means "the file in
-// front, and where its caret was".
+// Each anchor (workspace) remembers its open tabs under editorOpen:
+// { [anchorPath]: [path, …] } ("" = no anchor active), and the file in front
+// + its caret under editorFiles: { [anchorPath]: { file, cursor } }. The two
+// keys are separate because editorFiles predates tabs.
 //
-// editorOpen is session-scoped: initEditor wipes it on launch, so a restart
-// reopens only each workspace's front file, not the accumulated tab pile.
-// Within a session, workspace switches still round-trip the full set.
+// editorOpen is the truth about what reopens, across a restart as across a
+// workspace switch, the way a workspace's shells come back (terminals.js
+// termSplits): exactly the tabs that were open, and none that were closed.
+// An empty list means every file was closed — nothing comes back, not even
+// editorFiles' front file, which stays only as the start screen's most
+// recent file (startScreenModel.js recentFiles). A workspace with no
+// editorOpen entry (saved before this rule) reopens its front file alone.
+let tabsRoot = ""; // the workspace `tabs` belong to — what rememberOpen writes under
 
 /// Persist the open file and preview tabs (diffs are transient — they aren't
 /// reopened). A preview reopens as one because makeTab re-derives the viewer
 /// from the path, so only the path is worth storing either way.
 function rememberOpen() {
   const open = tabs.filter((t) => t.kind === "file" || t.kind === "preview").map((t) => t.path);
-  saveUiState({ editorOpen: { ...(getUiState().editorOpen || {}), [bufferRoot]: open } });
+  saveUiState({ editorOpen: { ...(getUiState().editorOpen || {}), [tabsRoot]: open } });
   syncFileWatch(); // the watch set is exactly the open (local) files
 }
 
@@ -3725,14 +3728,21 @@ async function followWorkspace(anchor) {
     parkedViews.set(t.root, [...(parkedViews.get(t.root) ?? []), t]);
   }
   clearEditor(); // the previous workspace's tabs don't come along
-  if (remembered?.file) {
+  tabsRoot = key;
+  // The tabs that were open (see "Per-workspace open-file memory"): the
+  // saved list when there is one, else the legacy front file alone.
+  const saved = getUiState().editorOpen?.[key];
+  const open = Array.isArray(saved)
+    ? saved.filter((p) => typeof p === "string" && p)
+    : remembered?.file ? [remembered.file] : [];
+  if (open.length) {
     // Restore the whole tab set, but read only the file that was in front —
     // the rest load when they're first shown (activateTab).
     bufferRoot = key;
-    const open = getUiState().editorOpen?.[key] ?? [];
-    for (const path of open.includes(remembered.file) ? open : [...open, remembered.file])
-      tabs.push(makeTab(path));
-    await openInEditor(remembered.file, remembered.cursor); // finds its tab in place
+    const front = open.includes(remembered?.file) ? remembered.file : open[0];
+    for (const path of open) tabs.push(makeTab(path));
+    // finds its tab in place
+    await openInEditor(front, front === remembered?.file ? remembered.cursor : undefined);
   }
   useGroup(F);
   const parked = parkedViews.get(key);
@@ -3743,6 +3753,9 @@ async function followWorkspace(anchor) {
     else renderTabs();
   }
   if (anchor?.connection && activeRoot === key) await restoreRemoteBuffers(anchor.connection, key);
+  // In the panels the editor shows exactly when it holds tabs (main.js).
+  if (panelsEnabled() && activeRoot === key)
+    window.dispatchEvent(new CustomEvent("panel-tabs", { detail: { name: "editor", count: tabs.length } }));
 }
 
 const parkedViews = new Map(); // workspace root -> its view tabs while away
@@ -3884,9 +3897,6 @@ export function initEditor() {
         place: placeGroups,
       })
     : new TabStrip("editor-pane", { onSelect, onClose: closeTabByUser });
-  // Tabs don't survive a restart — clear the persisted set before the first
-  // anchor emit so launch restores just the front file per workspace.
-  saveUiState({ editorOpen: {} });
   // Swap buffers with the active workspace; the first emit restores on launch.
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.

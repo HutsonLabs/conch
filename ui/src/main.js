@@ -188,6 +188,13 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // and the fallback for workspaces with no entry yet. Layout geometry (order /
 // sizes / stacking) stays global — only visibility follows the workspace.
 //
+// In the panels (the desktop) that set is only the first paint. A panel holds
+// tabs, so an engine shows exactly when it has some: once a workspace's shells
+// and files are back, terminals.js and editor.js say how many they hold
+// (`panel-tabs`), and an engine with tabs comes on while one without goes off.
+// The closing of its last tab already turned it off (hide-panel). So nothing
+// is ever open out of sight to reappear with the next file or shell.
+//
 // PANELS is every pane that exists — DOM identity, stored geometry and the
 // switch rotation all at once, matching layout.js.
 const PANELS = ["terminal", "editor"];
@@ -412,6 +419,15 @@ function initPanelChrome() {
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
   // A pane's last tab closing closes the pane (terminals.js, editor.js).
   window.addEventListener("hide-panel", (e) => setPanel(e.detail, false));
+  // A workspace's tabs are back: in the panels an engine shows exactly when
+  // it holds tabs (see PANELS above). Not over the welcome, which is the
+  // start screen on purpose, and without taking focus.
+  window.addEventListener("panel-tabs", (e) => {
+    const { name, count } = e.detail ?? {};
+    if (isPhone || !panelsEnabled() || welcoming || !PANELS.includes(name)) return;
+    if (count > 0 && !panelOn(name)) setPanel(name, true);
+    else if (!count && panelOn(name)) setPanel(name, false);
+  });
   // The editor's + button: its "new tab" is a file picker. Routed as an event
   // because quickopen.js imports editor.js, so editor.js can't import it back.
   window.addEventListener("quick-open", () => openQuickOpen());
@@ -421,7 +437,8 @@ function initPanelChrome() {
 /// with no entry keeps the current arrangement, minus the editor when it has
 /// no remembered file (an empty pane shouldn't tag along); the first emit
 /// instead adopts the pre-per-workspace global set as-is (launch restore —
-/// restoreLayout already painted it).
+/// restoreLayout already painted it). In the panels this is the first paint
+/// only: the engines' `panel-tabs` correct it once their tabs are back.
 function followWorkspacePanels(anchor) {
   const key = anchor?.path ?? "";
   if (key === panelsRoot) return; // re-render (add/remove), not a switch

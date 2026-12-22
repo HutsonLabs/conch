@@ -30,7 +30,8 @@ const baseName = (p) => String(p ?? "").replace(/\/+$/, "").split("/").pop() || 
 
 /// The workspace's recent files, front file first, deduped, at most `limit`.
 /// Reads the editor's own memory (editor.js): `editorFiles[key].file` is the
-/// file in front, `editorOpen[key]` the session's other tabs.
+/// file in front (kept after the last tab closes, as the most recent one),
+/// `editorOpen[key]` the workspace's other open tabs.
 export function recentFiles(ui, key, limit = 5) {
   const out = [];
   const add = (p) => {

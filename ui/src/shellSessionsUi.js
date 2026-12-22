@@ -1,8 +1,8 @@
 // The Shell sessions panel: every persistent shell term.hut has running, in
 // every project, on this machine and on each SSH host already reached — and
-// a Stop for each. Closing the last tab (unless termCloseLastTab ends it), a
-// parked project or a window only hides a shell (it lives on in its shell
-// holder), so this is where one is actually ended. The
+// a Stop for each. A parked project or a closed window only hides a shell (it
+// lives on in its shell holder), so this is where one of those is actually
+// ended (closing a tab ends its shell outright). The
 // rules are shellSessions.js's (pure, bun-tested); the list and the kill are
 // shellPersist.js's (pane_sessions / pane_kill in shells.rs, the same
 // commands `th sessions` runs).

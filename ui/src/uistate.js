@@ -7,11 +7,10 @@
 // tabs' renames ride beside it in termTabLabels, index for index; a remote
 // project's last copy of its host layout, with the edits made offline, is
 // termHostLayouts, keyed by connection|path, owned by terminals.js),
-// and the editor's open file + cursor per
-// workspace (editorFiles, keyed by anchor path) — to localStorage, so the app
-// reopens the way you left it. The editor's full tab set (editorOpen) also
-// lives here but is session-scoped: editor.js clears it on launch so a restart
-// starts with fresh tabs. The user's preferences ride along under the
+// and the editor's open tabs and front file + cursor per workspace
+// (editorOpen and editorFiles, keyed by anchor path) — to localStorage, so the
+// app reopens the way you left it: the same shells and the same files, none
+// that were closed (editor.js, terminals.js restoreTabs). The user's preferences ride along under the
 // "settings" key, owned by settings.js. The file tree (tree.js) owns three
 // keys: "treeExpanded" (expanded directories as root-relative paths, keyed by
 // anchor root), "treeSort" (per-root sort mode) and "treeHideIgnored" (the

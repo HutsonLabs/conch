@@ -105,7 +105,7 @@ describe.skipIf(!ready)("shell sessions", () => {
     }
   }, T);
 
-  test("closing the last tab ends its shell when it sits at a prompt, and keeps it when told to", async () => {
+  test("closing the last tab ends its shell like any other, and the terminal opens a fresh one when asked for", async () => {
     let spawns = 0;
     const ui = await openUi(pw, (b) => {
       b.on("font_families", () => []);
@@ -121,7 +121,7 @@ describe.skipIf(!ready)("shell sessions", () => {
       const show = () => ui.page.evaluate(() => window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" })));
       await until(async () => (await xterms()) === 1);
 
-      // The default ("idle"): a shell at its prompt goes with its tab.
+      // A shell at its prompt goes with its tab, at once.
       await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+Shift+W");
       await until(async () => !(await terminalOn()));
@@ -132,16 +132,6 @@ describe.skipIf(!ready)("shell sessions", () => {
       await until(async () => (await xterms()) === 1);
       expect(spawns).toBe(2);
 
-      // "keep": hidden, the same shell is there when it comes back.
-      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ termCloseLastTab: "keep" }));
-      await ui.page.click(".term-shell");
-      await ui.page.keyboard.press("Meta+Shift+W");
-      await until(async () => !(await terminalOn()));
-      await show();
-      await until(() => terminalOn());
-      expect(await xterms()).toBe(1);
-      expect(ui.backend.callsOf("pty_kill").length).toBe(1);
-      expect(spawns).toBe(2);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
