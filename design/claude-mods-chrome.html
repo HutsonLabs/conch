@@ -41,7 +41,7 @@
     /* Default's palette (ui/index.html :root), opaque throughout. */
     --ctp-red: hsl(0, 60%, 68%); --ctp-peach: hsl(21, 63%, 68%); --ctp-yellow: hsl(45, 65%, 68%);
     --ctp-green: hsl(120, 35%, 65%); --ctp-teal: hsl(175, 40%, 60%); --ctp-blue: hsl(215, 65%, 70%);
-    --ctp-mauve: hsl(265, 45%, 72%); --ctp-lavender: hsl(215, 75%, 78%);
+    --ctp-mauve: hsl(265, 45%, 72%); --ctp-lavender: hsl(215, 75%, 78%); --ctp-rosewater: hsl(15, 40%, 85%);
     --ctp-text: hsl(0, 0%, 88%); --ctp-subtext1: hsl(0, 0%, 74%); --ctp-subtext0: hsl(0, 0%, 65%);
     --ctp-overlay2: hsl(0, 0%, 56%); --ctp-overlay1: hsl(0, 0%, 48%); --ctp-overlay0: hsl(0, 0%, 40%);
     --ctp-surface2: hsl(0, 0%, 31%); --ctp-surface1: hsl(0, 0%, 24%); --ctp-surface0: hsl(0, 0%, 18%);
@@ -51,7 +51,7 @@
     --vscode-ctp-yellow: var(--ctp-yellow); --vscode-ctp-red: var(--ctp-red); --vscode-ctp-teal: var(--ctp-teal);
     --vscode-ctp-mauve: var(--ctp-mauve); --vscode-ctp-lavender: var(--ctp-lavender); --vscode-ctp-sky: hsl(175, 50%, 70%);
     --vscode-ctp-sapphire: hsl(197, 48%, 65%); --vscode-ctp-pink: hsl(315, 45%, 75%); --vscode-ctp-maroon: hsl(0, 70%, 75%);
-    --vscode-ctp-flamingo: hsl(2, 54%, 75%); --vscode-ctp-rosewater: hsl(15, 40%, 85%);
+    --vscode-ctp-flamingo: hsl(2, 54%, 75%); --vscode-ctp-rosewater: var(--ctp-rosewater);
     --ansi-1: #de7c7c; --ansi-2: #87c587; --ansi-3: #e2c878; --ansi-4: #81aae4; --ansi-5: #dca3ce;
     --ansi-6: #70c2bb; --ansi-8: #666666; --ansi-12: #9dc0f1;
 
@@ -374,15 +374,36 @@
   .tl li.prompt { height: auto; padding-top: 2px; padding-bottom: 6px; color: var(--ctp-subtext0); font-size: 11px; white-space: normal; }
   .tl li.prompt .d { top: 6px; background: var(--accent); }
 
-  /* Usage */
+  /* Usage: three thin rings (prompt cache, context, 5-hour limit), then the
+     weekly limit as a bar. One hue per meter, never a status colour (no
+     yellow/red at a threshold): cache --ctp-teal #70c2bb, context --ctp-mauve
+     #b297d8, 5-hour --ctp-peach #e19e7a, weekly --ctp-rosewater #e8d1c9, on
+     the card's --bg #1f1f1f (each >= 3:1; every meter is also named in text,
+     so colour is never its only label). Tracks are solid #2c2c2c, as the bar's.
+     No legend, grid or gradient; reduced motion drops the sweeps. */
+  .rings { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding-top: 2px; }
+  .ring { display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
+  .ring .dial { position: relative; width: 48px; height: 48px; }
+  .ring svg { display: block; width: 48px; height: 48px; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 3; }
+  .ring .trk { stroke: #2c2c2c; }
+  .ring .arc { stroke-linecap: round; transition: stroke-dasharray 0.4s; }
+  .ring[data-m="cache"] .arc { stroke: var(--ctp-teal); transition: stroke-dasharray 1s linear; }
+  .ring[data-m="ctx"] .arc { stroke: var(--ctp-mauve); }
+  .ring[data-m="h5"] .arc { stroke: var(--ctp-peach); }
+  .ring .val { position: absolute; inset: 0; display: grid; place-items: center; font: 500 11px var(--font-mono); color: var(--text); font-variant-numeric: tabular-nums; }
+  .ring .cap { margin-top: 4px; font-size: 11px; font-weight: 600; color: var(--text); }
+  .ring .sub { margin-top: 1px; max-width: 100%; font-size: 10px; color: var(--ctp-overlay1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meter.wk { margin-top: 10px; }
+  .meter.wk .bar i { background: var(--ctp-rosewater); }
+  .meter.wk .note b { font-weight: 500; color: var(--text-alt); }
   .meter { margin-top: 8px; }
   .meter:first-child { margin-top: 0; }
   .meter .row { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--text-alt); }
   .meter .row b { font-weight: 600; color: var(--text); }
   .meter .row .v { margin-left: auto; font: 11px var(--font-mono); color: var(--ctp-subtext0); }
   .bar { position: relative; height: 4px; margin-top: 5px; border-radius: 2px; background: #2c2c2c; overflow: hidden; }
-  .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--green); transition: width 0.4s; }
-  .bar i.w { background: var(--yellow); } .bar i.h { background: var(--red); } .bar i.c { background: var(--ctp-teal); transition: width 1s linear; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; transition: width 0.4s; }
   .meter .note { margin-top: 3px; font-size: 10.5px; color: var(--ctp-overlay1); }
 
   /* Processes */
@@ -465,7 +486,7 @@
   .ev .meta { font-size: 10px; color: var(--ctp-overlay1); }
   .ev code { font: 10.5px var(--font-mono); color: var(--text); }
   .mbar { height: 4px; border-radius: 2px; background: #2c2c2c; overflow: hidden; margin-top: 5px; }
-  .mbar i { display: block; height: 100%; background: var(--green); }
+  .mbar i { display: block; height: 100%; background: var(--ctp-mauve); } /* the Usage card's context hue */
   /* the location menu (#server-menu) */
   .loc-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none;
     color: var(--subtext); font: 12.5px var(--font-ui); text-align: left; cursor: pointer; white-space: nowrap; }
@@ -674,7 +695,7 @@
         ["Bash", "bun test claude-mods", "12.4s", "<span class=t-green>214 pass</span> · 0 fail"]],
       next: ["Bash", "claude plugin test conch-secret-shield"],
       done: "unmaskHarmless now puts back a mask only where the engine hid a plain word or a short number after a label; the test line comes back whole and a real client secret stays masked.",
-      usage: { ctx: 62, ctxk: "124k", h5: 41, h5r: "2h 14m", wk: 27, wkr: "Fri" },
+      usage: { ctx: 62, ctxk: "124k", h5: 41, h5r: "2h 14m", wk: 27, wkr: "Fri 9:00", wkin: "3d 14h" },
       touched: [["E", "claude-mods/plugins/conch-secret-shield/hooks/", "shield.ts", "1m"], ["E", "claude-mods/plugins/conch-secret-shield/hooks/", "shield.test.ts", "2m"],
         ["C", "claude-mods/plugins/conch-secret-shield/hooks/fixtures/", "unmask.txt", "3m"], ["R", "claude-mods/shared/", "conch.ts", "4m"],
         ["R", "claude-mods/", "README.md", "5m"], ["R", "claude-mods/shared/", "look.ts", "6m"]] }),
@@ -684,7 +705,7 @@
         ["Update", "kit/src/repo.rs", "0.5s", "Updated with 22 additions"], ["Bash", "cargo test -p kit repo::", "38s", "<span class=t-green>test result: ok</span>. 41 passed"]],
       next: ["Bash", "kit verify"],
       done: "on_branch now counts a HEAD detached at refs/heads/main as on it in a .jj checkout; release takes a jj main checkout.",
-      usage: { ctx: 71, ctxk: "142k", h5: 41, h5r: "2h 14m", wk: 27, wkr: "Fri" }, guard: null,
+      usage: { ctx: 71, ctxk: "142k", h5: 41, h5r: "2h 14m", wk: 27, wkr: "Fri 9:00", wkin: "3d 14h" }, guard: null,
       touched: [["E", "kit/src/", "repo.rs", "now"], ["R", "kit/src/", "release.rs", "1m"], ["R", "kit/src/", "jj.rs", "1m"], ["R", "ui/src/", "titlebar.js", "2m"]] }),
   ];
   const PROCS = () => [
@@ -910,15 +931,26 @@
     const body = `<ul class="tl"><li class="prompt"><span class="d"></span>${esc(s.ask)}</li>${rows.join("")}</ul>`;
     return card("turn", "Turn", `<span class="count">${s.turn}</span>`, `<span data-elapsed="${s.n - 1}">${stateLine(s)}</span>`, body);
   }
-  const tone = (p) => (p >= 85 ? " h" : p >= 60 ? " w" : "");
+  // Usage: a ring per short-lived meter, the week as a bar. A ring's arc is
+  // a dash on a circle of pathLength 100, so its value is the dash's length.
+  const CACHE_TTL = 300; // the 5-minute prompt cache (the only one modelled here)
+  const cacheNote = () => st.cache >= CACHE_TTL - 1 ? "pinged just now" : "pings at 0:30";
+  function ring(m, cap, sub, now, max, val, text, extra = "") {
+    const pct = Math.max(0, Math.min(100, (now / max) * 100));
+    return `<div class="ring" data-m="${m}" role="meter" aria-label="${cap}" aria-valuemin="0" aria-valuemax="${max}" aria-valuenow="${now}" aria-valuetext="${text}"${extra}>
+      <div class="dial"><svg viewBox="0 0 48 48" aria-hidden="true"><circle class="trk" cx="24" cy="24" r="20"/><circle class="arc" cx="24" cy="24" r="20" pathLength="100" stroke-dasharray="${pct} 100"/></svg><span class="val" aria-hidden="true">${val}</span></div>
+      <div class="cap" aria-hidden="true">${cap}</div><div class="sub" aria-hidden="true">${sub}</div></div>`;
+  }
   function usageCard(s) {
-    const u = s.usage;
-    const body = `
-      <div class="meter"><div class="row"><b>Context</b><span class="v">${u.ctxk} / 200k · ${u.ctx}%</span></div><div class="bar"><i class="${tone(u.ctx)}" style="width:${u.ctx}%"></i></div></div>
-      <div class="meter"><div class="row"><b>5-hour limit</b><span class="v">${u.h5}%</span></div><div class="bar"><i class="${tone(u.h5)}" style="width:${u.h5}%"></i></div><div class="note">resets in ${u.h5r}</div></div>
-      <div class="meter"><div class="row"><b>Weekly</b><span class="v">${u.wk}%</span></div><div class="bar"><i class="${tone(u.wk)}" style="width:${u.wk}%"></i></div><div class="note">resets ${u.wkr}</div></div>
-      <div class="meter"><div class="row"><b>Prompt cache</b><span class="v" data-cache>${fmtClock(st.cache)} left</span></div><div class="bar"><i class="c" data-cache-bar style="width:${(st.cache / 300) * 100}%"></i></div><div class="note" data-cache-note>warm · cache keeper pings it at 0:30</div></div>`;
-    return card("usage", "Usage", "", `${u.ctx}% context`, body);
+    const u = s.usage, left = fmtClock(st.cache);
+    const body = `<div class="rings">
+      ${ring("cache", "Cache", `<span data-cache-note>${cacheNote()}</span>`, st.cache, CACHE_TTL, `<span data-cache>${left}</span>`, `${left} left of 5:00`, " data-cache-ring")}
+      ${ring("ctx", "Context", `${u.ctxk} / 200k`, u.ctx, 100, `${u.ctx}%`, `${u.ctx}% · ${u.ctxk} of 200k tokens`)}
+      ${ring("h5", "5-hour", `resets in ${u.h5r}`, u.h5, 100, `${u.h5}%`, `${u.h5}% used · resets in ${u.h5r}`)}</div>
+      <div class="meter wk"><div class="row"><b>Weekly</b><span class="v">${u.wk}%</span></div>
+        <div class="bar" role="meter" aria-label="Weekly limit" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${u.wk}" aria-valuetext="${u.wk}% used · resets ${u.wkr}, in ${u.wkin}"><i style="width:${u.wk}%"></i></div>
+        <div class="note">resets <b>${u.wkr}</b> · in ${u.wkin}</div></div>`;
+    return card("usage", "Usage", "", `5h ${u.h5}% · week ${u.wk}%`, body);
   }
   function procCard(s) {
     const up = (p) => p.st === "running" ? `up ${p.up < 60 ? p.up + "s" : Math.floor(p.up / 60) + "m"}` : "";
@@ -1345,11 +1377,14 @@
     for (const s of S) if (s.state === "working") s.secs++;
     st.cache = st.cache <= 30 ? 300 : st.cache - 1;
     for (const e of win.querySelectorAll("[data-elapsed]")) { const x = S[+e.dataset.elapsed]; e.textContent = e.dataset.k ? fmtSecs(x.secs) : stateLine(x); }
-    const c = win.querySelector("[data-cache]");
-    if (c) {
-      c.textContent = `${fmtClock(st.cache)} left`;
-      win.querySelector("[data-cache-bar]").style.width = `${(st.cache / 300) * 100}%`;
-      win.querySelector("[data-cache-note]").textContent = st.cache >= 299 ? "pinged just now · warm for 5 min" : "warm · cache keeper pings it at 0:30";
+    const r = win.querySelector("[data-cache-ring]");
+    if (r) {
+      const left = fmtClock(st.cache);
+      r.querySelector("[data-cache]").textContent = left;
+      r.querySelector(".arc").setAttribute("stroke-dasharray", `${(st.cache / CACHE_TTL) * 100} 100`);
+      r.querySelector("[data-cache-note]").textContent = cacheNote();
+      r.setAttribute("aria-valuenow", st.cache);
+      r.setAttribute("aria-valuetext", `${left} left of 5:00`);
     }
   }, 1000);
 
