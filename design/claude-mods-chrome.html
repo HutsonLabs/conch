@@ -147,11 +147,21 @@
   .pin-cap { padding: 0 2px; }
   .pin-cap .door svg { width: 16px; height: 16px; }
 
-  /* Claude Code's one button, in a well of its own before the pin: it opens
-     and closes the card sidebar. */
-  .claude-cap { padding: 0 2px; }
+  /* Claude Code's one button before the pin: it opens and closes the card
+     sidebar. Closed it is only the mark and its dot on the bar, no well
+     (the cap's fill and shadow are none, so the bar shows through); hovered
+     the door takes --hover (--text at 6% on --bg-alt), as subtle as a
+     crumb's pill. Open (aria-pressed) the cap is pressed in: the titlebar
+     wells' recipe (ui/index.html .tb-cap: --well-bg and --well-shadow, here
+     flattened to --well and the page's --well-shadow) and the door itself
+     stays unlit, no lighter fill, rim or glow; hovered open it takes
+     --well-hover like a crumb inside its well. */
+  .claude-cap { padding: 0 2px; background: transparent; box-shadow: none; transition: background 0.15s, box-shadow 0.15s; }
+  .claude-cap[data-on="true"] { background: var(--well); box-shadow: var(--well-shadow); }
   .claude-cap .claude-door { width: 36px; }
-  .claude-cap .claude-door[aria-pressed="true"] { background: var(--well-hover); }
+  .claude-cap[data-on="false"] .claude-door:hover { background: var(--hover); }
+  .claude-cap[data-on="true"] .claude-door { color: var(--text); }
+  .claude-cap .claude-door:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
   .claude-mark { display: block; font-size: 0.9375rem; line-height: 0; }
   .claude-mark svg { display: block; }
   /* The state beside a mod's icon: a dot at its lower right, ringed in the
@@ -160,6 +170,9 @@
     border: 1px solid var(--ctp-overlay1); background: var(--well); box-shadow: 0 0 0 2px var(--well); pointer-events: none; }
   .door:hover .tone, .door[aria-expanded="true"] .tone { box-shadow: 0 0 0 2px var(--well-hover); }
   .claude-door .tone { right: 2px; bottom: 3px; }
+  /* off the well the dot's ring is the bar's own colour */
+  .claude-cap[data-on="false"] .tone { box-shadow: 0 0 0 2px var(--bg-alt); }
+  .claude-cap[data-on="false"] .claude-door:hover .tone { box-shadow: 0 0 0 2px var(--hover); }
   [data-tone="on"] > .tone, [data-tone="done"] > .tone { background: var(--green); border-color: var(--green); }
   [data-tone="deny"] > .tone, [data-tone="error"] > .tone { background: var(--red); border-color: var(--red); }
   [data-tone="blocked"] > .tone { background: var(--yellow); border-color: var(--yellow); }
@@ -542,7 +555,9 @@
     <li><b>One button, a sidebar of cards.</b> The top bar gets Claude Code's mark and nothing else: its dot is status bridge's state
       (idle hollow, working peach, waiting yellow, done green, error red). There is no count badge: what waits on you shows as its card's
       amber ring, moved up under Claude's. A click on the button (or <span class="kbd">⌥⌘I</span>) opens and closes the right sidebar, open
-      by default the first time something reports. What the old design's kit guard, shield and Claude menus held are cards now (Claude Code
+      by default the first time something reports. Closed, the button is just the mark and its dot on the bar, no well behind it (a hover
+      is the faint pill a crumb gets); open, it is pressed in, the titlebar wells' dark inset (<code>--well-bg</code> and
+      <code>--well-shadow</code>), with no lighter or raised "selected" look; <code>aria-pressed</code> says which. What the old design's kit guard, shield and Claude menus held are cards now (Claude Code
       first, then kit guard and Secret shield beside Turn, Usage, Processes, Touched and Collision guard). No dropdowns.</li>
     <li><b>The cards follow the focused tab.</b> No title row or session switcher above them: the sidebar is the focused panel's front tab's.
       Switching to another Claude Code tab (here "kit release on a jj checkout") shows that session's cards; a tab that isn't a Claude
@@ -743,7 +758,7 @@
     if (hasClaude()) {
       const s = claudeSess(), here = !!sess(), open = here && st.rsb;
       const what = here ? `${open ? "Hide" : "Show"} Claude's cards (⌥⌘I)` : `Go to "${s.title}" and its cards (⌥⌘I)`;
-      mods = `<div class="tb-cap claude-cap">
+      mods = `<div class="tb-cap claude-cap" data-on="${open}">
         <button class="door claude-door" data-act="rsb" data-tone="${s.state}" aria-pressed="${open}" aria-controls="rsb" title="Claude Code — ${stateLine(s)}\n${what}">${claudeMark()}<span class="tone"></span></button>
       </div>`;
     }
