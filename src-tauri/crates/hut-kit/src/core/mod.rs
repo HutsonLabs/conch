@@ -12,6 +12,7 @@
 //! | [`state`] | activity markers, session files, ~/.config/devkit, ~/.local/state/devkit | `activity`, `set_activity`, `session_file`, `user_config` |
 //! | [`run`] | git and shell runners with kit's semantics | `git`, `run_git` |
 //! | [`jj`] | jj: the binary (`KIT_JJ`), workspaces, changes, `advance`, kit's land tools | bin/jjvcs.py |
+//! | [`jobs`] | what kit is doing now (landings, releases, runs), for `kit jobs` | new here |
 //! | [`hosts`] | hosts.toml's named machines and resolving NAME to a reachable user@addr | bin/hosts.py |
 //! | [`http`] | HTTP through curl (the token in a config on its stdin), urllib's error words, URL encodings | `urllib.request`, `urllib.parse` |
 //! | [`notify`] | desktop notifications, off under `KIT_NO_NOTIFY` | `notify_cmd`, `notify` |
@@ -33,6 +34,7 @@ pub mod hosts;
 pub mod http;
 pub mod integration;
 pub mod jj;
+pub mod jobs;
 pub mod kit;
 pub mod notify;
 pub mod procs;

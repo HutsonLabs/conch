@@ -17,6 +17,7 @@ use crate::core::pyjson::{loads, Py};
 use crate::core::jj;
 use crate::core::repo::{detached_at, on_branch, rev, root_of, toplevel};
 use crate::core::run::{git, git_out};
+use crate::core::jobs::Job;
 use crate::core::sys::{code_of, eprintln as err, kit_command, run_capture, sh, TempDir, text};
 use crate::help::ArgError;
 
@@ -974,6 +975,13 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
     }
 
     let mut steps: Vec<Step> = Vec::new();
+    let job = std::cell::Cell::new(Some(Job::start(&root, "release", &crate::core::repo::name_of(&root), "kit push")));
+    let at = |step: &str| {
+        if let Some(mut j) = job.take() {
+            j.step(step);
+            job.set(Some(j));
+        }
+    };
     let finish = |steps: &[Step], released: bool, version: &str| -> Outcome {
         let line = if released {
             let s = summary(steps);
@@ -986,6 +994,9 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         };
         crate::core::sys::println(&line);
         let bad = steps.iter().any(|s| !s.1);
+        if let Some(j) = job.take() {
+            j.finish(!bad, &line);
+        }
         notify(
             &format!("kit release{}", if bad { " failed" } else { "" }),
             &line,
@@ -1006,6 +1017,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
     }
 
     say(&format!("run: {run}"));
+    at("the repo's release step");
     let env: Vec<(&str, &str)> = version
         .as_deref()
         .map(|v| vec![("KIT_RELEASE_VERSION", v)])
@@ -1049,6 +1061,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         }
     };
     say(&format!("version {version}"));
+    at(&format!("{version}: kit push"));
 
     // What the release step made but left local (a release commit, a tag) reaches origin.
     let rc = kit_status(&["push"], &root, true);
@@ -1108,6 +1121,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         say(&format!(
             "waiting for the Spaces release {version} (kit spaces release-check)"
         ));
+        at(&format!("{version}: waiting for Spaces"));
         let mut a: Vec<&str> = vec!["spaces", "release-check", &version];
         a.extend(wait_args.iter().map(String::as_str));
         a.extend(tag_args.iter().map(String::as_str));
@@ -1128,6 +1142,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
     }
     if !devs.is_empty() {
         if green {
+            at(&format!("{version}: deploying to {} devices", devs.len()));
             deploy_all(&root, &cfg, &devs, &mut steps);
         } else {
             steps.extend(

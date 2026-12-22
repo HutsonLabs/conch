@@ -20,6 +20,7 @@ use crate::core::config::load_or_default;
 use crate::core::drivers::{attr_driver, finish_regen, finish_regen_jj};
 use crate::core::integration::{active_epic, integration, is_epic_flow};
 use crate::core::jj::{self, Tools};
+use crate::core::jobs::Job;
 use crate::core::kit::{after_main_moved, argv};
 use crate::core::pyrepr;
 use crate::core::repo::{self, current_branch, is_agent_worktree, is_dirty, resolve, rev, root_of, toplevel_here};
@@ -264,9 +265,40 @@ fn merge_git(
         }
         return Ok(0);
     }
+    let mut job = Job::start(root, "merge", branch, &format!("getting ready for {target}"));
+    let code = land_git(root, target, branch, opts, squash, epic, &wt, &wts, (&base, &range, n, staged), message.take(), &mut job, out, err);
+    match &code {
+        Ok(0) => job.finish(true, &format!("landed on {target}")),
+        _ => job.finish(false, &format!("did not land on {target}")),
+    }
+    code
+}
+
+/// [`merge_git`] once there is something to land.
+#[allow(clippy::too_many_arguments)]
+fn land_git(
+    root: &Path,
+    target: &str,
+    branch: &str,
+    opts: &MergeOpts,
+    squash: bool,
+    epic: Option<&str>,
+    wt: &Path,
+    wts: &[crate::core::worktree::Worktree],
+    (base, range, n, staged): (&str, &str, i64, bool),
+    mut message: Option<String>,
+    job: &mut Job,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32, String> {
+    let wt = wt.to_path_buf();
+    let inside = here(opts).starts_with(&wt);
+    let count = |args: &[&str]| -> Result<i64, String> {
+        git_check(&wt, args)?.parse::<i64>().map_err(|e| e.to_string())
+    };
     if let Some(epic) = epic {
         // Every commit on an epic names its Jira child issue first; kit files one if it doesn't.
-        let subjects: Vec<String> = git_check(&wt, &["log", "--reverse", "--format=%s", &range])?.lines().map(str::to_string).collect();
+        let subjects: Vec<String> = git_check(&wt, &["log", "--reverse", "--format=%s", range])?.lines().map(str::to_string).collect();
         let proposed = || -> Result<String, String> {
             Ok(if n == 1 && !staged {
                 git_check(&wt, &["log", "-1", "--format=%B", "HEAD"])?
@@ -290,19 +322,19 @@ fn merge_git(
             None if n == 1 => git_check(&wt, &["log", "-1", "--format=%B", "HEAD"])?,
             None if n == 0 => format!("{branch}: uncommitted work"),
             None => {
-                let subjects: Vec<String> = git_check(&wt, &["log", "--reverse", "--format=%s", &range])?.lines().map(str::to_string).collect();
+                let subjects: Vec<String> = git_check(&wt, &["log", "--reverse", "--format=%s", range])?.lines().map(str::to_string).collect();
                 bulleted(&subjects)
             }
         };
         git_check(&wt, &["update-ref", &format!("refs/devkit-backup/{branch}"), "HEAD"])?;
-        git_check(&wt, &["reset", "-q", "--soft", &base])?;
+        git_check(&wt, &["reset", "-q", "--soft", base])?;
         git_check(&wt, &["commit", "-q", "-m", &msg])?;
     }
     let mut merged: Option<String> = None;
     let behind = !run_git(&wt, &["merge-base", "--is-ancestor", target, "HEAD"]).ok();
     let published_or_merges = || -> Result<bool, String> {
-        let unpushed = count(&["rev-list", "--count", &range, "--not", "--remotes"])?;
-        Ok(unpushed < n || !git_check(&wt, &["rev-list", "--merges", "-n", "1", &range])?.is_empty())
+        let unpushed = count(&["rev-list", "--count", range, "--not", "--remotes"])?;
+        Ok(unpushed < n || !git_check(&wt, &["rev-list", "--merges", "-n", "1", range])?.is_empty())
     };
     if behind && !squash && published_or_merges()? {
         // Published commits or merges: a rebase would rewrite pushed SHAs and drop the merges, so
@@ -322,6 +354,7 @@ fn merge_git(
         let p2 = rev(&wt, "HEAD").unwrap_or_default();
         merged = Some(git_check(root, &["commit-tree", &tree, "-p", &p1, "-p", &p2, "-m", &msg])?);
     } else if behind {
+        job.step(&format!("rebasing onto {target}"));
         let r = run_git_env(&wt, &["rebase", "-q", target], &QUIET);
         if !r.ok() {
             let _ = writeln!(
@@ -338,6 +371,7 @@ fn merge_git(
         // Files kit-regen kept as on main during the rebase are regenerated and amended in.
         finish_regen(&wt, err);
     }
+    job.step(&format!("moving {target}"));
     let new = merged.clone().or_else(|| rev(&wt, "HEAD")).unwrap_or_default();
     let old = rev(root, target).unwrap_or_default();
     let holder = wts.iter().find(|x| x.branch.as_deref() == Some(target) && x.path.is_dir());
@@ -413,6 +447,7 @@ fn epic_message_jj(wt: &Path, name: &str, target: &str, epic: &str, squash: bool
 /// commands run after the squash, and notes go to `err`.
 struct KitHooks<'a> {
     err: &'a mut dyn Write,
+    job: &'a mut Job,
 }
 
 impl StackHooks for KitHooks<'_> {
@@ -435,6 +470,7 @@ impl StackHooks for KitHooks<'_> {
                 return left.into_iter().map(|c| ConflictChange { change: c.change, subject: c.subject, paths: c.paths }).collect();
             };
             tried.push((change.clone(), path.clone()));
+            self.job.step(&format!("resolving {path}"));
             let fileset = format!("root:{}", crate::core::pyjson::string(&path));
             let mut args: Vec<&str> = config.iter().map(String::as_str).collect();
             args.extend(["resolve", "--tool", driver, "-r", &change, &fileset]);
@@ -446,6 +482,7 @@ impl StackHooks for KitHooks<'_> {
     }
 
     fn regenerate(&mut self, wt: &Path) -> bool {
+        self.job.step("regenerating derived files");
         !finish_regen_jj(wt, self.err).is_empty()
     }
 
@@ -510,7 +547,17 @@ fn merge_jj(
         }
     }
     let stack = StackOptions { message: message.as_deref(), squash };
-    let landed = land_stack(&Tools, wt, name, target, &stack, &mut KitHooks { err: &mut *err });
+    let mut job = Job::start(root, "merge", name, &format!("rebasing onto {target}"));
+    let landed = land_stack(&Tools, wt, name, target, &stack, &mut KitHooks { err: &mut *err, job: &mut job });
+    match &landed {
+        Ok(Stacked::Nothing | Stacked::AlreadyIn) => drop(job),
+        Ok(Stacked::Landed(new)) => job.finish(true, &format!("landed on {target} @ {}", &new[..new.len().min(8)])),
+        Ok(Stacked::Conflict(left)) => {
+            let n = left.len();
+            job.finish(false, &format!("conflicts in {n} change{}", if n == 1 { "" } else { "s" }));
+        }
+        Err(_) => job.finish(false, "failed; kit merge says why"),
+    }
     let cleanup = |out: &mut dyn Write, err: &mut dyn Write| {
         if opts.keep {
             let _ = writeln!(out, "kept {} (--keep)", wt.display());

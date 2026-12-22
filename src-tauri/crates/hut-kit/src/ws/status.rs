@@ -74,6 +74,13 @@ pub fn trace_url(raw: &toml::Table) -> Option<String> {
     Some(format!("http://127.0.0.1:{port}/"))
 }
 
+/// What `kit release` runs here (`[release]` run, or command), else None.
+fn release(raw: &toml::Table) -> Option<String> {
+    let rel = raw.get("release")?.as_table()?;
+    let run = |k: &str| rel.get(k).and_then(toml::Value::as_str).filter(|v| !v.is_empty());
+    run("run").or_else(|| run("command")).map(str::to_string)
+}
+
 /// Python's `str()` of a TOML value.
 fn toml_text(v: &toml::Value) -> String {
     match v {
@@ -112,6 +119,7 @@ pub fn repo_status(top: &Path) -> Py {
         "main" => pyobj! { "branch" => m.branch.as_str(), "sha" => m.sha.clone(), "verify" => m.verify.clone(),
                            "verify_sha" => m.verify_sha.clone(), "current" => current, "failed" => m.failed.clone() },
         "jj" => root.join(".jj").is_dir(), "worktrees" => Py::List(rows), "trace" => trace_url(&raw),
+        "release" => release(&raw),
     }
 }
 
@@ -218,6 +226,13 @@ mod tests {
         assert_eq!(trace_url(&table("[trace]\nport = 12345\n")).as_deref(), Some("http://127.0.0.1:12345/"));
         assert_eq!(trace_url(&table("[trace]\nhost = \"box.lan\"\n")).as_deref(), Some("http://box.lan:12049/"));
         assert_eq!(trace_url(&table("[trace]\nhost = \"localhost\"\n")).as_deref(), Some("http://127.0.0.1:12049/"));
+    }
+
+    #[test]
+    fn the_release_command() {
+        assert_eq!(release(&table("")), None);
+        assert_eq!(release(&table("[release]\n")), None);
+        assert_eq!(release(&table("[release]\nrun = \"\"\ncommand = \"x y\"\n")).as_deref(), Some("x y"));
     }
 
     #[test]

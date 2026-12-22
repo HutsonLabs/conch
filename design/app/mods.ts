@@ -98,7 +98,7 @@ export type ModIO = {
 /// epoch ms.
 export type ModReport = { id: string } & Record<string, unknown>;
 
-/// The ten, as they ship with Conch (claude-mods/, the `conch` plugin
+/// The mods, as they ship with Conch (claude-mods/, the `conch` plugin
 /// marketplace), in scene order. `id` is the plugin's name and `line` the
 /// short line `claude mods` prints; the rest comes from
 /// claude-mods/catalog.json at load, so the demo can't drift from what ships:
@@ -113,8 +113,9 @@ const LINES: [id: string, line: string][] = [
   ["conch-touch-map", "every file read, edited or created this session (Bash redirects too), in a pane and /touched"],
   ["conch-secret-shield", "denies a command that would print a secret, redacts one in tool output"],
   ["conch-detach", "moves the session to a detached Conch agent that keeps working"],
-  ["conch-kit-guard", "kit's guard in-process (no git writes in a jj repo) and a SessionStart banner"],
+  ["conch-kit-guard", "what kit's guard says (no git writes in a jj repo), with the jj command, and a SessionStart banner"],
   ["conch-handoff", "a long conversation carries on in a fresh chat by itself, with a saved handoff and its subagents"],
+  ["conch-kit-desk", "kit trace pins with Work on this, landings and runs as they go, long replies folded in place"],
 ];
 
 type CatalogEntry = { name: string; title: string; description: string; defaultEnabled: boolean };
@@ -1103,26 +1104,31 @@ const detachText = (id: string, label: string) => [
 
 /* -- 9 kit guard -- */
 
+/// `kit hook guard --rules`, as kit prints them.
 const KIT_RULES: [string, string][] = [
-  ["commit", "jj commit -m MSG (or jj describe -m MSG, then jj new); --amend: edit the files and jj describe -m"],
-  ["add", "nothing to stage: jj tracks every file in @ (rm / mv as usual)"],
-  ["rebase", 'jj rebase -b @ -o "trunk()" (reorder: jj rebase -r REV -A/-B REV)'],
-  ["reset", "jj restore [PATH...] for files, jj abandon REV for a change"],
-  ["checkout", "jj new REV (start on top) or jj edit REV; files: jj restore PATH"],
-  ["switch", "jj new REV (or jj edit REV)"],
-  ["restore", "jj restore PATH (from @-; --from REV for another source)"],
-  ["stash", "jj new (the edits are already a change; come back with jj edit REV)"],
-  ["push", "kit push (never jj git push)"],
-  ["pull", 'jj git fetch, then jj rebase -b @ -o "trunk()"'],
-  ["merge", "jj new @ REV (a merge change); landing is kit merge"],
-  ["cherry-pick", "jj duplicate REV -B @"],
-  ["revert", "jj revert -r REV -B @"],
-  ["rm", "plain rm: jj records the deletion"],
-  ["mv", "plain mv: jj records the rename"],
-  ["clean", "jj restore (tracked files), or rm the untracked ones"],
-  ["branch", "jj bookmark create|delete|rename NAME"],
-  ["tag", "jj tag (or leave tagging to kit release)"],
-  ["am", "jj new, then apply the patch with the files"],
+  ["commit", "describe your change with `jj describe -m MSG` (or `jj commit -m MSG` to describe it and start the next)"],
+  ["add", "there's nothing to stage: jj records every file in the working copy"],
+  ["rm", "there's nothing to stage: delete with plain `rm`; jj records it"],
+  ["mv", "there's nothing to stage: rename with plain `mv`; jj records it"],
+  ["restore", "`jj restore PATHS` (from the parent; `--from REV` for another change)"],
+  ["reset", "`jj restore` drops edits, `jj abandon REV` drops a change, `jj undo` undoes the last jj operation"],
+  ["rebase", "`jj rebase -s|-b|-r REV -o DEST`"],
+  ["merge", "`jj new A B` makes a merge change; landing in the integration branch is `kit merge`"],
+  ["cherry-pick", "`jj duplicate REV -B @`"],
+  ["revert", "`jj revert -r REV -B @`"],
+  ["stash", "`jj new` (your edits are already a change, @; come back with `jj edit REV`)"],
+  ["switch", "`jj new REV` starts a change on top of REV; `jj edit REV` edits REV itself"],
+  ["am", "`jj new`, then `git apply PATCH` (plain apply only writes files) and `jj describe -m MSG`"],
+  ["pull", "`jj git fetch`, then `jj rebase -b @ -o 'trunk()'`"],
+  ["push", "`kit push` (after `kit merge` lands the work)"],
+  ["clean", "delete files with plain `rm` (jj tracks new files: git clean can delete your work)"],
+  ["update-ref", "`jj bookmark ...`; the integration bookmark moves only by `kit merge`"],
+  ["filter-branch", "`jj` rewrites changes directly (`jj describe`, `jj squash`, `jj rebase`); main is immutable"],
+  ["filter-repo", "`jj` rewrites changes directly (`jj describe`, `jj squash`, `jj rebase`); main is immutable"],
+  ["mergetool", "edit the conflict markers in the files, then `jj squash -u` into the conflicted change"],
+  ["checkout", "`jj new REV` starts a change on top of REV, `jj edit REV` edits REV itself; for files, `jj restore PATHS`"],
+  ["branch", "`jj bookmark create|set|delete|rename NAME` (you rarely need one: changes have ids, and `kit merge` lands them)"],
+  ["worktree", "agent workspaces are jj workspaces kit makes: a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); `kit merge` lands and removes it, `kit tidy` cleans up"],
 ];
 type Kit = { machines: string[]; secrets: string[]; change: string };
 /// "a · b · c +4" within `room` columns.
@@ -1165,16 +1171,23 @@ const kitPane = (k: Kit, decisions: KitDecision[], now: number): PaneView => ({
     bold("Rules"),
     dim(`jj · ${k.change}`),
     ...KIT_RULES.map(([sub, instead]) => `${fg(RED, " ✗ ")}${dim(clip(`git ${sub} → ${instead}`, 74))}`),
-    `${fg(GREEN, " ✓ ")}${dim("read-only git (status, diff, log, show)")}`,
+    `${fg(GREEN, " ✓ ")}${dim("read-only git (status, diff, log, show, blame, fetch)")}`,
     bold("Recent decisions"),
     ...(decisions.length ? [] : [dim(" none yet")]),
     ...[...decisions].reverse().flatMap((d) => [fg(RED, ` ✗ ${Math.round((now - d.at) / 60)}m  ${d.command}`), dim(`   → ${d.jj}`)]),
-    dim("in-process · no kit call per hook"),
+    dim("the rules and decisions are kit's: kit hook guard"),
   ],
 });
-const kitDeny = (jj: string) =>
-  `conch-kit-guard: \`git commit\` writes history behind jj's back in this jj repo (it can lose work). ` +
-  `Use instead: \`${jj}\` (${KIT_RULES[0][1]}). Read-only git (status, diff, log, show) is fine.`;
+const KIT_DENY =
+  `conch is a jj repo: git only reads here (status, diff, log, show, blame, fetch). Instead of \`git commit\`: ${KIT_RULES[0][1]}. See the jj skill.`;
+
+/* -- 11 kit desk -- */
+
+type DeskJob = { label: string; step: string; since: number; state: "running" | "ok" };
+const deskJobRow = (j: DeskJob, now: number): Row => (w) =>
+  fit(`${fg(j.state === "ok" ? GREEN : YELLOW, " ⚙ ")}${clip(`${j.label} · ${j.state === "ok" ? "ok: " : ""}${j.step} · ${Math.max(0, Math.floor(now - j.since))}s`, Math.max(20, w - 4))}`, w, BAND.quiet);
+const deskPinRow = (page: string, text: string, focus = -1): Row => (w) =>
+  fit(`${fg(YELLOW, " ◉ ")}${clip(`pin on ${page}: ${text}`, Math.max(16, w - 40))} ${btn("Work on this", focus === 0, YELLOW)} ${btn("Dismiss", focus === 1, YELLOW)}`, w);
 
 /* ---- the scenes ---- */
 
@@ -1723,10 +1736,10 @@ SCENES.push(async (sc) => {
   const git = `git commit -am "${MSG}"`;
   decisions.push({ at: sc.clock, command: git, jj: JJ });
   deny = true;
-  sc.denied(git, kitDeny(JJ));
+  sc.denied(git, KIT_DENY);
   sc.notify("kit guard: use jj commit, not git commit, in a jj repo");
   await sc.spin("Thinking", 900);
-  sc.say(`kit guard denied git commit: this is a jj repo, and it suggests ${JJ} instead. Say if you want me to run it.`);
+  sc.say(`kit guard denied git commit: this is a jj repo. ${JJ} does the same; say if you want me to run it.`);
   sc.finish("git commit denied in a jj repo");
   // The person takes the jj command into the prompt, and sends it.
   await sc.focus([0], (i) => (focus = i), 500);
@@ -1809,6 +1822,50 @@ SCENES.push(async (sc) => {
   entry();
   sc.say("caret.test.js is ported, and the subagent from before the handoff finished scroll.test.js. All three pass.");
   sc.finish("Ported the minimap tests");
+});
+
+// 11. kit desk: someone leaves a pin on the design site while the session is
+// idle. A toast and a row above the prompt say so; Work on this puts it in the
+// prompt, and the person sends it. The landing at the end shows as a row while
+// it goes, from `kit jobs`. Then a reply over kit's cap is folded where it
+// stands, and Claude isn't asked for a shorter one. No pane unasked: /kit-desk
+// opens one.
+SCENES.push(async (sc) => {
+  const TEXT = "the caret should be the accent color";
+  let pin = false;
+  let focus = -1;
+  let job: DeskJob | null = null;
+  sc.aboveFn = () => [...(job ? [deskJobRow(job, sc.clock)] : []), ...(pin ? [deskPinRow("/app/", TEXT, focus)] : [])];
+  sc.welcome(11);
+  await sc.wait(900);
+  pin = true;
+  sc.draw();
+  await sc.toast([`New pin on /app/: ${TEXT}`], YELLOW, 1500);
+  await sc.focus([0], (i) => (focus = i), 500);
+  pin = false;
+  focus = -1;
+  sc.f.input = 'Work on this kit trace pin (a comment someone left on the page /app/, on "Editor"): …';
+  sc.draw();
+  await sc.wait(1100);
+  await sc.send();
+  sc.start("Color the caret");
+  sc.tool("Bash", "kit trace claim fa258b");
+  await sc.spin("Coloring", 900);
+  sc.tool("Update", "ui/index.html");
+  sc.out("Updated with 1 addition and 1 removal");
+  await sc.spin("Coloring", 700);
+  sc.tool("Bash", "kit merge");
+  const since = sc.clock;
+  job = { label: "landing agent-a51f", step: "rebasing onto main", since, state: "running" };
+  sc.draw();
+  await sc.spin("Landing", 1100);
+  job = { label: "landing agent-a51f", step: "landed on main @ 7d2f61b0", since, state: "ok" };
+  sc.draw();
+  await sc.spin("Writing", 900);
+  sc.say("The caret takes the accent color now, in both themes. What changed, file by file:");
+  sc.log("  ui/index.html — .caret reads --accent, which the theme sets", "  ui/src/caret.js — no color of its own any more", "", "  …");
+  sc.log(`  ${btn("Show all")} ${dim("58 lines · ~/code/conch/.responses/20261222-101245-3f9c2a1e.md")}`, "");
+  sc.finish("The caret takes the accent color");
 });
 
 /* ---- the menu and the player ---- */
@@ -2023,7 +2080,7 @@ const MODE_LINE: Record<string, string> = {
 };
 
 /// Short names for the legend, in MODS order.
-const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit", "handoff"];
+const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit", "handoff", "desk"];
 
 /// A mod's pane in the live session; `at` orders them by when they opened.
 type Slot = { view: () => PaneView | null; at: number };
@@ -2345,6 +2402,16 @@ async function liveScene(sc: LiveScene) {
     return true;
   });
 
+  /* -- 11 kit desk: one pin left on the design site, main verified a while ago -- */
+  let pins = DESK_REST.pins;
+  sc.reports.set("conch-kit-desk", () => ({ ...DESK_REST, pins: pins.map((p) => ({ ...p, at: sc.wallAt(0) - 240_000 })) }));
+  sc.acts.set("conch-kit-desk", (action, target) => {
+    if (action !== "work" && action !== "dismiss") return false;
+    pins = pins.map((p) => (p.id === target ? { ...p, isNew: false } : p));
+    sc.draw();
+    return true;
+  });
+
   /// A prompt: what the mods clear on prompt.submit.
   const submitted = () => {
     if (ON("conch-kit-guard")) folded = true;
@@ -2513,7 +2580,7 @@ async function liveScene(sc: LiveScene) {
   if (ON("conch-kit-guard")) {
     decisions.push({ at: sc.clock, command: git, jj: JJ });
     kitJJ = JJ;
-    sc.denied(git, kitDeny(JJ));
+    sc.denied(git, KIT_DENY);
   } else if (L.kitHooks) {
     sc.denied(git, "PreToolUse:Bash hook error: [kit hook guard]: git writes bypass jj in a jj repo — use jj commit");
     sc.note("kit guard off — settings.json's own kit hook still denied it (a kit process per tool call); no banner, rules pane or deny row");
@@ -2694,6 +2761,13 @@ const HANDOFF_REST = {
   phase: "watching", isOff: false, blocked: null, usedK: 0, windowK: 200, startK: 120, latestK: 150, count: 0, held: 0, file: null, keepDays: 14,
 };
 
+/// kit desk's report with one pin open, and main verified a while ago.
+const DESK_REST = {
+  repo: "conch", release: "scripts/release.sh", trace: "http://127.0.0.1:4747/", hasJobs: true, replies: [],
+  pins: [{ id: "fa258b", page: "/app/", target: "Editor", text: "the caret should be the accent color", at: 0, isNew: true }],
+  jobs: [] as Record<string, unknown>[],
+};
+
 /// What the mods that are on report at rest, before a session gives them
 /// anything to say (the demo shell's `claude mods`, a scene's start, a mod
 /// just turned on): status bridge idle, kit guard on in this repo, the
@@ -2713,6 +2787,10 @@ export function idleReports(on: (id: string) => boolean, now = Date.now()): ModR
     "conch-secret-shield": { blocked: 0, masked: 0, alert: null, events: [] },
     "conch-detach": { agent: null },
     "conch-handoff": { ...HANDOFF_REST },
+    "conch-kit-desk": {
+      ...DESK_REST, pins: DESK_REST.pins.map((p) => ({ ...p, at: now - 240_000 })),
+      jobs: [{ kind: "verify", name: "main @ 7d2f61b0", state: "ok", note: "", startedAt: now - 1500_000, finishedAt: now - 1310_000 }],
+    },
     "conch-kit-guard": {
       state: "on", repo: "conch", path: "~/code/conch", change: "@ kxryzmor · trunk main", machines: 5, secrets: 16, deny: null,
       decisions: [{ at: now - 20 * 3600_000, command: "git rebase main", jj: "jj rebase -b @ -o 'trunk()'" }],

@@ -42,6 +42,23 @@ class MergeTest(KitCase):
         self.assertEqual(self.git(self.root, "branch", "--list", "worktree-feat"), "")
         self.assertEqual((self.root / "x").read_text(), "1\n")  # main's checkout fast-forwarded
 
+    def jobs(self):
+        return [(j["kind"], j["name"], j["state"], j["note"]) for j in
+                json.loads(self.kit("jobs", "--json", cwd=self.root).stdout)["jobs"] if j["kind"] == "merge"]
+
+    def test_a_landing_is_a_job(self):
+        self.merge()  # nothing to land: no job
+        self.assertEqual(self.jobs(), [])
+        self.commit(self.wt, "f", "theirs\n", "f one way")
+        self.commit(self.root, "f", "ours\n", "f another")
+        self.assertEqual(self.merge().returncode, 1)
+        self.assertEqual(self.jobs(), [("merge", "worktree-feat", "failed", "did not land on main")])
+        self.git(self.wt, "rebase", "--abort")
+        self.git(self.wt, "reset", "-q", "--hard", "main")
+        self.commit(self.wt, "x", "1\n", "add x")
+        self.assertEqual(self.merge().returncode, 0)
+        self.assertEqual(self.jobs()[0], ("merge", "worktree-feat", "ok", "landed on main"))
+
     def test_keep_flag(self):
         self.commit(self.wt, "x", "1\n")
         self.merge("--keep", "worktree-feat", cwd=self.root)

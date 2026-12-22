@@ -33,7 +33,15 @@ function machine(on: On) {
   on('ui.close', () => ({ value: undefined }))
   on('process.run', (_, e) => {
     const said =
-      e.argv[0] === 'jj' ? (e.argv.includes('@') ? 'kxryzmor\t\n' : 'main\n') : JSON.stringify([{ name: 'ghcr-token' }])
+      e.argv[0] === 'jj'
+        ? e.argv.includes('@')
+          ? 'kxryzmor\t\n'
+          : 'main\n'
+        : e.argv.includes('--rules')
+          ? '{"rules": [{"sub": "commit", "instead": "use jj"}], "reads": []}'
+          : e.argv.includes('--explain')
+            ? '{"verdict": "deny", "reason": "no", "sub": "git commit", "segment": "git commit -m x", "advice": "use jj", "jj": "jj commit -m x"}'
+            : JSON.stringify([{ name: 'ghcr-token' }])
 
     return { value: { exitCode: 0, stdout: said, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })

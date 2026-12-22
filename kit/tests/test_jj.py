@@ -378,6 +378,14 @@ class HookTest(JjCase):
         self.assertEqual(self.log(), ["done", "initial"])
         self.assertFalse(self.a.exists())
 
+    def test_a_landing_from_the_stop_hook_is_a_job(self):
+        self.change(self.a, "x", "1\n", "add x")
+        self.stop()
+        jobs = json.loads(self.kit("jobs", "--json", cwd=self.root).stdout)["jobs"]
+        landed = [j for j in jobs if j["kind"] == "merge"]
+        self.assertEqual([j["state"] for j in landed], ["ok"], jobs)
+        self.assertRegex(landed[0]["note"], r"^landed on main @ [0-9a-f]{8}$")
+
     def test_described_change_lands_without_blocking(self):
         self.change(self.a, "x", "1\n", "add x")
         out = self.stop()

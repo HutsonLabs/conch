@@ -130,6 +130,41 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
     }
   }, T);
 
+  test("kit desk's card: a new pin's buttons reach the mod, and nothing runs out of the card", async () => {
+    const name = "conch-kit-desk";
+    const long = "scripts/spaces-dispatch.sh release.yml dry_run=false marketing=$MARKETING --wait";
+    const ui = await boot((b) => {
+      b.on("claude_mods_list", () => ({ claude: { installed: true, version: "2.1.355" }, dir: "/m", bundled: true, reload: false, error: null,
+        agentView: { off: false, elsewhere: null }, mods: [{ name, title: "kit desk", description: "", defaultEnabled: false, enabled: true, installed: true }] }));
+      b.on("claude_mod_action", () => true);
+    });
+    try {
+      await until("the shell", () => ui.backend.callsOf("pty_spawn").length === 1);
+      const id = ui.backend.callsOf("pty_spawn")[0].termId;
+      const now = Date.now();
+      ui.backend.emit(`pty://mods/${id}`, { gen: 1, now, job: null, mods: [{ id: name, repo: "conch", release: long, trace: "http://100.89.2.17:4747/", hasJobs: true,
+        machines: 5, secrets: 15,
+        pins: [{ id: "old111", page: "/", target: "", text: "an older one", at: now - 7200_000, isNew: false },
+          { id: "fa258b", page: "/app/", target: "Toggle sidebar", text: "<b>make</b> this icon blue", at: now - 60_000, isNew: true }],
+        jobs: [{ kind: "merge", name: "agent-ab1e7b12ce4b0d60e", state: "running", note: "rebasing onto main", startedAt: now - 12_000, finishedAt: null },
+          { kind: "run", name: "cargo-test-workspace", state: "failed", note: "exited · exit 101", startedAt: now - 400_000, finishedAt: now - 300_000 }],
+        replies: [{ over: "62 lines (limit 40)", path: "/Users/me/code/conch/.responses/20261222-043048-aa615cb9.md" }] }] });
+      const card = ui.page.locator('.mods-card[data-card="desk"]');
+      await card.waitFor();
+      // A pin is a stranger's text: drawn as text.
+      expect(await card.textContent()).toContain("<b>make</b> this icon blue");
+      expect(await card.evaluate((c) => [...c.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > c.getBoundingClientRect().right + 1).length)).toBe(0);
+      if (process.env.SHOT) await card.screenshot({ path: process.env.SHOT });
+      await card.getByRole("button", { name: "Work on this" }).first().click();
+      await card.getByRole("button", { name: "Dismiss" }).click();
+      await until("both told", () => ui.backend.callsOf("claude_mod_action").length === 2);
+      expect(ui.backend.callsOf("claude_mod_action").map((c) => [c.mod, c.action, c.target])).toEqual([[name, "work", "fa258b"], [name, "dismiss", "fa258b"]]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("Settings › Claude mods turns the agent view off and on, on the host's own answer", async () => {
     const agentView = { off: false, elsewhere: null };
     const state = () => ({ claude: { installed: true, version: "2.1.355" }, dir: "/m", bundled: true, reload: false, error: null, agentView, mods: [] });

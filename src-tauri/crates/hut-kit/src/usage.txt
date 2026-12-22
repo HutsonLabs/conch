@@ -20,6 +20,7 @@ in the next prompt) so it is fixed forward, never gated up front.
   kit status [--json] [--all] [PATH...]      per repo: main's verify (red/green/running), integration branch,
                                              jj, worktrees with land target and pending count, trace URL
   kit list [--json]                          every worktree: changes, ahead/behind main, merged, agent
+  kit jobs [--json]                          landings, releases, kit runs and main's verify: running, or just ended
   kit merge [-m MSG] [--[no-]squash] [--keep] [--onto BOOKMARK] [BRANCH]   land a worktree's branch in local
                                              main (a jj workspace: on --onto / its land-target bookmark)
   kit main [BRANCH | --unset]                show the integration branch; pin it for this clone

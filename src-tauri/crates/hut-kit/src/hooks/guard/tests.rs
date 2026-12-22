@@ -738,3 +738,106 @@ fn epic_flow_commit_and_push_on_main() {
     assert!(t.decide_at("git commit -m 'QF-100: keyed'", Some(&wt), None).is_none());
     has(&t.denied("git switch QF-1"), "stays on main", "switch");
 }
+
+// ---------- `--explain`, `--rules` ----------
+
+fn explained(t: &Case, cmd: &str, cwd: &str) -> Value {
+    let ctx = Ctx { ps_out: Some(String::new()), free: Some(500.0), no_reap: true };
+    explain::explain(&t.input("Bash", Some(cmd), Some(cwd), Some("a1")), &ctx).unwrap()
+}
+
+fn field(v: &Value, key: &str) -> Option<String> {
+    v.get(key).unwrap().and_then(Value::as_str).map(String::from)
+}
+
+#[test]
+fn a_git_write_whose_message_closes_on_a_later_line_is_denied() {
+    let (t, ws, old) = jj_case();
+    let heredoc = "git add -A && git commit -m \"$(cat <<'EOF'\nfix: it's done\n\ngit push\nEOF\n)\"";
+    has(&t.denied_at(heredoc, Some(&ws), Some("a1")), "nothing to stage", "the add, first");
+    let alone = "cd /; cd - ; git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\"";
+    assert_eq!(t.denied_at(alone, Some(&ws), Some("a1")), "", "a commit somewhere else");
+    let lines = "git commit -m \"one\n\ntwo\" && echo ok\necho after";
+    has(&t.denied_at(lines, Some(&ws), Some("a1")), "Instead of `git commit`: describe", "a message of lines");
+    has(&t.denied_at("git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\"", Some(&ws), Some("a1")), "git commit", "a heredoc message");
+    assert_eq!(t.denied_at(lines, Some(&old), Some("a1")), "", "a git worktree");
+    // Text about git is no git.
+    for ok in ["cat <<'E'\ngit commit -m \"x\nE", "git log --format=\"%h\n%s\"", "jj describe -m \"git\ncommit\""] {
+        assert_eq!(t.denied_at(ok, Some(&ws), Some("a1")), "", "{ok}");
+    }
+}
+
+#[test]
+fn explain_says_what_the_hook_says() {
+    let (t, ws, _) = jj_case();
+    for cmd in [
+        "git status", "git commit -m x", "git push", "jj describe", "jj git push", "jj st", "git branch -a", "ls",
+        "git commit -m \"a\nb\"", "git -C /nowhere commit -m x", "echo 'git commit'", "echo x > /etc/x && git log",
+    ] {
+        let v = explained(&t, cmd, &ws);
+        let hook = t.denied_at(cmd, Some(&ws), Some("a1"));
+        assert_eq!(field(&v, "verdict").unwrap(), if hook.is_empty() { "allow" } else { "deny" }, "{cmd}");
+        assert_eq!(field(&v, "reason").unwrap_or_default(), hook, "{cmd}");
+    }
+}
+
+#[test]
+fn explain_names_the_command_and_what_to_run() {
+    let (t, ws, _) = jj_case();
+    let v = explained(&t, "ls && FOO=1 git commit -am 'fix: it works'", &ws);
+    assert_eq!(field(&v, "sub").as_deref(), Some("git commit"));
+    assert_eq!(field(&v, "segment").as_deref(), Some("git commit -am 'fix: it works'"));
+    assert!(field(&v, "advice").unwrap().starts_with("describe your change"));
+    let jj = |cmd: &str| field(&explained(&t, cmd, &ws), "jj");
+    for (cmd, want) in [
+        ("git commit -am 'fix: it works'", "jj commit -m 'fix: it works'"),
+        ("git commit -m one -m two", "jj commit -m 'one\n\ntwo'"),
+        ("git commit -m x -- a.txt 'b c'", "jj commit -m x a.txt 'b c'"),
+        ("git commit -m 'costs $5'", "jj commit -m 'costs $5'"),
+        ("git push", "kit push"),
+        ("git push -u origin main", "kit push"),
+        ("jj git push", "kit push"),
+        ("git pull --rebase", "jj git fetch && jj rebase -b @ -o 'trunk()'"),
+        ("git stash", "jj new"),
+        ("git checkout main", "jj new main"),
+        ("git checkout -- f.txt", "jj restore f.txt"),
+        ("git restore a b", "jj restore a b"),
+        ("git branch x", "jj bookmark create x -r @"),
+        ("git cherry-pick abc", "jj duplicate abc -B @"),
+        ("git revert abc", "jj revert -r abc -B @"),
+    ] {
+        assert_eq!(jj(cmd).as_deref(), Some(want), "{cmd}");
+    }
+    // Not enough said, more than one way, or not the same thing: the advice stands alone.
+    for cmd in [
+        "git commit", "git commit --amend -m x", "git commit -m \"$MSG\"", "git commit -F msg", "git add .", "git reset --hard",
+        "git push --force", "git push origin feature", "git push --tags", "git checkout -b x", "git switch -c x", "git stash pop",
+        "git restore --staged a", "git restore '*.rs'", "git branch -D x", "git branch main", "git revert a b", "git commit -m \"a\nb\"",
+        "cd sub && git commit -m x", "jj describe",
+    ] {
+        std::fs::create_dir_all(format!("{ws}/sub")).unwrap();
+        let v = explained(&t, cmd, &ws);
+        assert_eq!(field(&v, "verdict").as_deref(), Some("deny"), "{cmd}");
+        assert_eq!(field(&v, "jj"), None, "{cmd}");
+    }
+    // The main checkout stays on main, so `jj new feature` is no way out there.
+    assert_eq!(field(&explained(&t, "git checkout feature", &t.root), "jj"), None);
+    assert_eq!(field(&explained(&t, "git commit -m x", &t.root), "jj").as_deref(), Some("jj commit -m x"));
+}
+
+#[test]
+fn every_rule_listed_is_one_the_guard_keeps() {
+    let (t, ws, _) = jj_case();
+    let v = explain::rules();
+    let Some(Value::Arr(rules)) = v.get("rules").unwrap() else { panic!("rules") };
+    assert!(rules.len() > 20);
+    for r in rules {
+        let sub = field(r, "sub").unwrap();
+        let got = t.denied_at(&format!("git {sub} x"), Some(&ws), Some("a1"));
+        has(&got, &format!("Instead of `git {sub}`: "), &sub);
+    }
+    let Some(Value::Arr(reads)) = v.get("reads").unwrap() else { panic!("reads") };
+    for r in reads {
+        assert_eq!(t.denied_at(&format!("git {}", r.as_str().unwrap()), Some(&ws), Some("a1")), "");
+    }
+}

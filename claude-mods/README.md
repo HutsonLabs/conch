@@ -1,6 +1,6 @@
 # Conch's Claude Code mods
 
-A Claude Code plugin marketplace named `conch`: ten mods, each a plugin whose
+A Claude Code plugin marketplace named `conch`: the mods below, each a plugin whose
 hooks are one TypeScript module (`hooks/hooks.json` → `hooks/register.tsx`).
 Inside a Conch pane they talk to Conch through the `conch` CLI; anywhere else
 the Conch parts stay quiet and the rest still works.
@@ -15,7 +15,8 @@ the Conch parts stay quiet and the rest still works.
 | `conch-touch-map` | Every file the session read, edited or created (Bash's plain reads and writes too: `cat f`, `> f`, `>> f`, `tee f`, `sed -i … f`), each with its last action, in a pane that opens at the first file (`/touched`), and `R n · E n · C n` above the prompt. |
 | `conch-secret-shield` | Denies shell commands that would print a secret into the transcript (`kit secret get X` uncaptured, `cat .env`, `printenv`), masks credentials in tool output; a red band on a deny, a toast on a mask, a status line count, `/shield` log. |
 | `conch-detach` | `/detach` hands the conversation to a detached Conch agent that resumes it (`conch agent run --resume <session>`; a handoff brief via `--prompt-file` where conch is older) and opens a pane that follows its output; Open shows it in a new Conch pane, Follow here. |
-| `conch-kit-guard` | kit's guard in-process: no git writes in a jj repo, the deny row offering the jj command to Use (into the prompt), Copy or Dismiss, and the guard's pane opening on a deny; a session banner of kit machines, secret names and the repo's jj change that folds to a line after a moment or at the first prompt; `/kit-guard` pane. A no-op where kit is not installed. |
+| `conch-kit-guard` | What kit's guard says about git and jj in a jj repo, shown: a git write (or a jj command that would open an editor) is denied with kit's own reason, the deny row offering the jj command to Use (into the prompt), Copy or Dismiss, and the guard's pane opening on a deny. The rules are kit's alone: the mod asks `kit hook guard --explain` about a command that names git or jj, and lists `--rules` in `/kit-guard`; where kit is too old to say, or in a subagent (whose folder a mod isn't told), kit's own hook decides as ever. Also a session banner of kit machines, secret names and the repo's jj change that folds to a line after a moment or at the first prompt. A no-op where kit is not installed. |
+| `conch-kit-desk` | Off until turned on. kit beside the chat: a new `kit trace` pin is announced with Work on this, which puts it in the prompt to read and send; landings (`kit merge`, the stop hooks' too), `kit release`, `kit verify` and `kit run` show a row while they go and for half a minute after (`kit jobs`); `/kit-desk` opens a pane of pins, jobs and what the session has to work with (release, trace, and the machines and secret names unless `conch-kit-guard` shows them). A reply over kit's length cap is folded where it stands, with Show all, and Claude is not asked to write it again; kit still saves it to `.responses/`. A no-op where kit is not installed, and in `claude -p`. |
 | `conch-handoff` | Off until turned on. Hands a long conversation to a fresh chat with nobody asked: from 300k tokens (or 60% of the window, if that is first) no new subagent starts and the turn may end; a turn still running at 75% is ended between two steps. Claude then writes a handoff, the mod checks it, adds what it counted (messages, files touched, skills, links, tools, running subagents), saves it to `~/.conch/mods/handoff/<project>/` (kept 14 days), starts a fresh chat in the same pane and sends it there. Running subagents move along and report to the new chat. It repeats until `/handoff off`; `/handoff` says where it stands, `/handoff now` does one at once. The numbers are the plugin's options (`start_tokens`, `start_percent`, `latest_percent`, `keep_days`). Only in a terminal session. |
 
 Panes a mod opens by itself (the timeline on a turn, the dock on a takeover,
@@ -116,7 +117,7 @@ binary when nothing working is there. The newest version on the host keeps the
 link: an older client's server may take it, and the newer one takes it back. A
 mod that finds a `conch` without `mod link` asks again every 30 seconds.
 
-They stay ten plugins rather than one: Claude Code gives each plugin one row
+They stay separate plugins rather than one: Claude Code gives each plugin one row
 above the prompt, one status line and one on/off switch, and each mod draws its
 own row and has its own switch in Settings › Claude mods.
 

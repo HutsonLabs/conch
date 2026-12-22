@@ -101,10 +101,11 @@ mod tests {
     }
 
     /// The commands and hooks kit has: what the Python kit dispatched (kit/bin/kit's main(),
-    /// MODULES, WORKTREE_HOOKS and HOOK_FUNCS) when the port finished, so none is dropped.
+    /// MODULES, WORKTREE_HOOKS and HOOK_FUNCS) when the port finished, so none is dropped, and
+    /// those added since (jobs).
     #[test]
     fn registry_is_complete() {
-        let commands = "agents brew ci copy-ignored deploy epic host hosts install issues jj land list main merge \
+        let commands = "agents brew ci copy-ignored deploy epic host hosts install issues jj jobs land list main merge \
             merge-driver port prune push reap release repo-standard run secret setup-worktree sign spaces \
             spaces-migrate ssh status statusline sync tidy trace uninstall verify";
         let want: BTreeSet<&str> = commands.split_whitespace().collect();

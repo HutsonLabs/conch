@@ -12,10 +12,15 @@
 //! a worktree; and in a jj repo, git writes and jj commands that open an editor or TUI or that only
 //! kit may run. Otherwise the Bash command may be rewritten (rewrite.rs).
 //!
+//! `kit hook guard --explain` takes the same JSON and says what the hook decides as data, and
+//! `--rules` lists the git-in-a-jj-repo rules (explain.rs): Conch's conch-kit-guard mod shows them,
+//! so the rules live here alone.
+//!
 //! Hook I/O: the tool call's JSON on stdin; on stdout nothing (allow), or `json.dumps` of the deny or
 //! the rewrite. Errors are hygiene's: unreadable JSON exits 1 (kit reads stdin before its handler);
 //! anything after that prints `kit hook guard: ...` to stderr and exits 0.
 
+mod explain;
 pub mod json;
 pub mod kit;
 pub mod py;
@@ -28,8 +33,12 @@ use self::json::Value;
 use self::kit::{Config, R};
 use crate::Outcome;
 
-pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
+pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     use std::io::{Read, Write};
+    if args.iter().any(|a| a == "--rules") {
+        crate::core::sys::println(&json::dumps(&explain::rules()));
+        return Outcome::Exit(0);
+    }
     let mut buf = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
         eprintln!("kit hook guard: {e}");
@@ -46,6 +55,18 @@ pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
             return Outcome::Exit(1);
         }
     };
+    if args.iter().any(|a| a == "--explain") {
+        return match explain::explain(&data, &Ctx::default()) {
+            Ok(v) => {
+                crate::core::sys::println(&json::dumps(&v));
+                Outcome::Exit(0)
+            }
+            Err(e) => {
+                eprintln!("kit hook guard: {e}");
+                Outcome::Exit(1)
+            }
+        };
+    }
     match hook(&data, &Ctx::default()) {
         Ok(Some(out)) => {
             let mut stdout = std::io::stdout().lock();
@@ -249,6 +270,63 @@ pub fn commands(
 /// `commands(text, here)` with hygiene's defaults (POSIX words, `;&|()` separators).
 pub fn simple_commands(text: &str, here: &str, cds: Option<&mut Vec<String>>) -> Vec<(String, Vec<String>)> {
     commands(text, here, 0, cds, ";&|()", true)
+}
+
+/// Where a quote opened on `line` is still open at its end, and which.
+fn open_quote(line: &str) -> Option<(usize, char)> {
+    let mut open: Option<(usize, char)> = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && !matches!(open, Some((_, '\''))) {
+            escaped = true;
+        } else if let Some((_, q)) = open {
+            if c == q {
+                open = None;
+            }
+        } else if c == '\'' || c == '"' {
+            open = Some((i, c));
+        }
+    }
+    open
+}
+
+/// `text` with each line whose quote closes on a later one cut at that quote, and the lines up to
+/// the one that closes it dropped; None when no line is like that. [`commands`] reads line by line
+/// and skips such a line, so a commit whose message is a `"$(cat <<'EOF'` would go unseen.
+fn cut_open_quotes(text: &str) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut ends: Vec<(bool, String)> = Vec::new();
+    let mut inside: Option<char> = None;
+    let mut found = false;
+    for line in py::splitlines(text) {
+        if let Some((dash, end)) = ends.first() {
+            if (if *dash { line.trim_start_matches('\t') } else { line }) == end {
+                ends.remove(0);
+            }
+            continue;
+        }
+        if let Some(q) = inside {
+            if open_quote(&format!("{q}{line}")).is_none_or(|(at, _)| at > 0) {
+                inside = None;
+            }
+            continue;
+        }
+        ends = re(&HEREDOC)
+            .captures_iter(line)
+            .map(|c| (&c[1] == "-", c.get(2).or(c.get(3)).or(c.get(4)).unwrap().as_str().to_string()))
+            .collect();
+        match open_quote(line).filter(|_| py::shlex(line, true, ";&|()", true).is_err()) {
+            Some((at, q)) => {
+                out.push(&line[..at]);
+                inside = Some(q);
+                found = true;
+            }
+            None => out.push(line),
+        }
+    }
+    found.then(|| out.join("\n"))
 }
 
 // ---------- writes ----------
@@ -708,7 +786,17 @@ pub fn guard(data: &Value, ctx: &Ctx) -> R<Option<Value>> {
             return Ok(Some(d));
         }
     }
-    Ok(None)
+    Ok(open_quote_writes(cmd, &cwd).first().map(|(_, w)| w.deny()))
+}
+
+/// The git writes in a jj repo on lines whose quote closes on a later one, with their argv up to
+/// that quote.
+fn open_quote_writes(cmd: &str, cwd: &str) -> Vec<(Vec<String>, GitWrite)> {
+    let Some(text) = cut_open_quotes(cmd) else { return Vec::new() };
+    simple_commands(&text, cwd, None)
+        .into_iter()
+        .filter_map(|(here, argv)| jj_git_write(&here, &argv).map(|w| (argv, w)))
+        .collect()
 }
 
 fn check_command(cfg: &Config, here: &str, argv: &[String]) -> R<Option<Value>> {
@@ -757,10 +845,8 @@ fn check_command(cfg: &Config, here: &str, argv: &[String]) -> R<Option<Value>> 
     if !py::isdir(&d) {
         return Ok(None);
     }
-    if let Some((_, root)) = jj_workspace(&d) {
-        if let Some(r) = jj_git_check(&root, &sub, &rest) {
-            return Ok(Some(r));
-        }
+    if let Some(w) = jj_git_write(here, argv) {
+        return Ok(Some(w.deny()));
     }
     let Some(top) = kit::toplevel(&d) else {
         if sub == "clone" {
@@ -1234,29 +1320,35 @@ fn jj_check(here: &str, argv: &[String]) -> R<Option<Value>> {
     Ok(None)
 }
 
+/// Each git write kit denies in a jj repo by its name alone, with what to do instead.
+const JJ_GIT: &[(&str, &str)] = &[
+    ("commit", "describe your change with `jj describe -m MSG` (or `jj commit -m MSG` to describe it and start the next)"),
+    ("add", "there's nothing to stage: jj records every file in the working copy"),
+    ("rm", "there's nothing to stage: delete with plain `rm`; jj records it"),
+    ("mv", "there's nothing to stage: rename with plain `mv`; jj records it"),
+    ("restore", "`jj restore PATHS` (from the parent; `--from REV` for another change)"),
+    ("reset", "`jj restore` drops edits, `jj abandon REV` drops a change, `jj undo` undoes the last jj operation"),
+    ("rebase", "`jj rebase -s|-b|-r REV -o DEST`"),
+    ("merge", "`jj new A B` makes a merge change; landing in the integration branch is `kit merge`"),
+    ("cherry-pick", "`jj duplicate REV -B @`"),
+    ("revert", "`jj revert -r REV -B @`"),
+    ("stash", "`jj new` (your edits are already a change, @; come back with `jj edit REV`)"),
+    ("switch", "`jj new REV` starts a change on top of REV; `jj edit REV` edits REV itself"),
+    ("am", "`jj new`, then `git apply PATCH` (plain apply only writes files) and `jj describe -m MSG`"),
+    ("pull", "`jj git fetch`, then `jj rebase -b @ -o 'trunk()'`"),
+    ("push", "`kit push` (after `kit merge` lands the work)"),
+    ("clean", "delete files with plain `rm` (jj tracks new files: git clean can delete your work)"),
+    ("update-ref", "`jj bookmark ...`; the integration bookmark moves only by `kit merge`"),
+    ("filter-branch", "`jj` rewrites changes directly (`jj describe`, `jj squash`, `jj rebase`); main is immutable"),
+    ("filter-repo", "`jj` rewrites changes directly (`jj describe`, `jj squash`, `jj rebase`); main is immutable"),
+    ("mergetool", "edit the conflict markers in the files, then `jj squash -u` into the conflicted change"),
+];
+
+const JJ_BOOKMARK: &str = "`jj bookmark create|set|delete|rename NAME` (you rarely need one: changes have ids, and `kit merge` lands them)";
+const JJ_WORKSPACE: &str = "agent workspaces are jj workspaces kit makes: a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); `kit merge` lands and removes it, `kit tidy` cleans up";
+
 fn jj_git_advice(sub: &str) -> Option<&'static str> {
-    Some(match sub {
-        "commit" => "describe your change with `jj describe -m MSG` (or `jj commit -m MSG` to describe it and start the next)",
-        "add" => "there's nothing to stage: jj records every file in the working copy",
-        "rm" => "there's nothing to stage: delete with plain `rm`; jj records it",
-        "mv" => "there's nothing to stage: rename with plain `mv`; jj records it",
-        "restore" => "`jj restore PATHS` (from the parent; `--from REV` for another change)",
-        "reset" => "`jj restore` drops edits, `jj abandon REV` drops a change, `jj undo` undoes the last jj operation",
-        "rebase" => "`jj rebase -s|-b|-r REV -o DEST`",
-        "merge" => "`jj new A B` makes a merge change; landing in the integration branch is `kit merge`",
-        "cherry-pick" => "`jj duplicate REV -B @`",
-        "revert" => "`jj revert -r REV -B @`",
-        "stash" => "`jj new` (your edits are already a change, @; come back with `jj edit REV`)",
-        "switch" => "`jj new REV` starts a change on top of REV; `jj edit REV` edits REV itself",
-        "am" => "`jj new`, then `git apply PATCH` (plain apply only writes files) and `jj describe -m MSG`",
-        "pull" => "`jj git fetch`, then `jj rebase -b @ -o 'trunk()'`",
-        "push" => "`kit push` (after `kit merge` lands the work)",
-        "clean" => "delete files with plain `rm` (jj tracks new files: git clean can delete your work)",
-        "update-ref" => "`jj bookmark ...`; the integration bookmark moves only by `kit merge`",
-        "filter-branch" | "filter-repo" => "`jj` rewrites changes directly (`jj describe`, `jj squash`, `jj rebase`); main is immutable",
-        "mergetool" => "edit the conflict markers in the files, then `jj squash -u` into the conflicted change",
-        _ => return None,
-    })
+    JJ_GIT.iter().find(|(s, _)| *s == sub).map(|(_, why)| *why)
 }
 
 const GIT_BRANCH_READ: &[&str] = &[
@@ -1265,8 +1357,9 @@ const GIT_BRANCH_READ: &[&str] = &[
     "--column", "--no-column", "-i", "--ignore-case", "--abbrev", "--no-abbrev",
 ];
 
-/// A git command that writes history, refs, the index or the working copy, in a jj workspace.
-fn jj_git_check(root: &str, sub: &str, rest: &[String]) -> Option<Value> {
+/// Why a git command (`sub` and its arguments) is a write in a jj workspace: history, refs, the
+/// index or the working copy. None: it only reads.
+fn jj_git_why(sub: &str, rest: &[String]) -> Option<&'static str> {
     let mut why = jj_git_advice(sub);
     let first = rest.first().map(String::as_str);
     if sub == "checkout" {
@@ -1282,20 +1375,53 @@ fn jj_git_check(root: &str, sub: &str, rest: &[String]) -> Option<Value> {
             && !listing
             && !rest.iter().any(|x| ["--contains", "--no-contains", "--merged", "--no-merged", "--points-at"].contains(&head(x).as_str()));
         if writes || named {
-            why = Some("`jj bookmark create|set|delete|rename NAME` (you rarely need one: changes have ids, and `kit merge` lands them)");
+            why = Some(JJ_BOOKMARK);
         }
     } else if sub == "worktree" && first.is_some_and(|f| f != "list") {
-        why = Some("agent workspaces are jj workspaces kit makes: a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); `kit merge` lands and removes it, `kit tidy` cleans up");
+        why = Some(JJ_WORKSPACE);
     } else if sub == "symbolic-ref"
         && (rest.iter().filter(|x| !x.starts_with('-')).count() > 1 || rest.iter().any(|x| x == "-d" || x == "--delete"))
     {
         why = jj_git_advice("update-ref");
     }
-    let why = why?;
-    Some(deny(&format!(
-        "{} is a jj repo: git only reads here (status, diff, log, show, blame, fetch). Instead of `git {sub}`: {why}. See the jj skill.",
-        py::basename(root)
-    )))
+    why
+}
+
+/// A git write in a jj repo.
+struct GitWrite {
+    /// The repo's main checkout.
+    root: String,
+    /// Where git would run.
+    dir: String,
+    sub: String,
+    rest: Vec<String>,
+    why: &'static str,
+}
+
+impl GitWrite {
+    fn deny(&self) -> Value {
+        deny(&format!(
+            "{} is a jj repo: git only reads here (status, diff, log, show, blame, fetch). Instead of `git {}`: {}. See the jj skill.",
+            py::basename(&self.root),
+            self.sub,
+            self.why
+        ))
+    }
+}
+
+/// The git write `argv` would make from `here`, when that is in a jj workspace.
+fn jj_git_write(here: &str, argv: &[String]) -> Option<GitWrite> {
+    if argv.first().map(String::as_str) != Some("git") {
+        return None;
+    }
+    let (dir, sub, rest) = git_args(argv, here);
+    let sub = sub.filter(|s| !s.is_empty())?;
+    if !py::isdir(&dir) {
+        return None;
+    }
+    let (_, root) = jj_workspace(&dir)?;
+    let why = jj_git_why(&sub, &rest)?;
+    Some(GitWrite { root, dir, sub, rest, why })
 }
 
 #[cfg(test)]

@@ -353,7 +353,7 @@ const BODY = {
     if (d.last) {
       const g = div(`mods-guard ${d.fresh ? "deny" : "done"}`);
       const gh = div("gh");
-      gh.append(el("span", null, d.fresh ? "Denied a git write" : "Last deny"), el("span", "who", d.last.ago));
+      gh.append(el("span", null, d.fresh ? `Denied ${d.what}` : "Last deny"), el("span", "who", d.last.ago));
       const p = el("p");
       p.append(document.createTextNode("Claude ran "), el("code", "was", d.last.command), document.createTextNode(d.last.jj ? ". The jj way:" : ` In a jj repo: ${d.last.instead ?? "use jj"}.`));
       g.append(gh, p);
@@ -365,6 +365,36 @@ const BODY = {
       }
       box.appendChild(g);
     } else box.appendChild(empty("No git write denied yet."));
+    return box;
+  },
+  desk(c) {
+    const d = c.data;
+    const box = document.createDocumentFragment();
+    for (const p of d.pins) {
+      const g = div(`mods-guard${p.isNew ? "" : " done"}`);
+      const gh = div("gh");
+      gh.append(el("span", null, p.where), el("span", "who", p.ago));
+      const acts = div("mods-acts");
+      acts.appendChild(btn("Work on this", "act", { mod: c.mod, op: "work", target: p.id, primary: p.isNew }, "use"));
+      if (p.isNew) acts.appendChild(btn("Dismiss", "act", { mod: c.mod, op: "dismiss", target: p.id }));
+      g.append(gh, el("p", null, p.text), acts);
+      box.appendChild(g);
+    }
+    if (d.more) box.appendChild(div("mods-note", `${d.more} more open.`));
+    if (d.jobs.length) {
+      const ul = el("ul", "mods-tl");
+      for (const j of d.jobs) {
+        const li = el("li", j.state);
+        const t = el("span", "arg", j.note ? `${j.label} · ${j.note}` : j.label);
+        t.title = t.textContent;
+        li.append(el("span", "d"), t, el("span", "dur", j.took));
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+    if (!d.pins.length && !d.jobs.length) box.appendChild(empty(d.hasJobs ? "No open pin, and kit has nothing under way." : "No open pin."));
+    box.appendChild(kv([["Release", d.release, true], ["Trace", d.trace, true], ["Machines", d.machines], ["Secrets", d.secrets],
+      ["Long reply", d.replies[0]?.path, true]]));
     return box;
   },
   shield(c) {

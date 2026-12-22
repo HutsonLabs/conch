@@ -32,6 +32,10 @@
 //                           inTurn, turnAt, marks: [{ at, state, label }], model, version }
 //   conch-kit-guard       { state, repo, path, change, deny: { command, jj, at } | null,
 //                           decisions: [{ command, jj, at }], machines, secrets }
+//   conch-kit-desk        { repo, release, trace, machines?, secrets?, pins: [{ id, page, target, text, at, isNew }],
+//                           hasJobs, jobs: [{ kind, name, state, note, startedAt, finishedAt }],
+//                           replies: [{ over, path }] } (machines and secrets, counts, only where
+//                         kit guard's banner isn't there to have them)
 //   conch-secret-shield   { blocked, masked, alert, events: [{ kind, text, tool, at }] }
 //   conch-collision-guard { pending: { path, by, session, tool, mins, stat, diff: [line], inTerminal } | null,
 //                           last: { verdict, path, by, at } | null }
@@ -108,6 +112,7 @@ export const MOD = {
   detach: "conch-detach",
   kit: "conch-kit-guard",
   handoff: "conch-handoff",
+  desk: "conch-kit-desk",
 };
 
 const STATE_WORD = { idle: "Idle", working: "Working", blocked: "Waiting on you", done: "Done", error: "Error" };
@@ -211,14 +216,44 @@ function kitCard(r, ctx) {
   const decisions = Array.isArray(r.decisions) ? r.decisions : [];
   const last = r.deny ?? decisions[decisions.length - 1] ?? null;
   const state = r.deny ? "deny" : r.state === "idle" ? "idle" : "on";
+  const what = last?.command?.startsWith?.("jj ") ? "a jj command" : "a git write";
   return card("kit", MOD.kit, "kit guard", {
     urgent: !!r.deny,
     count: r.deny ? { n: 1, tone: "r" } : null,
-    sum: { on: "on", idle: "idle · no .jj", deny: "denied a git write" }[state],
+    sum: { on: "on", idle: "idle · no .jj", deny: `denied ${what}` }[state],
     data: {
       state, repo: r.repo ?? "", path: r.path ?? "", change: r.change ?? "",
-      fresh: !!r.deny, last: last ? { ...last, ago: ago(last.at, ctx.now) } : null,
+      fresh: !!r.deny, what, last: last ? { ...last, ago: ago(last.at, ctx.now) } : null,
       machines: r.machines ?? null, secrets: r.secrets ?? null,
+    },
+  });
+}
+
+const JOB_WORD = { merge: "Landing", release: "Release", verify: "Verify", run: "Run" };
+const JOB_STATE = { running: "working", ok: "done", failed: "error", lost: "error" };
+
+/// kit desk: the pins left on the repo's pages (the new ones counted), what
+/// kit is doing (landings, releases, verifies, runs) and just did, and what
+/// the session has to work with.
+function deskCard(r, ctx) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const pins = list(r.pins).map((p) => ({
+    id: p.id, where: p.target ? `${p.page} · ${p.target}` : p.page, text: p.text || "(no text)", ago: ago(p.at, ctx.now), isNew: !!p.isNew,
+  })).reverse();
+  const jobs = list(r.jobs).map((j) => ({
+    state: JOB_STATE[j.state] ?? "idle", label: `${JOB_WORD[j.kind] ?? j.kind} ${j.name}`,
+    note: j.state === "lost" ? "stopped without a word" : j.note ?? "",
+    took: elapsed((j.finishedAt ?? ctx.now) - j.startedAt),
+  }));
+  const fresh = pins.filter((p) => p.isNew).length;
+  const live = jobs.filter((j) => j.state === "working");
+  return card("desk", MOD.desk, "kit desk", {
+    count: fresh ? { n: fresh, tone: "y" } : null,
+    sum: live.length ? live[0].label : pins.length ? `${pins.length} open pin${pins.length === 1 ? "" : "s"}` : "quiet",
+    data: {
+      pins: pins.slice(0, 5), more: Math.max(0, pins.length - 5), jobs: jobs.slice(0, 5), hasJobs: r.hasJobs !== false,
+      release: r.release ?? "", trace: r.trace ?? "", machines: r.machines ?? null, secrets: r.secrets ?? null,
+      replies: list(r.replies).map((x) => ({ over: x.over, path: x.path })).reverse(),
     },
   });
 }
@@ -397,14 +432,14 @@ function handoffCard(r) {
 export const CARD_KEYS = { order: "claudeModsOrder", hidden: "claudeModsHidden", hint: "claudeModsHideHint" };
 
 /// Every card, in its default place: Claude first, then the turn, kit
-/// guard, the shield, Usage, Handoff, Processes, Touched, mentions, detach, and the
+/// guard, kit desk, the shield, Usage, Handoff, Processes, Touched, mentions, detach, and the
 /// collision guard last (it rises when it waits on you).
-export const CARD_IDS = ["claude", "turn", "kit", "shield", "usage", "handoff", "procs", "touched", "mentions", "detach", "collision"];
+export const CARD_IDS = ["claude", "turn", "kit", "desk", "shield", "usage", "handoff", "procs", "touched", "mentions", "detach", "collision"];
 
 /// What a card is called wherever it is named (its ✕, Settings' Show, the
 /// announcements): Claude's header may carry the session's title instead.
 export const CARD_NAME = {
-  claude: "Claude Code", turn: "Turn", kit: "kit guard", shield: "Secret shield", usage: "Usage", handoff: "Handoff", procs: "Processes",
+  claude: "Claude Code", turn: "Turn", kit: "kit guard", desk: "kit desk", shield: "Secret shield", usage: "Usage", handoff: "Handoff", procs: "Processes",
   touched: "Touched", mentions: "Pane mentions", detach: "Detach", collision: "Collision guard",
 };
 
@@ -535,7 +570,7 @@ export function modsView({ state, reports, now = Date.now(), host = "This Mac", 
   const all = new Map([["claude", claude]]);
   if (b) all.set("turn", turnCard(b, ctx));
   const BUILD = [
-    [MOD.kit, kitCard], [MOD.shield, shieldCard], [MOD.cache, usageCard], [MOD.handoff, handoffCard], [MOD.dock, procsCard],
+    [MOD.kit, kitCard], [MOD.desk, deskCard], [MOD.shield, shieldCard], [MOD.cache, usageCard], [MOD.handoff, handoffCard], [MOD.dock, procsCard],
     [MOD.touch, touchedCard], [MOD.mentions, mentionsCard], [MOD.detach, detachCard], [MOD.collision, collisionCard],
   ];
   for (const [id, make] of BUILD) {

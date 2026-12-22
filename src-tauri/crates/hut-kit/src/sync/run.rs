@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use fancy_regex::Regex;
 
 use crate::core::jj::which;
+use crate::core::jobs::Job;
 use crate::core::repo::{cwd, py_str};
 use crate::core::run::Cmd;
 use crate::Outcome;
@@ -367,7 +368,7 @@ fn now_s(start: Instant) -> f64 {
 }
 
 /// Run the command to its end: (exit code, status, log path). Err: it couldn't start.
-fn run_cmd(o: &Opts, pats: &[(&str, Regex)], out: &mut dyn Write) -> Result<(i32, String, PathBuf), String> {
+fn run_cmd(o: &Opts, pats: &[(&str, Regex)], out: &mut dyn Write, job: &mut Job) -> Result<(i32, String, PathBuf), String> {
     let here = cwd();
     let mut argv: Vec<String> = if o.cmd.len() == 1 { vec!["bash".into(), "-c".into(), o.cmd[0].clone()] } else { o.cmd.clone() };
     let mut command_env: Vec<(&str, &str)> = Vec::new();
@@ -390,6 +391,7 @@ fn run_cmd(o: &Opts, pats: &[(&str, Regex)], out: &mut dyn Write) -> Result<(i32
     }
     let _ = writeln!(out, "kit run: log {}", py_str(&log));
     let _ = out.flush();
+    job.log(&py_str(&here.join(&log)));
 
     // SAFETY: the handler only stores to an atomic.
     let old: Vec<(libc::c_int, libc::sighandler_t)> = [libc::SIGTERM, libc::SIGINT]
@@ -541,8 +543,10 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         }
     }
     let mut out = std::io::stdout();
-    match run_cmd(&o, &pats, &mut out) {
+    let mut job = Job::start(&cwd(), "run", &log_name(&o.cmd), "");
+    match run_cmd(&o, &pats, &mut out, &mut job) {
         Ok((code, status, log)) => {
+            job.finish(code == 0, &status);
             for line in tail(&log, o.tail) {
                 println!("{line}");
             }
@@ -629,7 +633,7 @@ mod tests {
         o.log = Some(dir.join("x.log").to_string_lossy().into_owned());
         let pats: Vec<(&str, Regex)> = pats.iter().map(|(k, p)| (*k, Regex::new(p).unwrap())).collect();
         let mut out = Vec::new();
-        let (code, status, log) = run_cmd(&o, &pats, &mut out).unwrap();
+        let (code, status, log) = run_cmd(&o, &pats, &mut out, &mut Job::none()).unwrap();
         let lines = tail(&log, o.tail);
         let _ = std::fs::remove_dir_all(&dir);
         (code, status, lines, String::from_utf8(out).unwrap())

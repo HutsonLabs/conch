@@ -11,6 +11,7 @@ crate::group! {
     prune => ["prune"],
     status => ["status"],
     jj => ["jj"],
+    jobs => ["jobs"],
     main => ["main"],
     setup_worktree => ["setup-worktree"],
 }

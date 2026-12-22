@@ -574,6 +574,7 @@ export function backend(ctx: Ctx) {
       } else if (mod === "conch-collision-guard" && (action === "allow" || action === "deny")) {
         change((r) => (r.pending ? { ...r, pending: null, last: { verdict: action, path: r.pending.path, by: r.pending.by, at: Date.now() } } : r));
       } else if (mod === "conch-kit-guard") change((r) => ({ ...r, deny: null }));
+      else if (mod === "conch-kit-desk") change((r) => ({ ...r, pins: r.pins.map((p: any) => (p.id === target ? { ...p, isNew: false } : p)) }));
       else if (mod === "conch-handoff" && (action === "on" || action === "off")) change((r) => ({ ...r, isOff: action === "off" }));
       else return false;
       return true;

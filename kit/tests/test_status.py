@@ -7,7 +7,7 @@ import unittest
 from kittest import KitCase
 from test_jj import JJ, JjCase
 
-REPO_KEYS = {"name", "root", "integration", "main", "jj", "worktrees", "trace"}
+REPO_KEYS = {"name", "root", "integration", "main", "jj", "worktrees", "trace", "release"}
 MAIN_KEYS = {"branch", "sha", "verify", "verify_sha", "current", "failed"}
 ROW_KEYS = {"name", "path", "kind", "branch", "target", "pending", "behind", "state", "dirty", "conflicted",
             "activity", "session", "prunable"}

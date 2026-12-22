@@ -2,7 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { KitBanner, KitDecision } from '../types'
-import { RULES, denyText, gitWrites, jjCommand, joinPath, upTheTree } from './guard'
+import { mentionsVcs, parseDenied, parseRules, upTheTree } from './guard'
+import type { Denied } from './guard'
 import { BAND, INK, clip } from './look'
 import { drawBeacon, openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
@@ -11,9 +12,12 @@ const PANE = 'kit-guard'
 // The banner folds to a line this long after the session starts (or at the
 // first prompt, whichever comes first).
 const FOLD_MS = 2500
+const NO_RULES = "kit's rules aren't available (an older kit?); its own hook still applies them."
 
 const banner = atom({ plugin: 'conch-kit-guard', key: 'banner' } as const, null)
 const isFolded = atom({ plugin: 'conch-kit-guard', key: 'isFolded' } as const, false)
+// kit's rules; null while a kit that can say them isn't known.
+const rules = atom({ plugin: 'conch-kit-guard', key: 'rules' } as const, null)
 const lastDeny = atom({ plugin: 'conch-kit-guard', key: 'lastDeny' } as const, null)
 const decisions = atom({ plugin: 'conch-kit-guard', key: 'decisions' } as const, [], {
   shape: 'decisions-1',
@@ -39,6 +43,23 @@ async function kitJson($: Engine, args: string[]): Promise<unknown[] | undefined
   } catch {
     return undefined
   }
+}
+
+async function loadRules($: Engine): Promise<void> {
+  const ran = await $.process.run(['kit', 'hook', 'guard', '--rules'], { stdin: '', timeoutMs: 5000 }).catch(() => undefined)
+  const said = ran?.exitCode === 0 ? parseRules(ran.stdout) : undefined
+  await update($, rules, () => said ?? null)
+}
+
+// kit's guard on a command, from the folder its own hook would be given.
+// Undefined where it allows it, and where it couldn't be asked: the hook
+// beneath still decides then.
+async function askKit($: Engine, command: string): Promise<Denied | undefined> {
+  const cwd = await $.session.cwd()
+  const stdin = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd })
+  const ran = await $.process.run(['kit', 'hook', 'guard', '--explain'], { stdin, timeoutMs: 5000 })
+
+  return ran.exitCode === 0 ? parseDenied(ran.stdout) : undefined
 }
 
 function names(list: unknown[] | undefined): string[] {
@@ -87,27 +108,18 @@ async function jjChange($: Engine, cwd: string): Promise<string | undefined> {
   }
 }
 
-async function hasJj($: Engine, dir: string, cache: Map<string, boolean>): Promise<boolean> {
-  const known = cache.get(dir)
-
-  if (known !== undefined) {
-    return known
-  }
-  let found = false
-
+async function hasJj($: Engine, dir: string): Promise<boolean> {
   for (const at of upTheTree(dir)) {
     try {
       if (await $.fs.exists(`${at === '/' ? '' : at}/.jj`)) {
-        found = true
-        break
+        return true
       }
     } catch {
-      break
+      return false
     }
   }
-  cache.set(dir, found)
 
-  return found
+  return false
 }
 
 // "a, b, c +4" within `room` columns.
@@ -185,10 +197,6 @@ export const register: Register = on => {
     return done
   }).catch(($, e, next) => next(e))
 
-  // Whether kit is on this machine at all; null until session.start knows.
-  let isKit: boolean | null = null
-  const jjDirs = new Map<string, boolean>()
-
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
@@ -196,14 +204,15 @@ export const register: Register = on => {
       description: 'Show the kit guard: its git→jj rules and recent decisions',
     })
     const [hosts, secrets] = await Promise.all([kitJson($, ['hosts']), kitJson($, ['secret', 'list'])])
-    isKit = hosts !== undefined || secrets !== undefined
 
-    if (!isKit) {
+    if (hosts === undefined && secrets === undefined) {
       await update($, banner, () => null)
+      await update($, rules, () => null)
 
       return started
     }
-    const isJj = await hasJj($, e.cwd, jjDirs)
+    await loadRules($)
+    const isJj = await hasJj($, e.cwd)
     const change = isJj ? await jjChange($, e.cwd) : undefined
     const info: KitBanner = {
       machines: names(hosts),
@@ -250,51 +259,37 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (isKit === false) {
+    // A subagent may work in a folder of its own (a worktree), which a mod is
+    // not told: kit's own hook, beneath, has it and decides alone.
+    if (e.agentId !== undefined || !mentionsVcs(e.command) || (await read($, rules)) === null) {
       return next(e)
     }
-    const writes = gitWrites(e.command)
+    const denied = await askKit($, e.command)
 
-    if (writes.length === 0) {
+    if (denied === undefined) {
       return next(e)
     }
-    const base = await $.session.cwd()
-
-    for (const write of writes) {
-      if (await hasJj($, joinPath(base, write.dir), jjDirs)) {
-        const jj = jjCommand(write)
-        const decision: KitDecision = {
-          at: await $.clock.now(),
-          verdict: 'deny',
-          sub: write.sub,
-          command: clip(write.segment, 200),
-          instead: write.instead,
-          ...(jj === undefined ? {} : { jj }),
-        }
-        await update($, decisions, list => [...list, decision].slice(-50))
-        await update($, lastDeny, () => decision)
-
-        // The guard's pane opens by itself on a deny (where the terminal has
-        // room; narrower, the band's deny row carries it), unless closed.
-        if (!(await read($, isPaneClosed))) {
-          await openByItself($, { id: PANE, title: 'kit guard' }).catch(() => undefined)
-        }
-
-        return { deny: denyText(write) }
-      }
-    }
-    const allowed: KitDecision = {
+    const decision: KitDecision = {
       at: await $.clock.now(),
-      verdict: 'allow',
-      sub: writes[0]?.sub ?? 'git',
-      command: clip(e.command, 200),
+      verdict: 'deny',
+      sub: denied.sub,
+      command: clip(denied.segment, 200),
+      instead: denied.instead,
+      ...(denied.jj === undefined ? {} : { jj: denied.jj }),
     }
-    await update($, decisions, list => [...list, allowed].slice(-50))
+    await update($, decisions, list => [...list, decision].slice(-50))
+    await update($, lastDeny, () => decision)
 
-    return next(e)
+    // The guard's pane opens by itself on a deny (where the terminal has
+    // room; narrower, the band's deny row carries it), unless closed.
+    if (!(await read($, isPaneClosed))) {
+      await openByItself($, { id: PANE, title: 'kit guard' }).catch(() => undefined)
+    }
+
+    return { deny: denied.reason }
   }).catch(($, e, next) => {
-    // A guard that broke lets the command through: kit's own PreToolUse hook,
-    // where installed, still stands beneath.
+    // One that couldn't ask lets the command through: kit's own PreToolUse
+    // hook still stands beneath.
     $.ui.log(`${PLUGIN}: guard failed, the command was not checked`, { to: 'debug' })
 
     return next(e)
@@ -303,10 +298,11 @@ export const register: Register = on => {
   on('command.run', { command: 'kit-guard' }, async $ => {
     await update($, isPaneClosed, () => false)
     paneAsked(PANE)
+    const known = (await read($, rules)) ?? (await loadRules($), await read($, rules))
     // Asked: placed at any width; `focus` brings its tab to the front.
     const opened = await $.ui.open({ id: PANE, title: 'kit guard', focus: true })
 
-    return { text: opened.isPlaced ? 'kit guard pane opened.' : `kit guard: ${RULES.length} git→jj rules.` }
+    return { text: opened.isPlaced ? 'kit guard pane opened.' : known === null ? `kit guard: ${NO_RULES}` : `kit guard: ${known.rules.length} git→jj rules.` }
   })
 
   on('ui.close', async ($, e, next) => {
@@ -334,7 +330,7 @@ export const register: Register = on => {
         <Box gap={1} width={width}>
           <Text>
             <Text color={INK.yellow}>{'  ↳ in a jj repo:'}</Text>
-            <Text bold>{` ${clip(deny.jj ?? `git ${deny.sub} → ${deny.instead ?? ''}`, Math.max(16, room - 48))}`}</Text>
+            <Text bold>{` ${clip(deny.jj ?? `${deny.sub} → ${deny.instead ?? ''}`, Math.max(16, room - 48))}`}</Text>
           </Text>
           {deny.jj !== undefined && (
             <Button
@@ -413,6 +409,7 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const info = await read($, banner)
     const list = await read($, decisions)
+    const said = await read($, rules)
     const room = Math.max(20, e.props.bodyColumns - 2)
     const now = await $.clock.now()
 
@@ -422,16 +419,19 @@ export const register: Register = on => {
         {info === null && <Text dimColor>kit is not installed here: the guard is off.</Text>}
         {info !== null && !info.isJj && <Text dimColor>No .jj above this folder: git writes pass.</Text>}
         {info?.change !== undefined && <Text dimColor>{clip(`jj · ${info.change}`, room)}</Text>}
-        {RULES.map(rule => (
+        {info !== null && said === null && <Text dimColor>{NO_RULES}</Text>}
+        {(said?.rules ?? []).map(rule => (
           <Text>
             <Text color={INK.red}>{' ✗ '}</Text>
             <Text dimColor>{clip(`git ${rule.sub} → ${rule.instead}`, room - 3)}</Text>
           </Text>
         ))}
-        <Text>
-          <Text color={INK.green}>{' ✓ '}</Text>
-          <Text dimColor>read-only git (status, diff, log, show)</Text>
-        </Text>
+        {said !== null && (
+          <Text>
+            <Text color={INK.green}>{' ✓ '}</Text>
+            <Text dimColor>{clip(`read-only git (${said.reads.join(', ')})`, room - 3)}</Text>
+          </Text>
+        )}
         <Text bold>Recent decisions</Text>
         {list.length === 0 && <Text dimColor> none yet</Text>}
         {list
@@ -445,7 +445,7 @@ export const register: Register = on => {
               {d.jj !== undefined && <Text dimColor>{clip(`   → ${d.jj}`, room)}</Text>}
             </Box>
           ))}
-        <Text dimColor>in-process · no kit call per hook</Text>
+        <Text dimColor>the rules and decisions are kit's: kit hook guard</Text>
       </Box>
     )
   })

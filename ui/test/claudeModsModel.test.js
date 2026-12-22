@@ -37,7 +37,7 @@ describe("gating: nothing new unless something reports Claude Code and its mods"
     expect(v).not.toBeNull();
     expect(v.tone).toBe("idle");
     expect(v.cards[0].id).toBe("claude");
-    expect(v.cards.map((c) => c.id)).toEqual(["claude", "turn", "kit", "shield", "usage", "handoff", "procs", "touched", "mentions", "detach", "collision"]);
+    expect(v.cards.map((c) => c.id)).toEqual(["claude", "turn", "kit", "desk", "shield", "usage", "handoff", "procs", "touched", "mentions", "detach", "collision"]);
   });
 });
 
@@ -182,7 +182,7 @@ describe("the person's order", () => {
   });
   test("a kept order wins; a card it doesn't name yet goes after the one it follows by default; unknown ids drop", () => {
     const kept = ["usage", "claude", "nope", "turn", "shield", "procs", "touched", "mentions", "detach", "collision"];
-    expect(baseOrder(kept)).toEqual(["usage", "handoff", "claude", "turn", "kit", "shield", "procs", "touched", "mentions", "detach", "collision"]);
+    expect(baseOrder(kept)).toEqual(["usage", "handoff", "claude", "turn", "kit", "desk", "shield", "procs", "touched", "mentions", "detach", "collision"]);
     expect(baseOrder(["turn", "claude"])[0]).toBe("turn");
     const o = baseOrder(["usage", "claude"]);
     expect(new Set(o)).toEqual(new Set(CARD_IDS));
@@ -195,7 +195,7 @@ describe("the person's order", () => {
   });
   test("a new order of the shown cards keeps the hidden ones where they were", () => {
     const hidden = new Set(["kit"]);
-    const shown = ["claude", "shield", "turn", "usage", "handoff", "procs", "touched", "mentions", "detach", "collision"];
+    const shown = ["claude", "desk", "shield", "turn", "usage", "handoff", "procs", "touched", "mentions", "detach", "collision"];
     const next = reorder(CARD_IDS, shown);
     expect(next.indexOf("kit")).toBe(CARD_IDS.indexOf("kit"));
     expect(next.filter((id) => !hidden.has(id))).toEqual(shown);
@@ -412,4 +412,44 @@ describe("a pane that shows Claude's agents", () => {
     dropModReports("t-ag");
     expect(paneViewOf("t-ag")).toBeNull();
   });
+});
+
+describe("kit desk's card", () => {
+  const desk = (extra = {}) => {
+    const r = reports(idle().mods.map((x) => (x.id === MOD.desk ? { ...x, ...extra } : x)));
+    return modsView({ state: hostState(), reports: r, now: NOW }).cards.find((c) => c.id === "desk");
+  };
+  const pin = (id, over = {}) => ({ id, page: "/app/", target: "", text: `pin ${id}`, at: NOW - 60_000, isNew: false, ...over });
+
+  test("pins, the latest first; the new ones are counted", () => {
+    const c = desk({ pins: [pin("a"), pin("b", { isNew: true, target: "Editor" }), pin("c", { text: "" })] });
+    expect(c.count).toEqual({ n: 1, tone: "y" });
+    expect(c.sum).toBe("3 open pins");
+    expect(c.urgent).toBe(false);
+    expect(c.data.pins.map((p) => [p.id, p.where, p.text])).toEqual([["c", "/app/", "(no text)"], ["b", "/app/ · Editor", "pin b"], ["a", "/app/", "pin a"]]);
+    expect(desk({ pins: Array.from({ length: 8 }, (_, i) => pin(String(i))) }).data.more).toBe(3);
+  });
+  test("what kit is doing is the card's line, and how it ended is said", () => {
+    const job = (over) => ({ kind: "merge", name: "agent-a", state: "running", note: "rebasing onto main", startedAt: NOW - 65_000, finishedAt: null, ...over });
+    const c = desk({ pins: [], jobs: [job(), job({ kind: "run", name: "x", state: "failed", note: "exited · exit 3", finishedAt: NOW - 60_000 }), job({ state: "lost" })] });
+    expect(c.sum).toBe("Landing agent-a");
+    expect(c.data.jobs).toEqual([
+      { state: "working", label: "Landing agent-a", note: "rebasing onto main", took: "1m 05s" },
+      { state: "error", label: "Run x", note: "exited · exit 3", took: "5s" },
+      { state: "error", label: "Landing agent-a", note: "stopped without a word", took: "1m 05s" },
+    ]);
+  });
+  test("a report with nothing in it is quiet", () => {
+    const v = modsView({ state: hostState(), reports: reports([{ id: MOD.desk }]), now: NOW });
+    const c = v.cards.find((x) => x.id === "desk");
+    expect([c.sum, c.count, c.data.pins, c.data.jobs, c.data.machines]).toEqual(["quiet", null, [], [], null]);
+  });
+});
+
+test("kit guard's card says which kind of command it denied", () => {
+  const card = (command) => {
+    const r = reports(idle().mods.map((x) => (x.id === MOD.kit ? { ...x, deny: { command, jj: null, instead: "x", at: NOW } } : x)));
+    return modsView({ state: hostState(), reports: r, now: NOW }).cards.find((c) => c.id === "kit").sum;
+  };
+  expect([card("git commit -m x"), card("jj describe")]).toEqual(["denied a git write", "denied a jj command"]);
 });

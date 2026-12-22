@@ -204,6 +204,8 @@ skip_labels = ["deferred:human"]         # kit issues land leaves these out (nee
     kit list [--json]   every worktree: changes (+ staged, ! modified, ? untracked), ↑↓ vs main,
                         state (_ same as main, ⊂ merged, ✗ would conflict), agent working/idle,
                         owning session, age; the header shows main's last verify
+    kit jobs [--json]   what kit is doing here: landings (the stop hooks' too), releases, kit runs and
+                        main's verify, running or ended in the last hour
     kit merge [-m MSG]  land this worktree's branch: commit, squash (backup in
                         refs/devkit-backup/<branch>), rebase onto local main, fast-forward main,
                         remove the worktree unless you're in it (--keep, --no-squash, or name a
@@ -252,6 +254,7 @@ that isn't a git checkout prints `{"root": PATH, "error": "not a git checkout"}`
   commit it ran on, `current` whether that is main's tip `sha`; `failed` the red checks.
 - `trace`: the `kit trace` URL from `.devkit.toml`'s `[trace]` (the Tailscale address when bound to
   0.0.0.0 and there is one), or null.
+- `release`: what `kit release` runs here (`[release]` `run`), or null.
 - `worktrees`: agent worktrees and jj workspaces (not the main checkout), from `kit list`'s rows.
   `kind` `jj` or `git`; `name` the workspace name or the worktree's directory name; `target` where it
   lands (a workspace's land-target bookmark, else the integration branch; a bookmark that doesn't
@@ -260,6 +263,16 @@ that isn't a git checkout prints `{"root": PATH, "error": "not a git checkout"}`
   `behind`, `empty`, `integrated`, `would_conflict`, `same_commit`, or null when unknown); `dirty`
   uncommitted edits, `conflicted` a conflict in it; `activity` `working`, `idle` or null; `session`
   the owning Claude session or null; `prunable` its directory is gone.
+
+### `kit jobs --json`: what is under way
+
+One object, `{"now": T, "jobs": […]}`, newest first. A job has `kind` (`merge`, `release`, `run`,
+`verify`), `name` (the worktree's branch or workspace, the repo, the run's log name, `main @ SHA`),
+`state` (`running`, `ok`, `failed`, or `lost`: its process went without saying how it ended),
+`started` and `finished` in seconds since the epoch, `step` (what it is at), `note` (how it ended),
+`log` and `pid`; what doesn't apply is left out. A job is listed until an hour after it ended. The
+files are `<git-common-dir>/devkit/jobs/`; they hold no command line. Conch's `conch-kit-desk` mod
+draws them.
 
 ### Landing a milestone: the `land-issues` workflow
 
@@ -433,6 +446,11 @@ reverts any step. Design and landing details: [`docs/jj.md`](docs/jj.md).
   git rules until they land; landing one still moves main through jj.
 - **Submodules.** Repos with submodules are adopted; gitlinks survive, but a workspace starts with
   empty submodule directories and a gitlink bump needs git.
+- **Guard, as data.** `kit hook guard --explain` takes the hook's JSON and prints the decision:
+  `{"verdict": "allow"}`, or `"deny"` with the hook's `reason` and, where one command is to blame,
+  `sub`, `segment`, `advice` and `jj` (the command to run instead, only where git's says enough and
+  the guard allows it). `kit hook guard --rules` lists the git writes and their jj counterparts. The
+  rules are `hooks/guard.rs`'s alone; Conch's `conch-kit-guard` mod shows what these say.
 - **Guard.** In a jj checkout `kit hook guard` lets git only read (status, diff, log, show, blame,
   fetch; commit, add, reset, rebase, stash, switch, branch writes, pull, push, clean are denied
   with their jj form); denies jj commands that would open an editor or TUI (describe/commit
@@ -571,7 +589,8 @@ These three are enforced by hooks, not left to the prompt.
 the Stop hook saves the whole reply to `<main checkout>/.responses/<time>-<session>.md`. That
 folder ignores itself, and it sits in the main checkout so it outlives worktrees. The first time,
 the hook blocks, and the agent replies again in at most 40 lines: the outcome, what the user must
-act on, and the path. Subagents' reports to their parent are not capped. To change the limits, set
+act on, and the path. Subagents' reports to their parent are not capped. Where Conch's
+`conch-kit-desk` mod is on, the saved reply is folded in the chat and that second reply isn't asked for. To change the limits, set
 `max_lines`, `max_chars` or `enabled = false` in `~/.config/devkit/responses.toml`, or use
 `$KIT_RESPONSE_MAX_LINES` / `$KIT_RESPONSE_MAX_CHARS`.
 

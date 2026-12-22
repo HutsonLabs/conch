@@ -47,8 +47,9 @@ const prompts = (s) => s.split("\x1b]133;D;0\x07").length - 1;
 const NAMES = [
   "conch-status-bridge", "conch-pane-mentions", "conch-process-dock", "conch-collision-guard", "conch-cache-keeper",
   "conch-touch-map", "conch-secret-shield", "conch-detach", "conch-kit-guard",
-  "conch-handoff",
+  "conch-handoff", "conch-kit-desk",
 ];
+const COUNT = NAMES.length;
 
 test("the demo's mods are claude-mods/catalog.json's: ids, titles, descriptions and defaults, in order", async () => {
   expect(MODS.map((m) => m.id)).toEqual(CATALOG.map((c) => c.name));
@@ -58,7 +59,7 @@ test("the demo's mods are claude-mods/catalog.json's: ids, titles, descriptions 
   expect(st.mods.map(({ name, title, description, defaultEnabled }) => ({ name, title, description, defaultEnabled }))).toEqual(CATALOG);
 });
 
-test("claude mods lists the ten, by their plugin names; help names it; no host tint", async () => {
+test("claude mods lists them all, by their plugin names; help names it; no host tint", async () => {
   expect(MODS.map((m) => m.id)).toEqual(NAMES);
   expect(MODS.some((m) => /tint|host/i.test(m.name + m.id))).toBe(false);
   const menu = modsMenu();
@@ -67,20 +68,20 @@ test("claude mods lists the ten, by their plugin names; help names it; no host t
   const w = world();
   w.send("help\r");
   w.send("claude mods\r");
-  w.send("claude mod 11\r");
+  w.send(`claude mod ${COUNT + 1}\r`);
   await w.until(() => prompts(w.text.t1) === 3, "three prompts");
   expect(w.text.t1).toContain("claude mods");
   expect(w.text.t1).toContain("Collision guard");
-  expect(w.text.t1).toContain("usage: claude mod <1-10>");
+  expect(w.text.t1).toContain(`usage: claude mod <1-${COUNT}>`);
   expect(w.text.t1).not.toContain("\x1b]11;");
   expect(parseModCommand("claude mod all")).toEqual({ from: 1, auto: true });
   expect(parseModCommand("claude mod 4")).toEqual({ from: 4, auto: false });
   expect(parseModCommand("claude mod 10")).toEqual({ from: 10, auto: false });
-  expect(parseModCommand("claude mod 11")).toBe("usage");
+  expect(parseModCommand(`claude mod ${COUNT + 1}`)).toBe("usage");
   expect(parseModCommand("ls")).toBeNull();
 });
 
-test("claude_mods_list / claude_mods_set: the ten with their defaults, toggled in memory", async () => {
+test("claude_mods_list / claude_mods_set: every mod with its default, toggled in memory", async () => {
   const { demo } = world({ allOn: false });
   const st = await demo.invoke("claude_mods_list", {});
   expect(st.claude).toEqual({ installed: true, path: "/usr/local/bin/claude", version: "2.1.353" });
@@ -144,7 +145,7 @@ test("an off mod is dimmed in the list, and claude mod <n> says how to turn it o
   // On again in Settings: it plays.
   await w.demo.invoke("claude_mods_set", { name: "conch-touch-map", enabled: true });
   w.send("claude mod 6\r");
-  await w.until(() => w.text.t1.includes("mod 6/10"), "mod 6 to play");
+  await w.until(() => w.text.t1.includes(`mod 6/${COUNT}`), "mod 6 to play");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 4, "the shell back");
 });
@@ -207,7 +208,7 @@ async function play(n, { cols = 180, rows = 50, pane = true } = {}) {
   const w = world({ cols, rows });
   await w.until(() => w.text.t1.includes("❯"), "the first prompt");
   w.send(`claude mod ${n}\r`);
-  await w.until(() => w.text.t1.includes(`mod ${n}/10`), `mod ${n} to finish`);
+  await w.until(() => w.text.t1.includes(`mod ${n}/${COUNT}`), `mod ${n} to finish`);
   const sessions = await w.demo.invoke("pane_sessions", {});
   const card = sessions.find((s) => s.session === "hut_sh_mods");
   expect(card).toBeTruthy();
@@ -445,16 +446,16 @@ test("9 kit guard: a session banner that folds, git commit denied with [ ⇥ Use
   expect(r.all).toContain("   machines  m5max · nas · studio · box · pi");
   expect(r.all).toContain("   secrets   ghcr · spaces · anthropic-ci · asc-key · tailscale (names only)");
   expect(r.all).toContain("   repo      jj · @ kxryzmor · agent-aa50@ · trunk main");
-  expect(r.all).toContain("│ Reason: conch-kit-guard: `git commit` writes history behind jj's back in this jj repo (it can lose work).");
+  expect(r.all).toContain("│ Reason: conch is a jj repo: git only reads here (status, diff, log, show, blame, fetch). Instead of `git commit`:");
   // The command clipped to leave the buttons whole beside the docked pane.
   expect(r.all).toMatch(/ {2}↳ in a jj repo: jj commit -m "fix\(minimap\): [^\n]*… \[ ⇥ Use \] \[ Copy jj command \] \[ Dismiss \]/);
   // Use: into the prompt as a shell line, sent by the person.
   expect(r.all).toContain('> !jj commit -m "fix(minimap): await the first frame"');
   expect(r.all).toContain('! jj commit -m "fix(minimap): await the first frame"');
   expect(r.dock.body[0].trim()).toBe("Rules");
-  expect(body(r.dock.body)).toContain(" ✗ git commit → jj commit -m MSG");
-  expect(body(r.dock.body)).toContain(' ✓ read-only git (status, diff, log, show)\nRecent decisions\n ✗ 0m  git commit -am "fix(minimap): await the first frame"');
-  expect(body(r.dock.body)).toContain("in-process · no kit call per hook");
+  expect(body(r.dock.body)).toContain(" ✗ git commit → describe your change with `jj describe -m MSG`");
+  expect(body(r.dock.body)).toContain(' ✓ read-only git (status, diff, log, show, blame, fetch)\nRecent decisions\n ✗ 0m  git commit -am "fix(minimap): await the first frame"');
+  expect(body(r.dock.body)).toContain("the rules and decisions are kit's: kit hook guard");
   expect(r.above).toBe(" ⛭ kit · 5 machines · 5 secrets · jj @ kxryzmor · guard on");
   expect(r.aboveNarrow).toBe(" ⛭ kit · 5 machines · 5 secrets · jj @ kxryzmor · guard on");
   expect(entriesOf(r.screen)).toEqual(["conch-kit-guard: ⛭ kit guard on"]);
@@ -476,6 +477,17 @@ test("10 auto handoff: the turn ends without a new subagent, a handoff is writte
   expect(entriesOf(r.screen)).toEqual(["conch-handoff: ⇄ handoff 34k of 300k · 1 so far"]);
 });
 
+test("11 kit desk: a new pin goes into the prompt, its landing shows as it goes, and a long reply is folded in place", async () => {
+  const r = await play(11, { pane: false });
+  expect(r.all).toContain("New pin on /app/: the caret should be the accent color");
+  expect(r.all).toMatch(/ ◉ pin on \/app\/: the caret should be the accent color +\[ Work on this \] \[ Dismiss \]/);
+  expect(r.all).toContain("> Work on this kit trace pin");
+  expect(r.all).toContain(" ⚙ landing agent-a51f · rebasing onto main · ");
+  expect(r.above).toMatch(/^ ⚙ landing agent-a51f · ok: landed on main @ 7d2f61b0 · \d+s$/);
+  expect(r.screen).toContain("[ Show all ] 58 lines · ~/code/conch/.responses/");
+  expect(r.screen).not.toContain("your reply was");
+});
+
 test("seat(): docked from 110 columns when the person opened it, from 144 when the mod did; under that inline or not placed", () => {
   expect([DOCK_ASKED, DOCK_UNASKED]).toEqual([110, 144]);
   expect(seat(true, 109)).toBe("inline");
@@ -490,14 +502,14 @@ test("no ⌘ or ⌥ key in the mods list or any mod's line", () => {
   expect(MODS.map((m) => m.line).join("\n")).not.toMatch(/[⌘⌥]/);
 });
 
-test("claude mod all plays the ten back to back and gives the shell back", async () => {
+test("claude mod all plays them back to back and gives the shell back", async () => {
   const w = world();
   w.send("claude mod all\r");
   // The last one holds until a key.
-  await w.until(() => w.text.t1.includes("mod 10/10"), "the last mod");
+  await w.until(() => w.text.t1.includes(`mod ${COUNT}/${COUNT}`), "the last mod");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
-  for (let n = 1; n <= 10; n++) expect(w.text.t1).toContain(`mod ${n}/10`);
+  for (let n = 1; n <= COUNT; n++) expect(w.text.t1).toContain(`mod ${n}/${COUNT}`);
   expect(w.text.t1).not.toContain("Skipping");
 }, 30000);
 
@@ -506,13 +518,13 @@ test("claude mod all passes over the off ones and says which", async () => {
   await w.demo.invoke("claude_mods_set", { name: "conch-cache-keeper", enabled: false });
   await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: false });
   w.send("claude mod all\r");
-  // kit guard and handoff (off by default) are off, so detach is the last that plays.
-  await w.until(() => w.text.t1.includes("mod 8/10"), "the last mod that's on");
+  // kit guard and the ones off by default are off, so detach is the last that plays.
+  await w.until(() => w.text.t1.includes(`mod 8/${COUNT}`), "the last mod that's on");
   w.send("q");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
-  expect(plainOf(w.text.t1)).toContain("Skipping what's off: Cache keeper, kit guard, Auto handoff (Settings → Claude mods)");
-  for (const n of [1, 2, 3, 4, 6, 7, 8]) expect(w.text.t1).toContain(`mod ${n}/10`);
-  for (const n of [5, 9, 10]) expect(w.text.t1).not.toContain(`mod ${n}/10`);
+  expect(plainOf(w.text.t1)).toContain("Skipping what's off: Cache keeper, kit guard, Auto handoff, kit desk (Settings → Claude mods)");
+  for (const n of [1, 2, 3, 4, 6, 7, 8]) expect(w.text.t1).toContain(`mod ${n}/${COUNT}`);
+  for (const n of [5, 9, 10, 11]) expect(w.text.t1).not.toContain(`mod ${n}/${COUNT}`);
 }, 30000);
 
 test("^C stops a scene mid-play", async () => {
@@ -521,7 +533,7 @@ test("^C stops a scene mid-play", async () => {
   await w.until(() => plainOf(w.text.t1).includes("142k/200k │ wk"), "the band");
   w.send("\x03");
   await w.until(() => prompts(w.text.t1) === 1, "the shell back");
-  expect(w.text.t1).not.toContain("mod 5/10");
+  expect(w.text.t1).not.toContain(`mod 5/${COUNT}`);
 });
 
 /// `claude mods live` in a world whose Look is the snapshot (not this machine's ~/.claude).
@@ -608,7 +620,7 @@ test("claude mods live: every mod that's on in one session — placed panes shar
   const all = w.all();
   for (const s of ["@pane:bun", "⧉ pane:bun  5 lines attached", "[ Allow the edit ] [ Deny ]", "Allowed — edited ~/code/conch/ui/src/minimap.js",
     "▌◆ blocked · question · collision · minimap.js", 'conch-process-dock: started as the managed process "dev"',
-    "Reason: conch-kit-guard:", "[ ⇥ Use ] [ Copy jj command ] [ Dismiss ]", " ✗ secret-shield blocked `cat ~/.docker/config.json` prints a file of credentials",
+    "Reason: conch is a jj repo:", "[ ⇥ Use ] [ Copy jj command ] [ Dismiss ]", " ✗ secret-shield blocked `cat ~/.docker/config.json` prints a file of credentials",
     "Detached to Conch agent ag-7f3", "Conch agent ag-7f3 finished", "Prompt cache goes cold in"])
     expect(all).toContain(s);
   expect(all).not.toMatch(/bun·conch|aHV0c29u/);
