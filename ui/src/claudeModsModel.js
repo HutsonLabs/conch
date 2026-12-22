@@ -282,18 +282,101 @@ function detachCard(r) {
   });
 }
 
+/* ---- the person's order, the cards they hid, the tab they follow ---- */
+
+/// Where the person's arrangement is kept (uistate, shared by every window,
+/// winState.js SHARED): the cards' order, the ones hidden with their ✕, and
+/// whether the first hide's "Settings › Claude mods brings it back" was said.
+export const CARD_KEYS = { order: "claudeModsOrder", hidden: "claudeModsHidden", hint: "claudeModsHideHint" };
+
+/// Every card, in its default place: Claude first, then the turn, kit
+/// guard, the shield, Usage, Processes, Touched, mentions, detach, and the
+/// collision guard last (it rises when it waits on you).
+export const CARD_IDS = ["claude", "turn", "kit", "shield", "usage", "procs", "touched", "mentions", "detach", "collision"];
+
+/// What a card is called wherever it is named (its ✕, Settings' Show, the
+/// announcements): Claude's header may carry the session's title instead.
+export const CARD_NAME = {
+  claude: "Claude Code", turn: "Turn", kit: "kit guard", shield: "Secret shield", usage: "Usage", procs: "Processes",
+  touched: "Touched", mentions: "Pane mentions", detach: "Detach", collision: "Collision guard",
+};
+
+/// The person's kept order (uistate claudeModsOrder) made whole: unknown
+/// ids dropped, and a card it doesn't name yet (one added since) right after
+/// the card it follows by default, or first.
+export function baseOrder(order) {
+  const o = (Array.isArray(order) ? order : []).filter((id, i, a) => CARD_IDS.includes(id) && a.indexOf(id) === i);
+  CARD_IDS.forEach((id, i) => {
+    if (o.includes(id)) return;
+    let at = 0;
+    for (let k = i - 1; k >= 0; k--) {
+      const j = o.indexOf(CARD_IDS[k]);
+      if (j >= 0) {
+        at = j + 1;
+        break;
+      }
+    }
+    o.splice(at, 0, id);
+  });
+  return o;
+}
+
+/// A new order of the cards on screen (`shown`, a drag or a keyboard move),
+/// written back into the whole order: the cards not on screen (hidden, or
+/// whose mod is off) keep their places, the shown ones fill theirs in the
+/// new order.
+export function reorder(order, shown) {
+  const set = new Set(shown);
+  const rest = [...shown];
+  return baseOrder(order).map((id) => (set.has(id) ? rest.shift() : id));
+}
+
+/// The cards that wait on the person and were placed by hand since they
+/// started waiting (they don't rise again): `placed` minus what no longer
+/// waits, plus `add` (the waiting ones, after a move).
+export function placedNow(placed, urgentIds, add = []) {
+  const urg = new Set(urgentIds);
+  return new Set([...(placed ?? []), ...add].filter((id) => urg.has(id)));
+}
+
+/// The hidden cards, in the person's order, for Settings › Claude mods'
+/// Show: `[{ id, title }]`.
+export const hiddenCards = (order, hidden) =>
+  baseOrder(order).filter((id) => hidden?.has?.(id)).map((id) => ({ id, title: CARD_NAME[id] }));
+
+/// Which Claude session the button and the cards follow. `focus` is the
+/// focused panel's front tab's shell (`{ termId, conn }`; null when it is a
+/// file or there is none); `isClaude(termId)` whether a pane is a Claude
+/// session (its mods report and its host has Claude Code); `last` the
+/// session this answered last time. Answers `{ session, onClaude, last }`:
+/// on a Claude tab, that one; on any other, the last one still there (the
+/// button keeps its dot, the sidebar closes), else none.
+export function followTab({ focus, isClaude, last }) {
+  if (focus && isClaude(focus.termId)) return { session: focus, onClaude: true, last: focus };
+  const keep = last && isClaude(last.termId) ? last : null;
+  return { session: keep, onClaude: false, last: keep };
+}
+
+/// What a click on the Claude button (or ⌥⌘I) does: "toggle" the sidebar on
+/// a Claude tab, "return" to the last Claude tab from any other, null when
+/// there is no button.
+export const capAction = (f) => (!f?.session ? null : f.onClaude ? "toggle" : "return");
+
 /// Everything the Claude button and the sidebar show for one pane, or null
 /// when they don't exist ([modsPresent]). `state` is its host's
 /// claude_mods_list answer, `reports` its modReportsOf, `host` the host's
 /// name as the app says it; `ui` the sidebar's own: `folded` (a Set of card
-/// ids) and `touchFilter`.
+/// ids), `touchFilter`, the person's `order` ([baseOrder]), the cards they
+/// `hidden` (a Set) and the waiting ones they `placed` ([placedNow]).
 ///
-/// Answers `{ tone, label, allOff, needs, cards }`: the button's dot
-/// (status bridge's state; "on" without it), its tooltip, whether every
-/// mod is off, how many cards wait on the person, and the cards in order —
-/// Claude first, then whatever waits on you, Turn, kit guard, the shield,
-/// Usage, Processes, Touched, mentions, detach, and a quiet collision guard
-/// last. Each card is `{ id, mod, title, count, sum, urgent, folded, data }`.
+/// Answers `{ tone, label, allOff, needs, urgentIds, closed, cards }`: the
+/// button's dot (status bridge's state; "on" without it), its tooltip,
+/// whether every mod is off, how many cards wait on the person and which,
+/// the hidden cards that would show (in order), and the cards on screen in
+/// the person's order — a card that waits on you shows even if hidden, and
+/// rises under Claude's unless placed by hand since. Each card is
+/// `{ id, mod, name, title, count, sum, urgent, closable, folded, data }`;
+/// one that waits on you can't be closed until it's answered.
 export function modsView({ state, reports, now = Date.now(), host = "This Mac", ui = {} } = {}) {
   if (!modsPresent(state, reports)) return null;
   const on = enabledOf(state) ?? new Set();
@@ -301,16 +384,33 @@ export function modsView({ state, reports, now = Date.now(), host = "This Mac", 
   const ctx = { now, host, touchFilter: ui.touchFilter ?? "all" };
   const b = by.get(MOD.bridge) ?? null;
   const claude = claudeCard(b, ctx);
-  const rest = [];
-  if (b) rest.push(turnCard(b, ctx));
+  const all = new Map([["claude", claude]]);
+  if (b) all.set("turn", turnCard(b, ctx));
   const BUILD = [
     [MOD.kit, kitCard], [MOD.shield, shieldCard], [MOD.cache, usageCard], [MOD.dock, procsCard],
     [MOD.touch, touchedCard], [MOD.mentions, mentionsCard], [MOD.detach, detachCard], [MOD.collision, collisionCard],
   ];
-  for (const [id, make] of BUILD) if (by.has(id)) rest.push(make(by.get(id), ctx));
-  const urgent = rest.filter((c) => c.urgent);
-  const cards = [claude, ...urgent, ...rest.filter((c) => !c.urgent)].map((c) => ({ ...c, folded: !!ui.folded?.has?.(c.id) }));
+  for (const [id, make] of BUILD) {
+    if (!by.has(id)) continue;
+    const c = make(by.get(id), ctx);
+    all.set(c.id, c);
+  }
+  const hidden = ui.hidden ?? new Set();
+  const placed = ui.placed ?? new Set();
+  const present = baseOrder(ui.order).filter((id) => all.has(id));
+  const urgentIds = present.filter((id) => all.get(id).urgent);
+  let shown = present.filter((id) => !hidden.has(id) || all.get(id).urgent);
+  const up = shown.filter((id) => all.get(id).urgent && !placed.has(id));
+  shown = shown.filter((id) => !up.includes(id));
+  shown.splice(shown.indexOf("claude") + 1, 0, ...up);
+  const cards = shown.map((id) => {
+    const c = all.get(id);
+    return { ...c, name: CARD_NAME[id], closable: !c.urgent, folded: !!ui.folded?.has?.(id) };
+  });
   const tone = b ? claude.data.state : "on";
   const label = b ? `Claude Code — ${claude.data.line}` : `Claude Code on ${host}`;
-  return { tone, label, allOff: on.size === 0 || by.size === 0, needs: urgent.length, cards };
+  return {
+    tone, label, allOff: on.size === 0 || by.size === 0, needs: urgentIds.length, urgentIds,
+    closed: present.filter((id) => !shown.includes(id)), cards,
+  };
 }

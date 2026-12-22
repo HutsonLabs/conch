@@ -4,7 +4,23 @@
 // mark with status bridge's state as a dot, opens and closes a column of
 // opaque cards right of the panels (#mods-sidebar, also ⌥⌘I): Claude Code's
 // session, whatever waits on you, the turn, kit guard, the secret shield,
-// usage, processes, touched files, pane mentions and detach.
+// usage, processes, touched files, pane mentions and detach. The button
+// has no count: what waits on you is its card's amber ring.
+//
+// The cards follow the focused tab: the focused panel's front tab is a
+// Claude tab while its pane's mods report (claudeModsModel.js followTab).
+// A shell, a file or any other tab closes the sidebar, and the next Claude
+// tab opens it again if it was open; meanwhile the button keeps the last
+// session's dot, and a click on it (or ⌥⌘I) goes back to that tab.
+//
+// The person arranges the cards: a header (or its grip) drags, the others
+// sliding out of its way; ↑/↓ on the grip or ⌥↑/⌥↓ in a card move it by
+// keyboard; the ✕ hides that card (the mod keeps running, and Settings ›
+// Claude mods brings it back). The order, the hidden cards and whether the
+// first close's hint was shown are uistate's (CARD_KEYS, shared by every
+// window). A card that waits on you can't be closed until it's answered,
+// shows while it waits even if hidden, and rises under Claude's until it
+// is placed by hand.
 //
 // Nothing here exists unless the focused pane's mods have reported and its
 // host has Claude Code (claudeModsModel.js modsView, which also holds the
@@ -18,14 +34,18 @@
 // only: how a button talks back to a mod is the open question).
 import { invoke } from "./tauri.js";
 import { el, div } from "./dom.js";
-import { toast } from "./toast.js";
+import { notify, toast } from "./toast.js";
+import { announce } from "./a11y.js";
 import { copyText } from "./clipboard.js";
-import { getUiState, saveUiState } from "./uistate.js";
+import { getUiState, onSharedChange, saveUiState } from "./uistate.js";
 import { placeLabel } from "./anchors.js";
 import { remoteKey } from "./remoteStatus.js";
 import { activeShellHost, focusShell } from "./terminals.js";
+import { focusedKind, showKind } from "./panels.js";
 import { forHost } from "./claudeMods.js";
-import { modReportsOf, modsView, switchesStale } from "./claudeModsModel.js";
+import {
+  CARD_KEYS, CARD_NAME, capAction, followTab, modReportsOf, modsView, placedNow, reorder, switchesStale,
+} from "./claudeModsModel.js";
 
 const OPEN_KEY = "claudeModsSidebar";
 const FOLD_KEY = "claudeModsFolded";
@@ -45,6 +65,7 @@ const ICON = {
   stop: sv('<path d="M6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1z"/>'),
   play: sv('<path d="M7 4v16l13-8z"/>'),
   jump: sv('<path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 10l3 2l-3 2M13 15h3"/>'),
+  x: sv('<path d="M18 6L6 18M6 6l12 12"/>'),
   settings: sv('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h11M19 18h1"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
 };
 
@@ -56,10 +77,30 @@ const hostKey = (conn) => (conn ? remoteKey(conn) : "local");
 let open = true;
 let folded = new Set();
 let touchFilter = "all";
+let order = [];
+let hidden = new Set();
+// The waiting cards placed by hand since they started waiting (not kept).
+let placed = new Set();
 let pressing = false;
 let tick = null;
 let staleAt = 0;
 let current = null;
+// Which session the button follows (claudeModsModel.js followTab).
+let follow = { session: null, onClaude: false, last: null };
+// What the focus was on at the last draw, so a focus move redraws only
+// when it lands on another tab.
+let focusSig = "";
+// A card being dragged: `{ card, list, id, pid, y0, y, s0, top0, started, settling }`.
+let drag = null;
+let eatClick = false;
+
+const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+function loadPrefs() {
+  const ui = getUiState();
+  order = Array.isArray(ui[CARD_KEYS.order]) ? ui[CARD_KEYS.order] : [];
+  hidden = new Set(Array.isArray(ui[CARD_KEYS.hidden]) ? ui[CARD_KEYS.hidden] : []);
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -74,10 +115,23 @@ function loadHost(conn, force = false) {
     .finally(render);
 }
 
-/// The focused pane's view, or null; asks its host about Claude Code the
-/// first time that pane has something to show.
-function viewNow() {
-  const at = activeShellHost();
+/// The focused panel's front tab's shell, or null when it shows a file.
+function focusNow() {
+  if (focusedKind() === "editor") return null;
+  return activeShellHost();
+}
+
+/// Whether a pane is a Claude session: its mods report, and its host isn't
+/// known to lack Claude Code.
+function isClaude(termId) {
+  const r = modReportsOf(termId);
+  if (!r?.mods?.length) return false;
+  return hosts.get(hostKey(r.conn))?.state?.claude?.installed !== false;
+}
+
+/// A session's view, or null; asks its host about Claude Code the first
+/// time that pane has something to show.
+function viewOf(at) {
   const reports = at ? modReportsOf(at.termId) : null;
   if (!at || !reports?.mods?.length) return null;
   const key = hostKey(at.conn);
@@ -92,8 +146,9 @@ function viewNow() {
   }
   const view = modsView({
     state: h.state, reports, now: Date.now() + (reports.skew ?? 0),
-    host: placeLabel(at.conn), ui: { folded, touchFilter },
+    host: placeLabel(at.conn), ui: { folded, touchFilter, order, hidden, placed },
   });
+  if (view) placed = placedNow(placed, view.urgentIds);
   return view && { ...view, termId: at.termId, conn: at.conn, state: h.state };
 }
 
@@ -338,7 +393,14 @@ function cardEl(c, v) {
   const s = el("section", `mods-card${c.folded ? " folded" : ""}${c.urgent ? " urgent" : ""}`);
   s.dataset.card = c.id;
   s.dataset.mod = c.mod;
+  s.setAttribute("aria-label", c.name);
   const h = div("mods-card-h");
+  const grip = el("button", "mods-grip");
+  grip.dataset.act = "grip";
+  grip.title = "Drag to move · ↑/↓ or ⌥↑/⌥↓";
+  grip.setAttribute("aria-label", `Move ${c.name} (up and down arrows)`);
+  grip.innerHTML = GRIP;
+  h.appendChild(grip);
   const fold = el("button", "mods-fold");
   fold.dataset.act = "fold";
   fold.dataset.card = c.id;
@@ -351,6 +413,18 @@ function cardEl(c, v) {
   if (c.count) fold.appendChild(el("span", `mods-count${c.count.tone ? ` ${c.count.tone}` : ""}`, String(c.count.n)));
   fold.appendChild(el("span", "sum", c.sum));
   h.appendChild(fold);
+  const x = el("button", "mods-x");
+  x.appendChild(icon("x"));
+  if (c.closable) {
+    x.dataset.act = "close";
+    x.title = "Hide this card (the mod keeps running; Settings › Claude mods brings it back)";
+    x.setAttribute("aria-label", `Hide ${c.name}`);
+  } else {
+    x.disabled = true;
+    x.title = `${c.name} waits on you: answer it first`;
+    x.setAttribute("aria-label", `Hide ${c.name} (waits on you)`);
+  }
+  h.appendChild(x);
   s.appendChild(h);
   if (!c.folded) {
     const b = div("mods-card-b");
@@ -358,6 +432,19 @@ function cardEl(c, v) {
     s.appendChild(b);
   }
   return s;
+}
+
+// Six dots, the grip's.
+const GRIP = '<svg viewBox="0 0 6 12" fill="currentColor" aria-hidden="true"><circle cx="1.2" cy="1.5" r="1.2"/><circle cx="4.8" cy="1.5" r="1.2"/><circle cx="1.2" cy="6" r="1.2"/><circle cx="4.8" cy="6" r="1.2"/><circle cx="1.2" cy="10.5" r="1.2"/><circle cx="4.8" cy="10.5" r="1.2"/></svg>';
+
+function noneEl() {
+  const box = div("mods-none");
+  box.append(el("b", null, "Every card is hidden."), document.createElement("br"),
+    document.createTextNode("The mods keep running; Settings › Claude mods brings their cards back."));
+  const acts = div("mods-acts");
+  acts.appendChild(btn("Settings", "settings", {}, "settings"));
+  box.appendChild(acts);
+  return box;
 }
 
 function footEl(v) {
@@ -375,7 +462,10 @@ function render() {
   const cap = $("tb-claude-cap");
   const aside = $("mods-sidebar");
   if (!cap || !aside) return;
-  const v = viewNow();
+  const focus = focusNow();
+  focusSig = focus ? focus.termId : "";
+  follow = followTab({ focus, isClaude, last: follow.last });
+  const v = follow.session ? viewOf(follow.session) : null;
   current = v;
   if (!v) {
     cap.hidden = true;
@@ -387,24 +477,28 @@ function render() {
   }
   cap.hidden = false;
   const b = $("claude-btn");
+  const shown = open && follow.onClaude;
   b.dataset.tone = v.tone;
-  b.setAttribute("aria-pressed", String(open));
-  b.title = `${v.label}\n${open ? "Hide" : "Show"} Claude's cards (⌥⌘I)`;
-  $("claude-badge").hidden = !v.needs;
-  $("claude-badge").textContent = String(v.needs || "");
-  document.body.dataset.mods = open ? "open" : "closed";
-  aside.hidden = !open;
-  if (!open) {
+  b.setAttribute("aria-pressed", String(shown));
+  b.title = follow.onClaude
+    ? `${v.label}\n${open ? "Hide" : "Show"} Claude's cards (⌥⌘I)`
+    : `${v.label}\nBack to that Claude tab (⌥⌘I)`;
+  document.body.dataset.mods = shown ? "open" : "closed";
+  aside.hidden = !shown;
+  if (!shown) {
     aside.replaceChildren();
-    stopTick();
+    // The button's dot still follows the last session.
+    if (follow.session) startTick();
+    else stopTick();
     return;
   }
-  if (pressing) return;
+  if (pressing || drag) return;
   // Keep the keyboard where it was across a redraw.
   const had = aside.contains(document.activeElement) ? focusKey(document.activeElement) : null;
   const scroll = aside.querySelector(".mods-scroll")?.scrollTop ?? 0;
   const list = div("mods-scroll");
   for (const c of v.cards) list.appendChild(cardEl(c, v));
+  if (!v.cards.length) list.appendChild(noneEl());
   aside.replaceChildren(list, footEl(v));
   list.scrollTop = scroll;
   if (had) aside.querySelector(had)?.focus();
@@ -435,10 +529,181 @@ function setOpen(next) {
   render();
 }
 
+/// The button and ⌥⌘I: open or close the cards on a Claude tab, go back to
+/// the last Claude tab (cards open) from any other.
+function capClick() {
+  const a = capAction(follow);
+  if (a === "toggle") return setOpen(!open);
+  if (a !== "return" || !focusShell(follow.session.termId)) return;
+  // A file in front of it in its panel steps aside too.
+  showKind("terminal");
+  setOpen(true);
+}
+
+/* ---- arranging the cards ---- */
+
+const cardsEl = () => [...($("mods-sidebar")?.querySelectorAll(".mods-scroll > .mods-card") ?? [])];
+const shownNow = () => cardsEl().map((c) => c.dataset.card);
+
+// FLIP: from where it was to where it is now (instant under reduced motion).
+function play(e, dy) {
+  if (!dy) return;
+  e.style.transition = "none";
+  e.style.transform = `translateY(${dy}px)`;
+  void e.offsetHeight;
+  if (reduced()) {
+    e.style.transform = "";
+    e.style.transition = "";
+    return;
+  }
+  e.style.transition = "transform 0.22s var(--sb-ease)";
+  e.style.transform = "";
+  e.addEventListener("transitionend", () => (e.style.transition = ""), { once: true });
+}
+function flipRender() {
+  const before = new Map(cardsEl().map((c) => [c.dataset.card, c.getBoundingClientRect().top]));
+  render();
+  for (const c of cardsEl()) if (before.has(c.dataset.card)) play(c, before.get(c.dataset.card) - c.getBoundingClientRect().top);
+}
+
+/// The cards on screen are now `ids`: keep that as the order, and the
+/// waiting ones stay where they were put.
+function keepOrder(ids) {
+  order = reorder(order, ids);
+  placed = placedNow(placed, current?.urgentIds ?? [], current?.urgentIds ?? []);
+  saveUiState({ [CARD_KEYS.order]: order });
+}
+
+function moveCard(id, dir) {
+  const ids = shownNow();
+  const i = ids.indexOf(id);
+  const j = i + dir;
+  if (i < 0) return;
+  if (j < 0 || j >= ids.length) return announce(`${CARD_NAME[id]} is already ${dir < 0 ? "first" : "last"}`);
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  keepOrder(ids);
+  flipRender();
+  $("mods-sidebar")?.querySelector(`[data-card="${id}"] .mods-grip`)?.focus();
+  announce(`${CARD_NAME[id]} moved to ${j + 1} of ${ids.length}`);
+}
+
+function hideCard(id) {
+  const ids = shownNow();
+  const next = ids[ids.indexOf(id) + 1] ?? ids[ids.indexOf(id) - 1];
+  hidden.add(id);
+  saveUiState({ [CARD_KEYS.hidden]: [...hidden] });
+  flipRender();
+  const aside = $("mods-sidebar");
+  (aside?.querySelector(`[data-card="${next}"] .mods-grip`) ?? aside?.querySelector('[data-act="settings"]'))?.focus();
+  announce(`${CARD_NAME[id]} card hidden`);
+  // The first close ever says where the card went; never again.
+  if (getUiState()[CARD_KEYS.hint]) return;
+  saveUiState({ [CARD_KEYS.hint]: true });
+  notify({
+    key: "claude-mods-hidden", kind: "info", ms: 8000,
+    // One line on screen: the card's name is in the announcement.
+    text: "Card hidden · Settings › Claude mods brings it back",
+    action: { label: "Settings", run: () => import("./settingsModal.js").then((m) => m.openSettings("claudeMods")) },
+  });
+}
+
+// Dragging: press on a card's header and move; past 4px the card lifts and
+// follows the pointer, whole and solid, the list scrolling at its edges and
+// the others sliding out of its way; on release it settles into its slot.
+function dragStart(e) {
+  if (e.button !== 0 || drag) return;
+  const h = e.target.closest(".mods-card-h");
+  if (!h || e.target.closest(".mods-x")) return;
+  const card = h.parentElement;
+  const list = card.parentElement;
+  drag = { card, list, id: card.dataset.card, pid: e.pointerId, y0: e.clientY, y: e.clientY, s0: list.scrollTop, top0: card.offsetTop, started: false };
+}
+function dragPlace() {
+  const { card, list } = drag;
+  const lr = list.getBoundingClientRect();
+  if (drag.y < lr.top + 28) list.scrollTop -= 8;
+  else if (drag.y > lr.bottom - 28) list.scrollTop += 8;
+  const h = card.offsetHeight;
+  const gap = parseFloat(getComputedStyle(list).rowGap) || 8;
+  const want = Math.max(0, Math.min(list.scrollHeight - h, drag.top0 + (drag.y - drag.y0) + (list.scrollTop - drag.s0)));
+  // Where it would go among the others, laid out as if it weren't there.
+  const others = [...list.querySelectorAll(":scope > .mods-card")].filter((c) => c !== card);
+  let cur = others.findIndex((c) => card.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (cur < 0) cur = others.length;
+  const step = h + gap;
+  const mid = want + h / 2;
+  let idx = 0;
+  others.forEach((c, k) => {
+    const top = k >= cur ? c.offsetTop - step : c.offsetTop;
+    if (top + c.offsetHeight / 2 < mid) idx = k + 1;
+  });
+  if (idx !== cur) {
+    const tops = others.map((c) => c.getBoundingClientRect().top);
+    list.insertBefore(card, others[idx] ?? null);
+    others.forEach((c, k) => play(c, tops[k] - c.getBoundingClientRect().top));
+  }
+  card.style.transform = `translateY(${want - card.offsetTop}px)`;
+}
+let dragRaf = 0;
+const dragLoop = () => {
+  if (!drag?.started) return;
+  dragPlace();
+  dragRaf = requestAnimationFrame(dragLoop);
+};
+function dragMove(e) {
+  if (!drag || e.pointerId !== drag.pid || drag.settling) return;
+  drag.y = e.clientY;
+  if (!drag.started) {
+    if (Math.abs(drag.y - drag.y0) < 4) return;
+    drag.started = true;
+    drag.card.classList.add("dragging");
+    drag.card.style.transition = "none";
+    document.body.classList.add("mods-card-dragging");
+    announce(`Moving ${CARD_NAME[drag.id]}`);
+    dragRaf = requestAnimationFrame(dragLoop);
+  }
+  e.preventDefault();
+}
+function dragEnd(e) {
+  if (!drag || e.pointerId !== drag.pid || drag.settling) return;
+  cancelAnimationFrame(dragRaf);
+  if (!drag.started) {
+    drag = null;
+    return;
+  }
+  const d = drag;
+  d.settling = true;
+  // The release isn't a click on the fold.
+  eatClick = true;
+  setTimeout(() => (eatClick = false), 0);
+  document.body.classList.remove("mods-card-dragging");
+  const { card } = d;
+  card.classList.remove("dragging");
+  card.classList.add("settling");
+  const ids = shownNow();
+  keepOrder(ids);
+  announce(`${CARD_NAME[d.id]} dropped at ${ids.indexOf(d.id) + 1} of ${ids.length}`);
+  const done = () => {
+    if (drag !== d) return;
+    drag = null;
+    card.classList.remove("settling");
+    card.style.transition = "";
+    card.style.transform = "";
+    render();
+  };
+  if (reduced()) return done();
+  card.style.transition = "transform 0.24s var(--sb-ease), box-shadow 0.24s, scale 0.24s";
+  card.style.transform = "";
+  card.addEventListener("transitionend", (ev) => ev.propertyName === "transform" && done());
+  setTimeout(done, 320);
+}
+
 async function act(b) {
   const v = current;
   if (!v) return;
   const a = b.dataset.act;
+  if (a === "grip") return;
+  if (a === "close") return hideCard(b.closest("[data-card]").dataset.card);
   if (a === "fold") {
     const id = b.dataset.card;
     folded.has(id) ? folded.delete(id) : folded.add(id);
@@ -475,14 +740,36 @@ export function initClaudeModsBar() {
   const ui = getUiState();
   open = ui[OPEN_KEY] !== false;
   folded = new Set(Array.isArray(ui[FOLD_KEY]) ? ui[FOLD_KEY] : []);
-  $("claude-btn")?.addEventListener("click", () => setOpen(!open));
+  loadPrefs();
+  $("claude-btn")?.addEventListener("click", capClick);
   const aside = $("mods-sidebar");
   aside?.addEventListener("click", (e) => {
     const b = e.target.closest("[data-act]");
     if (b && !b.disabled) act(b);
   });
   // A redraw between press and release would swallow the click.
-  aside?.addEventListener("pointerdown", () => (pressing = true));
+  aside?.addEventListener("pointerdown", (e) => {
+    pressing = true;
+    dragStart(e);
+  });
+  window.addEventListener("pointermove", dragMove);
+  window.addEventListener("pointerup", dragEnd);
+  window.addEventListener("pointercancel", dragEnd);
+  document.addEventListener("click", (e) => {
+    if (!eatClick) return;
+    eatClick = false;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+  // Moving a card by keyboard: ↑/↓ on its grip, ⌥↑/⌥↓ anywhere in it.
+  aside?.addEventListener("keydown", (e) => {
+    const c = e.target.closest?.(".mods-card");
+    if (!c || (e.key !== "ArrowUp" && e.key !== "ArrowDown") || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if (!e.altKey && !e.target.classList.contains("mods-grip")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveCard(c.dataset.card, e.key === "ArrowUp" ? -1 : 1);
+  });
   window.addEventListener("pointerup", () => {
     if (!pressing) return;
     pressing = false;
@@ -493,10 +780,32 @@ export function initClaudeModsBar() {
     if (!current || e.code !== "KeyI" || !e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey)) return;
     e.preventDefault();
     e.stopPropagation();
-    setOpen(!open);
+    capClick();
   }, true);
   window.addEventListener("claude-mod-reports", render);
   window.addEventListener("active-terminal-changed", render);
+  // Focus moving to another panel (a file, another shell) moves the tab
+  // the cards follow; within the same one it changes nothing.
+  // After panels.js's own focusin has moved its focus.
+  document.addEventListener("focusin", () => setTimeout(() => {
+    const f = focusNow();
+    if ((f ? f.termId : "") !== focusSig) render();
+  }, 0));
+  // Settings › Claude mods' Show, here or in another window.
+  window.addEventListener("claude-mods-cards", (e) => {
+    loadPrefs();
+    if (e.detail?.shown && follow.onClaude && !open) {
+      open = true;
+      saveUiState({ [OPEN_KEY]: open });
+    }
+    flipRender();
+  });
+  onSharedChange((keys) => {
+    if (keys.some((k) => Object.values(CARD_KEYS).includes(k))) {
+      loadPrefs();
+      render();
+    }
+  });
   window.addEventListener("claude-mods-state", (e) => {
     const { conn, state } = e.detail ?? {};
     if (state) hosts.set(hostKey(conn ?? null), { state, at: Date.now(), loading: false });

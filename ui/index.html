@@ -818,7 +818,7 @@
          [hidden] has to beat .tb-cap's display. The mark is Claude's own
          (fill #d97757), its state a dot ringed in the well's colour at its
          lower right, as the server crumb's badge. */
-      #tb-claude-cap[hidden], #mods-sidebar[hidden], #claude-badge[hidden] { display: none !important; }
+      #tb-claude-cap[hidden], #mods-sidebar[hidden] { display: none !important; }
       #tb-claude-cap { padding: 0 0.125rem; -webkit-app-region: no-drag; }
       #claude-btn { -webkit-app-region: no-drag; position: relative; width: 2.25rem; height: 1.625rem; padding: 0;
         border: 0; border-radius: var(--well-door-r); background: transparent; display: grid; place-items: center;
@@ -835,9 +835,6 @@
       #claude-btn[data-tone="blocked"] .claude-tone { background: var(--yellow); border-color: var(--yellow); }
       #claude-btn[data-tone="working"] .claude-tone { border-color: var(--ctp-peach); animation: mods-pulse 1.2s ease-in-out infinite; }
       @keyframes mods-pulse { 50% { background: var(--ctp-peach); } }
-      #claude-badge { position: absolute; top: -0.125rem; right: -0.125rem; min-width: 0.875rem; height: 0.875rem;
-        padding: 0 0.1875rem; border-radius: 99px; background: var(--yellow); color: var(--bg);
-        font: 600 0.5625rem/0.875rem var(--font-ui); text-align: center; pointer-events: none; }
       :is(html.mobile, html.ipad) #tb-claude-cap, :is(html.mobile, html.ipad) #mods-sidebar { display: none !important; }
 
       /* The card sidebar: a column right of the panels, the panels giving it
@@ -858,9 +855,35 @@
       .mods-card { flex: none; border-radius: var(--r-panel); background: var(--bg); overflow: hidden;
         box-shadow: inset 0 0 0 1px var(--glass-edge), 0 0.375rem 1.5rem color-mix(in srgb, var(--glass-shade) 18%, transparent); }
       .mods-card.urgent { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yellow) 45%, var(--bg)); }
-      .mods-card-h { display: flex; align-items: center; height: 2.125rem; padding: 0 0.375rem; }
+      .mods-card-h { display: flex; align-items: center; gap: 0.125rem; height: 2.125rem; padding: 0 0.375rem 0 0.125rem;
+        touch-action: none; cursor: grab; }
+      /* The grip (drag it, or the header; ↑/↓ on it, ⌥↑/⌥↓ anywhere in the
+         card) and the ✕, which hides the card: the mod keeps running. */
+      .mods-grip { flex: none; width: 0.875rem; height: 1.625rem; padding: 0; border: 0; border-radius: 0.3125rem;
+        background: none; color: var(--ctp-surface2); display: grid; place-items: center; cursor: grab; }
+      .mods-grip svg { width: 0.375rem; height: 0.75rem; display: block; }
+      .mods-card-h:hover .mods-grip { color: var(--ctp-overlay1); }
+      .mods-grip:hover, .mods-grip:focus-visible { color: var(--text); background: color-mix(in srgb, var(--text) 6%, var(--bg)); outline: none; }
+      .mods-x { flex: none; width: 1.25rem; height: 1.25rem; padding: 0; border: 0; border-radius: var(--r-control);
+        background: none; color: var(--ctp-overlay1); display: grid; place-items: center; cursor: pointer; }
+      .mods-x .mods-ic { width: 0.6875rem; height: 0.6875rem; }
+      .mods-x:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
+      .mods-x:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+      .mods-x:disabled { color: var(--ctp-surface2); background: none; cursor: default; }
+      /* Lifted while dragged: whole and solid over the others, following the
+         pointer (claudeModsBar.js FLIPs the rest out of its way); it settles
+         into its slot on release. Solid shadows, no transparency. */
+      .mods-card.dragging { position: relative; z-index: 5; scale: 1.015; cursor: grabbing;
+        box-shadow: inset 0 0 0 1px var(--border-strong), 0 0.875rem 1.875rem var(--ctp-crust), 0 0.1875rem 0.5rem var(--ctp-crust); }
+      .mods-card.dragging .mods-card-h, .mods-card.dragging .mods-grip { cursor: grabbing; }
+      .mods-card.settling { position: relative; z-index: 4; }
+      body.mods-card-dragging, body.mods-card-dragging * { cursor: grabbing !important; user-select: none; }
+      .mods-none { flex: none; padding: 1.125rem 0.75rem; border-radius: var(--r-panel); background: var(--bg);
+        box-shadow: inset 0 0 0 1px var(--glass-edge); font-size: 0.71875rem; line-height: 1.5; color: var(--ctp-overlay2); text-align: center; }
+      .mods-none b { color: var(--text-alt); font-weight: 600; }
+      .mods-none .mods-acts { justify-content: center; }
       .mods-fold { flex: 1; min-width: 0; height: 1.625rem; display: flex; align-items: center; gap: 0.375rem; padding: 0 0.25rem;
-        border: 0; border-radius: var(--well-door-r); background: none; color: var(--text); cursor: pointer;
+        border: 0; border-radius: var(--well-door-r); background: none; color: var(--text); cursor: inherit;
         font: 600 0.75rem var(--font-ui); text-align: left; }
       .mods-fold:hover { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
       .mods-fold .chev { width: 0.75rem; height: 0.75rem; color: var(--ctp-overlay1); rotate: 90deg; transition: rotate 0.15s; display: grid; }
@@ -1980,6 +2003,11 @@
       .settings-mods-note[hidden] { display: none; }
       .settings-mods-note .settings-hint { white-space: normal; }
       .settings-mods-note .settings-mods-changed { color: var(--accent); }
+      /* The Claude sidebar's hidden cards, each with its Show. */
+      .settings-mods-cards { border-top: 1px solid var(--border); flex-wrap: wrap; }
+      .settings-mods-cards .settings-hint { white-space: normal; }
+      .settings-mods-cards-acts { display: flex; flex-wrap: wrap; gap: 0.375rem; justify-content: flex-end; max-width: 60%; }
+      .settings-mods-cards-acts:empty { display: none; }
       /* A deep-linked row: lit, so the eye lands on it without the pane reflowing. */
       .settings-hit { background: var(--accent-sel); }
       .settings-text { flex: 1; min-width: 0; }
@@ -4219,8 +4247,9 @@
       </nav>
       <!-- Claude Code (claudeModsBar.js): the one button Conch's Claude mods
            put in the bar, the Claude mark with status bridge's state as a
-           dot. It opens and closes the card sidebar (#mods-sidebar, also
-           ⌥⌘I). Only while the focused pane's mods report and its host has
+           dot (no count: what waits on you is its card's amber ring). It
+           opens and closes the card sidebar (#mods-sidebar, also ⌥⌘I), and
+           from a tab that isn't a Claude session goes back to the last one. Only while the focused pane's mods report and its host has
            Claude Code: the real backend reports nothing yet, so it stays
            hidden there. -->
       <div id="tb-claude-cap" class="tb-cap" hidden>
@@ -4228,7 +4257,6 @@
           aria-label="Claude Code">
           <span class="claude-mark" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="1.6em" height="1em" viewBox="0 0 256 161"><path fill="#d97757" d="M223.979 63.79H256v33.087h-32v32.299h-15.861v31.157H192v-31.157h-15.861v31.157H160v-31.157H96v31.157H79.872v-31.157H64v31.157H47.861v-31.157H32v-32.31H0V63.8h32V.333h191.979zM64 63.79h15.872V33.42H64zm112.107 0H192V33.42h-15.893z" /></svg></span>
           <span class="claude-tone" aria-hidden="true"></span>
-          <span id="claude-badge" hidden></span>
         </button>
       </div>
       <!-- The bar's pin (topbar.js): an up chevron while it's pinned, to

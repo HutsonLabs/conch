@@ -27,7 +27,11 @@
 // "configFile" behind: its last-read settings and keybind lines, which boot
 // paints with until the backend reads the file again. kit (kitUi.js) owns
 // "kitJjAsked": per repo root, that "Use jj for this repo" was offered (or
-// what came of it), so it is offered once.
+// what came of it), so it is offered once. The Claude button (claudeModsBar.js)
+// owns "claudeModsSidebar" and "claudeModsFolded" (the card sidebar open, the
+// folded cards) and the shared "claudeModsOrder", "claudeModsHidden" and
+// "claudeModsHideHint" (the cards' order, the ones hidden with their ✕, and
+// that the first hide's hint was shown; Settings › Claude mods shows them again).
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

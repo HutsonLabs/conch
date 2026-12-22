@@ -14,7 +14,8 @@
 export const KEY = "termhut.ui.v1";
 
 /// The keys every window shares. Each is written whole by its owner
-/// (settings.js, commandPalette.js, claudeTrust.js, hints.js, lsp.js, and
+/// (settings.js, commandPalette.js, claudeTrust.js, hints.js, lsp.js,
+/// claudeModsBar.js for the Claude cards' order and hidden ones, and
 /// tree.js for the global hide-gitignored toggle), so a write carries only
 /// the shared keys it actually patched: re-writing one from a stale cache is
 /// how a theme picked in one window used to be undone by the other's next
@@ -30,6 +31,9 @@ export const SHARED = [
   "portsIgnored",
   "configFile",
   "notifyQuiet",
+  "claudeModsOrder",
+  "claudeModsHidden",
+  "claudeModsHideHint",
 ];
 
 const WIN_RE = /^[a-z0-9]{1,24}$/i;

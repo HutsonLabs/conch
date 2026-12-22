@@ -56,6 +56,7 @@ import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
 import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
 import { claudeLine, footer as modsFooter, forHost, modHostsNow, modRows } from "./claudeMods.js";
+import { CARD_KEYS, hiddenCards } from "./claudeModsModel.js";
 
 /// Why matching Claude Code does nothing on this machine, or null.
 function claudeSkinProblem() {
@@ -1486,7 +1487,9 @@ class SettingsModal {
   /// when there is more than this machine, Claude Code's line, then a switch
   /// per mod, then the reload note. Each switch goes through the host's
   /// `claude plugin`, and what it shows is what that Claude Code answers
-  /// back, not a stored setting.
+  /// back, not a stored setting. Under them, the cards hidden with their ✕
+  /// in the Claude sidebar (claudeModsBar.js), each with a Show: hiding a
+  /// card isn't turning its mod off.
   claudeModsRow(f) {
     const box = div("settings-mods");
     const { row: head, hint: headHint } = this.frame(f);
@@ -1515,7 +1518,7 @@ class SettingsModal {
     const note = div("settings-row settings-mods-note");
     const noteText = div("settings-hint");
     note.appendChild(noteText);
-    box.append(list, note);
+    box.append(list, note, this.claudeCardsRow());
     const st = { state: null, busy: null, host: hosts.find((h) => h.key === selected) ?? hosts[0] };
     const serverLabel = () => (st.host.conn ? st.host.label : null);
     const paint = () => {
@@ -1588,6 +1591,47 @@ class SettingsModal {
     });
     load();
     return box;
+  }
+
+  /// The Claude sidebar's hidden cards (uistate CARD_KEYS.hidden), in the
+  /// person's order, with Show and, for more than one, Show all.
+  claudeCardsRow() {
+    const row = div("settings-row settings-mods-cards");
+    const text = div("settings-text");
+    const label = el("div", "settings-label", "Hidden cards");
+    const hint = div("settings-hint");
+    text.append(label, hint);
+    const acts = div("settings-mods-cards-acts");
+    row.append(text, acts);
+    const show = (ids) => {
+      const ui = getUiState();
+      const keep = ids ? (ui[CARD_KEYS.hidden] ?? []).filter((id) => !ids.includes(id)) : [];
+      saveUiState({ [CARD_KEYS.hidden]: keep });
+      window.dispatchEvent(new CustomEvent("claude-mods-cards", { detail: { shown: true } }));
+      paint();
+      (acts.querySelector("button") ?? row).focus?.();
+    };
+    const paint = () => {
+      const ui = getUiState();
+      const list = hiddenCards(ui[CARD_KEYS.order], new Set(ui[CARD_KEYS.hidden] ?? []));
+      hint.textContent = list.length
+        ? "Hidden from the Claude sidebar with their ✕. Their mods keep running: the switches above turn a mod off."
+        : "None. A card's ✕ in the Claude sidebar hides it here; its mod keeps running.";
+      acts.replaceChildren();
+      for (const c of list) {
+        const b = mkBtn(`Show ${c.title}`, "modal-btn");
+        b.dataset.card = c.id;
+        b.addEventListener("click", () => show([c.id]));
+        acts.appendChild(b);
+      }
+      if (list.length > 1) {
+        const all = mkBtn("Show all", "modal-btn");
+        all.addEventListener("click", () => show(null));
+        acts.appendChild(all);
+      }
+    };
+    paint();
+    return row;
   }
 
   /// kit's version, under its switch: which kit this build runs.

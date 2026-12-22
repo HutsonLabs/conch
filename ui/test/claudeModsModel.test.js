@@ -4,7 +4,8 @@
 // design/app/demo.ts) and its host's claude_mods_list answer.
 import { describe, expect, test } from "bun:test";
 import {
-  MOD, ago, countdown, dropModReports, elapsed, enabledOf, modReportsOf, modsPresent, modsView, setModReports, switchesStale,
+  CARD_IDS, MOD, ago, baseOrder, capAction, countdown, dropModReports, elapsed, enabledOf, followTab, hiddenCards, modReportsOf,
+  modsPresent, modsView, placedNow, reorder, setModReports, switchesStale,
 } from "../src/claudeModsModel.js";
 import { idleReports, MODS } from "../../design/app/mods.ts";
 
@@ -77,7 +78,7 @@ describe("the cards", () => {
     expect(v.label).toBe("Claude Code — Working · 2m 05s");
     expect(v.cards[0].data).toMatchObject({ state: "working", tool: "Bash: bun test", turns: 2, host: "This Mac" });
   });
-  test("what waits on you moves up under Claude, and the button counts it", () => {
+  test("what waits on you moves up under Claude, and its card says so (the button has no count)", () => {
     const v = modsView({
       state: hostState(),
       reports: live({
@@ -88,6 +89,7 @@ describe("the cards", () => {
     });
     expect(v.cards.slice(0, 3).map((c) => c.id)).toEqual(["claude", "kit", "collision"]);
     expect(v.needs).toBe(2);
+    expect(v.cards.filter((c) => c.urgent).map((c) => c.id)).toEqual(["kit", "collision"]);
     expect(v.cards[1].data.last).toMatchObject({ jj: 'jj commit -m "x"', ago: "1m" });
     expect(v.cards[2].count).toEqual({ n: 1, tone: "y" });
   });
@@ -124,6 +126,106 @@ describe("the cards", () => {
     expect(shield.urgent).toBe(true);
     expect(shield.data.events[0].meta).toBe("Bash · 1m");
     expect(v.cards.find((c) => c.id === "usage").folded).toBe(true);
+  });
+});
+
+const waiting = () => reports(idleReports(() => true, NOW).map((r) => (r.id === MOD.collision
+  ? { ...r, pending: { path: "ui/src/minimap.js", by: "Tidy minimap scroll", session: "9d03", tool: "Edit", mins: 4, stat: "+1 −1" } }
+  : r)));
+const ids = (v) => v.cards.map((c) => c.id);
+
+describe("the person's order", () => {
+  test("no order kept: the default one", () => {
+    expect(baseOrder([])).toEqual(CARD_IDS);
+    expect(baseOrder(null)).toEqual(CARD_IDS);
+  });
+  test("a kept order wins; a card it doesn't name yet goes after the one it follows by default; unknown ids drop", () => {
+    const kept = ["usage", "claude", "nope", "turn", "shield", "procs", "touched", "mentions", "detach", "collision"];
+    expect(baseOrder(kept)).toEqual(["usage", "claude", "turn", "kit", "shield", "procs", "touched", "mentions", "detach", "collision"]);
+    expect(baseOrder(["turn", "claude"])[0]).toBe("turn");
+    const o = baseOrder(["usage", "claude"]);
+    expect(new Set(o)).toEqual(new Set(CARD_IDS));
+    expect(o.length).toBe(CARD_IDS.length);
+  });
+  test("the cards come in the kept order", () => {
+    const order = ["usage", "claude", "procs", ...CARD_IDS.filter((id) => !["usage", "claude", "procs"].includes(id))];
+    const v = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { order } });
+    expect(ids(v)).toEqual(order);
+  });
+  test("a new order of the shown cards keeps the hidden ones where they were", () => {
+    const hidden = new Set(["kit"]);
+    const shown = ["claude", "shield", "turn", "usage", "procs", "touched", "mentions", "detach", "collision"];
+    const next = reorder(CARD_IDS, shown);
+    expect(next.indexOf("kit")).toBe(CARD_IDS.indexOf("kit"));
+    expect(next.filter((id) => !hidden.has(id))).toEqual(shown);
+  });
+  test("a card that waits on you rises under Claude's, until the person places it", () => {
+    const order = ["usage", ...CARD_IDS.filter((id) => id !== "usage")];
+    const v = modsView({ state: hostState(), reports: waiting(), now: NOW, ui: { order } });
+    expect(ids(v).slice(0, 3)).toEqual(["usage", "claude", "collision"]);
+    expect(v.urgentIds).toEqual(["collision"]);
+    // Placed by hand (a drag or ⌥↓): it stays where it was put.
+    const placed = placedNow(new Set(), v.urgentIds, v.urgentIds);
+    const order2 = reorder(order, [...ids(v).filter((id) => id !== "collision"), "collision"]);
+    const v2 = modsView({ state: hostState(), reports: waiting(), now: NOW, ui: { order: order2, placed } });
+    expect(ids(v2).at(-1)).toBe("collision");
+    // Answered, it is no longer placed: the next wait rises again.
+    const quiet = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { order: order2, placed } });
+    expect(placedNow(placed, quiet.urgentIds)).toEqual(new Set());
+  });
+});
+
+describe("hidden cards (the mod keeps running)", () => {
+  test("a hidden card isn't shown, and is listed to bring back", () => {
+    const v = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { hidden: new Set(["usage", "kit"]) } });
+    expect(ids(v)).not.toContain("usage");
+    expect(ids(v)).not.toContain("kit");
+    expect(v.closed).toEqual(["kit", "usage"]);
+    // The mod is still on: the button's state still comes from status bridge.
+    expect(v.tone).toBe("idle");
+    expect(hiddenCards([], new Set(["usage", "kit", "nope"]))).toEqual([{ id: "kit", title: "kit guard" }, { id: "usage", title: "Usage" }]);
+  });
+  test("a card that waits on you shows while it waits even if hidden, and can't be closed", () => {
+    const v = modsView({ state: hostState(), reports: waiting(), now: NOW, ui: { hidden: new Set(["collision"]) } });
+    const c = v.cards.find((x) => x.id === "collision");
+    expect(c).toBeTruthy();
+    expect(c.closable).toBe(false);
+    expect(v.cards.find((x) => x.id === "usage").closable).toBe(true);
+  });
+  test("every card hidden: no cards, and the view says so", () => {
+    const v = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { hidden: new Set(CARD_IDS) } });
+    expect(v.cards).toEqual([]);
+    expect(v.closed.length).toBeGreaterThan(0);
+    expect(v.tone).toBe("idle");
+  });
+});
+
+describe("following the focused tab", () => {
+  const claude = new Set(["tA", "tB"]);
+  const isClaude = (id) => claude.has(id);
+  test("a Claude tab: its session, the sidebar as the person left it", () => {
+    const f = followTab({ focus: { termId: "tA", conn: null }, isClaude, last: null });
+    expect(f).toEqual({ session: { termId: "tA", conn: null }, onClaude: true, last: { termId: "tA", conn: null } });
+    expect(capAction(f)).toBe("toggle");
+  });
+  test("another Claude tab: that session's cards", () => {
+    const f = followTab({ focus: { termId: "tB", conn: null }, isClaude, last: { termId: "tA", conn: null } });
+    expect(f.session.termId).toBe("tB");
+    expect(f.last.termId).toBe("tB");
+  });
+  test("a shell or a file: the sidebar closes, the button keeps the last session and goes back to it", () => {
+    const last = { termId: "tA", conn: null };
+    const shell = followTab({ focus: { termId: "tZsh", conn: null }, isClaude, last });
+    expect(shell).toEqual({ session: last, onClaude: false, last });
+    expect(capAction(shell)).toBe("return");
+    const file = followTab({ focus: null, isClaude, last });
+    expect(file.onClaude).toBe(false);
+    expect(file.session).toBe(last);
+  });
+  test("no Claude tab yet, or the last one gone: nothing to follow", () => {
+    expect(followTab({ focus: { termId: "tZsh", conn: null }, isClaude, last: null })).toEqual({ session: null, onClaude: false, last: null });
+    expect(followTab({ focus: null, isClaude, last: { termId: "gone", conn: null } }).session).toBeNull();
+    expect(capAction({ session: null, onClaude: false })).toBeNull();
   });
 });
 
