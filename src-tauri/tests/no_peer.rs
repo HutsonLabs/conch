@@ -756,8 +756,8 @@ const NET_LISTENERS: &[&str] = &["TcpListener", "TcpSocket", "UdpSocket", "socke
 const TRUST_WORDS: &[&str] = &["mtls", "invite", "invites", "invitation"];
 
 /// Words that name TLS or a pinned certificate (D1, D2). The direct link needs
-/// them, so only DIRECT_LINK_FILES and DIRECT_DIR may name them; every other
-/// crate source is still scanned for them. (The app's own `th web` TLS lives in
+/// them, so only DIRECT_LINK_FILES, DIRECT_DIR and TLS_SCHEMA_FILES may name
+/// them; every other crate source is still scanned for them. (The app's own `th web` TLS lives in
 /// src/, which this scan leaves alone.)
 const TLS_WORDS: &[&str] = &["tls", "rustls", "cert", "certs", "certificate", "certificates", "x509"];
 
@@ -777,6 +777,18 @@ const DIRECT_LINK_FILES: &[&str] = &["crates/hut-client/src/direct.rs", "crates/
 /// listener (D3).
 const DIRECT_DIR: &str = "crates/hut-server/src/direct/";
 
+/// Production files outside the direct-link set that may name TLS and
+/// certificate words, by exact path. hut-proto's identity.rs defines the
+/// direct-link identity schema's `cert` field (design/plans/conch-direct.html
+/// §3 D2). No other hut-proto file is exempt.
+const TLS_SCHEMA_FILES: &[&str] = &["crates/hut-proto/src/identity.rs"];
+
+/// Production files that may open a TCP listener, by exact path, beyond the
+/// tailnet and direct modules. hut-server's doctor.rs binds 127.0.0.1 at a
+/// port only to probe whether it is free: it never accepts or serves. No
+/// broader exemption for TcpListener exists.
+const PORT_PROBE_FILES: &[&str] = &["crates/hut-server/src/doctor.rs"];
+
 fn norm(file: &str) -> String {
     file.replace('\\', "/")
 }
@@ -786,6 +798,16 @@ fn norm(file: &str) -> String {
 fn is_direct_link(file: &str) -> bool {
     let file = norm(file);
     DIRECT_LINK_FILES.contains(&file.as_str()) || file.starts_with(DIRECT_DIR)
+}
+
+/// Whether `file` is one of the exempt schema files (`TLS_SCHEMA_FILES`).
+fn is_tls_schema(file: &str) -> bool {
+    TLS_SCHEMA_FILES.contains(&norm(file).as_str())
+}
+
+/// Whether `file` is one of the exempt port-probe files (`PORT_PROBE_FILES`).
+fn is_port_probe(file: &str) -> bool {
+    PORT_PROBE_FILES.contains(&norm(file).as_str())
 }
 
 /// Whether `file` is in the server's direct module (`DIRECT_DIR`).
@@ -799,7 +821,9 @@ fn is_server_direct(file: &str) -> bool {
 fn forbidden_in(file: &str, tok: &str) -> bool {
     let ws = words(tok);
     let has = |list: &[&str]| ws.iter().any(|w| list.contains(&w.as_str()));
-    has(TRUST_WORDS) || (has(TLS_WORDS) && !is_direct_link(file)) || (has(&[RCGEN]) && !is_server_direct(file))
+    has(TRUST_WORDS)
+        || (has(TLS_WORDS) && !is_direct_link(file) && !is_tls_schema(file))
+        || (has(&[RCGEN]) && !is_server_direct(file))
 }
 
 /// Every forbidden token in `src`, as `file:line: token`.
@@ -829,7 +853,11 @@ fn the_tailnet_module_is_named_exactly() {
 fn only_the_tailnet_module_opens_a_network_listener() {
     let mut found = Vec::new();
     // The direct listener (D3, all interfaces) is the other allowed one: DIRECT_DIR.
-    for src in crate_sources().into_iter().filter(|s| !is_tailnet_module(&s.file) && !is_server_direct(&s.file)) {
+    // doctor.rs's port probe (PORT_PROBE_FILES) binds only to see if a port is free.
+    for src in crate_sources()
+        .into_iter()
+        .filter(|s| !is_tailnet_module(&s.file) && !is_server_direct(&s.file) && !is_port_probe(&s.file))
+    {
         for (n, tok) in tokens(&src.code) {
             if NET_LISTENERS.contains(&tok) {
                 found.push(format!("{}:{n}: {tok}", src.file));
@@ -837,6 +865,16 @@ fn only_the_tailnet_module_opens_a_network_listener() {
         }
     }
     assert!(found.is_empty(), "network listeners outside the tailnet and direct modules: {found:#?}");
+}
+
+#[test]
+fn the_schema_and_probe_exemptions_are_exact_paths() {
+    assert!(is_tls_schema("crates/hut-proto/src/identity.rs"));
+    assert!(!is_tls_schema("crates/hut-proto/src/keys.rs"), "only identity.rs of hut-proto is exempt");
+    assert!(!is_tls_schema("crates/hut-proto/src/identity_extra.rs"));
+    assert!(is_port_probe("crates/hut-server/src/doctor.rs"));
+    assert!(!is_port_probe("crates/hut-server/src/daemon.rs"), "only doctor.rs may open a listener outside the tailnet and direct modules");
+    assert!(forbidden_in("crates/hut-proto/src/keys.rs", "cert"), "TLS words still refused in other hut-proto files");
 }
 
 #[test]

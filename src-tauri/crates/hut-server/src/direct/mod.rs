@@ -13,7 +13,7 @@
 //   - Key exchange: a provider whose only group is X25519MLKEM768. A classical
 //     client is refused in the handshake and nothing else is read from it.
 //   - Server identity: the certificate is self-signed and built from the
-//     identity key (`identity::certificate_der`, `identity::pkcs8`), so the
+//     identity key (`direct::cert::certificate_der`, `identity::pkcs8`), so the
 //     pin a client keeps (the certificate's exact DER, from `identity --json`'s
 //     `cert`) is this server's identity. `conch-server identity` is the source
 //     of truth; the listener presents the same bytes.
@@ -53,6 +53,8 @@
 
 mod admit;
 pub mod authorized_keys;
+pub(crate) mod cert;
+pub(crate) use cert::identity_info;
 #[cfg(test)]
 mod tests;
 
@@ -193,7 +195,7 @@ pub(crate) fn device_key(spki: &[u8]) -> Option<PublicKey> {
 /// device key that `DeviceKeys` checks against `authorized_devices`.
 fn server_config(data: &Path) -> io::Result<Arc<ServerConfig>> {
     let provider = Arc::new(pq_only_provider());
-    let cert = identity::certificate_der(data)?;
+    let cert = cert::certificate_der(data)?;
     let key = identity::pkcs8(data)?;
     let verifier = DeviceKeys { provider: provider.clone() };
     let mut config = ServerConfig::builder_with_provider(provider)

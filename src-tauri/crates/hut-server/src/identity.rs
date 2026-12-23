@@ -29,12 +29,8 @@ use hut_proto::keys::{Algorithm, PublicKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
-use crate::direct::Settings;
+use crate::direct::{identity_info, Settings};
 use crate::paths::{self, PathEnv};
-
-/// The common name of the self-signed certificate. Not a host name: clients
-/// pin the certificate's bytes, not its name.
-const CERT_NAME: &str = "conch-server";
 
 /// PKCS#8 (RFC 8410) for an Ed25519 seed: this 16-byte prefix, then the seed.
 const ED25519_PKCS8_PREFIX: [u8; 16] = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
@@ -128,19 +124,6 @@ pub fn pkcs8(data: &Path) -> io::Result<Vec<u8>> {
     Ok(der)
 }
 
-/// The DER of the self-signed certificate for the identity key: what the
-/// direct listener presents and what `identity --json` reports as `cert`.
-/// Deterministic for a given key (see the module comment).
-pub fn certificate_der(data: &Path) -> io::Result<Vec<u8>> {
-    let key = rcgen::KeyPair::try_from(pkcs8(data)?.as_slice()).map_err(io::Error::other)?;
-    let mut params = rcgen::CertificateParams::new(vec![CERT_NAME.to_string()]).map_err(io::Error::other)?;
-    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
-    params.not_after = rcgen::date_time_ymd(9999, 12, 31);
-    params.serial_number = Some(rcgen::SerialNumber::from(1u64));
-    let cert = params.self_signed(&key).map_err(io::Error::other)?;
-    Ok(cert.der().to_vec())
-}
-
 /// The non-loopback addresses among `ips`, as IP literals, IPv4 before IPv6,
 /// each once, in the order given within a family.
 pub fn non_loopback(ips: impl IntoIterator<Item = IpAddr>) -> Vec<String> {
@@ -166,12 +149,7 @@ pub fn interface_addresses() -> io::Result<Vec<String>> {
 /// What `identity` reports for `data`, with the addresses given. The port is
 /// the configured direct port, 7488 unless set; `cert` is the listener's.
 pub fn info_with(data: &Path, addresses: Vec<String>) -> io::Result<IdentityInfo> {
-    Ok(IdentityInfo {
-        key: public_key(data)?,
-        addresses,
-        port: Settings::load(data).port,
-        cert: Some(STANDARD.encode(certificate_der(data)?)),
-    })
+    identity_info(data, public_key(data)?, addresses, Settings::load(data).port)
 }
 
 /// `info_with` for this host's real interface addresses.
@@ -206,6 +184,7 @@ pub fn cli(json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::direct::cert;
 
     #[test]
     fn key_is_created_once_and_reused() {
@@ -273,7 +252,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let info = info_with(dir.path(), vec![]).unwrap();
         let der = info.cert_der().expect("cert reported").expect("base64");
-        assert_eq!(der, certificate_der(dir.path()).unwrap(), "the same bytes every time");
+        assert_eq!(der, cert::certificate_der(dir.path()).unwrap(), "the same bytes every time");
         // The certificate's public key is the identity key: its Ed25519 SPKI
         // (the fixed prefix, then the key) appears in the certificate.
         let mut spki = crate::direct::ED25519_SPKI_PREFIX.to_vec();
