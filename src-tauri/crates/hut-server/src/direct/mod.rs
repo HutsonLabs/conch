@@ -28,6 +28,11 @@
 //     refused. Only the public key is ever sent or stored here.
 //   The handshake completes only after this check passes, so nothing past it is
 //   read from a refused peer.
+//   First frame. Once the device is admitted, the listener sends one hut-proto
+//   Hello frame (`write_hello`) before it reads anything. TLS 1.3 completes
+//   before the device check, so a refused key gets no Hello: the link closes
+//   with an alert or end-of-stream instead, and the client's connect() reads
+//   that as "not allowed".
 //
 // Relay. After the handshake, the connection's first 37 bytes are the same
 // opener a proxy writes (`opener`), then hut-proto frames both ways, as a
@@ -60,6 +65,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use hut_proto::codec::encode_frame;
+use hut_proto::envelope::{Envelope, Payload};
+use hut_proto::hello::{Hello, PROTO_VERSION};
 use hut_proto::keys::{Algorithm, PublicKey};
 use rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature_with_raw_key, CryptoProvider};
@@ -69,6 +77,7 @@ use rustls::server::ServerConnection;
 use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureScheme, StreamOwned};
 
 use crate::devices;
+use crate::handlers;
 use crate::identity;
 use crate::log::{log, Level};
 use crate::opener;
@@ -398,6 +407,12 @@ fn session(gate: &Gate, tcp: TcpStream, remote: SocketAddr) {
             return;
         }
     };
+    // The device is admitted: its first frame is our Hello. A client's connect()
+    // waits for it, so a refused key shows up there rather than on a later read.
+    if let Err(e) = write_hello(&mut tls) {
+        log(Level::Warn, format_args!("direct: dropped {remote}: sending the hello: {e}"));
+        return;
+    }
 
     let mut head = [0u8; opener::LEN];
     let attempt = match tls.read_exact(&mut head).ok().and_then(|()| opener::parse(&head)) {
@@ -501,6 +516,22 @@ fn deliver_plaintext(conn: &mut ServerConnection, stdin: &mut UnixStream, buf: &
             Err(_) => return false,
         }
     }
+}
+
+/// Send the Hello that opens every admitted link: this build's protocol
+/// version, build and caps, as one hut-proto frame. The session is left empty:
+/// this listener doesn't know the daemon's session nonce.
+fn write_hello(tls: &mut StreamOwned<ServerConnection, TcpStream>) -> io::Result<()> {
+    let hello = Hello {
+        proto: PROTO_VERSION,
+        build: env!("CARGO_PKG_VERSION").to_string(),
+        caps: handlers::served_caps(),
+        session: String::new(),
+    };
+    let env = Envelope { id: 0, responding_to: None, ack_id: None, payload: Some(Payload::Hello(hello)) };
+    let frame = encode_frame(&env).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
+    tls.write_all(&frame)?;
+    tls.flush()
 }
 
 /// Send what the TLS engine has queued.

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use hut_proto::admission::AdmitMethod;
 use hut_proto::codec::{encode_frame, FrameDecoder};
-use hut_proto::envelope::Envelope;
+use hut_proto::envelope::{Envelope, Payload};
 use hut_proto::identity::IdentityInfo;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
@@ -207,10 +207,20 @@ fn a_listed_device_on_the_pq_only_pair_round_trips_a_frame() {
     assert_eq!(tls.conn.negotiated_key_exchange_group().map(|g| g.name()), Some(X25519MLKEM768.name()));
     assert_eq!(tls.conn.peer_certificates().unwrap()[0].as_ref(), pin_of(data.path()).as_slice(), "the pin is the listener's certificate");
 
+    // The listener's own Hello comes first, before anything relayed.
+    let mut header = [0u8; 4];
+    tls.read_exact(&mut header).expect("the listener's hello");
+    let mut body = vec![0u8; u32::from_le_bytes(header) as usize];
+    tls.read_exact(&mut body).expect("the listener's hello body");
+    let mut decoder = FrameDecoder::new();
+    decoder.push(&header);
+    decoder.push(&body);
+    let first = decoder.next_frame().unwrap().expect("the listener's hello comes first");
+    assert!(matches!(first.payload, Some(Payload::Hello(_))), "the first frame is a Hello");
+
     let mut echoed = vec![0u8; sent.len()];
     tls.read_exact(&mut echoed).expect("the frame comes back");
     assert_eq!(echoed, sent);
-    let mut decoder = FrameDecoder::new();
     decoder.push(&echoed);
     assert_eq!(decoder.next_frame().unwrap().unwrap().id, 1, "a hut-proto frame, relayed");
     assert_eq!(daemon.join().unwrap(), 7, "the daemon saw the client's id from the opener");

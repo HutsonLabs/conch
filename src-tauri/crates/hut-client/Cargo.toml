@@ -22,6 +22,9 @@ tracing = "0.1"
 # app and the CD1 spike use (src-tauri/tests/pq_tls_spike.rs).
 rustls = "0.23.43"
 tokio-rustls = "0.26.4"
+# DeviceKey (CD13 follow-up): the Ed25519 public key for the caller's seed.
+# The same ring the host uses (already in the lockfile).
+ring = "0.17"
 
 [dev-dependencies]
 # Self-signed server certificates for the DirectTransport loopback tests.

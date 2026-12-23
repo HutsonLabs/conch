@@ -12,7 +12,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hut_client::direct::{DirectError, DirectSession, DirectStream, DirectTransport, ServerPin};
+use hut_client::direct::{DeviceKey, DirectError, DirectSession, DirectStream, DirectTransport, ServerPin};
+use hut_proto::admission::AdmitMethod;
+use hut_proto::codec::encode_frame;
+use hut_proto::envelope::{Envelope, Payload};
+use hut_proto::hello::{Hello, PROTO_VERSION};
+use hut_proto::keys::{Algorithm, PublicKey};
+use hut_server::tailnet::Target;
+use std::os::unix::net::UnixListener;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
@@ -54,8 +61,15 @@ fn server_config(kx: Vec<&'static dyn SupportedKxGroup>, cert_der: &[u8], key: &
     Arc::new(cfg)
 }
 
-/// A server on `listener` that serves `conns` connections: read `ping`,
-/// answer `pong`, drop the link. A failed handshake just moves on.
+/// One hut-proto Hello frame, as the CD10 listener sends first once it admits a device.
+fn hello_frame() -> Vec<u8> {
+    let hello = Hello { proto: PROTO_VERSION, build: "test".into(), caps: Vec::new(), session: String::new() };
+    let env = Envelope { id: 0, responding_to: None, ack_id: None, payload: Some(Payload::Hello(hello)) };
+    encode_frame(&env).expect("a Hello encodes")
+}
+
+/// A server on `listener` that serves `conns` connections: send its Hello,
+/// read `ping`, answer `pong`, drop the link. A failed handshake just moves on.
 fn serve(listener: TcpListener, cfg: Arc<ServerConfig>, conns: usize) -> JoinHandle<()> {
     thread::spawn(move || {
         for _ in 0..conns {
@@ -64,6 +78,9 @@ fn serve(listener: TcpListener, cfg: Arc<ServerConfig>, conns: usize) -> JoinHan
             let _ = tcp.set_write_timeout(Some(IO_TIMEOUT));
             let Ok(conn) = ServerConnection::new(cfg.clone()) else { continue };
             let mut tls = StreamOwned::new(conn, tcp);
+            if tls.write_all(&hello_frame()).and_then(|()| tls.flush()).is_err() {
+                continue;
+            }
             let mut buf = [0u8; 4];
             if tls.read_exact(&mut buf).is_ok() && &buf == b"ping" {
                 let _ = tls.write_all(b"pong");
@@ -193,6 +210,7 @@ fn errors_speak_in_user_words_not_io_text() {
         DirectError::Timeout,
         DirectError::NotPostQuantum,
         DirectError::KeyMismatch,
+        DirectError::NotAllowed,
         DirectError::Handshake,
     ];
     for e in all {
@@ -202,4 +220,99 @@ fn errors_speak_in_user_words_not_io_text() {
         assert!(!words.contains("rustls"), "raw TLS text in {words:?}");
         assert!(!words.contains("Error"), "raw error text in {words:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The CD10 listener (hut-server's `direct::serve`), with the device-key check.
+// hut-server is already a dev-dependency here, so these use its public API
+// directly rather than a stand-in.
+// ---------------------------------------------------------------------------
+
+/// A running CD10 listener over a temp data dir, with `listed` admitted, and
+/// the daemon sockets it would relay into. The sockets are bound so a relay
+/// has somewhere to go; nothing here accepts on them.
+struct Cd10 {
+    _dir: tempfile::TempDir,
+    _daemon: [UnixListener; 3],
+    server: hut_server::direct::Server,
+    pin: Vec<u8>,
+}
+
+impl Cd10 {
+    fn start(listed: &[DeviceKey]) -> Cd10 {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let data = dir.path();
+        for device in listed {
+            let key = PublicKey::new(Algorithm::Ed25519, device.public_key().to_vec()).expect("an Ed25519 key");
+            hut_server::devices::add(data, key, AdmitMethod::Key, "laptop", 1).expect("admit device");
+        }
+        let daemon = ["stdin", "stdout", "stderr"].map(|n| UnixListener::bind(data.join(n)).expect("daemon socket"));
+        let at = |n: &str| data.join(n);
+        let target = Target { stdin_socket: at("stdin"), stdout_socket: at("stdout"), stderr_socket: at("stderr") };
+        let pin = hut_server::identity::certificate_der(data).expect("the identity's certificate");
+        let server = hut_server::direct::serve(&[SocketAddr::new(LOOPBACK, 0)], data, target).expect("CD10 listener");
+        Cd10 { _dir: dir, _daemon: daemon, server, pin }
+    }
+
+    fn port(&self) -> u16 {
+        self.server.local_addrs()[0].port()
+    }
+
+    fn transport(&self, device: Option<&DeviceKey>) -> DirectTransport {
+        let transport = DirectTransport::new(vec![LOOPBACK], self.port(), ServerPin::from_cert_der(self.pin.clone()))
+            .with_connect_timeout(TEST_CONNECT_TIMEOUT);
+        match device {
+            Some(key) => transport.with_device_key(key),
+            None => transport,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_listed_device_key_connects_to_the_cd10_listener() {
+    let device = DeviceKey::from_seed([11; 32]);
+    let listener = Cd10::start(std::slice::from_ref(&device));
+
+    let stream = listener.transport(Some(&device)).connect().await.expect("an admitted device connects");
+    assert_eq!(stream.get_ref().1.negotiated_key_exchange_group().map(|g| g.name()), Some(NamedGroup::X25519MLKEM768));
+}
+
+#[tokio::test]
+async fn an_unlisted_device_key_is_refused_by_the_cd10_listener() {
+    let listed = DeviceKey::from_seed([21; 32]);
+    let unlisted = DeviceKey::from_seed([22; 32]);
+    let listener = Cd10::start(std::slice::from_ref(&listed));
+
+    // TLS 1.3 lets the client finish before the listener checks its key; the
+    // listener sends no Hello for a refused key, so connect() is the error.
+    let err = listener.transport(Some(&unlisted)).connect().await.expect_err("an unlisted device must not connect");
+    assert_eq!(err, DirectError::NotAllowed);
+    assert_user_words(&err.to_string());
+}
+
+#[tokio::test]
+async fn a_device_key_is_not_presented_unless_given() {
+    let device = DeviceKey::from_seed([31; 32]);
+    let listener = Cd10::start(std::slice::from_ref(&device));
+
+    // No device key: the listener requires one, so connect() is an error. The
+    // handshake alert for a missing certificate looks like the classical
+    // refusal, so the category is not asserted here, only that it is an error in user words.
+    let err = listener.transport(None).connect().await.expect_err("a keyless client must not connect");
+    assert_user_words(&err.to_string());
+}
+
+#[test]
+fn device_key_debug_never_prints_the_seed() {
+    let key = DeviceKey::from_seed([41; 32]);
+    let shown = format!("{key:?}");
+    assert_eq!(shown, "DeviceKey(<redacted>)");
+    assert!(!shown.contains("41"));
+}
+
+fn assert_user_words(words: &str) {
+    assert!(!words.is_empty());
+    assert!(!words.contains("os error"), "raw io text in {words:?}");
+    assert!(!words.contains("rustls"), "raw TLS text in {words:?}");
+    assert!(!words.contains("Error"), "raw error text in {words:?}");
 }

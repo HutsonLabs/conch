@@ -2570,6 +2570,7 @@ dependencies = [
  "hut-server",
  "libc",
  "rcgen",
+ "ring",
  "rustls",
  "serde_json",
  "tempfile",
