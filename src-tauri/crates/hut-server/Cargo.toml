@@ -7,6 +7,15 @@ version = "261222.1139.276"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
+[features]
+default = ["pam"]
+# Password admission (direct/password.rs) checks the host account through
+# libpam's C API, linked dynamically. A static musl binary cannot use it (no
+# static libpam, and a static PAM can't load its modules), so the Linux musl
+# release builds use `--no-default-features`: password admission is then
+# refused with `method_not_allowed`, and every other admission path is unchanged.
+pam = []
+
 [lib]
 name = "hut_server"
 path = "src/lib.rs"

@@ -29,7 +29,8 @@
 # remote server:
 #
 #   x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-#       static binaries via `cargo zigbuild`, so they run on any glibc or musl
+#       static binaries via `cargo zigbuild --no-default-features` (no libpam;
+#       password admission is refused there), so they run on any glibc or musl
 #       host (Alpine included) without a cross toolchain on this machine;
 #   aarch64-apple-darwin
 #       a native build. Intel Macs are not a target.
@@ -171,7 +172,11 @@ echo "==> building conch-server $VERSION ($CHANNEL)${WORK:+ in a scratch copy at
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 LINUX_ARGS=()
 for t in "${LINUX_TARGETS[@]}"; do LINUX_ARGS+=(--target "$t"); done
-(cd "$TAURI" && cargo zigbuild --release -p hut-server "${LINUX_ARGS[@]}")
+# The Linux musl builds turn off the crate's default `pam` feature: libpam can't
+# be linked statically, and password admission (direct/password.rs) is refused
+# there (`method_not_allowed`), fail closed. hut-server has no other features, so
+# nothing else is dropped. The macOS build keeps the defaults, PAM included.
+(cd "$TAURI" && cargo zigbuild --release -p hut-server --no-default-features "${LINUX_ARGS[@]}")
 (cd "$TAURI" && cargo build --release -p hut-server --target "$MAC_TARGET")
 
 # --- compress, hash, and write the manifest ----------------------------------

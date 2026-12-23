@@ -23,15 +23,19 @@
 // the server clears it.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, CStr};
 use std::io;
+#[cfg(feature = "pam")]
+use std::ffi::{c_int, c_void, CString};
 use std::ptr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "pam")]
 use zeroize::Zeroize;
 
 /// The PAM service the password is checked under.
+#[cfg(feature = "pam")]
 pub const PAM_SERVICE: &CStr = c"login";
 
 /// Failed attempts a device key may make in one window before it is locked.
@@ -111,6 +115,19 @@ pub enum Outcome {
     Unavailable,
 }
 
+/// The check when PAM is not built in (`--no-default-features`): there is no
+/// way to check a password, so every attempt is answered `Unavailable`, which
+/// admit.rs refuses (`method_not_allowed`). It is never `Ok(true)`.
+#[cfg(not(feature = "pam"))]
+pub struct NoPam;
+
+#[cfg(not(feature = "pam"))]
+impl AccountCheck for NoPam {
+    fn verify(&self, _account: &str, _password: &str) -> Result<bool, Unavailable> {
+        Err(Unavailable(-1))
+    }
+}
+
 /// What the server holds for password admission: the account it runs as, the
 /// check, and the rate-limit state.
 pub struct Guard {
@@ -121,8 +138,14 @@ pub struct Guard {
 
 impl Guard {
     /// The guard for the account this process runs as, checked by PAM.
+    #[cfg(feature = "pam")]
     pub fn host() -> io::Result<Guard> {
         Ok(Guard::new(host_account()?, Box::new(Pam)))
+    }
+
+    #[cfg(not(feature = "pam"))]
+    pub fn host() -> io::Result<Guard> {
+        Ok(Guard::new(host_account()?, Box::new(NoPam)))
     }
 
     pub fn new(account: String, check: Box<dyn AccountCheck>) -> Guard {
@@ -175,32 +198,42 @@ pub fn host_account() -> io::Result<String> {
 }
 
 /// PAM, through libpam's C API.
+#[cfg(feature = "pam")]
 pub struct Pam;
 
+#[cfg(feature = "pam")]
 const PAM_SUCCESS: c_int = 0;
+#[cfg(feature = "pam")]
 const PAM_CONV_ERR: c_int = 19;
+#[cfg(feature = "pam")]
 const PAM_PROMPT_ECHO_OFF: c_int = 1;
+#[cfg(feature = "pam")]
 const MAX_PROMPTS: usize = 16;
 
+#[cfg(feature = "pam")]
 #[repr(C)]
 struct PamMessage {
     msg_style: c_int,
     msg: *const c_char,
 }
 
+#[cfg(feature = "pam")]
 #[repr(C)]
 struct PamResponse {
     resp: *mut c_char,
     resp_retcode: c_int,
 }
 
+#[cfg(feature = "pam")]
 #[repr(C)]
 struct PamConv {
     conv: Option<extern "C" fn(c_int, *mut *const PamMessage, *mut *mut PamResponse, *mut c_void) -> c_int>,
     appdata_ptr: *mut c_void,
 }
 
+#[cfg(feature = "pam")]
 #[link(name = "pam")]
+#[cfg(feature = "pam")]
 extern "C" {
     fn pam_start(service: *const c_char, user: *const c_char, conv: *const PamConv, handle: *mut *mut c_void) -> c_int;
     fn pam_authenticate(handle: *mut c_void, flags: c_int) -> c_int;
@@ -209,6 +242,7 @@ extern "C" {
 
 /// The conversation: answers each no-echo prompt with the password (a copy PAM
 /// frees), and each other prompt with nothing.
+#[cfg(feature = "pam")]
 extern "C" fn converse(n: c_int, messages: *mut *const PamMessage, responses: *mut *mut PamResponse, appdata: *mut c_void) -> c_int {
     if n <= 0 || n as usize > MAX_PROMPTS || appdata.is_null() {
         return PAM_CONV_ERR;
@@ -243,6 +277,7 @@ extern "C" fn converse(n: c_int, messages: *mut *const PamMessage, responses: *m
     PAM_SUCCESS
 }
 
+#[cfg(feature = "pam")]
 impl AccountCheck for Pam {
     fn verify(&self, account: &str, password: &str) -> Result<bool, Unavailable> {
         let (Ok(user), Ok(secret)) = (CString::new(account), CString::new(password)) else {
@@ -323,15 +358,30 @@ mod tests {
 
     /// The real PAM stack, on an account that does not exist: it is refused
     /// (not an error), and no real account's password is tried.
+    #[cfg(feature = "pam")]
     #[test]
     fn pam_refuses_an_account_that_does_not_exist() {
         let name = "conch-no-such-account-cd12";
         assert_eq!(Pam.verify(name, "any password"), Ok(false));
     }
 
+    #[cfg(feature = "pam")]
     #[test]
     fn a_nul_in_the_password_is_refused_without_asking_pam() {
         assert_eq!(Pam.verify("anyone", "bad\0password"), Ok(false));
+    }
+
+    /// Without PAM, the host's guard refuses every password, the account's own
+    /// included: there is no check to pass, so nothing is admitted.
+    #[cfg(not(feature = "pam"))]
+    #[test]
+    fn without_pam_the_host_guard_denies_every_password() {
+        let guard = Guard::host().unwrap();
+        let account = guard.account().to_string();
+        for password in ["", "anything", "the account's own password"] {
+            assert_eq!(guard.attempt("device", &account, password, Instant::now()), Outcome::Unavailable);
+        }
+        assert_eq!(NoPam.verify(&account, ""), Err(Unavailable(-1)));
     }
 
     #[test]
