@@ -534,40 +534,43 @@ fn find_pr(root: &Path, epic: &str) -> R<Option<String>> {
     Ok(prs.arr().first().map(|p| p.at("url").py_str()))
 }
 
+/// The open PR for `head` (its URL), or a new draft PR of `head` into `base` with `title` and
+/// `body` (`gh pr create --draft`). Shared by the epic flow and `[land] pr` (ws/merge.rs).
+pub fn draft_pr(root: &Path, head: &str, base: &str, title: &str, body: &str) -> R<String> {
+    if let Some(url) = find_pr(root, head)? {
+        return Ok(url);
+    }
+    let r = gh(
+        root,
+        &["pr", "create", "--draft", "--base", base, "--head", head, "--title", title, "--body", body],
+    )?;
+    if r.code != 0 {
+        return Err(format!("gh pr create: {}", either(&r)));
+    }
+    Ok(r.stdout.trim().lines().last().unwrap_or("").to_string())
+}
+
 pub fn ensure_pr(j: &Jira, root: &Path, epic: &str, summary: Option<&str>) -> R<String> {
-    let url = match find_pr(root, epic)? {
-        Some(u) => u,
-        None => {
-            let home = home_branch(root);
-            let summary = summary
+    let url = {
+        let home = home_branch(root);
+        let summary = summary
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                git(
+                    root,
+                    &["config", &format!("branch.{epic}.devkitEpicSummary")],
+                )
                 .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| {
-                    git(
-                        root,
-                        &["config", &format!("branch.{epic}.devkitEpicSummary")],
-                    )
-                    .filter(|s| !s.is_empty())
-                })
-                .unwrap_or_else(|| epic.to_string());
-            let body = format!(
-                "Jira epic: [{epic}]({})\n\nOpened by `kit epic start`. Each commit starts with the key of a Jira child issue of {epic}; \
-                 `kit epic status` lists them.",
-                j.url(epic)
-            );
-            let title = format!("{epic}: {summary}");
-            let r = gh(
-                root,
-                &[
-                    "pr", "create", "--draft", "--base", &home, "--head", epic, "--title", &title,
-                    "--body", &body,
-                ],
-            )?;
-            if r.code != 0 {
-                return Err(format!("gh pr create: {}", either(&r)));
-            }
-            r.stdout.trim().lines().last().unwrap_or("").to_string()
-        }
+            })
+            .unwrap_or_else(|| epic.to_string());
+        let body = format!(
+            "Jira epic: [{epic}]({})\n\nOpened by `kit epic start`. Each commit starts with the key of a Jira child issue of {epic}; \
+             `kit epic status` lists them.",
+            j.url(epic)
+        );
+        let title = format!("{epic}: {summary}");
+        draft_pr(root, epic, &home, &title, &body)?
     };
     let _ = git_out(
         root,
@@ -578,7 +581,8 @@ pub fn ensure_pr(j: &Jira, root: &Path, epic: &str, summary: Option<&str>) -> R<
     Ok(url)
 }
 
-fn push_branch(root: &Path, epic: &str) -> R<()> {
+/// Push `epic`'s local branch to origin (and track it): the epic flow's PR head, and `[land] pr`'s.
+pub fn push_branch(root: &Path, epic: &str) -> R<()> {
     let spec = format!("refs/heads/{epic}:refs/heads/{epic}");
     let r = git_out(
         root,

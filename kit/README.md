@@ -190,6 +190,7 @@ gate = "scripts/gate --affected --fix"   # run before and after the merge; a fai
 enqueue = "cargo xtask campaign enqueue" # gets each machine deferral as one JSON line on stdin
 ledger = "plan/deferred.toml"            # after-engine, agent and human deferrals (default deferred.toml)
 skip_labels = ["deferred:human"]         # kit issues land leaves these out (needs a person)
+pr = true                                # kit merge opens a draft PR into main instead of landing (below)
 ```
 
 ## Commands
@@ -387,6 +388,17 @@ as it does when that probe fails (the release itself has already succeeded). So 
 step runs `kit brew sync hl-bear --expect "$VERSION" --push --if-tapped`, a no-op until the GitHub
 repo goes public.
 
+### The PR flow: worktree work lands as a draft PR
+
+`pr = true` under `[land]` in the main checkout's `.devkit.toml` changes what `kit merge` (and the
+Stop and SubagentStop hooks) do with a worktree. Nothing lands. The worktree's branch is pushed to
+origin (a jj workspace's work goes to a bookmark `pr/<workspace>`) and `gh pr create --draft` opens
+a draft PR into the integration branch, or finds the open one; `kit merge` prints its URL. The
+local integration branch never moves, and neither the branch nor the worktree is removed, so review
+can continue there. Merging the PR on GitHub is what lands the work. `--squash` doesn't apply: the
+commits go up as they are. `--onto BOOKMARK` (jj) still names the land target, and the PR goes into
+that bookmark. Off by default, and the epic flow doesn't use it.
+
 ## The epic flow: main only by pull request, work on a Jira epic
 
 Repos kit owns (HutsonLabs) take the main flow: work lands on main and `kit push` pushes it. A repo
@@ -542,7 +554,8 @@ Agents share each machine's disk. Two pieces keep it usable (`hooks/guard.rs` an
   `git clone` as a second checkout; `git branch -D` of work that is in neither main nor a remote;
   `git switch`/`checkout` of another branch (or `gh pr checkout`) in the main checkout; in jj
   repos, git writes and interactive jj ([jj](#jj-jujutsu-over-git)). The main
-  session (hook input without `agent_id`) also may not EnterWorktree or `cd` into a worktree: work
+  session (hook input without `agent_id`) also may not EnterWorktree (in a jj repo it may enter its
+  own worktree, a jj workspace) or `cd` into a worktree: work
   that needs one goes to a subagent with `isolation: "worktree"`, which lands it with `kit merge`.
   With `site_from_main`, also dev servers run from a worktree. Writes outside the repo (its main
   checkout and `.worktrees/`) are denied too, with a pointer to `.scratch/`: see
@@ -597,7 +610,9 @@ act on, and the path. Subagents' reports to their parent are not capped. Where C
 **Files stay in the repo.** The guard denies any write outside the repo: an Edit/Write/NotebookEdit
 path, or in Bash a `>`/`>>`/`&>` redirect, `tee`, `mkdir`/`touch`, the destination of
 `cp`/`mv`/`ln`/`install`/`rsync`, `curl -o`, `wget -O`, or `mktemp` without `-p`. Paths under
-`$TMPDIR` or `$CLAUDE_JOB_DIR` count as outside. A few places are allowed: `/dev`, `~/.claude`,
+`$TMPDIR` count as outside. `$CLAUDE_JOB_DIR/…` is read from the environment: under `~/.claude` (the
+job's own dir) it is allowed, and it counts as outside when it's unset or points elsewhere. A few
+places are allowed: `/dev`, `~/.claude`,
 `~/.config/devkit`, and whatever `outside_ok` lists. The deny message points to
 `<checkout>/.scratch/`, which the guard creates with a `.gitignore` of `*`. Outside a git repo,
 nothing is restricted.

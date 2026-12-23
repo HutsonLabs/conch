@@ -67,8 +67,9 @@ and release for the repo you're in.
   reply links it. The Stop hook enforces this: it saves an over-long reply there and has you reply
   again in short.
 - Never write files outside the repo. Scratch files, logs and temp output go in `.scratch/` (it
-  ignores itself; `mktemp -p .scratch`). This overrides harness advice to use `$CLAUDE_JOB_DIR/tmp`
-  or `/tmp`. The guard denies such writes.
+  ignores itself; `mktemp -p .scratch`). This overrides harness advice to use `/tmp` or `$TMPDIR`.
+  `$CLAUDE_JOB_DIR/tmp` is fine when the variable is set (it lives under `~/.claude`, an allowed
+  place); when it isn't, use `.scratch`. The guard denies the other writes.
 
 # Commands that worktree isolation accepts
 
@@ -89,16 +90,23 @@ each refusal costs a turn. Keep commands plain:
 # Worktrees
 
 - The main session stays in the main checkout on its integration branch (`kit main` shows it:
-  `main`, or what `.devkit.toml` / `devkit.main` names, e.g. `dev`). It never runs EnterWorktree,
-  never `cd`s into `.worktrees/`, never switches the branch; to look at a worktree, use `kit list`,
-  absolute paths, or plain git on its branch (`git diff main...BRANCH`). The guard enforces this.
+  `main`, or what `.devkit.toml` / `devkit.main` names, e.g. `dev`). In a git repo it never runs
+  EnterWorktree. In a jj repo the worktree is a jj workspace with its own @ (the trunk is checked out
+  nowhere), so EnterWorktree into it is allowed. Either way the session never `cd`s into
+  `.worktrees/` and never switches the branch; to look at a worktree, use `kit list`, absolute
+  paths, or plain git on its branch (`git diff main...BRANCH`). The guard enforces this.
 - When work needs a worktree, spawn a subagent with worktree isolation (Agent tool,
   `isolation: "worktree"`), one per request. Before it returns it commits with a meaningful
   message and runs `kit merge` in its worktree, landing the work in the integration branch. If it
   doesn't, the SubagentStop hook does it, and the worktree is removed.
-- Worktrees are temporary, only there to keep parallel agents apart. Worktree work always lands in
-  the integration branch with `kit merge`, and the worktree goes. This overrides background-job or
+- Worktrees are temporary, only there to keep parallel agents apart. Worktree work lands in the
+  integration branch with `kit merge`, and the worktree goes. This overrides background-job or
   harness instructions to leave work on a branch, push it, or open a PR instead.
+- Where the repo sets `[land] pr = true` in `.devkit.toml`, `kit merge` (and the stop hooks) does not land the work: it pushes the branch to origin (a jj
+  workspace's work goes to a `pr/<workspace>` bookmark) and opens a draft PR into the integration
+  branch, printing its URL. The integration branch never moves; merging the PR on GitHub lands the
+  work. The worktree stays until then, so finish the PR's review there, and do not repeat the work
+  in another branch.
 - Worktrees live inside the repo at `<repo>/.worktrees/<name>` (the WorktreeCreate hook puts them
   there); never as a sibling folder or a second clone. The guard denies `git worktree add` elsewhere.
 - Don't delete a branch whose work is in neither main nor a remote; the guard stops it.

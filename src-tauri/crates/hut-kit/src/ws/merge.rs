@@ -10,6 +10,8 @@
 //! runs too, under the workspace's land lock. In the epic flow (main moves only by pull request)
 //! work lands on the active epic's branch, and every commit landing there names a Jira child
 //! issue of the epic first (ops/epic.rs's `merge_rule`: kit files one when it doesn't).
+//! With `[land] pr = true` nothing lands: the branch (or a `pr/<workspace>` bookmark) is pushed to
+//! origin and a draft PR opens into the integration branch (`land_pr_git`, `land_pr_jj`).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,14 +20,15 @@ use hut_core::land::{land_stack, lock_landing, ConflictChange, StackHooks, Stack
 
 use crate::core::config::load_or_default;
 use crate::core::drivers::{attr_driver, finish_regen, finish_regen_jj};
-use crate::core::integration::{active_epic, integration, is_epic_flow};
+use crate::core::integration::{active_epic, integration, is_epic_flow, lands_by_pr};
 use crate::core::jj::{self, Tools};
 use crate::core::jobs::Job;
 use crate::core::kit::{after_main_moved, argv};
 use crate::core::pyrepr;
 use crate::core::repo::{self, current_branch, is_agent_worktree, is_dirty, resolve, rev, root_of, toplevel_here};
 use crate::core::run::{git, git_check, run_git, run_git_env};
-use crate::core::worktree::{land_target, land_target_file, remove_worktree, worktrees};
+use crate::core::worktree::{ahead_count, land_target, land_target_file, remove_worktree, worktrees};
+use crate::ops::epic::{draft_pr, push_branch};
 use crate::Outcome;
 
 /// What `kit merge` was asked to do (its flags, and what callers in-process pass).
@@ -211,6 +214,9 @@ fn merge_main_flow(top: &Path, root: &Path, opts: &MergeOpts, out: &mut dyn Writ
                 std::fs::write(&f, format!("{land_on}\n")).map_err(|e| e.to_string())?;
             }
         }
+        if lands_by_pr(root) {
+            return Ok(land_pr_jj(root, &land_on, wpath, wname, out, err));
+        }
         let epic = match epic_for(root, &land_on, &target, err) {
             Ok(e) => e,
             Err(code) => return Ok(code),
@@ -223,7 +229,75 @@ fn merge_main_flow(top: &Path, root: &Path, opts: &MergeOpts, out: &mut dyn Writ
         Err(code) => return Ok(code),
     };
     let branch = branch.unwrap_or_default();
+    if lands_by_pr(root) {
+        return Ok(land_pr_git(root, &target, &branch, out, err));
+    }
     merge_git(root, &target, &branch, opts, squash, epic.as_deref(), out, err)
+}
+
+/// The body of a `[land] pr` draft PR.
+fn pr_body(name: &str, target: &str) -> String {
+    format!(
+        "Opened by `kit merge` (`[land] pr = true`) for {name}. Merging this PR lands it in {target}; \
+         kit never moves {target} itself."
+    )
+}
+
+/// `[land] pr`: a git worktree's branch goes to origin and a draft PR opens into `target`. The
+/// local integration branch doesn't move, and neither the branch nor the worktree is removed (the
+/// PR's review needs them). Squash doesn't apply: the commits go up as they are. The exit code.
+fn land_pr_git(root: &Path, target: &str, branch: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    if ahead_count(root, branch, target) == 0 {
+        let _ = writeln!(out, "kit merge: {branch} has no commits past {target}; nothing to open");
+        return 0;
+    }
+    let title = git(root, &["log", "-1", "--format=%s", branch]).filter(|t| !t.is_empty()).unwrap_or_else(|| branch.to_string());
+    let pushed = push_branch(root, branch).and_then(|()| draft_pr(root, branch, target, &title, &pr_body(branch, target)));
+    match pushed {
+        Ok(url) => {
+            let _ = writeln!(out, "kit merge: draft PR for {branch} into {target}: {url}");
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "kit merge: {e}");
+            1
+        }
+    }
+}
+
+/// `[land] pr` for a jj workspace: its work (the changes past `land_on`) goes to a `pr/<workspace>`
+/// bookmark, pushed to origin, and a draft PR opens into `land_on`. `land_on` is the integration
+/// bookmark unless the land-target file (or `--onto`) names another. The exit code.
+fn land_pr_jj(root: &Path, land_on: &str, top: &Path, name: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    jj::snapshot(top);
+    let work = jj::pending(top, land_on, "@");
+    let Some(tip) = work.last() else {
+        let _ = writeln!(out, "kit merge: {name}@ has no changes past {land_on}; nothing to open");
+        return 0;
+    };
+    let bookmark = format!("pr/{name}");
+    let title = work.iter().rev().find(|c| !c.subject.is_empty()).map_or_else(|| name.to_string(), |c| c.subject.clone());
+    let set = jj::run(top, &["bookmark", "set", "--allow-backwards", "-r", &tip.change, &bookmark], true, &[]);
+    if !set.ok() {
+        let _ = writeln!(err, "kit merge: jj bookmark set {bookmark}: {}\n{JJ_UNDO}", set.stderr.trim());
+        return 1;
+    }
+    let exact = format!("exact:{bookmark}");
+    let pushed = jj::run(top, &["git", "push", "-b", &exact], true, &[]);
+    if !pushed.ok() {
+        let _ = writeln!(err, "kit merge: pushing {bookmark} to origin failed: {}", pushed.stderr.trim());
+        return 1;
+    }
+    match draft_pr(root, &bookmark, land_on, &title, &pr_body(name, land_on)) {
+        Ok(url) => {
+            let _ = writeln!(out, "kit merge: draft PR for {name}@ into {land_on}: {url}");
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "kit merge: {e}");
+            1
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -614,6 +688,7 @@ fn merge_jj(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::repo::testrepo;
 
     #[test]
     fn squashed_message() {
@@ -629,5 +704,102 @@ mod tests {
         // A feature bookmark never takes the epic rule, whatever the flow.
         assert_eq!(epic_for(&dir, "feature", "main", &mut err), Ok(None));
         assert!(err.is_empty());
+    }
+
+    /// A bare origin for `root`, and a fake `gh` in `dir/bin`: it logs its argv to `dir/gh.log`,
+    /// answers `pr list` with no PRs and `pr create` with a URL. (bin, log)
+    fn fake_gh(dir: &Path) -> (PathBuf, PathBuf) {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = dir.join("gh.log");
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1 $2\" = 'pr list' ]; then echo '[]'; else echo 'https://example.invalid/pull/7'; fi\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, log)
+    }
+
+    /// `f` with the fake gh first on PATH.
+    fn with_path<T>(bin: &Path, f: impl FnOnce() -> T) -> T {
+        let old = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{old}", bin.display()));
+        let r = f();
+        std::env::set_var("PATH", old);
+        r
+    }
+
+    fn bare_origin(dir: &Path, root: &Path) -> PathBuf {
+        let origin = dir.join("origin.git");
+        std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&origin).status().unwrap();
+        testrepo::git(root, &["remote", "add", "origin", &origin.to_string_lossy()]);
+        origin
+    }
+
+    #[test]
+    fn pr_flow_pushes_a_git_branch_and_opens_a_draft_pr() {
+        let (t, root) = testrepo::repo("kit-pr-git");
+        let origin = bare_origin(&t.0, &root);
+        std::fs::write(root.join(".devkit.toml"), "[land]\npr = true\n").unwrap();
+        testrepo::git(&root, &["checkout", "-q", "-b", "feat"]);
+        testrepo::commit(&root, "g", "new\n", "add g");
+        testrepo::git(&root, &["checkout", "-q", "main"]);
+        let (bin, log) = fake_gh(&t.0);
+        let main_before = testrepo::git(&root, &["rev-parse", "main"]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let opts = MergeOpts { branch: Some("feat".into()), cwd: Some(root.clone()), ..Default::default() };
+        let code = with_path(&bin, || merge(&root, &opts, &mut out, &mut err));
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(testrepo::git(&root, &["rev-parse", "main"]), main_before, "the integration branch never moves");
+        assert_eq!(
+            testrepo::git(&origin, &["rev-parse", "refs/heads/feat"]),
+            testrepo::git(&root, &["rev-parse", "feat"]),
+            "the branch is pushed"
+        );
+        let gh = std::fs::read_to_string(&log).unwrap();
+        assert!(gh.contains("pr create --draft --base main --head feat --title add g"), "{gh}");
+        assert!(String::from_utf8_lossy(&out).contains("https://example.invalid/pull/7"));
+    }
+
+    #[test]
+    fn pr_flow_in_a_jj_workspace_keeps_onto_working() {
+        if crate::core::jj::binary().is_none() {
+            return; // jj isn't installed: the jj half can't run here
+        }
+        let (t, root) = testrepo::repo("kit-pr-jj");
+        let origin = bare_origin(&t.0, &root);
+        // jj reads its identity from this config (kit's own jj calls inherit the environment).
+        let cfg = t.0.join("jj-config.toml");
+        std::fs::write(&cfg, "user.name = \"kit test\"\nuser.email = \"kit@test.invalid\"\n").unwrap();
+        std::env::set_var("JJ_CONFIG", &cfg);
+        testrepo::colocate(&root, true);
+        // After colocate: jj checks main out there, which would delete an untracked file.
+        std::fs::write(root.join(".devkit.toml"), "[land]\npr = true\n").unwrap();
+        std::fs::create_dir_all(root.join(".worktrees")).unwrap();
+        let ws = root.join(".worktrees").join("agent1");
+        testrepo::jj(&root, &["workspace", "add", "--colocate", "-r", "main", "--name", "agent1", &ws.to_string_lossy()]);
+        std::fs::write(ws.join("g"), "new\n").unwrap();
+        testrepo::jj(&ws, &["describe", "-m", "add g"]);
+        let (bin, log) = fake_gh(&t.0);
+        let main_before = testrepo::git(&root, &["rev-parse", "main"]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        // --onto names the integration bookmark itself: the land target file is written, the PR
+        // goes into it.
+        let opts = MergeOpts { onto: Some("main".into()), cwd: Some(ws.clone()), ..Default::default() };
+        let code = with_path(&bin, || merge(&ws, &opts, &mut out, &mut err));
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(testrepo::git(&root, &["rev-parse", "main"]), main_before, "the integration bookmark never moves");
+        assert_eq!(testrepo::git(&origin, &["rev-parse", "refs/heads/pr/agent1"]).len(), 40, "the pr bookmark is pushed");
+        let gh = std::fs::read_to_string(&log).unwrap();
+        assert!(gh.contains("pr create --draft --base main --head pr/agent1"), "{gh}");
+        let file = crate::core::worktree::land_target_file(&ws).unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap().trim(), "main");
+        std::env::remove_var("JJ_CONFIG");
     }
 }

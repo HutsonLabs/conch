@@ -22,7 +22,7 @@ struct Case {
     _lock: MutexGuard<'static, ()>,
 }
 
-const ENV: &[&str] = &["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"];
+const ENV: &[&str] = &["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "CLAUDE_JOB_DIR"];
 
 impl Drop for Case {
     fn drop(&mut self) {
@@ -57,6 +57,7 @@ impl Case {
         std::env::set_var("XDG_CONFIG_HOME", format!("{home}/.config"));
         std::env::set_var("GIT_CONFIG_GLOBAL", &gitcfg);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::remove_var("CLAUDE_JOB_DIR");
         let mut c = Case { tmp, home, root: String::new(), saved, _lock: lock };
         c.root = c.repo("repo");
         c
@@ -586,6 +587,19 @@ fn enter_worktree_is_for_subagents() {
 }
 
 #[test]
+fn enter_worktree_is_allowed_in_a_jj_repo() {
+    let (t, ws, _) = jj_case();
+    // A jj repo's worktree is a jj workspace, so the parent may enter it.
+    assert!(t.run(t.input("EnterWorktree", None, None, None), "", 500.0).is_none());
+    // A git repo keeps the ban.
+    let g = t.repo("gitonly");
+    assert!(reason(&t.run(t.input("EnterWorktree", None, Some(&g), None), "", 500.0))
+        .starts_with("Don't EnterWorktree from the main session. Stay in the main checkout ("));
+    // The cd ban holds in jj repos too.
+    has(&t.denied(&format!("cd {ws} && ls")), "Don't cd into the worktree", "jj cd");
+}
+
+#[test]
 fn parent_cant_cd_into_a_worktree() {
     let t = Case::new();
     let wt = t.worktree(&t.root, "x");
@@ -648,7 +662,8 @@ fn edit_tools() {
         r,
         format!(
             "Keep files in the repo: {tmp}/notes.md is outside {0}. Put scratch files, logs and temp output in \
-             {0}/.scratch/ (gitignored), not /tmp, $TMPDIR or $CLAUDE_JOB_DIR; `mktemp -p {0}/.scratch`. Other \
+             {0}/.scratch/ (gitignored), not /tmp or $TMPDIR (a $CLAUDE_JOB_DIR under ~/.claude is fine); \
+             `mktemp -p {0}/.scratch`. Other \
              allowed places: ~/.claude, ~/.config/devkit, and outside_ok in ~/.config/devkit/hygiene.toml.",
             t.root
         )
@@ -666,6 +681,31 @@ fn edit_tools() {
         ("cwd".into(), Value::Str(t.root.clone())),
     ]);
     has(&reason(&guard(&nb, &Ctx::default()).unwrap()), "is outside", "notebook");
+}
+
+#[test]
+fn claude_job_dir_resolves_from_the_environment() {
+    let t = Case::new();
+    let job = format!("{}/.claude/jobs/j1", t.home);
+    std::fs::create_dir_all(&job).unwrap();
+    std::env::set_var("CLAUDE_JOB_DIR", &job);
+    // Under ~/.claude, both spellings, for Bash and the edit tools.
+    assert!(t.decide("echo x > $CLAUDE_JOB_DIR/tmp/a").is_none());
+    assert!(t.decide("echo x > ${CLAUDE_JOB_DIR}/tmp/a").is_none());
+    assert!(t.edit("$CLAUDE_JOB_DIR/tmp/a", "Write", None).is_none());
+    // $TMPDIR and /tmp stay outside whatever the job dir is.
+    has(&t.denied("echo x > $TMPDIR/a"), ".scratch", "TMPDIR");
+    has(&reason(&t.edit("$TMPDIR/a", "Write", None)), "$TMPDIR/a is outside", "TMPDIR edit");
+    // A job dir outside the allowed places is denied at its resolved path.
+    std::env::set_var("CLAUDE_JOB_DIR", "/tmp/x");
+    let tmp = py::realpath("/tmp");
+    has(&t.denied("echo x > $CLAUDE_JOB_DIR/tmp/a"), &format!("{tmp}/x/tmp/a is outside"), "job dir in /tmp");
+    // Unset (or empty) stays outside, as before.
+    std::env::set_var("CLAUDE_JOB_DIR", "");
+    has(&t.denied("echo x > $CLAUDE_JOB_DIR/tmp/a"), ".scratch", "empty job dir");
+    std::env::remove_var("CLAUDE_JOB_DIR");
+    has(&t.denied("echo x > ${CLAUDE_JOB_DIR}/tmp/a"), ".scratch", "unset job dir");
+    has(&reason(&t.edit("$CLAUDE_JOB_DIR/tmp/a", "Write", None)), "is outside", "unset edit");
 }
 
 #[test]

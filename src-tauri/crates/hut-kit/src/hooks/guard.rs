@@ -435,9 +435,33 @@ fn expand(p: &str) -> String {
     }
 }
 
+/// `$CLAUDE_JOB_DIR/…` or `${CLAUDE_JOB_DIR}/…` with the variable filled in from the environment:
+/// Some(the path), None when the path doesn't start with the variable, or Some(the path as written)
+/// when the variable is unset or empty (nothing to resolve it to, so it stays outside).
+fn with_job_dir(path: &str) -> Option<String> {
+    for v in ["${CLAUDE_JOB_DIR}", "$CLAUDE_JOB_DIR"] {
+        let Some(rest) = path.strip_prefix(v) else { continue };
+        if !(rest.is_empty() || rest.starts_with('/')) {
+            continue;
+        }
+        return Some(match std::env::var("CLAUDE_JOB_DIR").ok().filter(|d| !d.is_empty()) {
+            Some(dir) => format!("{}{rest}", dir.trim_end_matches('/')),
+            None => path.to_string(),
+        });
+    }
+    None
+}
+
 /// The resolved path when writing it would land outside the repo (and the allowed places).
+/// `$TMPDIR` and `/tmp` are always outside; `$CLAUDE_JOB_DIR` is the job's own dir (under
+/// ~/.claude, an allowed place) once the variable is filled in, and outside while it isn't set.
 fn outside_repo(path: &str, here: &str, repo: &str, cfg: &Config) -> R<Option<String>> {
-    if ["$TMPDIR", "${TMPDIR}", "$CLAUDE_JOB_DIR", "${CLAUDE_JOB_DIR}"].iter().any(|v| path.starts_with(v)) {
+    if ["$TMPDIR", "${TMPDIR}"].iter().any(|v| path.starts_with(v)) {
+        return Ok(Some(path.to_string()));
+    }
+    let job = with_job_dir(path);
+    let path = job.as_deref().unwrap_or(path);
+    if path.starts_with("$CLAUDE_JOB_DIR") || path.starts_with("${CLAUDE_JOB_DIR}") {
         return Ok(Some(path.to_string()));
     }
     if path.is_empty() || path == "-" || path.contains('$') || path.contains('`') {
@@ -504,7 +528,7 @@ fn writes_check(data: &Value, cwd: &str, cfg: &Config) -> R<Option<Value>> {
         if let Some(bad) = outside_repo(&path, &here, &repo, cfg)? {
             return Ok(Some(deny(&format!(
                 "Keep files in the repo: {bad} is outside {repo}. Put scratch files, logs and temp \
-                 output in {}/ (gitignored), not /tmp, $TMPDIR or $CLAUDE_JOB_DIR; \
+                 output in {}/ (gitignored), not /tmp or $TMPDIR (a $CLAUDE_JOB_DIR under ~/.claude is fine); \
                  `mktemp -p {top}/.scratch`. Other allowed places: ~/.claude, ~/.config/devkit, \
                  and outside_ok in ~/.config/devkit/hygiene.toml.",
                 scratch_dir(&top)
@@ -719,7 +743,8 @@ fn subagent_hint(root: &str, target: &str) -> String {
     )
 }
 
-/// The parent session (hook input without agent_id) never moves into a worktree.
+/// The parent session (hook input without agent_id) never moves into a git worktree. It may
+/// EnterWorktree a jj repo's workspace (see below), but it never cds into any worktree.
 fn parent_hop(data: &Value, cwd: &str, cds: &[String]) -> R<Option<Value>> {
     if data.get("agent_id")?.is_some_and(Value::truthy) {
         return Ok(None);
@@ -728,6 +753,11 @@ fn parent_hop(data: &Value, cwd: &str, cds: &[String]) -> R<Option<Value>> {
     if tool_name(data)? == Some("EnterWorktree") {
         let Some(start) = start else { return Ok(None) };
         let root = kit::root_of(&start)?;
+        // A jj repo's worktree is a jj workspace (the WorktreeCreate hook makes it): its @ is
+        // isolated and the trunk is checked out nowhere, so the parent may enter it.
+        if py::isdir(&py::join(&root, ".jj")) {
+            return Ok(None);
+        }
         return Ok(Some(deny(&format!(
             "Don't EnterWorktree from the main session. {}",
             subagent_hint(&root, &kit::home_branch(&root)?)

@@ -157,6 +157,10 @@ pub struct Land {
     pub gate: Option<String>,
     pub enqueue: Option<String>,
     pub ledger: Option<String>,
+    /// `pr = true`: `kit merge` and the stop hooks push a worktree's branch to origin and open a
+    /// draft PR into the integration branch, instead of landing it there (core/integration.rs
+    /// `lands_by_pr`). Off by default.
+    pub pr: Option<bool>,
     /// kit issues land leaves issues with these labels out (Python's default: ["deferred:human"]).
     pub skip_labels: Option<Vec<String>>,
 }
@@ -420,6 +424,7 @@ path = ["Cargo.lock", "x/*.lock"]
 run = "cargo update -w --offline"
 [land]
 gate = "scripts/gate"
+pr = true
 other = true
 [release]
 run = "scripts/release.sh {version}"
@@ -441,6 +446,7 @@ relaunch = false
         assert_eq!(m.derive[0].outputs.list(), vec!["index.html"]);
         assert_eq!(m.merge[0].path.list().len(), 2);
         assert_eq!(m.land.as_ref().unwrap().gate.as_deref(), Some("scripts/gate"));
+        assert_eq!(m.land.as_ref().unwrap().pr, Some(true));
         assert_eq!(m.ledger(), "deferred.toml");
         assert_eq!(m.trace.as_ref().unwrap().root.list(), vec!["site", "static"]);
         assert_eq!(m.device[0].relaunch, Some(false));

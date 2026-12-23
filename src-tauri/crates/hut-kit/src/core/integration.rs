@@ -94,6 +94,14 @@ pub fn active_epic(top: &Path) -> Option<String> {
     (is_epic_key(&pinned) && rev(&root, &format!("refs/heads/{pinned}")).is_some()).then_some(pinned)
 }
 
+/// Whether worktree work lands as a draft PR (`[land] pr = true` in the main checkout's
+/// .devkit.toml) instead of moving the integration branch: `kit merge` pushes the branch to origin
+/// and opens the PR (ws/merge.rs), and nothing moves the local integration branch.
+pub fn lands_by_pr(top: &Path) -> bool {
+    let root = root_of(top).unwrap_or_else(|| top.to_path_buf());
+    load_or_default(&root).land.and_then(|l| l.pr).unwrap_or(false)
+}
+
 /// The integration branch (kit's `integration`).
 pub fn integration(top: &Path) -> String {
     integration_source(top).0

@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use super::common::{flag, head, s, s_or_empty, splitlines, strip, R};
+use crate::core::integration::lands_by_pr;
 use crate::core::jj;
 use crate::core::pyjson::{self, Py};
 use crate::core::repo::{common_state, git_dir, is_dirty, name_of, py_str, root_of};
@@ -180,6 +181,9 @@ pub fn land_here(data: &Py, top: &Path, root: &Path, target: &str, remove: bool)
     let (code, why) = kit_merge(root, &branch, message, !remove);
     if code == 0 {
         land_blocks(root, &key, &branch, false, true);
+        if lands_by_pr(root) {
+            return Ok(Some(note(format!("kit: {why}"))));
+        }
         let kept = if remove { String::new() } else { format!(" (kept {tops})") };
         return Ok(Some(note(format!("kit: landed {branch} in {target}{kept}"))));
     }
@@ -231,6 +235,9 @@ fn land_workspace(data: &Py, root: &Path, target: &str, top: &Path, remove: bool
     let (code, why) = kit_merge(root, &name, message, !remove);
     if code == 0 {
         land_blocks(root, &key, &name, false, true);
+        if lands_by_pr(root) {
+            return Some(note(format!("kit: {why}")));
+        }
         let kept = if remove { String::new() } else { format!(" (kept {tops})") };
         return Some(note(format!("kit: landed {name}@ in {target}{kept}")));
     }
