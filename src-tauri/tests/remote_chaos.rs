@@ -713,7 +713,7 @@ impl Drop for OtherVersion {
 /// upgrade is lost, the old client keeps seeing every line, and the new
 /// app's tab shows each line once.
 #[test]
-fn a_new_app_takes_a_shell_over_from_a_legacy_hut_server_daemon() {
+fn a_new_app_takes_a_shell_over_from_a_legacy_conch_server_daemon() {
     if !enabled("remote_chaos") {
         return;
     }

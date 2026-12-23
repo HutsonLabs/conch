@@ -120,7 +120,7 @@ fn host_is_this_machine_when_it_is_a_target() {
 }
 
 #[test]
-fn cargo_args_build_hut_server_for_the_target_into_the_given_dir() {
+fn cargo_args_build_conch_server_for_the_target_into_the_given_dir() {
     let dir = Path::new("/tmp/hut-dev-target");
     let cross = DevBuild { target: Target::X86_64Linux, cargo: Cargo::Zigbuild, compress: true };
     assert_eq!(

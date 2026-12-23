@@ -532,7 +532,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_needle_is_the_record_as_hut_server_writes_it() {
+    fn the_needle_is_the_record_as_conch_server_writes_it() {
         let json = serde_json::to_string(&record("hut_a", 10, 11)).unwrap();
         assert!(json.contains(&record_needle("hut_a")));
         assert!(json.contains(&format!("{},\"pid\":10,", record_needle("hut_a"))));

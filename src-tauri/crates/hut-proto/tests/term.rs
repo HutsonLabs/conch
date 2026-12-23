@@ -84,7 +84,7 @@ fn snapshot_replies_with_the_holders_snapshot() {
 }
 
 #[test]
-fn spawn_mirrors_hut_server_hold() {
+fn spawn_mirrors_conch_server_hold() {
     let env = BTreeMap::from([("HUT_THEME".to_string(), "dark".to_string())]);
     pinned(
         Spawn { pane: "p1".into(), cwd: "/srv/app".into(), env, argv: vec!["zsh".into(), "-l".into()], cols: 100, rows: 30, shell_integration: false },

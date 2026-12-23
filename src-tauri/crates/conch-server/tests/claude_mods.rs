@@ -132,7 +132,7 @@ fn a_server_registers_the_mods_with_its_hosts_claude_and_a_disable_survives_rest
     // Wait for the session's own daemon (whose start-up sync ran too) to go
     // quiet, then stop it: what follows counts that daemon's calls.
     let pid = host.home.daemon_pid("ws");
-    kill_if_hut_server(pid);
+    kill_if_conch_server(pid);
     assert!(wait_dead(pid, WAIT));
 
     // A restart: the sync only looks; the disable stands.

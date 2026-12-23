@@ -251,7 +251,7 @@ impl Drop for Home {
         for root in roots {
             for pid_file in find_named(&root, "server.pid") {
                 if let Some(pid) = read_pid(&pid_file) {
-                    kill_if_hut_server(pid);
+                    kill_if_conch_server(pid);
                 }
             }
         }
@@ -330,7 +330,7 @@ pub fn wait_dead(pid: u32, timeout: Duration) -> bool {
     wait_until(timeout, || !pid_alive(pid))
 }
 
-pub fn kill_if_hut_server(pid: u32) {
+pub fn kill_if_conch_server(pid: u32) {
     if matches!(ps(pid), Some((_, cmd)) if cmd.contains("conch-server") || cmd.contains("conch-server")) {
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
