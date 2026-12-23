@@ -1,6 +1,7 @@
 // Loopback tests of the direct listener (direct/mod.rs): the PQ-only pair, the
 // refusals, the identity pin, the device-key check, and admission by account
-// key (direct/admit.rs, CD11). The client here is a bare rustls client built
+// key (direct/admit.rs, CD11) and by account password (CD12, direct/password.rs).
+// The client here is a bare rustls client built
 // the way a device must build one; hut-client's DirectTransport sends no device
 // key yet (CD13, see mod.rs), so admission tests drive the device side by hand.
 
@@ -13,8 +14,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hut_proto::admission::{
-    encode_message, key_message, AdmitChallenge, AdmitKeyProof, AdmitMethod, AdmitResult, MessageDecoder, EXPORTER_LABEL,
-    EXPORTER_LEN,
+    encode_message, key_message, AdmitChallenge, AdmitChoice, AdmitKeyProof, AdmitMethod, AdmitPassword, AdmitResult, MessageDecoder,
+    EXPORTER_LABEL, EXPORTER_LEN,
 };
 use hut_proto::codec::{encode_frame, FrameDecoder};
 use hut_proto::envelope::{Envelope, Payload};
@@ -26,7 +27,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 
-use super::{serve, serve_with, Server, ED25519_SPKI_PREFIX};
+use super::password::{AccountCheck, Guard, Unavailable};
+use super::{serve, serve_with, serve_with_guard, Server, ED25519_SPKI_PREFIX};
 use crate::devices;
 use crate::identity;
 use crate::opener;
@@ -259,7 +261,7 @@ fn an_unlisted_device_key_is_refused_before_any_frame_is_read() {
     // An unlisted key may only ask for admission: it gets a challenge, and the
     // daemon is never connected to.
     let challenge: AdmitChallenge = read_message(&mut tls);
-    assert_eq!(challenge.methods, ["key"]);
+    assert_eq!(challenge.methods, ["key", "password"]);
     tls.write_all(&frame()).unwrap();
     fake.stdin.set_nonblocking(true).unwrap();
     assert!(fake.stdin.accept().is_err(), "the daemon was never connected to");
@@ -277,7 +279,7 @@ fn a_device_revoked_after_admission_is_refused() {
     let config = client_config(pq(), pin_of(data.path()), Some(&device));
     let mut tls = handshake(&server, config).expect("the handshake proves the key");
     let challenge: AdmitChallenge = read_message(&mut tls);
-    assert_eq!(challenge.methods, ["key"], "a revoked key is unlisted, so it may only ask for admission");
+    assert_eq!(challenge.methods, ["key", "password"], "a revoked key is unlisted, so it may only ask for admission");
     fake.stdin.set_nonblocking(true).unwrap();
     assert!(fake.stdin.accept().is_err());
 }
@@ -421,6 +423,7 @@ fn read_message<M: prost::Message + Default>(tls: &mut StreamOwned<ClientConnect
 /// the server's answer.
 fn prove(tls: &mut StreamOwned<ClientConnection, TcpStream>, claimed: &hut_proto::keys::PublicKey, sign: impl Fn(&[u8]) -> Vec<u8>) -> (Vec<u8>, AdmitResult) {
     let challenge: AdmitChallenge = read_message(tls);
+    tls.write_all(&encode_message(&AdmitChoice { method: "key".into() })).unwrap();
     let mut exporter = [0u8; EXPORTER_LEN];
     tls.conn.export_keying_material(&mut exporter[..], EXPORTER_LABEL, None).unwrap();
     let proof = AdmitKeyProof { key: claimed.to_string(), signature: sign(&key_message(&challenge.nonce, &exporter)) };
@@ -522,6 +525,7 @@ fn a_proof_replayed_on_another_session_is_refused() {
     // exporter and nonce, so it fails here.
     let mut tls = handshake(&server, client_config(pq(), pin_of(data.path()), Some(&second))).unwrap();
     let _challenge: AdmitChallenge = read_message(&mut tls);
+    tls.write_all(&encode_message(&AdmitChoice { method: "key".into() })).unwrap();
     tls.write_all(&captured).unwrap();
     let result: AdmitResult = read_message(&mut tls);
     assert!(!result.admitted);
@@ -529,3 +533,160 @@ fn a_proof_replayed_on_another_session_is_refused() {
     let listed: Vec<_> = devices::list(data.path()).unwrap().into_iter().map(|d| d.key).collect();
     assert_eq!(listed, vec![first.key.clone()], "only the first device was admitted");
 }
+
+// ---------------------------------------------------------------------------
+// Admission by account password (CD12, #81)
+// ---------------------------------------------------------------------------
+
+/// The account the fake host runs as, and its password.
+const HOST_ACCOUNT: &str = "conch-host";
+const HOST_PASSWORD: &str = "correct-horse-battery-staple";
+
+/// An OS check that knows one account and password, and counts its calls.
+struct Checker {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    available: bool,
+}
+
+impl AccountCheck for Checker {
+    fn verify(&self, account: &str, password: &str) -> Result<bool, Unavailable> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !self.available {
+            return Err(Unavailable(3));
+        }
+        Ok(account == HOST_ACCOUNT && password == HOST_PASSWORD)
+    }
+}
+
+fn listen_with_guard(data: &Path, fake: &Fake, keys: std::path::PathBuf, checker: Checker) -> Server {
+    let guard = Guard::new(HOST_ACCOUNT.into(), Box::new(checker));
+    serve_with_guard(&[SocketAddr::from(([127, 0, 0, 1], 0))], data, fake.target(), keys, guard).unwrap()
+}
+
+/// The device side of password admission on a fresh link: take the challenge,
+/// name the method, send `account` and `password`, and read the answer.
+fn admit_with_password(server: &Server, data: &Path, device: &Device, account: &str, password: &str) -> AdmitResult {
+    let mut tls = handshake(server, client_config(pq(), pin_of(data), Some(device))).unwrap();
+    let challenge: AdmitChallenge = read_message(&mut tls);
+    assert_eq!(challenge.methods, vec!["key".to_string(), "password".to_string()], "the host offers both methods");
+    tls.write_all(&encode_message(&AdmitChoice { method: "password".into() })).unwrap();
+    let proof = AdmitPassword { account: account.into(), password: password.into() };
+    tls.write_all(&encode_message(&proof)).unwrap();
+    read_message(&mut tls)
+}
+
+fn no_keys() -> (tempfile::TempDir, std::path::PathBuf) {
+    keys_file("")
+}
+
+#[test]
+fn a_wrong_password_is_refused_and_nothing_is_admitted() {
+    let data = tempfile::tempdir().unwrap();
+    let (_keys_dir, keys) = no_keys();
+    let device = Device::new(60);
+    let fake = Fake::new();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = listen_with_guard(data.path(), &fake, keys, Checker { calls: calls.clone(), available: true });
+
+    let result = admit_with_password(&server, data.path(), &device, HOST_ACCOUNT, "not-the-password");
+    assert!(!result.admitted);
+    assert_eq!(result.reason, "bad_password");
+    assert!(result.host_fingerprint.is_empty(), "a refusal names no host");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the password was checked once");
+    assert!(devices::list(data.path()).unwrap().is_empty(), "nothing was admitted");
+
+    // Another account name, even with the right password, is not this host's login.
+    let result = admit_with_password(&server, data.path(), &device, "someone-else", HOST_PASSWORD);
+    assert_eq!(result.reason, "bad_password");
+    assert!(devices::list(data.path()).unwrap().is_empty());
+}
+
+#[test]
+fn the_right_password_admits_the_device_by_password_and_names_the_host() {
+    let data = tempfile::tempdir().unwrap();
+    let (_keys_dir, keys) = no_keys();
+    let device = Device::new(61);
+    let fake = Fake::new();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = listen_with_guard(data.path(), &fake, keys, Checker { calls, available: true });
+
+    let result = admit_with_password(&server, data.path(), &device, HOST_ACCOUNT, HOST_PASSWORD);
+    assert!(result.admitted, "the right password admits: {result:?}");
+    let host = identity::public_key(data.path()).unwrap().fingerprint().to_string();
+    assert_eq!(result.host_fingerprint, host, "the host's identity fingerprint is in the result, for CD14");
+    let listed = devices::list(data.path()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].key, device.key);
+    assert_eq!(listed[0].how, AdmitMethod::Password);
+}
+
+#[test]
+fn five_failures_lock_the_device_and_the_right_password_is_then_refused_unchecked() {
+    let data = tempfile::tempdir().unwrap();
+    let (_keys_dir, keys) = no_keys();
+    let device = Device::new(62);
+    let fake = Fake::new();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = listen_with_guard(data.path(), &fake, keys, Checker { calls: calls.clone(), available: true });
+
+    for attempt in 1..=super::password::MAX_FAILURES {
+        let result = admit_with_password(&server, data.path(), &device, HOST_ACCOUNT, "wrong");
+        assert_eq!(result.reason, "bad_password", "failure {attempt} is refused as a bad password");
+    }
+    let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(before, super::password::MAX_FAILURES as usize);
+
+    let result = admit_with_password(&server, data.path(), &device, HOST_ACCOUNT, HOST_PASSWORD);
+    assert!(!result.admitted, "locked: even the right password is refused");
+    assert_eq!(result.reason, "rate_limited");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before, "a locked device's password is not checked");
+    assert!(devices::list(data.path()).unwrap().is_empty());
+
+    // Another device key is not locked by this one.
+    let other = Device::new(63);
+    let result = admit_with_password(&server, data.path(), &other, HOST_ACCOUNT, HOST_PASSWORD);
+    assert!(result.admitted, "a different device key is not locked out");
+}
+
+#[test]
+fn a_password_is_not_stored_anywhere_in_the_data_or_keys_files() {
+    let data = tempfile::tempdir().unwrap();
+    let (keys_dir, keys) = no_keys();
+    let device = Device::new(64);
+    let fake = Fake::new();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = listen_with_guard(data.path(), &fake, keys.clone(), Checker { calls, available: true });
+    assert!(admit_with_password(&server, data.path(), &device, HOST_ACCOUNT, HOST_PASSWORD).admitted);
+
+    let mut stack = vec![data.path().to_path_buf(), keys_dir.path().to_path_buf()];
+    let mut seen = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            seen += 1;
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(!bytes.windows(HOST_PASSWORD.len()).any(|w| w == HOST_PASSWORD.as_bytes()), "{} holds the password", path.display());
+        }
+    }
+    assert!(seen >= 1, "the admission wrote a file to check");
+}
+
+#[test]
+fn an_unavailable_account_check_refuses_without_counting_a_failure() {
+    let data = tempfile::tempdir().unwrap();
+    let (_keys_dir, keys) = no_keys();
+    let device = Device::new(65);
+    let fake = Fake::new();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = listen_with_guard(data.path(), &fake, keys, Checker { calls, available: false });
+    for _ in 0..(super::password::MAX_FAILURES + 1) {
+        let result = admit_with_password(&server, data.path(), &device, HOST_ACCOUNT, HOST_PASSWORD);
+        assert_eq!(result.reason, "method_not_allowed", "the host cannot check; the device is not locked");
+    }
+    assert!(devices::list(data.path()).unwrap().is_empty());
+}
+

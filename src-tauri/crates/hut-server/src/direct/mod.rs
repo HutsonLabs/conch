@@ -52,6 +52,7 @@
 // key as a raw public key. That change is not made here.
 
 mod admit;
+mod password;
 pub mod authorized_keys;
 pub(crate) mod cert;
 pub(crate) use cert::identity_info;
@@ -309,6 +310,8 @@ struct Gate {
     data: PathBuf,
     /// The account's authorized_keys, read for admission by key.
     keys_file: PathBuf,
+    /// Admission by the account password (CD12): the account and its rate limit.
+    guard: Arc<password::Guard>,
 }
 
 /// Listen on `binds`, and relay each connection that passes the handshake and
@@ -322,6 +325,17 @@ pub fn serve(binds: &[SocketAddr], data: &Path, target: Target) -> io::Result<Se
 
 /// [`serve`], with the account's authorized_keys file given.
 pub fn serve_with(binds: &[SocketAddr], data: &Path, target: Target, keys_file: PathBuf) -> io::Result<Server> {
+    serve_with_guard(binds, data, target, keys_file, password::Guard::host()?)
+}
+
+/// [`serve_with`], with the password guard given (tests use a fake account check).
+pub(crate) fn serve_with_guard(
+    binds: &[SocketAddr],
+    data: &Path,
+    target: Target,
+    keys_file: PathBuf,
+    guard: password::Guard,
+) -> io::Result<Server> {
     let config = server_config(data)?;
     let mut listeners = Vec::new();
     let mut failures = Vec::new();
@@ -349,6 +363,7 @@ pub fn serve_with(binds: &[SocketAddr], data: &Path, target: Target, keys_file: 
         next: AtomicU64::new(0),
         data: data.to_path_buf(),
         keys_file,
+        guard: Arc::new(guard),
     });
     let thread = std::thread::spawn(move || accept_loop(&listeners, &gate));
     Ok(Server { local, stop, conns, thread: Some(thread) })
@@ -435,7 +450,7 @@ fn session(gate: &Gate, tcp: TcpStream, remote: SocketAddr) {
     };
     if !listed {
         // Not admitted yet: the only thing this link may do is ask for admission.
-        admit::run(&mut tls, remote.ip(), &device, &gate.data, &gate.keys_file);
+        admit::run(&mut tls, remote.ip(), &device, &gate.data, &gate.keys_file, &gate.guard);
         let _ = tls.sock.shutdown(std::net::Shutdown::Both);
         return;
     }

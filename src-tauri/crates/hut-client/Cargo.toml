@@ -28,6 +28,8 @@ ring = "0.17"
 # The admission messages are prost messages (hut-proto admission.rs, CD11).
 prost = "0.14"
 mdns-sd = "0.23"
+# The account password the admission sends is cleared once it is on the wire.
+zeroize = "1"
 
 [dev-dependencies]
 # Self-signed server certificates for the DirectTransport loopback tests.

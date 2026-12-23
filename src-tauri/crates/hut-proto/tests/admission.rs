@@ -1,6 +1,6 @@
 //! CD4: admission message types round-trip on the wire (conch-direct.html §4).
 
-use hut_proto::admission::{AdmitChallenge, AdmitKeyProof, AdmitMethod, AdmitPassword, AdmitResult, REASONS};
+use hut_proto::admission::{AdmitChallenge, AdmitChoice, AdmitKeyProof, AdmitMethod, AdmitPassword, AdmitResult, REASONS};
 use prost::Message;
 
 #[test]
@@ -27,10 +27,10 @@ fn password_round_trips_and_debug_hides_it() {
 
 #[test]
 fn result_round_trips_for_admit_and_refuse() {
-    let ok = AdmitResult { admitted: true, reason: String::new() };
+    let ok = AdmitResult { admitted: true, reason: String::new(), host_fingerprint: "SHA256:abc".into() };
     assert_eq!(AdmitResult::decode(ok.encode_to_vec().as_slice()).unwrap(), ok);
     for reason in REASONS {
-        let no = AdmitResult { admitted: false, reason: reason.into() };
+        let no = hut_proto::admission::refusal(reason);
         assert_eq!(AdmitResult::decode(no.encode_to_vec().as_slice()).unwrap(), no);
     }
 }
@@ -73,4 +73,13 @@ fn messages_decode_across_pushes_and_a_long_one_is_refused() {
     let mut small = MessageDecoder::new(8);
     small.push(&bytes);
     assert_eq!(small.next_message::<AdmitKeyProof>(), Err(DecodeError::TooLong));
+}
+
+#[test]
+fn choice_round_trips_and_a_refusal_carries_no_fingerprint() {
+    let c = AdmitChoice { method: "password".into() };
+    assert_eq!(AdmitChoice::decode(c.encode_to_vec().as_slice()).unwrap(), c);
+    let no = hut_proto::admission::refusal("bad_password");
+    assert!(!no.admitted);
+    assert!(no.host_fingerprint.is_empty());
 }

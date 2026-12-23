@@ -45,6 +45,8 @@ if-addrs = "0.13"
 rustls = "0.23.43"
 rcgen = "0.14"
 mdns-sd = "0.23"
+# The account password (direct/password.rs) is cleared after the check.
+zeroize = "1"
 
 [dev-dependencies]
 # The scripted holder (hut_proto::hold::fake) that attach is tested against.

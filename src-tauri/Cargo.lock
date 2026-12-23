@@ -2591,6 +2591,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -2660,6 +2661,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vt100",
+ "zeroize",
 ]
 
 [[package]]

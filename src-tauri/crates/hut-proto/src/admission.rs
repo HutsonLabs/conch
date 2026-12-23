@@ -10,6 +10,11 @@
 // On success the device's own key is added to authorized_devices. The messages
 // are prost, like the rest of the protocol, and are only types here: no
 // signing, checking, or rate limiting happens in this crate.
+//
+// The device names its method first: after the challenge it sends one
+// `AdmitChoice` (CD12), then the message for that method (`AdmitKeyProof`, or
+// `AdmitPassword`). The two proofs have the same wire shape, so the choice is
+// what tells the host which one it is reading.
 
 use std::fmt;
 
@@ -48,6 +53,13 @@ pub struct AdmitChallenge {
     pub methods: Vec<String>,
 }
 
+/// Device → server: the method the proof that follows is for (`key` or `password`).
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct AdmitChoice {
+    #[prost(string, tag = "1")]
+    pub method: String,
+}
+
 /// Device → server, method `key`: the device's public key (text form) and its
 /// signature over the challenge.
 #[derive(Clone, PartialEq, prost::Message)]
@@ -77,16 +89,25 @@ impl fmt::Debug for AdmitPassword {
 }
 
 /// Server → device: the outcome. `reason` is one of [`REASONS`] when refused.
+/// On admission, `host_fingerprint` is the server's identity fingerprint (the
+/// first-seen prompt on the device shows it, CD14); it is empty when refused.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct AdmitResult {
     #[prost(bool, tag = "1")]
     pub admitted: bool,
     #[prost(string, tag = "2")]
     pub reason: String,
+    #[prost(string, tag = "3")]
+    pub host_fingerprint: String,
 }
 
 /// Reason codes an [`AdmitResult`] refusal carries. Free text is never sent.
 pub const REASONS: [&str; 5] = ["bad_signature", "unknown_key", "bad_password", "rate_limited", "method_not_allowed"];
+
+/// The default `AdmitResult` for a refusal with `reason`.
+pub fn refusal(reason: &str) -> AdmitResult {
+    AdmitResult { admitted: false, reason: reason.to_string(), host_fingerprint: String::new() }
+}
 
 // ---------------------------------------------------------------------------
 // The key method's binding and framing (CD11, #80)
@@ -175,6 +196,8 @@ impl MessageDecoder {
             return Ok(None);
         }
         let message = M::decode(&self.buf[header..header + len]).map_err(|_| DecodeError::Malformed)?;
+        // The bytes may be a password: clear them before they are dropped.
+        self.buf[..header + len].fill(0);
         self.buf.drain(..header + len);
         Ok(Some(message))
     }

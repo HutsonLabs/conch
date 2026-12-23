@@ -1,26 +1,32 @@
-// Admission by host-account key, the device's side (CD11, #80; docs/plans/
-// conch-direct.html §3 D1, §4, §5 issue 11). The server's half is hut-server's
-// `direct::admit`; the messages and the signed bytes are hut-proto's
-// `admission` module, so both sides build the same thing.
+// Admission on the device's side (CD11, #80: by account key; CD12, #81: by
+// account password; docs/plans/conch-direct.html §3 D1, §4, §5 issues 11 and
+// 12). The server's half is hut-server's `direct::admit`; the messages and the
+// signed bytes are hut-proto's `admission` module, so both sides build the same thing.
 //
 // The caller has already completed the TLS handshake with its device key (no
-// client certificate is sent by `DirectTransport` yet, CD13). This function
-// runs on that link and does only the admission exchange:
-//   1. read `AdmitChallenge`; it must offer the `key` method;
-//   2. take this session's exporter (`EXPORTER_LABEL`, 32 bytes);
-//   3. sign `key_message(nonce, exporter)` with the caller's signer. The signer
-//      holds the account key (an ssh-agent or a key file on the device); this
-//      crate reads no key from disk and never holds a private key;
-//   4. send `AdmitKeyProof` naming the account's public key;
-//   5. read `AdmitResult`. Admitted, or refused with one of hut-proto's REASONS.
+// client certificate is sent by `DirectTransport` yet, CD13). These functions
+// run on that link and do only the admission exchange:
+//   1. read `AdmitChallenge`; it must offer the method used;
+//   2. send `AdmitChoice` naming the method;
+//   key:      3. take this session's exporter (`EXPORTER_LABEL`, 32 bytes), sign
+//                `key_message(nonce, exporter)` with the caller's signer (an
+//                ssh-agent or a key file; this crate reads no key from disk and
+//                never holds a private key), send `AdmitKeyProof`;
+//   password: 3. ask the caller's callback for the password, send `AdmitPassword`
+//                (account and password). This crate reads nothing from disk or
+//                the Keychain; the password is cleared once it is sent;
+//   4. read `AdmitResult`. Admitted, or refused with one of hut-proto's REASONS.
 // After a successful admission the server closes the link, and the device
 // connects again on the device-key path.
 
 use std::fmt;
 
-use hut_proto::admission::{self, AdmitChallenge, AdmitKeyProof, AdmitMethod, AdmitResult, MessageDecoder, EXPORTER_LABEL, EXPORTER_LEN, REASONS};
+use hut_proto::admission::{
+    self, AdmitChallenge, AdmitChoice, AdmitKeyProof, AdmitMethod, AdmitPassword, AdmitResult, MessageDecoder, EXPORTER_LABEL, EXPORTER_LEN, REASONS,
+};
 use hut_proto::keys::PublicKey;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroize;
 
 use crate::direct::DirectStream;
 
@@ -57,6 +63,10 @@ pub enum AdmitError {
     SignerFailed,
     /// The server refused, with this reason code.
     Refused(&'static str),
+    /// The host does not accept the `password` method.
+    NoPasswordMethod,
+    /// The caller gave no password.
+    NoPassword,
 }
 
 impl fmt::Display for AdmitError {
@@ -68,6 +78,8 @@ impl fmt::Display for AdmitError {
             AdmitError::NoExporter => "The secure connection can't be bound for admission.",
             AdmitError::SignerFailed => "The account key couldn't sign the admission challenge.",
             AdmitError::Refused(_) => "The host didn't admit this device with that account key.",
+            AdmitError::NoPasswordMethod => "The host doesn't accept account-password admission.",
+            AdmitError::NoPassword => "No account password was given.",
         })
     }
 }
@@ -83,10 +95,7 @@ where
     S: AsyncRead + AsyncWrite + Exporter + Unpin,
 {
     let mut decoder = MessageDecoder::new(MAX_MESSAGE);
-    let challenge: AdmitChallenge = read_message(link, &mut decoder).await?;
-    if !challenge.methods.iter().any(|m| m == AdmitMethod::Key.name()) {
-        return Err(AdmitError::NoKeyMethod);
-    }
+    let challenge = begin(link, &mut decoder, AdmitMethod::Key).await?;
     let exporter = link.export().ok_or(AdmitError::NoExporter)?;
     let message = admission::key_message(&challenge.nonce, &exporter);
     let signature = sign(&message).ok_or(AdmitError::SignerFailed)?;
@@ -94,9 +103,62 @@ where
     link.write_all(&admission::encode_message(&proof)).await.map_err(|_| AdmitError::Closed)?;
     link.flush().await.map_err(|_| AdmitError::Closed)?;
 
-    let result: AdmitResult = read_message(link, &mut decoder).await?;
+    finish(link, &mut decoder).await.map(|_| ())
+}
+
+/// Admit this device by the host account's password (CD12). `password` is asked
+/// for once, after the host has accepted the method; `account` is the account
+/// name the host runs as. On `Ok`, the host has recorded this device's key, and
+/// the value is the host's identity fingerprint, for the first-seen prompt (CD14).
+/// This crate holds no password after the call: the copy it sent is zeroized.
+pub async fn admit_by_password<S>(link: &mut S, account: &str, password: impl FnOnce() -> Option<String>) -> Result<String, AdmitError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut decoder = MessageDecoder::new(MAX_MESSAGE);
+    begin(link, &mut decoder, AdmitMethod::Password).await?;
+    let Some(secret) = password() else {
+        return Err(AdmitError::NoPassword);
+    };
+    let mut proof = AdmitPassword { account: account.to_string(), password: secret };
+    let mut bytes = admission::encode_message(&proof);
+    proof.password.zeroize();
+    let sent = async {
+        link.write_all(&bytes).await.map_err(|_| AdmitError::Closed)?;
+        link.flush().await.map_err(|_| AdmitError::Closed)
+    }
+    .await;
+    bytes.zeroize();
+    sent?;
+    finish(link, &mut decoder).await
+}
+
+/// Reads the challenge, checks that the host offers `method`, and names it.
+async fn begin<S>(link: &mut S, decoder: &mut MessageDecoder, method: AdmitMethod) -> Result<AdmitChallenge, AdmitError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let challenge: AdmitChallenge = read_message(link, decoder).await?;
+    if !challenge.methods.iter().any(|m| m == method.name()) {
+        return Err(match method {
+            AdmitMethod::Key => AdmitError::NoKeyMethod,
+            AdmitMethod::Password => AdmitError::NoPasswordMethod,
+        });
+    }
+    let choice = AdmitChoice { method: method.name().to_string() };
+    link.write_all(&admission::encode_message(&choice)).await.map_err(|_| AdmitError::Closed)?;
+    link.flush().await.map_err(|_| AdmitError::Closed)?;
+    Ok(challenge)
+}
+
+/// Reads the host's answer. On admission, its host fingerprint.
+async fn finish<S>(link: &mut S, decoder: &mut MessageDecoder) -> Result<String, AdmitError>
+where
+    S: AsyncRead + Unpin,
+{
+    let result: AdmitResult = read_message(link, decoder).await?;
     if result.admitted {
-        return Ok(());
+        return Ok(result.host_fingerprint);
     }
     match REASONS.iter().find(|r| **r == result.reason) {
         Some(reason) => Err(AdmitError::Refused(reason)),
