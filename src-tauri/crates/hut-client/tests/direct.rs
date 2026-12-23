@@ -249,7 +249,11 @@ impl Cd10 {
         let daemon = ["stdin", "stdout", "stderr"].map(|n| UnixListener::bind(data.join(n)).expect("daemon socket"));
         let at = |n: &str| data.join(n);
         let target = Target { stdin_socket: at("stdin"), stdout_socket: at("stdout"), stderr_socket: at("stderr") };
-        let pin = hut_server::identity::certificate_der(data).expect("the identity's certificate");
+        let pin = hut_server::identity::info_with(data, Vec::new())
+            .expect("the identity")
+            .cert_der()
+            .expect("the identity has a certificate")
+            .expect("the certificate is base64 DER");
         let server = hut_server::direct::serve(&[SocketAddr::new(LOOPBACK, 0)], data, target).expect("CD10 listener");
         Cd10 { _dir: dir, _daemon: daemon, server, pin }
     }
