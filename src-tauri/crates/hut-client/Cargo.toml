@@ -25,6 +25,8 @@ tokio-rustls = "0.26.4"
 # DeviceKey (CD13 follow-up): the Ed25519 public key for the caller's seed.
 # The same ring the host uses (already in the lockfile).
 ring = "0.17"
+# The admission messages are prost messages (hut-proto admission.rs, CD11).
+prost = "0.14"
 
 [dev-dependencies]
 # Self-signed server certificates for the DirectTransport loopback tests.

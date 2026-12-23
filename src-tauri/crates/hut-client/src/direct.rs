@@ -299,12 +299,17 @@ async fn dial(addr: SocketAddr, config: Arc<ClientConfig>, timeout: Duration) ->
 /// Read the host's first frame: its hut-proto Hello, which it sends once it has
 /// admitted this device. Reads exactly that frame and nothing after it. An
 /// alert or an early end of stream means the host refused the device.
+///
+/// Anything else as the first message means the host is not admitting this
+/// device either: a device that isn't listed yet gets the admission challenge
+/// instead of a Hello (CD11, hut-server `direct::admit`). That is `NotAllowed`,
+/// as is a first message too long to be a frame, which is not a Hello either.
 async fn read_hello(tls: &mut DirectStream) -> Result<(), DirectError> {
     let mut header = [0u8; 4];
     tls.read_exact(&mut header).await.map_err(|e| first_frame_error(&e))?;
     let len = u32::from_le_bytes(header) as usize;
     if len > hut_proto::codec::MAX_FRAME_LEN {
-        return Err(DirectError::Handshake);
+        return Err(DirectError::NotAllowed);
     }
     let mut frame = vec![0u8; 4 + len];
     frame[..4].copy_from_slice(&header);
@@ -313,7 +318,7 @@ async fn read_hello(tls: &mut DirectStream) -> Result<(), DirectError> {
     decoder.push(&frame);
     match decoder.next_frame() {
         Ok(Some(env)) if matches!(env.payload, Some(hut_proto::envelope::Payload::Hello(_))) => Ok(()),
-        _ => Err(DirectError::Handshake),
+        _ => Err(DirectError::NotAllowed),
     }
 }
 

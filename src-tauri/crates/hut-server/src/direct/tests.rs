@@ -1,7 +1,8 @@
 // Loopback tests of the direct listener (direct/mod.rs): the PQ-only pair, the
-// refusals, the identity pin, and the device-key check. The client here is a
-// bare rustls client built the way a device must build one; hut-client's
-// DirectTransport sends no device key yet (CD13, see mod.rs).
+// refusals, the identity pin, the device-key check, and admission by account
+// key (direct/admit.rs, CD11). The client here is a bare rustls client built
+// the way a device must build one; hut-client's DirectTransport sends no device
+// key yet (CD13, see mod.rs), so admission tests drive the device side by hand.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -11,7 +12,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hut_proto::admission::AdmitMethod;
+use hut_proto::admission::{
+    encode_message, key_message, AdmitChallenge, AdmitKeyProof, AdmitMethod, AdmitResult, MessageDecoder, EXPORTER_LABEL,
+    EXPORTER_LEN,
+};
 use hut_proto::codec::{encode_frame, FrameDecoder};
 use hut_proto::envelope::{Envelope, Payload};
 use hut_proto::identity::IdentityInfo;
@@ -22,7 +26,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 
-use super::{serve, Server, ED25519_SPKI_PREFIX};
+use super::{serve, serve_with, Server, ED25519_SPKI_PREFIX};
 use crate::devices;
 use crate::identity;
 use crate::opener;
@@ -251,17 +255,12 @@ fn an_unlisted_device_key_is_refused_before_any_frame_is_read() {
     let server = listen(data.path(), &fake);
 
     let config = client_config(pq(), pin_of(data.path()), Some(&unlisted));
-    let sent = frame();
-    // TLS 1.3 lets the client finish before the server checks its key, so the
-    // refusal arrives as the connection ending, not as a failed connect.
-    match connect(&server, config, &sent) {
-        Err(_) => {}
-        Ok(mut tls) => {
-            let mut echoed = Vec::new();
-            let _ = tls.read_to_end(&mut echoed);
-            assert!(echoed.is_empty(), "no frame comes back to an unlisted device");
-        }
-    }
+    let mut tls = handshake(&server, config).expect("the handshake proves the key");
+    // An unlisted key may only ask for admission: it gets a challenge, and the
+    // daemon is never connected to.
+    let challenge: AdmitChallenge = read_message(&mut tls);
+    assert_eq!(challenge.methods, ["key"]);
+    tls.write_all(&frame()).unwrap();
     fake.stdin.set_nonblocking(true).unwrap();
     assert!(fake.stdin.accept().is_err(), "the daemon was never connected to");
 }
@@ -276,12 +275,9 @@ fn a_device_revoked_after_admission_is_refused() {
     let server = listen(data.path(), &fake);
 
     let config = client_config(pq(), pin_of(data.path()), Some(&device));
-    let sent = frame();
-    if let Ok(mut tls) = connect(&server, config, &sent) {
-        let mut echoed = Vec::new();
-        let _ = tls.read_to_end(&mut echoed);
-        assert!(echoed.is_empty());
-    }
+    let mut tls = handshake(&server, config).expect("the handshake proves the key");
+    let challenge: AdmitChallenge = read_message(&mut tls);
+    assert_eq!(challenge.methods, ["key"], "a revoked key is unlisted, so it may only ask for admission");
     fake.stdin.set_nonblocking(true).unwrap();
     assert!(fake.stdin.accept().is_err());
 }
@@ -346,4 +342,190 @@ fn a_listener_that_can_bind_nothing_fails() {
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap();
     assert!(serve(&[port], data.path(), fake.target()).is_err(), "the port is taken");
+}
+
+// ---------------------------------------------------------------------------
+// Admission by host-account key (CD11)
+// ---------------------------------------------------------------------------
+
+/// An account key: its ring pair (the signer), and its public key.
+struct Account {
+    pair: ring::signature::Ed25519KeyPair,
+    key: hut_proto::keys::PublicKey,
+}
+
+impl Account {
+    fn new(seed: u8) -> Account {
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+        let key = hut_proto::keys::PublicKey::new(hut_proto::keys::Algorithm::Ed25519, ring::signature::KeyPair::public_key(&pair).as_ref().to_vec()).unwrap();
+        Account { pair, key }
+    }
+
+    /// The account's ed25519 signature over `message`.
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        self.pair.sign(message).as_ref().to_vec()
+    }
+
+    /// An authorized_keys line for this key, with `options` before it (may be empty).
+    fn line(&self, options: &str) -> String {
+        let mut wire = Vec::new();
+        for field in [&b"ssh-ed25519"[..], self.key.bytes()] {
+            wire.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            wire.extend_from_slice(field);
+        }
+        use base64::Engine as _;
+        let blob = base64::engine::general_purpose::STANDARD.encode(wire);
+        if options.is_empty() { format!("ssh-ed25519 {blob} account\n") } else { format!("{options} ssh-ed25519 {blob} account\n") }
+    }
+}
+
+/// An authorized_keys file in a temp dir, holding `text`.
+fn keys_file(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("authorized_keys");
+    std::fs::write(&path, text).unwrap();
+    (dir, path)
+}
+
+fn listen_with_keys(data: &Path, fake: &Fake, keys: std::path::PathBuf) -> Server {
+    serve_with(&[SocketAddr::from(([127, 0, 0, 1], 0))], data, fake.target(), keys).unwrap()
+}
+
+/// The TLS handshake alone, as a device with `config` makes it. Nothing is written.
+fn handshake(server: &Server, config: Arc<ClientConfig>) -> io::Result<StreamOwned<ClientConnection, TcpStream>> {
+    let addr = server.local_addrs()[0];
+    let tcp = TcpStream::connect(addr)?;
+    tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let conn = ClientConnection::new(config, ServerName::IpAddress(addr.ip().into())).map_err(io::Error::other)?;
+    let mut tls = StreamOwned::new(conn, tcp);
+    tls.conn.complete_io(&mut tls.sock)?;
+    Ok(tls)
+}
+
+/// The next length-delimited message the server sends.
+fn read_message<M: prost::Message + Default>(tls: &mut StreamOwned<ClientConnection, TcpStream>) -> M {
+    let mut decoder = MessageDecoder::new(4096);
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(message) = decoder.next_message::<M>().expect("a well-formed message") {
+            return message;
+        }
+        let n = tls.read(&mut chunk).expect("the server sends a message");
+        assert!(n > 0, "the server closed the link before a message");
+        decoder.push(&chunk[..n]);
+    }
+}
+
+/// The device side of admission on `tls`: take the challenge, prove `claimed`
+/// with `sign` over this session's exporter, and return the proof's bytes and
+/// the server's answer.
+fn prove(tls: &mut StreamOwned<ClientConnection, TcpStream>, claimed: &hut_proto::keys::PublicKey, sign: impl Fn(&[u8]) -> Vec<u8>) -> (Vec<u8>, AdmitResult) {
+    let challenge: AdmitChallenge = read_message(tls);
+    let mut exporter = [0u8; EXPORTER_LEN];
+    tls.conn.export_keying_material(&mut exporter[..], EXPORTER_LABEL, None).unwrap();
+    let proof = AdmitKeyProof { key: claimed.to_string(), signature: sign(&key_message(&challenge.nonce, &exporter)) };
+    let bytes = encode_message(&proof);
+    tls.write_all(&bytes).unwrap();
+    let result: AdmitResult = read_message(tls);
+    (bytes, result)
+}
+
+#[test]
+fn a_device_admitted_by_a_listed_account_key_is_recorded_and_connects_on_the_device_key_path() {
+    let data = tempfile::tempdir().unwrap();
+    let (_keys_dir, keys) = keys_file(&Account::new(40).line(""));
+    let account = Account::new(40);
+    let device = Device::new(41);
+    let fake = Fake::new();
+    let server = listen_with_keys(data.path(), &fake, keys);
+
+    let mut tls = handshake(&server, client_config(pq(), pin_of(data.path()), Some(&device))).unwrap();
+    let (_, result) = prove(&mut tls, &account.key, |m| account.sign(m));
+    assert!(result.admitted, "a listed account key admits the device: {result:?}");
+    let listed = devices::list(data.path()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].key, device.key);
+    assert_eq!(listed[0].how, AdmitMethod::Key);
+
+    // Now the device connects on the device-key path, and its frame is relayed.
+    let sent = frame();
+    let daemon = fake.echo_once(sent.len());
+    let mut link = connect(&server, client_config(pq(), pin_of(data.path()), Some(&device)), &sent).expect("admitted device connects");
+    // A listed device gets the listener's Hello first (CD13); skip it.
+    let mut header = [0u8; 4];
+    link.read_exact(&mut header).expect("the listener's hello");
+    let mut body = vec![0u8; u32::from_le_bytes(header) as usize];
+    link.read_exact(&mut body).expect("the listener's hello body");
+    let mut echoed = vec![0u8; sent.len()];
+    link.read_exact(&mut echoed).expect("the frame comes back");
+    assert_eq!(echoed, sent);
+    daemon.join().unwrap();
+}
+
+#[test]
+fn a_proof_signed_by_the_wrong_key_is_refused() {
+    let data = tempfile::tempdir().unwrap();
+    let (_keys_dir, keys) = keys_file(&Account::new(42).line(""));
+    let listed = Account::new(42);
+    let other = Account::new(43);
+    let device = Device::new(44);
+    let fake = Fake::new();
+    let server = listen_with_keys(data.path(), &fake, keys);
+
+    // Claims the listed key, signed by another: the signature does not verify.
+    let mut tls = handshake(&server, client_config(pq(), pin_of(data.path()), Some(&device))).unwrap();
+    let (_, result) = prove(&mut tls, &listed.key, |m| other.sign(m));
+    assert!(!result.admitted);
+    assert_eq!(result.reason, "bad_signature");
+
+    // Signed by a key the account does not list: refused as unknown.
+    let mut tls = handshake(&server, client_config(pq(), pin_of(data.path()), Some(&device))).unwrap();
+    let (_, result) = prove(&mut tls, &other.key, |m| other.sign(m));
+    assert!(!result.admitted);
+    assert_eq!(result.reason, "unknown_key");
+
+    assert!(devices::list(data.path()).unwrap().is_empty(), "nothing was admitted");
+}
+
+#[test]
+fn a_listed_key_with_a_command_option_is_refused_for_admission() {
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(45);
+    let (_keys_dir, keys) = keys_file(&account.line(r#"command="/bin/true""#));
+    let device = Device::new(46);
+    let fake = Fake::new();
+    let server = listen_with_keys(data.path(), &fake, keys);
+
+    let mut tls = handshake(&server, client_config(pq(), pin_of(data.path()), Some(&device))).unwrap();
+    let (_, result) = prove(&mut tls, &account.key, |m| account.sign(m));
+    assert!(!result.admitted, "a command= key is not a login");
+    assert_eq!(result.reason, "unknown_key");
+    assert!(devices::list(data.path()).unwrap().is_empty());
+}
+
+#[test]
+fn a_proof_replayed_on_another_session_is_refused() {
+    let data = tempfile::tempdir().unwrap();
+    let (_keys_dir, keys) = keys_file(&Account::new(47).line(""));
+    let account = Account::new(47);
+    let first = Device::new(48);
+    let second = Device::new(49);
+    let fake = Fake::new();
+    let server = listen_with_keys(data.path(), &fake, keys);
+
+    // Session one: a valid proof, admitted. Its bytes are kept.
+    let mut tls = handshake(&server, client_config(pq(), pin_of(data.path()), Some(&first))).unwrap();
+    let (captured, result) = prove(&mut tls, &account.key, |m| account.sign(m));
+    assert!(result.admitted);
+
+    // Session two, another device: the captured proof signed the first session's
+    // exporter and nonce, so it fails here.
+    let mut tls = handshake(&server, client_config(pq(), pin_of(data.path()), Some(&second))).unwrap();
+    let _challenge: AdmitChallenge = read_message(&mut tls);
+    tls.write_all(&captured).unwrap();
+    let result: AdmitResult = read_message(&mut tls);
+    assert!(!result.admitted);
+    assert_eq!(result.reason, "bad_signature");
+    let listed: Vec<_> = devices::list(data.path()).unwrap().into_iter().map(|d| d.key).collect();
+    assert_eq!(listed, vec![first.key.clone()], "only the first device was admitted");
 }

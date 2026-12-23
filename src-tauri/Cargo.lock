@@ -2569,6 +2569,7 @@ dependencies = [
  "hut-proto",
  "hut-server",
  "libc",
+ "prost",
  "rcgen",
  "ring",
  "rustls",

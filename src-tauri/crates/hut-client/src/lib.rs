@@ -22,6 +22,7 @@
 // lives in hut-proto; this crate drives it with real I/O and tokio's clock,
 // so tests can pause time and step through minutes of outage instantly.
 
+pub mod admission;
 pub mod client;
 pub mod direct;
 pub mod mem;

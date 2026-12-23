@@ -44,3 +44,33 @@ fn method_names_round_trip() {
     assert_eq!(AdmitMethod::Key.name(), "key");
     assert_eq!(AdmitMethod::Password.name(), "password");
 }
+
+#[test]
+fn the_key_message_binds_the_nonce_and_the_exporter() {
+    let a = hut_proto::admission::key_message(&[1, 2], &[3; 32]);
+    assert_ne!(a, hut_proto::admission::key_message(&[1, 2], &[4; 32]), "another session's exporter differs");
+    assert_ne!(a, hut_proto::admission::key_message(&[1, 3], &[3; 32]), "another nonce differs");
+    assert_ne!(
+        hut_proto::admission::key_message(&[1], &[2, 3]),
+        hut_proto::admission::key_message(&[1, 2], &[3]),
+        "the nonce is length-prefixed, so the split is not ambiguous"
+    );
+}
+
+#[test]
+fn messages_decode_across_pushes_and_a_long_one_is_refused() {
+    use hut_proto::admission::{encode_message, DecodeError, MessageDecoder};
+    let proof = AdmitKeyProof { key: "ed25519:AAAA".into(), signature: vec![9; 64] };
+    let bytes = encode_message(&proof);
+    let mut d = MessageDecoder::new(4096);
+    for b in &bytes[..bytes.len() - 1] {
+        d.push(std::slice::from_ref(b));
+        assert_eq!(d.next_message::<AdmitKeyProof>().unwrap(), None);
+    }
+    d.push(&bytes[bytes.len() - 1..]);
+    assert_eq!(d.next_message::<AdmitKeyProof>().unwrap(), Some(proof));
+
+    let mut small = MessageDecoder::new(8);
+    small.push(&bytes);
+    assert_eq!(small.next_message::<AdmitKeyProof>(), Err(DecodeError::TooLong));
+}

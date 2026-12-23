@@ -87,3 +87,95 @@ pub struct AdmitResult {
 
 /// Reason codes an [`AdmitResult`] refusal carries. Free text is never sent.
 pub const REASONS: [&str; 5] = ["bad_signature", "unknown_key", "bad_password", "rate_limited", "method_not_allowed"];
+
+// ---------------------------------------------------------------------------
+// The key method's binding and framing (CD11, #80)
+// ---------------------------------------------------------------------------
+
+/// The TLS exporter label for the `key` method's challenge (RFC 5705 export of
+/// the session the challenge is sent on).
+pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-conch-admit-key-v1";
+
+/// Bytes exported under [`EXPORTER_LABEL`] (no context).
+pub const EXPORTER_LEN: usize = 32;
+
+/// Bytes of a server-chosen nonce.
+pub const NONCE_LEN: usize = 32;
+
+/// Seconds a challenge's nonce stays valid after it is issued.
+pub const CHALLENGE_TTL_SECS: u64 = 60;
+
+/// What a `key` proof's signature covers: a domain tag, the nonce (length
+/// prefixed), then the TLS exporter value of the session it was issued on. A
+/// signature over one session's exporter is useless on any other session.
+pub fn key_message(nonce: &[u8], exporter: &[u8]) -> Vec<u8> {
+    let mut m = b"conch-admit-key-v1\0".to_vec();
+    m.extend_from_slice(&(nonce.len() as u32).to_be_bytes());
+    m.extend_from_slice(nonce);
+    m.extend_from_slice(exporter);
+    m
+}
+
+/// A message on the admission channel, length-delimited (a protobuf varint
+/// length, then the message), as prost writes it.
+pub fn encode_message<M: prost::Message>(message: &M) -> Vec<u8> {
+    message.encode_length_delimited_to_vec()
+}
+
+/// Why bytes on the admission channel are not a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    /// The length prefix is longer than the decoder allows.
+    TooLong,
+    /// The length prefix is not a varint.
+    BadLength,
+    /// The message does not decode.
+    Malformed,
+}
+
+/// Reads length-delimited messages from a byte stream, one at a time. Feed it
+/// what arrives with [`push`](Self::push) and take whole messages with
+/// [`next`](Self::next).
+#[derive(Debug, Clone)]
+pub struct MessageDecoder {
+    buf: Vec<u8>,
+    max_len: usize,
+}
+
+impl MessageDecoder {
+    /// A decoder that refuses any message longer than `max_len` bytes.
+    pub fn new(max_len: usize) -> Self {
+        Self { buf: Vec::new(), max_len }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The next whole message, or `None` while one is still arriving.
+    pub fn next_message<M: prost::Message + Default>(&mut self) -> Result<Option<M>, DecodeError> {
+        let mut len: u64 = 0;
+        let mut header = 0;
+        loop {
+            let Some(&byte) = self.buf.get(header) else { return Ok(None) };
+            if header >= 10 {
+                return Err(DecodeError::BadLength);
+            }
+            len |= u64::from(byte & 0x7f) << (7 * header);
+            header += 1;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        let len = usize::try_from(len).map_err(|_| DecodeError::TooLong)?;
+        if len > self.max_len {
+            return Err(DecodeError::TooLong);
+        }
+        if self.buf.len() < header + len {
+            return Ok(None);
+        }
+        let message = M::decode(&self.buf[header..header + len]).map_err(|_| DecodeError::Malformed)?;
+        self.buf.drain(..header + len);
+        Ok(Some(message))
+    }
+}

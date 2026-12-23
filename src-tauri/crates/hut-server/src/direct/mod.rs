@@ -20,21 +20,23 @@
 //   - Device key: the client must authenticate with its device key, presented
 //     as a raw public key (RFC 7250) rather than an X.509 certificate. The key
 //     is an Ed25519 SubjectPublicKeyInfo: 12 fixed bytes, then the 32-byte key.
-//     The server accepts it only if that key is listed in `authorized_devices`
-//     (`devices::load`, read at every handshake, so a revoked device is refused
-//     from its next connect). The CertificateVerify signature is checked with
-//     that key, so holding the public key alone is not enough. An X.509
-//     client certificate, a key that isn't Ed25519, or a key not listed is
-//     refused. Only the public key is ever sent or stored here.
-//   The handshake completes only after this check passes, so nothing past it is
-//   read from a refused peer.
-//   First frame. Once the device is admitted, the listener sends one hut-proto
-//   Hello frame (`write_hello`) before it reads anything. TLS 1.3 completes
-//   before the device check, so a refused key gets no Hello: the link closes
-//   with an alert or end-of-stream instead, and the client's connect() reads
-//   that as "not allowed".
+//   - Listed or not (CD11). Once the handshake has proven the key, `session`
+//     reads `authorized_devices` (at every connection, so a revoked device is
+//     refused from its next connect). A listed key goes on to the Hello, the
+//     opener and the relay. An unlisted key may ask for admission by
+//     host-account key (`admit`, `authorized_keys`): nothing else is read from
+//     it, no Hello is sent, and a refused or unadmitted device is closed. An
+//     admitted device reconnects and is then listed.
+//   The CertificateVerify signature is checked with the device key, so holding
+//   the public key alone is not enough. An X.509 client certificate or a key
+//   that isn't Ed25519 is refused in the handshake. Only the public key is ever
+//   sent or stored here.
+//   First frame. For a listed device the listener sends one hut-proto Hello
+//   frame (`write_hello`) before it reads anything. A device that is not listed
+//   gets no Hello: it gets the admission challenge instead, and the client's
+//   connect() reads a refusal as "not allowed".
 //
-// Relay. After the handshake, the connection's first 37 bytes are the same
+// Relay. For a listed device, after the handshake the connection's first 37 bytes are the same
 // opener a proxy writes (`opener`), then hut-proto frames both ways, as a
 // proxy's stdio carries them. The listener connects the daemon's three sockets
 // with that opener and relays, as the tailnet listener does (tailnet/mod.rs),
@@ -49,6 +51,8 @@
 // certificate and will be refused by this check until it presents its device
 // key as a raw public key. That change is not made here.
 
+mod admit;
+pub mod authorized_keys;
 #[cfg(test)]
 mod tests;
 
@@ -191,7 +195,7 @@ fn server_config(data: &Path) -> io::Result<Arc<ServerConfig>> {
     let provider = Arc::new(pq_only_provider());
     let cert = identity::certificate_der(data)?;
     let key = identity::pkcs8(data)?;
-    let verifier = DeviceKeys { data: data.to_path_buf(), provider: provider.clone() };
+    let verifier = DeviceKeys { provider: provider.clone() };
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(io::Error::other)?
@@ -202,11 +206,11 @@ fn server_config(data: &Path) -> io::Result<Arc<ServerConfig>> {
     Ok(Arc::new(config))
 }
 
-/// Requires a client to present a raw Ed25519 public key that is listed in
-/// `authorized_devices` under `data`, and nothing else.
+/// Requires a client to present a raw Ed25519 public key, and proves that the
+/// client holds it. Whether the key is listed is checked by `session`, after
+/// the handshake (CD11).
 #[derive(Debug)]
 struct DeviceKeys {
-    data: PathBuf,
     provider: Arc<CryptoProvider>,
 }
 
@@ -225,14 +229,8 @@ impl ClientCertVerifier for DeviceKeys {
         if !intermediates.is_empty() {
             return Err(refuse("a chain is not a device key"));
         }
-        let key = device_key(end_entity.as_ref()).ok_or_else(|| refuse("not an Ed25519 public key"))?;
-        let devices = devices::load(&self.data).map_err(|_| refuse("authorized_devices can't be read"))?;
-        if devices.devices.iter().any(|d| d.key == key) {
-            Ok(ClientCertVerified::assertion())
-        } else {
-            log(Level::Warn, format_args!("direct: refused device {}: not in authorized_devices", key.fingerprint()));
-            Err(refuse("not an admitted device"))
-        }
+        device_key(end_entity.as_ref()).ok_or_else(|| refuse("not an Ed25519 public key"))?;
+        Ok(ClientCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -304,6 +302,10 @@ struct Gate {
     stop: Arc<AtomicBool>,
     conns: Arc<Mutex<HashMap<u64, TcpStream>>>,
     next: AtomicU64,
+    /// The data dir (`authorized_devices`).
+    data: PathBuf,
+    /// The account's authorized_keys, read for admission by key.
+    keys_file: PathBuf,
 }
 
 /// Listen on `binds`, and relay each connection that passes the handshake and
@@ -311,6 +313,12 @@ struct Gate {
 /// fails if it binds none. The identity and `authorized_devices` are read from
 /// `data`.
 pub fn serve(binds: &[SocketAddr], data: &Path, target: Target) -> io::Result<Server> {
+    let keys_file = authorized_keys::path(&PathEnv::from_process().home);
+    serve_with(binds, data, target, keys_file)
+}
+
+/// [`serve`], with the account's authorized_keys file given.
+pub fn serve_with(binds: &[SocketAddr], data: &Path, target: Target, keys_file: PathBuf) -> io::Result<Server> {
     let config = server_config(data)?;
     let mut listeners = Vec::new();
     let mut failures = Vec::new();
@@ -330,7 +338,15 @@ pub fn serve(binds: &[SocketAddr], data: &Path, target: Target) -> io::Result<Se
     let local = listeners.iter().filter_map(|l| l.local_addr().ok()).collect();
     let stop = Arc::new(AtomicBool::new(false));
     let conns: Arc<Mutex<HashMap<u64, TcpStream>>> = Arc::default();
-    let gate = Arc::new(Gate { config, target, stop: stop.clone(), conns: conns.clone(), next: AtomicU64::new(0) });
+    let gate = Arc::new(Gate {
+        config,
+        target,
+        stop: stop.clone(),
+        conns: conns.clone(),
+        next: AtomicU64::new(0),
+        data: data.to_path_buf(),
+        keys_file,
+    });
     let thread = std::thread::spawn(move || accept_loop(&listeners, &gate));
     Ok(Server { local, stop, conns, thread: Some(thread) })
 }
@@ -407,6 +423,19 @@ fn session(gate: &Gate, tcp: TcpStream, remote: SocketAddr) {
             return;
         }
     };
+    let listed = match devices::load(&gate.data) {
+        Ok(all) => all.devices.iter().any(|d| d.key == device),
+        Err(_) => {
+            log(Level::Warn, format_args!("direct: refused {remote}: authorized_devices can't be read"));
+            return;
+        }
+    };
+    if !listed {
+        // Not admitted yet: the only thing this link may do is ask for admission.
+        admit::run(&mut tls, remote.ip(), &device, &gate.data, &gate.keys_file);
+        let _ = tls.sock.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     // The device is admitted: its first frame is our Hello. A client's connect()
     // waits for it, so a refused key shows up there rather than on a later read.
     if let Err(e) = write_hello(&mut tls) {
