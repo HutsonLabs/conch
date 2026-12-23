@@ -1,5 +1,5 @@
 // Pins editOrigin (ui/src/workspaceEdit.js): which machine a server-pushed
-// `lsp://apply-edit` is applied on. A host's hut-server names the host it
+// `lsp://apply-edit` is applied on. A host's conch-server names the host it
 // came from as `conn`, so an edit that arrives after the user switched
 // workspaces still lands on the files it was computed against.
 import { test, expect } from "bun:test";

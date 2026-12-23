@@ -149,7 +149,7 @@ test("offline: the cached layout opens, edits apply to it, and replay on reconne
 // web server gets the latter): either keeps the edit queued, to replay.
 for (const text of [
   "conch-server unavailable: the connect step failed: no route",
-  "hut-server unavailable: the connect step failed: no route",
+  "conch-server unavailable: the connect step failed: no route",
 ]) {
   test(`an edit that did not run (${text.split(":")[0]}) stays queued and replays`, async () => {
     const host = fakeHost();
@@ -262,7 +262,7 @@ test("a copy cached at schema 1 opens converted, its split ops dropped, and the 
 });
 
 test("dependent ops are never pipelined: the next goes out only once the last is answered", async () => {
-  // hut-server runs each request on a thread of its own, so two in flight
+  // conch-server runs each request on a thread of its own, so two in flight
   // may apply in either order: an open beside a panel whose own open is
   // still unanswered would be refused. A burst of sends (adopting a
   // workspace's panels, say) must go one at a time.

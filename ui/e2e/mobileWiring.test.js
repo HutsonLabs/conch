@@ -226,7 +226,7 @@ describe.skipIf(!ready)("every agent on every server, and opening any of them", 
       const spawned = ui.backend.callsOf("pty_spawn").length;
       await ui.page.evaluate((ref) => window.__ctx.openSession(ref), ref);
       await ui.page.waitForFunction(() => JSON.parse(localStorage.getItem("hut.mobile.nav")).route?.view === "session");
-      const fresh = ui.backend.callsOf("pty_spawn").slice(spawned).filter((s) => s.cwd === "/home/dev/code/hut-server");
+      const fresh = ui.backend.callsOf("pty_spawn").slice(spawned).filter((s) => s.cwd === "/home/dev/code/conch-server");
       expect(fresh.length).toBeGreaterThanOrEqual(1);
       const shell = fresh[fresh.length - 1];
       expect(shell).toMatchObject({ conn: connOf("box"), watch: null });

@@ -32,7 +32,7 @@ const rows = (p) => p.$$eval('.m-menu [role^="menuitem"]', (els) => els.map((e) 
 const row = (p, label) => p.locator(".m-menu .m-menu-row", { has: p.locator(".txt", { hasText: label }) }).first();
 
 /// Boot on conch's first shell as a session. `holders`: studio holds this
-/// phone's panes (hut-server there), so each tab's shell is a holder of its
+/// phone's panes (conch-server there), so each tab's shell is a holder of its
 /// own that stopSessions can end.
 async function openSession({ holders = false } = {}) {
   const last = { view: "session", id: "termhut/term:tab1", ref: REF("term:tab1") };

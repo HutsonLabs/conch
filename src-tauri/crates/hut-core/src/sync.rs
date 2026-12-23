@@ -1,6 +1,6 @@
 // Locks that outlive a panic (#13).
 //
-// hut-server runs each request on a thread of its own and catches a
+// conch-server runs each request on a thread of its own and catches a
 // handler's panic, so one bad request fails alone. But the services behind
 // the handlers (the watch registry, the language servers, the git status
 // pollers, the terminals, the installs) are shared by every request for the

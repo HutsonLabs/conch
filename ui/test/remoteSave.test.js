@@ -47,7 +47,7 @@ const F = "/srv/app/main.rs";
 
 /// A host per connection key, the invoke log, and the switches a test flips:
 /// offline (the workspace is disconnected), and whether fs_write_text answers
-/// with the new hash (hut-server does; the legacy local arm returns nothing).
+/// with the new hash (conch-server does; the legacy local arm returns nothing).
 function makeHost({ returnsHash = true } = {}) {
   const host = {
     files: new Map(), // `${host}|${path}` -> text

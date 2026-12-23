@@ -5,7 +5,7 @@
 // a change, `@`, and "commit" describes it and starts the next one. Each
 // function here is the jj twin of one in `repo` (and of the app's local
 // command in src-tauri/src/worktrees.rs), and both call it, so the app and
-// hut-server can't drift apart.
+// conch-server can't drift apart.
 //
 // Unlike the reads in `vcs`, these let jj snapshot the working copy: a write
 // must see the edits it's about to commit, restore or rebase. Only the

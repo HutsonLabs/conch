@@ -2,7 +2,7 @@
 //!
 //! Three pieces:
 //! - `fake::FakeHost`: an in-process `Transport` whose "daemon" is a small
-//!   tokio task speaking hut-proto exactly as `hut_server::daemon` does
+//!   tokio task speaking hut-proto exactly as `conch_server::daemon` does
 //!   (Hello, Ping → Ack, FlushBufferedMessages → resend + Ack, duplicate
 //!   drop, a replay buffer that outlives links). Everything is in memory,
 //!   so the heartbeat and retry tests run on tokio's paused clock and step
@@ -11,7 +11,7 @@
 //! - `faulty::FaultyTransport`: wraps any transport and drops, delays,
 //!   truncates, or corrupts the Nth frame in either direction, severs the
 //!   link, or kills the daemon (the plan's failure-matrix switches).
-//! - `mem`: temp homes and the real `hut-server` binary for `MemTransport`.
+//! - `mem`: temp homes and the real `conch-server` binary for `MemTransport`.
 //!
 //! Plus `Events`, which records a client's events with their (virtual) time,
 //! and `wait_for`, which polls a condition in small sleeps so it works on the

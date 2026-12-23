@@ -22,7 +22,7 @@ const GROUPS = [
     anchor("dotfiles", STUDIO, "/Users/hutson/code/dotfiles"),
   ] },
   { key: key(BOX), conn: BOX, projects: [
-    anchor("hutserver", BOX, "/home/dev/code/hut-server"),
+    anchor("hutserver", BOX, "/home/dev/code/conch-server"),
     anchor("vtparse", BOX, "/home/dev/code/vtparse"),
   ] },
   { key: key(PI), conn: PI, projects: [
@@ -75,7 +75,7 @@ test("projects A: a section per server, in the servers' order, each head with it
     expect(s.foot).toBeNull();
   }
   expect(m.sections.map((s) => s.rows.map((r) => r.name))).toEqual([
-    ["term.hut", "hut-docs", "dotfiles"], ["hut-server", "vtparse"], ["homelab", "sensors"],
+    ["term.hut", "hut-docs", "dotfiles"], ["conch-server", "vtparse"], ["homelab", "sensors"],
   ]);
   // The ⋯ is named for its server (projects A, note 5).
   expect(m.sections[0].menuLabel).toBe("studio: server actions");
@@ -92,7 +92,7 @@ test("a project row: its name, branch, ahead/behind, waiting and working counts,
   expect(studio.rows[1].label).toBe("hut-docs, branch main, nothing running");
   expect(studio.rows[1].aheadText).toBe("");
   expect(studio.rows[1].description).toBe("");
-  expect(box.rows[0].label).toBe("hut-server, branch fix/attach-resize, 1 waiting on you");
+  expect(box.rows[0].label).toBe("conch-server, branch fix/attach-resize, 1 waiting on you");
   expect(box.rows[1].label).toBe("vtparse, branch perf/table, 1 working");
   expect([box.rows[1].waiting, box.rows[1].working]).toEqual([0, 1]);
 });
@@ -108,8 +108,8 @@ test("ahead and behind read as arrows, and as words for VoiceOver's more content
 test("the VoiceOver sentence: name, branch, waiting, working — 'nothing running' when quiet, 'updating' while its server reconnects", () => {
   expect(rowLabel({ name: "term.hut", branch: "ios-now", waiting: 2, working: 3 })).toBe("term.hut, branch ios-now, 2 waiting on you, 3 working");
   expect(rowLabel({ name: "dotfiles", branch: null, waiting: 0, working: 0 })).toBe("dotfiles, nothing running");
-  expect(rowLabel({ name: "hut-server", branch: "fix/attach-resize", waiting: 1, working: 0, updating: true }))
-    .toBe("hut-server, branch fix/attach-resize, 1 waiting on you, updating");
+  expect(rowLabel({ name: "conch-server", branch: "fix/attach-resize", waiting: 1, working: 0, updating: true }))
+    .toBe("conch-server, branch fix/attach-resize, 1 waiting on you, updating");
 });
 
 test("projects B under Q14: pi can't be reached — a triangle and Disconnected, the inline error row, and NO project rows", () => {
@@ -156,8 +156,8 @@ test("projects C: box reconnecting after a wake — a turning ring and Connectin
   expect(box.health).toEqual({ kind: "working", word: "Connecting…", glyph: "working", tone: "working", label: "connecting", live: true });
   expect(box.collapsed).toBe(false);
   expect(box.error).toBeNull();
-  expect(box.rows.map((r) => r.name)).toEqual(["hut-server", "vtparse"]);
-  expect(box.rows[0].label).toBe("hut-server, branch fix/attach-resize, 1 waiting on you, updating");
+  expect(box.rows.map((r) => r.name)).toEqual(["conch-server", "vtparse"]);
+  expect(box.rows[0].label).toBe("conch-server, branch fix/attach-resize, 1 waiting on you, updating");
   expect(box.foot).toBe("Back from the background: box is picking up where it left off.");
   // A first connect: the ring and the word, no footnote.
   const first = model({ box: { state: "connecting" } }).sections[1];

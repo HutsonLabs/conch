@@ -9,7 +9,7 @@
 //!   the whole point: it is the rung that catches the fall when every other
 //!   one is unavailable.
 //!
-//! * **Tier 3a — shell holders.** One `hut-server hold` per pane owns the
+//! * **Tier 3a — shell holders.** One `conch-server hold` per pane owns the
 //!   shell outside the app, so the process, its jobs and its output outlive
 //!   us (holders.rs here, remote::holders on an SSH host). The commands
 //!   below are the pane seam's (panes.rs) Tauri face: list and stop, here

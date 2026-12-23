@@ -1,8 +1,8 @@
 //! hut-core `fs::list_tree` (plan T4.2): a directory's listing with its
 //! subdirectories' listings nested under it, so the file tree can show a
 //! directory expanded several levels deep with one request per level at
-//! most, instead of one per directory. hut-server's fs_list takes a `depth`
-//! and answers with this (crates/hut-server/tests/handlers.rs pins the wire
+//! most, instead of one per directory. conch-server's fs_list takes a `depth`
+//! and answers with this (crates/conch-server/tests/handlers.rs pins the wire
 //! side and the request count).
 //!
 //! Each nested listing is exactly what `fs::list` returns for that directory;

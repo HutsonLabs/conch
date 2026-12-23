@@ -1,7 +1,7 @@
 // Reaching a host's daemon over its tailnet listener (#66), with SSH behind
 // it.
 //
-// hut-server's opt-in tailnet listener (#65, `hut-server tailnet on`) runs
+// conch-server's opt-in tailnet listener (#65, `conch-server tailnet on`) runs
 // inside a daemon on the host's tailnet addresses and admits only the
 // host's owner (WhoIs). A connection there carries what a proxy's stdio
 // carries: the proxy's v4 opener (`opener`: the client's id, the attempt's
@@ -43,8 +43,8 @@ use tokio::net::TcpStream;
 
 use crate::transport::{Attempt, BoxFuture, Connection, StatusSink, Transport};
 
-/// The port hut-server's listener binds unless its setting names another
-/// (`hut_server::tailnet::DEFAULT_PORT`).
+/// The port conch-server's listener binds unless its setting names another
+/// (`conch_server::tailnet::DEFAULT_PORT`).
 pub const DEFAULT_PORT: u16 = 7488;
 
 /// How long a dial may take before the attempt goes over SSH instead. The
@@ -58,7 +58,7 @@ pub const REFUSED_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// The opener's bytes: "hut" and format 4, a random token (ignored by the
 /// listener, which picks its own), the generation and client id (both
-/// little-endian `u64`) and the fresh flag. hut-server's `opener` module is
+/// little-endian `u64`) and the fresh flag. conch-server's `opener` module is
 /// the other end; a test pins the two together.
 pub const OPENER_LEN: usize = 4 + 16 + 8 + 8 + 1;
 const MAGIC: [u8; 4] = *b"hut\x04";

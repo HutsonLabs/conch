@@ -126,22 +126,22 @@ macro_rules! ui {
 struct Row {
     /// the table's "Failure" cell, or a guarantee's bold lead, verbatim.
     plan: &'static str,
-    /// End to end over an SSH workspace served by hut-server.
+    /// End to end over an SSH workspace served by conch-server.
     ssh: Vec<Cover>,
-    /// In a layer below the SSH transport: hut-client, hut-server on the
+    /// In a layer below the SSH transport: hut-client, conch-server on the
     /// host, the UI.
     shared: Vec<Cover>,
 }
 
 /// Why the snapshot floor's rows (#49) are covered below the transport.
-const SNAPSHOT_FLOOR: &str = "the floor is remote::term's TermPane and hut-server attach, run against a real holder \
-     (a 2 KiB buffer a busy shell outruns), hut-server's own Terms and real `hut-server attach` runs; the docker sshd \
+const SNAPSHOT_FLOOR: &str = "the floor is remote::term's TermPane and conch-server attach, run against a real holder \
+     (a 2 KiB buffer a busy shell outruns), conch-server's own Terms and real `conch-server attach` runs; the docker sshd \
      fixture can't drop a pane's pushed output or hold back its channel on cue";
 
 /// Why the tailnet rows (#67) are covered below the transport.
-const TAILNET: &str = "the docker sshd fixture has no tailscaled and no tailnet; hut-server's own listener (bound to \
+const TAILNET: &str = "the docker sshd fixture has no tailscaled and no tailnet; conch-server's own listener (bound to \
      loopback through its test seam, with a faked LocalAPI) runs in front of a real daemon, real proxies and a real \
-     holder in hut-server's and hut-client's tests, and `Preferred` chooses between it and SSH there";
+     holder in conch-server's and hut-client's tests, and `Preferred` chooses between it and SSH there";
 
 /// Rows covered only in a layer below the transport, and why that layer
 /// is the right (or, for now, the only) place.
@@ -235,8 +235,8 @@ fn forgive() -> Vec<Row> {
             plan: "Socket path too long (>~100 bytes) or `$HOME` on NFS",
             ssh: vec![rust_test!("tests/remote_faults.rs", a_long_home_runs_the_daemon_from_the_short_state_dir)],
             shared: vec![
-                rust_test!("crates/hut-server/tests/proxy.rs", a_long_home_moves_the_state_dir_to_xdg_runtime_dir),
-                rust_test!("crates/hut-server/tests/proxy.rs", a_very_long_identifier_still_gets_a_daemon),
+                rust_test!("crates/conch-server/tests/proxy.rs", a_long_home_moves_the_state_dir_to_xdg_runtime_dir),
+                rust_test!("crates/conch-server/tests/proxy.rs", a_very_long_identifier_still_gets_a_daemon),
             ],
         },
         Row {
@@ -248,9 +248,9 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_route.rs", a_killed_proxy_resumes_the_same_daemon_with_reconnect),
             ],
             shared: vec![
-                rust_test!("crates/hut-server/tests/proxy.rs", a_fresh_connect_cleans_up_a_stale_pid_file_and_orphan_sockets),
-                rust_test!("crates/hut-server/tests/proxy.rs", reconnect_with_a_stale_pid_file_reports_not_running_and_cleans_up),
-                rust_test!("crates/hut-server/tests/daemon.rs", a_stale_pid_file_and_orphan_sockets_do_not_block_a_new_daemon),
+                rust_test!("crates/conch-server/tests/proxy.rs", a_fresh_connect_cleans_up_a_stale_pid_file_and_orphan_sockets),
+                rust_test!("crates/conch-server/tests/proxy.rs", reconnect_with_a_stale_pid_file_reports_not_running_and_cleans_up),
+                rust_test!("crates/conch-server/tests/daemon.rs", a_stale_pid_file_and_orphan_sockets_do_not_block_a_new_daemon),
             ],
         },
         Row {
@@ -292,7 +292,7 @@ fn forgive() -> Vec<Row> {
             ssh: vec![],
             shared: vec![
                 rust_test!("src/remote/term.rs", term_a_long_sleep_over_a_busy_pane_ends_on_the_holders_screen),
-                rust_test!("crates/hut-server/tests/attach.rs", attach_from_seq_past_a_gap_repaints_from_a_snapshot),
+                rust_test!("crates/conch-server/tests/attach.rs", attach_from_seq_past_a_gap_repaints_from_a_snapshot),
             ],
         },
         Row {
@@ -305,11 +305,11 @@ fn forgive() -> Vec<Row> {
             ssh: vec![rust_test!("tests/remote_chaos.rs", two_apps_one_drops_and_rejoins_while_the_other_types)],
             shared: vec![
                 rust_test!(
-                    "crates/hut-server/tests/two_clients.rs",
+                    "crates/conch-server/tests/two_clients.rs",
                     one_client_drops_and_rejoins_repeatedly_while_the_other_types
                 ),
                 rust_test!(
-                    "crates/hut-server/tests/many_clients.rs",
+                    "crates/conch-server/tests/many_clients.rs",
                     a_reconnect_replaces_only_its_own_clients_connection_and_replays_its_own_buffer
                 ),
             ],
@@ -319,11 +319,11 @@ fn forgive() -> Vec<Row> {
             ssh: vec![rust_test!("tests/remote_chaos.rs", two_apps_on_a_killed_daemon_lose_and_double_nothing)],
             shared: vec![
                 rust_test!(
-                    "crates/hut-server/tests/two_clients.rs",
+                    "crates/conch-server/tests/two_clients.rs",
                     a_daemon_killed_under_two_clients_loses_and_doubles_nothing_for_either
                 ),
                 rust_test!(
-                    "crates/hut-server/tests/two_clients.rs",
+                    "crates/conch-server/tests/two_clients.rs",
                     a_fresh_connect_right_behind_anothers_handshake_joins_its_new_daemon
                 ),
             ],
@@ -336,7 +336,7 @@ fn forgive() -> Vec<Row> {
             )],
             shared: vec![
                 rust_test!(
-                    "crates/hut-server/tests/shared_daemon.rs",
+                    "crates/conch-server/tests/shared_daemon.rs",
                     an_explicit_restart_replaces_a_shared_daemon_and_the_other_client_recovers
                 ),
                 rust_test!("crates/hut-client/tests/session.rs", restart_server_replaces_a_shared_daemon),
@@ -347,7 +347,7 @@ fn forgive() -> Vec<Row> {
             plan: "Two app versions on one host account",
             ssh: vec![rust_test!("tests/remote_chaos.rs", two_app_versions_run_two_daemons_that_share_the_holders)],
             shared: vec![rust_test!(
-                "crates/hut-server/tests/two_clients.rs",
+                "crates/conch-server/tests/two_clients.rs",
                 two_versions_run_two_daemons_that_share_the_holders
             )],
         },
@@ -367,7 +367,7 @@ fn forgive() -> Vec<Row> {
             ssh: vec![],
             shared: vec![
                 rust_test!(
-                    "crates/hut-server/tests/tailnet.rs",
+                    "crates/conch-server/tests/tailnet.rs",
                     the_tailnet_drops_mid_stream_and_the_session_goes_on_over_ssh_and_back
                 ),
                 rust_test!(
@@ -381,16 +381,16 @@ fn forgive() -> Vec<Row> {
             plan: "Tailnet connection refused (another Tailscale login, a tagged node, a caller not on a tailnet address, the host's tailscaled unreachable)",
             ssh: vec![],
             shared: vec![
-                rust_test!("crates/hut-server/tests/tailnet.rs", another_login_is_refused),
-                rust_test!("crates/hut-server/tests/tailnet.rs", a_tagged_node_is_refused_even_as_the_owner),
-                rust_test!("crates/hut-server/tests/tailnet.rs", everyone_is_refused_when_this_host_is_tagged),
+                rust_test!("crates/conch-server/tests/tailnet.rs", another_login_is_refused),
+                rust_test!("crates/conch-server/tests/tailnet.rs", a_tagged_node_is_refused_even_as_the_owner),
+                rust_test!("crates/conch-server/tests/tailnet.rs", everyone_is_refused_when_this_host_is_tagged),
                 rust_test!(
-                    "crates/hut-server/tests/tailnet.rs",
+                    "crates/conch-server/tests/tailnet.rs",
                     plain_tcp_from_a_non_tailnet_address_is_refused_without_asking_whois
                 ),
-                rust_test!("crates/hut-server/tests/tailnet.rs", no_tailscaled_refuses_everyone),
+                rust_test!("crates/conch-server/tests/tailnet.rs", no_tailscaled_refuses_everyone),
                 rust_test!(
-                    "crates/hut-server/tests/tailnet.rs",
+                    "crates/conch-server/tests/tailnet.rs",
                     a_localapi_outage_while_listening_refuses_new_connections_until_tailscaled_is_back
                 ),
                 rust_test!("crates/hut-client/tests/tailnet.rs", a_refused_tailnet_link_sends_the_next_attempts_over_ssh),

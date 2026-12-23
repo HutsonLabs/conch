@@ -36,9 +36,9 @@ const probe = (diagnosis) => ({ ...probeOk, diagnosis });
 /// lab's home: two repositories under ~/code and dotfiles at home.
 const TREE = {
   [HOME]: [{ name: "code", isDir: true }, { name: "dotfiles", isDir: true }, { name: ".cache", isDir: true }],
-  [`${HOME}/code`]: [{ name: "hut-server", isDir: true }, { name: "vtparse", isDir: true }],
+  [`${HOME}/code`]: [{ name: "conch-server", isDir: true }, { name: "vtparse", isDir: true }],
 };
-const BRANCH = { [`${HOME}/code/hut-server`]: "main", [`${HOME}/code/vtparse`]: "perf/table", [`${HOME}/dotfiles`]: "main" };
+const BRANCH = { [`${HOME}/code/conch-server`]: "main", [`${HOME}/code/vtparse`]: "perf/table", [`${HOME}/dotfiles`]: "main" };
 
 /// The backend for a new server, lab: `probe(args)` answers ssh_probe; its
 /// home, folders and repositories answer the rest.
@@ -299,13 +299,13 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       expect(await ui.page.textContent(`${sheetSel} .m-as-hero p`)).toMatch(/^Set up with iPhone's key in \d+ s\. Next time it takes under a second\.$/);
       expect(await texts(ui, `${sheetSel} .m-as-kv .m-as-val`)).toEqual(["dev@lab.tail9c2.ts.net", "conch-server · Linux"]);
       expect(await texts(ui, `${sheetSel} .m-as-section-head`)).toEqual(["Found 3 projects"]);
-      expect(await texts(ui, `${sheetSel} .m-as-project .m-as-title`)).toEqual(["hut-server", "vtparse", "dotfiles"]);
+      expect(await texts(ui, `${sheetSel} .m-as-project .m-as-title`)).toEqual(["conch-server", "vtparse", "dotfiles"]);
       expect(await texts(ui, `${sheetSel} .m-as-project .m-as-meta`)).toEqual([
-        "~/code/hut-server · main", "~/code/vtparse · perf/table", "~/dotfiles · main",
+        "~/code/conch-server · main", "~/code/vtparse · perf/table", "~/dotfiles · main",
       ]);
       // "They're already in Projects too": filed under lab in one save, none
       // of them opened (no project made active).
-      const found = [`${HOME}/code/hut-server`, `${HOME}/code/vtparse`, `${HOME}/dotfiles`];
+      const found = [`${HOME}/code/conch-server`, `${HOME}/code/vtparse`, `${HOME}/dotfiles`];
       const saves = () => ui.backend.callsOf("anchors_apply").map((a) => a.ops.filter((o) => o.op === "upsert" && o.anchor.connection?.host === LAB.host))
         .filter((ops) => ops.length);
       const until = Date.now() + 3000;
@@ -392,7 +392,7 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       await fillLab(ui);
       await connectThrough(ui, ["connecting", "authenticating", "probing", "starting_proxy"]);
       await state(ui, LAB, "disconnected", {
-        error: { stage: "spawn", status: "starting_proxy", kind: "transient", retryable: true, remedy: "retry", detail: "hut-server exited" },
+        error: { stage: "spawn", status: "starting_proxy", kind: "transient", retryable: true, remedy: "retry", detail: "conch-server exited" },
       });
       await ui.page.waitForSelector(`${sheetSel} .m-as-stage[data-state=failed]`);
       expect(await ui.page.getAttribute(`${sheetSel} .m-as-stage[data-state=failed]`, "data-stage")).toBe("start");

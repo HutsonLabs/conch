@@ -1,7 +1,7 @@
 //! `FakeHost`: an in-memory host with a hut-server-like daemon, for tests on
 //! tokio's paused clock.
 //!
-//! The daemon mirrors `hut_server::daemon::Session::handle` message for
+//! The daemon mirrors `conch_server::daemon::Session::handle` message for
 //! message: a replay buffer that outlives links; `FlushBufferedMessages`
 //! counts only for its ack, resends everything unacknowledged, then answers
 //! `Ack`; duplicates are dropped; `Hello` is answered with a `Hello`, `Ping`
@@ -13,7 +13,7 @@
 //! - `big` with `{"bytes": n}` → `{"cmd", "data"}`, `data` n bytes long (a
 //!   large reply without a large request).
 //!
-//! Its connect follows `hut-server proxy`: a fresh connect kills any daemon
+//! Its connect follows `conch-server proxy`: a fresh connect kills any daemon
 //! and starts a new one (a new *generation*, with an empty replay buffer),
 //! unless another client id has used the daemon (#54): then it joins it as
 //! a new session of its own (an empty replay buffer and a new session id,
@@ -23,7 +23,7 @@
 //! a
 //! `--reconnect` attaches to the running daemon, taking over from the
 //! current link, or, with no daemon, gives a connection that ends at once
-//! with exit 90 (`ProxyExit::ServerNotRunning`). Like hut-server, the
+//! with exit 90 (`ProxyExit::ServerNotRunning`). Like conch-server, the
 //! daemon refuses a proxy whose attempt generation is below the highest it
 //! accepted (exit 95, `ProxyExit::Superseded`), leaving the current link
 //! alone; and a fresh connect from the same client id with a generation
@@ -152,10 +152,10 @@ struct Daemon {
     generation: u32,
     replay: ReplayBuffer,
     /// The highest attempt generation it has accepted, and that attempt's
-    /// client id (hut-server's `attempt` record).
+    /// client id (conch-server's `attempt` record).
     accepted: u64,
     client: u64,
-    /// Every client id it has served (hut-server's record of sessions).
+    /// Every client id it has served (conch-server's record of sessions).
     clients: HashSet<u64>,
     /// Sessions started in it: a join is a new one.
     sessions: u32,
@@ -306,7 +306,7 @@ impl FakeHost {
         self.st.lock().unwrap().lost_events = count;
     }
 
-    /// Answer a flush with its `Ack` ahead of the resend, as hut-server now
+    /// Answer a flush with its `Ack` ahead of the resend, as conch-server now
     /// does, instead of behind it.
     pub fn set_ack_first(&self, on: bool) {
         self.st.lock().unwrap().ack_first = on;
@@ -637,7 +637,7 @@ fn end_link(st: &mut HostState, code: Option<i32>) {
     }
 }
 
-/// One frame from link `id`, handled as `hut_server::daemon` does.
+/// One frame from link `id`, handled as `conch_server::daemon` does.
 fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
     let mut st = shared.lock().unwrap();
     let Some(link) = st.link.as_ref() else { return };
@@ -657,7 +657,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
         let ours = st.daemon.as_ref().unwrap().session();
         if !flush.session.is_empty() && flush.session != ours {
             // Another daemon's session: refuse out of sequence, apply
-            // nothing, and close, as `hut_server::daemon` does.
+            // nothing, and close, as `conch_server::daemon` does.
             let refusal = Envelope {
                 id: 0,
                 responding_to: Some(env.id),
@@ -696,7 +696,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
             if st.panic_on_hello > 0 {
                 st.panic_on_hello -= 1;
                 st.hello_panics += 1;
-                crash(&mut st, "thread 'main' panicked at crates/hut-server/src/daemon.rs:1:1:\ninjected fault: panic@hello");
+                crash(&mut st, "thread 'main' panicked at crates/conch-server/src/daemon.rs:1:1:\ninjected fault: panic@hello");
                 return;
             }
             let stale = match st.mismatch {
@@ -719,7 +719,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
             if let Some(left) = st.panic_on.get_mut(&req.cmd).filter(|n| **n > 0) {
                 *left -= 1;
                 let text = format!(
-                    "thread 'main' panicked at crates/hut-server/src/daemon.rs:1:1:\ninjected fault: panic@{}",
+                    "thread 'main' panicked at crates/conch-server/src/daemon.rs:1:1:\ninjected fault: panic@{}",
                     req.cmd
                 );
                 crash(&mut st, &text);

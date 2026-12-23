@@ -76,7 +76,7 @@ function orderEdits(edits) {
 }
 
 /// A server-pushed `lsp://apply-edit` → { edit, conn }: the WorkspaceEdit,
-/// and the machine to apply it on. A host's hut-server names its host as
+/// and the machine to apply it on. A host's conch-server names its host as
 /// `conn` (null would be this machine), so an edit that arrives after the
 /// user switched workspaces lands on the files it was computed against; an
 /// edit that names none (the app's own language servers) is the active

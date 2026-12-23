@@ -130,7 +130,7 @@ test("every row carries its label, so the dialog never renders an id", () => {
 // SSH, start (which takes any install in its small type), attach.
 //
 // SSH is only how the connect starts (owner, 2026-12): the first stage's
-// words say SSH; every later one names hut-server.
+// words say SSH; every later one names conch-server.
 
 const folded = (rows, opts) => foldStages(rows, opts).map((g) => [g.id, g.state]);
 const ALL = ["connecting", "authenticating", "probing", "downloading_server", "uploading_server", "installing", "starting_proxy", "handshaking"];
@@ -213,7 +213,7 @@ test("SSH in progress: active, with the live sub-step in small type", () => {
   expect(f[0]).toMatchObject({ id: "ssh", state: "active", label: "Connecting over SSH", current: "authenticating", detail: "signing in" });
 });
 
-test("only the first stage says SSH: every later word, running or done, names hut-server or the step", () => {
+test("only the first stage says SSH: every later word, running or done, names conch-server or the step", () => {
   const walks = [[], ...ALL.map((_, i) => ALL.slice(0, i + 1)), ["connecting", "authenticating", "probing", "starting_proxy"]];
   const said = [];
   for (const then of ["projects", "attach"]) {

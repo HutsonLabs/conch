@@ -1,7 +1,7 @@
 # One port, several host accounts (spike #2)
 
 Plan: `design/plans/conch-direct.html` §5 issue 2, risk R4. Prototype:
-`src-tauri/crates/hut-server/tests/shared_port_spike.rs` (test-only).
+`src-tauri/crates/conch-server/tests/shared_port_spike.rs` (test-only).
 
 ## The question
 

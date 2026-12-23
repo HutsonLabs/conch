@@ -109,7 +109,7 @@ const settledOn = (ui, view) =>
     });
   }, view);
 
-/// `screens`: Claude Code's state can't be read (an older hut-server, a
+/// `screens`: Claude Code's state can't be read (an older conch-server, a
 /// browser preview), so the cards go by the agents' screens.
 async function boot({ screens = false } = {}) {
   let spawned = null; // the first pane's { termId, session, project }

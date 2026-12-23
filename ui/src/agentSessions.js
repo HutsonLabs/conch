@@ -185,7 +185,7 @@ export function sessionName(title, label, project) {
 // one-line detail, and each workflow's agents. It beats the screen wherever
 // it reaches — a Stream fanned out behind an idle prompt is busy there — and
 // the screen stays for what only it shows (the ask) and for SSH hosts whose
-// hut-server can't read it. An SSH host's is read there, by its hut-server,
+// conch-server can't read it. An SSH host's is read there, by its conch-server,
 // against that host's process tree: a pane is matched by its holder's pid
 // (panePid), the parent of the pane's shell. Claude Code's sessions file
 // records nothing of a holder's (no HUT_PANE), so the process tree is the
@@ -332,7 +332,7 @@ export function placeFor(sess, places) {
 ///
 /// `label` names the host; `hostKey` (anchors.connKey) and `conn` say which:
 /// this machine's (the default, "" and null) or a server's, whose
-/// hut-server read `state` there. A server's card ids carry its key, so two
+/// conch-server read `state` there. A server's card ids carry its key, so two
 /// servers' sessions never collide.
 export function backgroundCards(state, taken, places, label, nowMs, { hostKey = "", conn = null } = {}) {
   const cards = [];

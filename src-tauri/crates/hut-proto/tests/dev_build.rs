@@ -102,7 +102,7 @@ mod zed_parity {
         assert_eq!(plan(Some("1"), Target::Aarch64Darwin, MAC, false), build(Target::Aarch64Darwin, Cargo::Build, true));
         assert_eq!(plan(Some("1"), Target::X86_64Linux, LINUX_X86, false), build(Target::X86_64Linux, Cargo::Build, true));
         // Anything else is a cross build, including from a client whose own
-        // platform is not a hut-server target.
+        // platform is not a conch-server target.
         assert_eq!(plan(Some("1"), Target::Aarch64Linux, LINUX_X86, false), build(Target::Aarch64Linux, Cargo::Zigbuild, true));
         assert_eq!(plan(Some("1"), Target::X86_64Linux, None, false), build(Target::X86_64Linux, Cargo::Zigbuild, true));
     }
@@ -125,12 +125,12 @@ fn cargo_args_build_hut_server_for_the_target_into_the_given_dir() {
     let cross = DevBuild { target: Target::X86_64Linux, cargo: Cargo::Zigbuild, compress: true };
     assert_eq!(
         cross.cargo_args(dir),
-        ["zigbuild", "--package", "hut-server", "--target", "x86_64-unknown-linux-musl", "--target-dir", "/tmp/hut-dev-target"],
+        ["zigbuild", "--package", "conch-server", "--target", "x86_64-unknown-linux-musl", "--target-dir", "/tmp/hut-dev-target"],
     );
     let native = DevBuild { target: Target::Aarch64Darwin, cargo: Cargo::Build, compress: false };
     assert_eq!(
         native.cargo_args(dir),
-        ["build", "--package", "hut-server", "--target", "aarch64-apple-darwin", "--target-dir", "/tmp/hut-dev-target"],
+        ["build", "--package", "conch-server", "--target", "aarch64-apple-darwin", "--target-dir", "/tmp/hut-dev-target"],
     );
 }
 

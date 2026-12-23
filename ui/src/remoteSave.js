@@ -18,7 +18,7 @@ import { backupsUnder } from "./remoteBackup.js";
 ///
 /// Every backend spells the refusal the same way today: hut-core's
 /// `CoreError::Conflict` Display, `conflict: <sentence> (now <hex>)` — the
-/// local arm returns it as is, and hut-server's handlers carry the same text
+/// local arm returns it as is, and conch-server's handlers carry the same text
 /// in `ErrorPayload.message`. The `conflict:{"remoteHash":"<hex>"}` form is a
 /// structured spelling no backend sends yet; it is read too so a backend that
 /// adopts it needs no UI change.

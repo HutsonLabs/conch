@@ -1,4 +1,4 @@
-// Proxy exit codes: how `hut-server proxy` tells the client why it stopped.
+// Proxy exit codes: how `conch-server proxy` tells the client why it stopped.
 //
 // The proxy's stdio carries protocol frames, so the only side channel a
 // failed proxy has is its exit status. Zed reserves one code, 90, for "asked
@@ -8,7 +8,7 @@
 // the 9x block, so the client can turn a bare exit status into the right
 // `RemoteError` (docs/plans/remote-server.md, T2.10) without parsing stderr.
 //
-// The table below is the contract between hut-server (which exits with these)
+// The table below is the contract between conch-server (which exits with these)
 // and the client (which maps them back). Codes 0-78 collide with shell and
 // sysexits conventions and >128 means "killed by a signal", hence the 9x block.
 

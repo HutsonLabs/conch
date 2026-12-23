@@ -5,7 +5,7 @@
 // hand) can still be compared and restored.
 //
 // It lives in `~/.conch/history/` on the machine that owns the file: the
-// local app records a local file's versions, hut-server an SSH host's, with
+// local app records a local file's versions, conch-server an SSH host's, with
 // this one module behind both (remote is not a lesser mode).
 //
 // Storage is content-addressed blobs plus a JSONL index per file:

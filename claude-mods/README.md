@@ -42,7 +42,7 @@ Each mod holds `conch mod link <mod>` open for its session
 (`shared/sidebar.ts`): reports go in as JSON lines, and out come whether a card
 stands in for it (`shown`) and the card's buttons (`act`). The host's
 conch-server, or the app for its own machine's panes, connects to those links
-(src-tauri/crates/hut-server/src/mods.rs; the messages and the rule are
+(src-tauri/crates/conch-server/src/mods.rs; the messages and the rule are
 hut-proto's `mods.rs`), so it works for local panes, over SSH and in `conch
 web`. The terminal has the mod back whenever no window shows its card: outside
 Conch, with an older Conch at either end, on a phone or iPad (also beside a
@@ -122,7 +122,7 @@ version changes, adds that folder as Claude Code's `conch` marketplace, and
 installs once each mod `catalog.json` turns on by default; Settings › Claude
 mods switches each one, on this Mac or a connected server it picks
 (hut_core::claude_mods; src-tauri/src/claude_mods.rs). conch-server carries the
-same folder in its binary (crates/hut-server/build.rs) and does the same on
+same folder in its binary (crates/conch-server/build.rs) and does the same on
 every host it runs shells on, when its daemon starts, so a Claude session in a
 pane on a remote host gets the mods from that host's Claude Code. A mod turned
 off on a host stays off there across restarts and upgrades

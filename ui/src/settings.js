@@ -157,7 +157,7 @@ export const DEFAULTS = {
   // cwd stand on, without a line in any dotfile. Off, it starts as the user's
   // own config has it. A shell holder's shell gets it when it starts, local
   // or remote: an SSH host's holder installs the scripts under the host's
-  // HOME (`hut-server hold --shell-integration`).
+  // HOME (`conch-server hold --shell-integration`).
   shellIntegration: true,
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the

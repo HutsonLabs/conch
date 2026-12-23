@@ -1,4 +1,4 @@
-//! `MemTransport` against the real `hut-server` binary in a temp HOME
+//! `MemTransport` against the real `conch-server` binary in a temp HOME
 //! (docs/plans/remote-server.md, test layer 2), on the wall clock.
 //!
 //! The transport contract first (a fresh proxy speaks framed hut-proto;
@@ -49,7 +49,7 @@ async fn read_frame(stream: &mut (impl AsyncRead + Unpin), decoder: &mut FrameDe
 }
 
 fn server_version() -> String {
-    let out = Command::new(server_bin()).arg("version").output().expect("hut-server version");
+    let out = Command::new(server_bin()).arg("version").output().expect("conch-server version");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 

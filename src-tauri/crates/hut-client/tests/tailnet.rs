@@ -2,8 +2,8 @@
 //! an SSH proxy, and falling back to SSH.
 //!
 //! The tailnet side is a stub TCP listener on loopback that does what
-//! hut-server's listener does once WhoIs has admitted a caller: read the
-//! v4 opener (parsed with hut-server's own `opener::parse`, so the bytes
+//! conch-server's listener does once WhoIs has admitted a caller: read the
+//! v4 opener (parsed with conch-server's own `opener::parse`, so the bytes
 //! are the proxy's), then relay the connection into the daemon as one more
 //! attach of that client (fresh, or resuming its session). The daemon is
 //! `FakeHost`, whose replay buffer outlives links, so a link that moves
@@ -35,7 +35,7 @@ const WAIT: Duration = Duration::from_secs(15);
 
 // ---- the stub listener -------------------------------------------------------
 
-/// A loopback stand-in for hut-server's tailnet listener in front of
+/// A loopback stand-in for conch-server's tailnet listener in front of
 /// `FakeHost`. `down` closes the port (and every relayed connection), as a
 /// daemon whose listener went away; `up` opens it again on the same port.
 #[derive(Clone)]
@@ -43,7 +43,7 @@ struct Stub {
     fake: FakeHost,
     addr: SocketAddr,
     /// Each admitted connection's opener, in order.
-    openers: Arc<Mutex<Vec<hut_server::opener::Attempt>>>,
+    openers: Arc<Mutex<Vec<conch_server::opener::Attempt>>>,
     /// Accept, then close without a byte: what a WhoIs refusal looks like.
     refusing: Arc<std::sync::atomic::AtomicBool>,
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -79,11 +79,11 @@ impl Stub {
                 let relay = {
                     let stub = stub.clone();
                     tokio::spawn(async move {
-                        let mut head = [0u8; hut_server::opener::LEN];
+                        let mut head = [0u8; conch_server::opener::LEN];
                         if tcp.read_exact(&mut head).await.is_err() {
                             return;
                         }
-                        let (_, attempt) = hut_server::opener::parse(&head).expect("the proxy's v4 opener");
+                        let (_, attempt) = conch_server::opener::parse(&head).expect("the proxy's v4 opener");
                         stub.openers.lock().unwrap().push(attempt);
                         let wanted = Attempt {
                             reconnect: !attempt.fresh,
@@ -114,7 +114,7 @@ impl Stub {
         self.serve(listener);
     }
 
-    fn admitted(&self) -> Vec<hut_server::opener::Attempt> {
+    fn admitted(&self) -> Vec<conch_server::opener::Attempt> {
         self.openers.lock().unwrap().clone()
     }
 }
@@ -177,9 +177,9 @@ fn the_opener_is_the_one_a_proxy_writes() {
         (Attempt { reconnect: true, replace: false, generation: u64::MAX - 1, client: 1 }, false),
     ] {
         let bytes = tailnet::opener(attempt);
-        assert_eq!(bytes.len(), hut_server::opener::LEN);
-        let (_, parsed) = hut_server::opener::parse(&bytes).expect("hut-server reads it");
-        assert_eq!(parsed, hut_server::opener::Attempt { generation: attempt.generation, client: attempt.client, fresh });
+        assert_eq!(bytes.len(), conch_server::opener::LEN);
+        let (_, parsed) = conch_server::opener::parse(&bytes).expect("conch-server reads it");
+        assert_eq!(parsed, conch_server::opener::Attempt { generation: attempt.generation, client: attempt.client, fresh });
     }
     let (a, b) = (tailnet::opener(Attempt { reconnect: false, replace: false, generation: 1, client: 1 }), tailnet::opener(Attempt { reconnect: false, replace: false, generation: 1, client: 1 }));
     assert_ne!(a[4..20], b[4..20], "each connection has its own token");

@@ -2,7 +2,7 @@
 //
 // One .excalidrawlib per host, at ~/.term-hut/excalidraw/library.excalidrawlib
 // on the host that owns the workspace: a local workspace's is this Mac's (the
-// backend resolves `~`), an SSH workspace's is its host's (hut-server resolves
+// backend resolves `~`), an SSH workspace's is its host's (conch-server resolves
 // `~/…` against the login home), so it follows the anchored-workspace model
 // the same way the drawings do.
 //

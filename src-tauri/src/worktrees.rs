@@ -6,7 +6,7 @@
 //
 // Every git_* command that operates on a working tree takes a `conn:
 // Option<SshConn>`, the dispatch vocabulary. The commands here run git on
-// this machine; an SSH workspace's git runs on its hut-server session (the
+// this machine; an SSH workspace's git runs on its conch-server session (the
 // `git` capability, `hut_core::git` and `hut_core::repo` there), and never
 // reaches these bodies, which refuse a conn they were handed anyway
 // (`remote::local_only`).
@@ -70,7 +70,7 @@ pub(crate) fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
 /// filtered to the worktree dirs' paths: the auto-follow flow only tracks
 /// Claude's worktrees. Falls back to the original directory scan if git fails
 /// (e.g. the anchor isn't a repo yet). An SSH workspace's list is its
-/// hut-server's; one that wasn't sent there lists nothing here.
+/// conch-server's; one that wasn't sent there lists nothing here.
 #[tauri::command(async)]
 pub fn list_worktrees(
     repo_path: String,
@@ -169,7 +169,7 @@ fn slugify(s: &str) -> String {
 /// *creates* a worktree (elsewhere it only follows Claude's); the caller
 /// registers it eagerly as a child anchor so it can key a session to it, and the
 /// existing watcher de-dupes by path.
-/// An SSH workspace's worktree is its hut-server's to create.
+/// An SSH workspace's worktree is its conch-server's to create.
 #[tauri::command(async)]
 pub fn create_worktree(
     repo_path: String,
@@ -230,7 +230,7 @@ pub fn create_worktree(
 
 /// Whether `path` is a jj workspace (in the window's `vcsBackend` mode):
 /// then the git view's writes run jj, through the same `hut_core::jj` a
-/// remote anchor's hut-server calls.
+/// remote anchor's conch-server calls.
 fn jj_here(path: &str) -> bool {
     hut_core::vcs::detect(std::path::Path::new(path)) == hut_core::vcs::Backend::Jj
 }
@@ -437,7 +437,7 @@ pub fn git_diff_stat(
 
 /// Fallback poll interval while the app is in front — local repos usually
 /// tick sooner via the git-dir watcher and the tree's worktree pokes. (An SSH
-/// repo is polled by its hut-server, `hut_core::git_watch`, at its own
+/// repo is polled by its conch-server, `hut_core::git_watch`, at its own
 /// cadence; nothing here slows it.)
 const GIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 /// The same fallback while no window of ours has focus (hidden, minimized,
@@ -608,7 +608,7 @@ fn parse_status_v2_z(stdout: &str) -> StatusV2 {
 /// (branch/upstream/ahead-behind/entries) + op markers + numstat stats, all
 /// in a single tick. A status failure carries `error` with empty
 /// entries/stats — a broken repo must not read as clean. (An SSH
-/// workspace's status is its hut-server's.) `vcs` is "jj" in a jj workspace
+/// workspace's status is its conch-server's.) `vcs` is "jj" in a jj workspace
 /// (`hut_core::vcs::detect`), where a detached HEAD's `branch` is `@-`'s
 /// bookmarks or short change id, read without a snapshot.
 fn compute_snapshot(root: &str) -> serde_json::Value {
@@ -673,7 +673,7 @@ struct RepoWatch {
 }
 
 /// Watched repos on this machine, keyed by root. An SSH workspace's repos are
-/// watched by its hut-server. A static rather than managed
+/// watched by its conch-server. A static rather than managed
 /// state so the client-expiry path in main.rs can release without an
 /// AppHandle.
 static GIT_WATCHES: Mutex<Option<HashMap<String, RepoWatch>>> = Mutex::new(None);
@@ -738,7 +738,7 @@ fn arm_git_dir_watch(
 /// "watch = immediate first event" contract holds even when nothing changed.
 /// `vcs` is the window's `vcsBackend` setting ("auto" | "git"): this
 /// process's mode for every local workspace from then on (an SSH
-/// workspace's watch carries it to its hut-server). A mode that changed
+/// workspace's watch carries it to its conch-server). A mode that changed
 /// re-snapshots every watched repo.
 pub(crate) fn git_status_watch_for_client(
     app: tauri::AppHandle,
@@ -921,7 +921,7 @@ pub fn git_status_unwatch(webview: tauri::Webview, root: String, conn: Option<Ss
 
 /// Trigger an immediate (debounced) tick for a watched repo — the frontend
 /// wires its OSC-133 command-finished debounce to this. Unwatched roots, and
-/// an SSH workspace's (its hut-server's to poke), are a no-op. `dirs`, when
+/// an SSH workspace's (its conch-server's to poke), are a no-op. `dirs`, when
 /// the poke comes from the tree's fs watcher, are the directories that
 /// changed: all of them gitignored (build output) is a no-op too.
 #[tauri::command(async)]
@@ -967,7 +967,7 @@ pub fn git_file_diff(
 
 /// The agent review's base (#3): every change against HEAD under `path`
 /// (paths, statuses, times), or with `heads` just those files with their
-/// HEAD text. hut-core's, the same function an SSH host's hut-server
+/// HEAD text. hut-core's, the same function an SSH host's conch-server
 /// answers with.
 #[tauri::command(async)]
 pub fn git_review_base(
@@ -1211,7 +1211,7 @@ pub fn git_push(
 /// commit" on a diverged branch (ui/src/pullGuard.js), which merges the
 /// upstream as last fetched and keeps the staged changes staged for the
 /// commit that follows (`hut_core::repo::merge_upstream`, which a remote
-/// anchor's hut-server runs too).
+/// anchor's conch-server runs too).
 #[tauri::command(async)]
 pub fn git_pull(
     path: String,
@@ -1912,7 +1912,7 @@ pub fn git_check_lfs(
 /// we re-scan and emit the full list, so the frontend reconciles nested anchors
 /// (robust against FSEvents coalescing / empty event paths). Replaces any
 /// existing watcher for this anchor. An SSH workspace's worktrees are
-/// watched by its hut-server.
+/// watched by its conch-server.
 #[tauri::command(async)]
 pub fn watch_worktrees(
     app: tauri::AppHandle,

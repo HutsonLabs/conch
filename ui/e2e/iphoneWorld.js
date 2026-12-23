@@ -60,7 +60,7 @@ export const PROJECTS = [
   { id: "termhut", name: "conch", server: "studio", path: "/Users/hutson/code/conch", branch: "ios-now", upstream: "origin/ios-now", ahead: 2, behind: 1, lastUsed: 7 },
   { id: "hutdocs", name: "hut-docs", server: "studio", path: "/Users/hutson/code/hut-docs", branch: "main", upstream: "origin/main", ahead: 0, behind: 0, lastUsed: 3 },
   { id: "dotfiles", name: "dotfiles", server: "studio", path: "/Users/hutson/code/dotfiles", branch: "main", upstream: "origin/main", ahead: 0, behind: 0, lastUsed: 1 },
-  { id: "hutserver", name: "hut-server", server: "box", path: "/home/dev/code/hut-server", branch: "fix/attach-resize", upstream: "origin/fix/attach-resize", ahead: 0, behind: 0, lastUsed: 6 },
+  { id: "hutserver", name: "conch-server", server: "box", path: "/home/dev/code/conch-server", branch: "fix/attach-resize", upstream: "origin/fix/attach-resize", ahead: 0, behind: 0, lastUsed: 6 },
   { id: "vtparse", name: "vtparse", server: "box", path: "/home/dev/code/vtparse", branch: "perf/table", upstream: "origin/perf/table", ahead: 0, behind: 0, lastUsed: 5 },
   { id: "homelab", name: "homelab", server: "pi", path: "/home/hutson/homelab", branch: "main", upstream: "origin/main", ahead: 0, behind: 0, lastUsed: 2, lastSeen: "9:12" },
   { id: "sensors", name: "sensors", server: "pi", path: "/home/hutson/sensors", branch: "mqtt-retry", upstream: "origin/mqtt-retry", ahead: 0, behind: 0, lastUsed: 4, lastSeen: "9:12" },
@@ -104,13 +104,13 @@ const WHERE = {
 export const AGENTS = [
   { id: "termhut-wait", server: "studio", project: "conch", agent: "claude", state: "waiting", branch: "main", ago: "2m",
     lastLine: "Allow edit to src/lib.rs?" },
-  { id: "hutserver-wait", server: "box", project: "hut-server", agent: "claude", state: "waiting", branch: "fix/attach-resize", ago: "6m",
+  { id: "hutserver-wait", server: "box", project: "conch-server", agent: "claude", state: "waiting", branch: "fix/attach-resize", ago: "6m",
     lastLine: "Run cargo test -p hut-proto? (y/n)" },
   { id: "vtparse-work", server: "box", project: "vtparse", agent: "codex", state: "working", branch: "perf/table", ago: "12m",
     lastLine: "Rewriting Parser::advance as a table-driven state machine" },
   { id: "termhut-work", server: "studio", project: "conch", agent: "claude", state: "working", branch: "ios-now", ago: "now",
     lastLine: "Reading ui/src/mobileNav.js" },
-  { id: "hutserver-ended", server: "box", project: "hut-server", agent: "claude", state: "ended", branch: "wake-reconnect", ago: "25m",
+  { id: "hutserver-ended", server: "box", project: "conch-server", agent: "claude", state: "ended", branch: "wake-reconnect", ago: "25m",
     endedAt: "9:27", lastLine: "Opened PR #212: wake holders on SSH reconnect" },
   { id: "vtparse-done", server: "box", project: "vtparse", agent: "claude", state: "done", branch: "main", ago: "1h",
     lastLine: "All 48 tests pass. Benchmarks in BENCH.md: 2.3× faster on the vttest corpus" },
@@ -205,9 +205,9 @@ export const FILES = {
   "/Users/hutson/code/conch/ui/src/workers": [file("grep.worker.js", 5 * KB), file("lsp.worker.js", 9 * KB), file("parse.worker.js", 7 * KB)],
   "/Users/hutson/code/hut-docs": [dir("pages"), file("README.md")],
   "/Users/hutson/code/dotfiles": [file(".zshrc"), file("README.md")],
-  "/home/dev/code/hut-server": [dir("crates"), dir("src"), file("Cargo.toml"), file("README.md")],
-  "/home/dev/code/hut-server/src": [dir("ssh"), file("main.rs")],
-  "/home/dev/code/hut-server/src/ssh": [file("hostkey.rs", 9 * KB, DAY)],
+  "/home/dev/code/conch-server": [dir("crates"), dir("src"), file("Cargo.toml"), file("README.md")],
+  "/home/dev/code/conch-server/src": [dir("ssh"), file("main.rs")],
+  "/home/dev/code/conch-server/src/ssh": [file("hostkey.rs", 9 * KB, DAY)],
   "/home/dev/code/vtparse": [file("BENCH.md", 3 * KB, HOUR), file("Cargo.toml"), file("README.md")],
   "/home/hutson/homelab": [file("README.md")],
   "/home/hutson/sensors": [file("README.md")],
@@ -313,7 +313,7 @@ export function unifiedDiff(f) {
 const RULE = "─".repeat(62);
 
 /// Session A (claude in conch on studio, waiting on an edit) and states F
-/// (the ended hut-server session), the transcripts those mockups draw, for
+/// (the ended conch-server session), the transcripts those mockups draw, for
 /// the suites that paint a session's terminal. Their words differ from Now's
 /// rows for the same agents (Now wins for the agents), so a pane's captured
 /// screen is screenOf's, not these.
@@ -321,12 +321,12 @@ export const SCREENS = {
   hut_sh_termhutwait: [
     "> the attach resize race: when the phone and",
     "  the mac attach at once, the holder ends up",
-    "  at the wrong size. fix it in hut-server",
+    "  at the wrong size. fix it in conch-server",
     "",
     "⏺ I'll look at how attach applies the size",
     "  claim.",
     "",
-    "⏺ Read(crates/hut-server/src/attach.rs)",
+    "⏺ Read(crates/conch-server/src/attach.rs)",
     "  ⎿  Read 214 lines",
     "",
     '⏺ Search(pattern: "fn resize", path: "crates")',
@@ -340,7 +340,7 @@ export const SCREENS = {
     "",
     RULE,
     " Edit file",
-    " crates/hut-server/src/attach.rs",
+    " crates/conch-server/src/attach.rs",
     "   88   let size = req.size;",
     "   89 - holder.resize(size)?;",
     "   89 + let seq = holder.claim(client, size);",
@@ -357,7 +357,7 @@ export const SCREENS = {
   hut_mac0001_sh_hutserverended: [
     "> the attach resize race: when the phone and",
     "  the mac attach at once, the holder ends up",
-    "  at the wrong size. fix it in hut-server",
+    "  at the wrong size. fix it in conch-server",
     "",
     "⏺ The holder resizes before it records the",
     "  claim, so a second client's claim can land",
@@ -365,10 +365,10 @@ export const SCREENS = {
     "  claim first and resize only if it's still",
     "  the latest.",
     "",
-    "⏺ Update(crates/hut-server/src/attach.rs)",
+    "⏺ Update(crates/conch-server/src/attach.rs)",
     "  ⎿  Updated attach.rs with 4 additions and 1 removal",
     "",
-    "⏺ Bash(cargo test -p hut-server)",
+    "⏺ Bash(cargo test -p conch-server)",
     "  ⎿  test result: ok. 41 passed; 0 failed",
     "",
     "⏺ Bash(gh pr create --fill)",
@@ -559,7 +559,7 @@ export function iphoneWorld({ states = {}, nowMs = null } = {}) {
       if (session === SHELL.name && s?.name === "studio") return "~/code/conch ❯ ";
       throw `${session} has no holder on ${conn?.host}`;
     },
-    // The server's Claude Code, read by its hut-server (hut_core::claude_state):
+    // The server's Claude Code, read by its conch-server (hut_core::claude_state):
     // `panePids` are the holders' pids the app asks about.
     claude_state: ({ conn, panePids = [] }) => {
       const s = serverOf(conn);

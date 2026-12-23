@@ -198,7 +198,7 @@ if (!T) {
 
 /// In the webview, `invoke` reaches a registered Tauri command directly. A
 /// reply dispatch produced (an SSH workspace's that the app routed to
-/// hut-server) is JSON, so bytes arrive as `{ $bin }` here too and are
+/// conch-server) is JSON, so bytes arrive as `{ $bin }` here too and are
 /// unwrapped exactly as the WebSocket transport does.
 const nativeInvoke = (cmd, args) => T.core.invoke(cmd, args).then(decodeOk);
 

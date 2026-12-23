@@ -7,7 +7,7 @@
 // changes. Selecting one stores `custom:<slug>` as `theme` in its
 // settings.json, which a session reads when it starts. So the skin is two
 // steps on the machine where Claude runs (this one, or an SSH host through
-// its hut-server):
+// its conch-server):
 //
 // - `apply` writes `<config>/themes/conch.json` from the source, atomically
 //   and only when the bytes change. Running sessions on the skin follow.
@@ -456,7 +456,7 @@ pub fn enabled(state: &Path) -> bool {
 
 // --- on a host -------------------------------------------------------------------
 
-/// Whether Claude Code is installed on this host as hut-server sees it: on
+/// Whether Claude Code is installed on this host as conch-server sees it: on
 /// the login PATH, or where its installer puts it.
 pub fn claude_installed(home: &Path) -> bool {
     crate::toolpath::probe("claude")

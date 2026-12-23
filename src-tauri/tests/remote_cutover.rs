@@ -4,9 +4,9 @@
 //! kept it:
 //!
 //! - `HUT_REMOTE_LEGACY=1` changes nothing. An app started with it still runs
-//!   an SSH workspace's commands on the workspace's hut-server session.
+//!   an SSH workspace's commands on the workspace's conch-server session.
 //! - An SSH workspace's `agents_list` (what ⌘⇧Y review reads) is answered by
-//!   the host's hut-server, from the host's own agent dir.
+//!   the host's conch-server, from the host's own agent dir.
 //!
 //! The paired-device cases went with device pairing (owner decision
 //! 2026-09-26); tests/no_peer.rs pins what is left of it (nothing).
@@ -16,7 +16,7 @@
 //!   SSH channel each, and a pane opened before the session was up moves
 //!   onto it, resuming where its tab is.
 //!
-//! `server_mem` runs the local `hut-server` over `MemTransport`
+//! `server_mem` runs the local `conch-server` over `MemTransport`
 //! (`HUT_REMOTE_MEM_SERVER`), so it needs no docker; the holder pane case
 //! needs the docker sshd fixture (its own scope, `cutover`). All are gated
 //! behind `HUT_SSH_IT=1` with the other suites that boot the app, and run
@@ -54,7 +54,7 @@ fn legacy_switches() -> Vec<(String, String)> {
 const MEM_ALIAS: &str = "hut-cutover-mem";
 
 /// `HUT_REMOTE_LEGACY=1` no longer keeps the SSH arms: an SSH workspace's
-/// listing runs on its hut-server session, which is `connected`.
+/// listing runs on its conch-server session, which is `connected`.
 #[test]
 fn server_mem_the_legacy_switch_changes_nothing() {
     if !enabled("remote_cutover") {
@@ -71,13 +71,13 @@ fn server_mem_the_legacy_switch_changes_nothing() {
     let work = std::fs::canonicalize(app.home.join("remote/work")).unwrap().to_string_lossy().into_owned();
     let mut c = app.client();
 
-    let listing = c.call("fs_list", json!({ "path": work, "conn": conn })).expect("served by hut-server");
+    let listing = c.call("fs_list", json!({ "path": work, "conn": conn })).expect("served by conch-server");
     assert!(listing["entries"].as_array().is_some_and(|e| e.iter().any(|x| x["name"] == "a.txt")), "{listing}");
     let state = c.call("remote_state", json!({ "conn": conn })).expect("remote_state");
-    assert_eq!(state["state"], "connected", "the workspace's hut-server session: {state}");
+    assert_eq!(state["state"], "connected", "the workspace's conch-server session: {state}");
 }
 
-/// The daemon environment that runs an SSH workspace's hut-server over
+/// The daemon environment that runs an SSH workspace's conch-server over
 /// `MemTransport`, in `{home}/remote`.
 fn mem_env() -> Vec<(String, String)> {
     vec![
@@ -96,7 +96,7 @@ fn finished_agent(home: &Path, id: &str) {
     std::fs::write(dir.join("exit_code"), "0\n").unwrap();
 }
 
-/// An SSH workspace's agents come from its hut-server: `agents_list` with
+/// An SSH workspace's agents come from its conch-server: `agents_list` with
 /// the workspace's conn lists the host's agent dir, not this machine's.
 #[test]
 fn server_mem_agents_list_on_an_ssh_workspace_reads_the_hosts_agents() {
@@ -154,7 +154,7 @@ fn type_in(c: &mut WsClient, term: &str, text: &str) {
     call(c, "pty_write", json!({ "termId": term, "data": text })).expect("pty_write");
 }
 
-/// The host's `hut-server attach` runs: one per pane on its own channel.
+/// The host's `conch-server attach` runs: one per pane on its own channel.
 fn attaches(fx: &Fixture) -> usize {
     let out = fx.exec_as("hut", &format!("pgrep -f {} || true", q("(hut|conch)-serve[r][^ ]* attach ")));
     out.lines().filter(|l| !l.trim().is_empty()).count()
@@ -169,7 +169,7 @@ fn wait_for(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
 }
 
 /// A holder pane opened before the workspace has a session rides its own
-/// channel (hut-server attach); once the session is up with `term` it moves
+/// channel (conch-server attach); once the session is up with `term` it moves
 /// onto it, the channel goes, and nothing on the tab is repeated. A second
 /// pane opened then needs no channel at all: the host's panes share the
 /// session's.

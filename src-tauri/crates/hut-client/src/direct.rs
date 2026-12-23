@@ -1,4 +1,4 @@
-// DirectTransport: reaching a host's hut-server over a direct TLS 1.3 link
+// DirectTransport: reaching a host's conch-server over a direct TLS 1.3 link
 // (plan conch-direct §3 D2, §5 issue 13, #82).
 //
 // - Every known address is dialled at once, each with its own TCP connect,
@@ -302,7 +302,7 @@ async fn dial(addr: SocketAddr, config: Arc<ClientConfig>, timeout: Duration) ->
 ///
 /// Anything else as the first message means the host is not admitting this
 /// device either: a device that isn't listed yet gets the admission challenge
-/// instead of a Hello (CD11, hut-server `direct::admit`). That is `NotAllowed`,
+/// instead of a Hello (CD11, conch-server `direct::admit`). That is `NotAllowed`,
 /// as is a first message too long to be a frame, which is not a Hello either.
 async fn read_hello(tls: &mut DirectStream) -> Result<(), DirectError> {
     let mut header = [0u8; 4];

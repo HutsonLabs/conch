@@ -1,7 +1,7 @@
 // The device side of admission by account key (src/admission.rs, CD11, #80) and
 // by account password (CD12, #81), run over an in-memory link against a
 // scripted host. The host's half is
-// hut-server's `direct::admit`, tested in its own crate over real TLS; here the
+// conch-server's `direct::admit`, tested in its own crate over real TLS; here the
 // point is the device's messages: the challenge's method, the bytes it signs,
 // the proof it sends, and how it reads the answer.
 

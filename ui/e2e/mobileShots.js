@@ -41,7 +41,7 @@ const PROBE_OK = { user: LAB.user, hostname: LAB.host, port: 22, identities: ["~
 const HOME = "/home/dev";
 const TREE = {
   [HOME]: [{ name: "code", isDir: true }, { name: "dotfiles", isDir: true }],
-  [`${HOME}/code`]: [{ name: "hut-server", isDir: true }, { name: "vtparse", isDir: true }],
+  [`${HOME}/code`]: [{ name: "conch-server", isDir: true }, { name: "vtparse", isDir: true }],
 };
 /// The lab server the sheet adds: its probe, home and folders.
 const labBackend = (probe = PROBE_OK) => (b) => {

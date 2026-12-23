@@ -18,7 +18,7 @@ use hut_proto::codec::encode_frame;
 use hut_proto::envelope::{Envelope, Payload};
 use hut_proto::hello::{Hello, PROTO_VERSION};
 use hut_proto::keys::{Algorithm, PublicKey};
-use hut_server::tailnet::Target;
+use conch_server::tailnet::Target;
 use std::os::unix::net::UnixListener;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
@@ -223,8 +223,8 @@ fn errors_speak_in_user_words_not_io_text() {
 }
 
 // ---------------------------------------------------------------------------
-// The CD10 listener (hut-server's `direct::serve`), with the device-key check.
-// hut-server is already a dev-dependency here, so these use its public API
+// The CD10 listener (conch-server's `direct::serve`), with the device-key check.
+// conch-server is already a dev-dependency here, so these use its public API
 // directly rather than a stand-in.
 // ---------------------------------------------------------------------------
 
@@ -234,7 +234,7 @@ fn errors_speak_in_user_words_not_io_text() {
 struct Cd10 {
     _dir: tempfile::TempDir,
     _daemon: [UnixListener; 3],
-    server: hut_server::direct::Server,
+    server: conch_server::direct::Server,
     pin: Vec<u8>,
 }
 
@@ -244,17 +244,17 @@ impl Cd10 {
         let data = dir.path();
         for device in listed {
             let key = PublicKey::new(Algorithm::Ed25519, device.public_key().to_vec()).expect("an Ed25519 key");
-            hut_server::devices::add(data, key, AdmitMethod::Key, "laptop", 1).expect("admit device");
+            conch_server::devices::add(data, key, AdmitMethod::Key, "laptop", 1).expect("admit device");
         }
         let daemon = ["stdin", "stdout", "stderr"].map(|n| UnixListener::bind(data.join(n)).expect("daemon socket"));
         let at = |n: &str| data.join(n);
         let target = Target { stdin_socket: at("stdin"), stdout_socket: at("stdout"), stderr_socket: at("stderr") };
-        let pin = hut_server::identity::info_with(data, Vec::new())
+        let pin = conch_server::identity::info_with(data, Vec::new())
             .expect("the identity")
             .cert_der()
             .expect("the identity has a certificate")
             .expect("the certificate is base64 DER");
-        let server = hut_server::direct::serve(&[SocketAddr::new(LOOPBACK, 0)], data, target).expect("CD10 listener");
+        let server = conch_server::direct::serve(&[SocketAddr::new(LOOPBACK, 0)], data, target).expect("CD10 listener");
         Cd10 { _dir: dir, _daemon: daemon, server, pin }
     }
 

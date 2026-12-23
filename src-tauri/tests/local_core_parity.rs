@@ -5,7 +5,7 @@
 //! Each case drives the real app as `th web` (support/daemon.rs) with
 //! `conn: null`, so the command runs its local arm, against the conformance
 //! suite's seeded repo in the daemon's own isolated home. The expectations
-//! are the local arm's, including where it differs from what hut-server
+//! are the local arm's, including where it differs from what conch-server
 //! returns (see "What the legacy paths got wrong" in remote_conformance.rs):
 //! OS error text, a search that follows directory symlinks, and a trash that
 //! refuses a missing path. Those differences are the app's to keep; hut-core

@@ -11,7 +11,7 @@
 // Where a command runs is decided before the match below, by
 // `hut_proto::caps::carrier` (docs/plans/remote-server.md, Phase 8). An SSH
 // workspace's served commands (`fs`, `search`, `git`, `watch`, `lsp`,
-// `agents`) run on the workspace's hut-server session (`remote_route`,
+// `agents`) run on the workspace's conch-server session (`remote_route`,
 // src/remote/session.rs). The conn-less companions of a watch or an install
 // (`fs_unwatch`, `unwatch_worktrees`, `lsp_install_cancel`, a conn-less
 // `fs_watch_files`) follow what they accompany to its SSH host
@@ -54,7 +54,7 @@ pub async fn dispatch(
     // `Sessions::route` lets go of them there.
     let routed = remote_target(app, client, cmd, &args);
 
-    // An SSH workspace's served commands run on its hut-server session, as
+    // An SSH workspace's served commands run on its conch-server session, as
     // do the session's own `remote_state`/`remote_remedy`, and
     // `remote_settings`, which the window sends its `remote.*` settings with.
     // Awaited here: a request on the session blocks no thread.
@@ -91,7 +91,7 @@ pub async fn dispatch(
         .map_err(|e| format!("dispatch task failed: {e}"))?
 }
 
-/// The SSH workspace whose hut-server session runs `cmd` for web client
+/// The SSH workspace whose conch-server session runs `cmd` for web client
 /// `client` (`Sessions::route`).
 fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
     app.state::<crate::remote::session::Sessions>().route(client, cmd, args)
@@ -599,7 +599,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             j(crate::lsp_install::lsp_install_cancel(app.state(), arg(&a, "id")?))
         }
         // The context card (ui/src/agentContextCard.js): reads the anchor
-        // host (an SSH workspace's through its hut-server session, routed
+        // host (an SSH workspace's through its conch-server session, routed
         // above), nothing about the window.
         "agent_context" => j(crate::agent_context::agent_context(
             arg(&a, "cwd")?,
@@ -842,7 +842,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         // Claude Code in the app's theme (claudeSkin.js); an SSH host's is
-        // written by its hut-server.
+        // written by its conch-server.
         "claude_skin_apply" => j(crate::claude::claude_skin_apply(arg(&a, "source")?, arg(&a, "accent")?, arg(&a, "conn")?)?),
         "claude_skin_enable" => j(crate::claude::claude_skin_enable(arg(&a, "on")?, arg(&a, "conn")?)?),
         "claude_skin_preview" => j(crate::claude::claude_skin_preview(arg(&a, "source")?, arg(&a, "accent")?)?),
@@ -900,7 +900,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         }
         "ssh_config_hosts" => j(crate::ssh::ssh_config_hosts()),
         // Remote ports (ports.rs): the scan and the forward ride the
-        // workspace's own SSH session, never its hut-server.
+        // workspace's own SSH session, never its conch-server.
         "ports_scan" => j(crate::ports::ports_scan(app.state(), arg(&a, "conn")?)?),
         "ports_forward" => j(crate::ports::ports_forward(
             app.clone(),

@@ -1,6 +1,6 @@
 // fs: the file-tree commands (plan, "Capabilities": list, stat, read, write,
 // create, rename, trash, realpath, upload), moved out of src-tauri's local
-// arms so the app and hut-server run one implementation.
+// arms so the app and conch-server run one implementation.
 //
 // Two behaviors differ on purpose from the app's old local arm, because the
 // server path needs them and the plan's §3 ("Never lose work") requires

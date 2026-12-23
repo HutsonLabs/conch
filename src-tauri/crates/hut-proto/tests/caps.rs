@@ -95,7 +95,7 @@ fn lsp_queries_that_return_edits_are_reads() {
 
 // ---- no `pty` capability -------------------------------------------------------
 //
-// hut-server's `pty` capability served paired devices' terminals and nothing
+// conch-server's `pty` capability served paired devices' terminals and nothing
 // else; it went with them (coordinator decision 2026-09-26). An SSH
 // workspace's terminals keep their own SSH channel, as Zed's are separate
 // SSH sessions, so the server serves no terminal command and advertises no
@@ -127,7 +127,7 @@ fn there_is_no_pty_capability() {
 fn the_server_serves_no_terminal_command() {
     use hut_proto::caps::{served_by_server, COMPANIONS};
     for cmd in ["pty_spawn", "pty_write", "pty_resize", "pty_kill"] {
-        assert!(!served_by_server(cmd), "{cmd} is still served by hut-server");
+        assert!(!served_by_server(cmd), "{cmd} is still served by conch-server");
         assert!(!COMPANIONS.contains(&cmd), "{cmd} is still a server companion");
     }
     assert_eq!(COMPANIONS.as_slice(), ["fs_unwatch", "fs_watch_files", "unwatch_worktrees", "lsp_install_cancel"]);
@@ -145,7 +145,7 @@ fn an_ssh_workspaces_terminals_still_ride_their_ssh_channel() {
 
 // ---- `term`: the terminal capability (#46) --------------------------------------
 //
-// `term` is hut-server's terminal capability for holder panes: it reaches
+// `term` is conch-server's terminal capability for holder panes: it reaches
 // each shell's holder and multiplexes its output over the session. Its
 // requests (`term.*`) are protocol messages with no dispatch arm, listed
 // beside the dispatch commands so routing, resend policy and `th api` read

@@ -72,7 +72,7 @@ describe.skipIf(!ready)("the iPhone's Projects tab", () => {
       ]);
       // Projects A's rows, in order, under their servers.
       expect(await texts(ui, `${SEC("studio")} .m-prow-title`)).toEqual(["conch", "hut-docs", "dotfiles"]);
-      expect(await texts(ui, `${SEC("box")} .m-prow-title`)).toEqual(["hut-server", "vtparse"]);
+      expect(await texts(ui, `${SEC("box")} .m-prow-title`)).toEqual(["conch-server", "vtparse"]);
       expect(await texts(ui, `${SEC("studio")} .m-branch`)).toEqual(["ios-now", "main", "main"]);
       expect(await texts(ui, `${SEC("box")} .m-branch`)).toEqual(["fix/attach-resize", "perf/table"]);
       // pi: the head, the error row, and no project rows — not even dimmed ones.
@@ -161,7 +161,7 @@ describe.skipIf(!ready)("the iPhone's Projects tab", () => {
       expect(await ui.page.textContent(`${SEC("box")} .m-health`)).toBe("Connecting…");
       expect(await ui.page.getAttribute(`${SEC("box")} .m-health`, "role")).toBe("status");
       expect(await ui.page.getAttribute(`${SEC("box")} .m-health .m-glyph`, "class")).toBe("m-glyph working");
-      expect(await texts(ui, `${SEC("box")} .m-prow-title`)).toEqual(["hut-server", "vtparse"]);
+      expect(await texts(ui, `${SEC("box")} .m-prow-title`)).toEqual(["conch-server", "vtparse"]);
       expect(await ui.page.getAttribute('.m-prow[data-project="hutserver"]', "aria-label")).toMatch(/, updating$/);
       expect(await ui.page.textContent(`${SEC("box")} .m-psec-foot`)).toBe("Back from the background: box is picking up where it left off.");
       // projects C is drawn in light: the ring's word and the footnote read in both.
@@ -177,7 +177,7 @@ describe.skipIf(!ready)("the iPhone's Projects tab", () => {
       // And back: its rows return.
       ui.backend.emit("remote://state", { conn: connOf("box"), state: "connected" });
       await ui.page.waitForSelector(`${SEC("box")} .m-prow`);
-      expect(await texts(ui, `${SEC("box")} .m-prow-title`)).toEqual(["hut-server", "vtparse"]);
+      expect(await texts(ui, `${SEC("box")} .m-prow-title`)).toEqual(["conch-server", "vtparse"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

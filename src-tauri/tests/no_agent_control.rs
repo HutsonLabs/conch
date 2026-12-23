@@ -9,7 +9,7 @@
 //! pins the UI half. This suite pins that the commands only those keys, the
 //! Fleet dashboard, the sessions drawer and the diff inbox called are gone
 //! everywhere a command lives — the Tauri registry in main.rs, the web
-//! dispatch arms, `hut_proto::caps::COMMAND_CAPS` and hut-server's handlers —
+//! dispatch arms, `hut_proto::caps::COMMAND_CAPS` and conch-server's handlers —
 //! along with the code only they ran:
 //!
 //! - `agent_answer_permission`: the answer write path (src/answers.rs and
@@ -160,10 +160,10 @@ fn has_ident(text: &str, word: &str) -> bool {
     })
 }
 
-/// Every `.rs` file under hut-server's `src/`.
+/// Every `.rs` file under conch-server's `src/`.
 fn server_sources() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    rust_files(&root().join("crates/hut-server/src"), &mut out);
+    rust_files(&root().join("crates/conch-server/src"), &mut out);
     out
 }
 
@@ -203,7 +203,7 @@ fn no_deleted_command_has_a_protocol_row() {
 }
 
 #[test]
-fn hut_server_serves_no_deleted_command() {
+fn conch_server_serves_no_deleted_command() {
     let mut found = Vec::new();
     for path in server_sources() {
         let text = code(&path);
@@ -213,7 +213,7 @@ fn hut_server_serves_no_deleted_command() {
             }
         }
     }
-    assert!(found.is_empty(), "hut-server still names: {found:#?}");
+    assert!(found.is_empty(), "conch-server still names: {found:#?}");
 }
 
 #[test]
@@ -242,8 +242,8 @@ fn the_answer_write_path_is_gone() {
     let lib = code(&root().join("crates/hut-core/src/lib.rs"));
     assert!(lib.contains("pub mod agents;"), "hut-core's lib.rs parsed");
     assert!(!lib.contains("mod answers;"), "hut-core still declares answers");
-    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
-    assert!(!has_ident(&handlers, "answers"), "hut-server still imports hut_core::answers");
+    let handlers = code(&root().join("crates/conch-server/src/handlers.rs"));
+    assert!(!has_ident(&handlers, "answers"), "conch-server still imports hut_core::answers");
 }
 
 #[test]
@@ -269,8 +269,8 @@ fn the_session_history_is_gone() {
         "TRANSCRIPT_BYTE_CAP", ".claude/projects"] {
         assert!(!main.contains(gone), "lib.rs still has `{gone}`");
     }
-    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
-    assert!(!has_ident(&handlers, "sessions"), "hut-server still imports hut_core::sessions");
+    let handlers = code(&root().join("crates/conch-server/src/handlers.rs"));
+    assert!(!has_ident(&handlers, "sessions"), "conch-server still imports hut_core::sessions");
 }
 
 #[test]
@@ -293,9 +293,9 @@ fn what_launching_review_and_the_cli_use_stays() {
     for kept in ["new_agent_launch", "agents_list", "agent_context", "claude_trust_status", "git_status"] {
         assert!(hut_proto::caps::command_cap(kept).is_some(), "{kept} left COMMAND_CAPS");
     }
-    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
+    let handlers = code(&root().join("crates/conch-server/src/handlers.rs"));
     for kept in ["new_agent_launch", "agents_list", "agent_context", "claude_trust_status", "git_status"] {
-        assert!(handlers.contains(&format!("\"{kept}\"")), "hut-server stopped answering {kept}");
+        assert!(handlers.contains(&format!("\"{kept}\"")), "conch-server stopped answering {kept}");
     }
     let agents = code(&root().join("crates/hut-core/src/agents.rs"));
     for kept in ["pub fn list(", "pub fn spawn(", "pub fn new_agent_launch("] {
@@ -305,7 +305,7 @@ fn what_launching_review_and_the_cli_use_stays() {
     let cli = app_code("src/cli.rs");
     assert!(cli.contains("crate::agents::spawn_with"), "th agent run lost its spawn");
     // Pane control on the host (#59): `th split/send/read/wait` over ctl.sock.
-    let ctl = code(&root().join("crates/hut-server/src/ctl.rs"));
+    let ctl = code(&root().join("crates/conch-server/src/ctl.rs"));
     for kept in ["pane.split", "pane.send", "term.read", "term.wait"] {
         assert!(ctl.contains(&format!("\"{kept}\"")), "ctl.sock stopped answering {kept}");
     }

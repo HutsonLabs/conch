@@ -33,7 +33,7 @@ const COMMANDS = [
 ];
 const fileHits = (n) => [
   { project: { id: "termhut", name: "term.hut", server: "studio" }, path: "ui/src/keyRow.js" },
-  { project: { id: "hutserver", name: "hut-server", server: "box" }, path: "src/ssh/hostkey.rs" },
+  { project: { id: "hutserver", name: "conch-server", server: "box" }, path: "src/ssh/hostkey.rs" },
   ...Array.from({ length: n - 2 }, (_, i) => ({ project: { id: "termhut", name: "term.hut", server: "studio" }, path: `ui/src/themes/key${i}.json` })),
 ];
 const SERVERS = [

@@ -901,7 +901,7 @@ printf 'out=%s\n' "$out""#,
     fn build_dev(&mut self, dev: &DevBuild) -> StepOutcome {
         let fail = |why: String| StepOutcome::Failed(format!("dev build: {why}"));
         let src = Path::new(env!("CARGO_MANIFEST_DIR"));
-        if !src.join("crates/hut-server/Cargo.toml").is_file() {
+        if !src.join("crates/conch-server/Cargo.toml").is_file() {
             return fail(format!("no conch-server source checkout at {}", src.display()));
         }
         let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {

@@ -20,7 +20,7 @@
 //   answers, its change applied as the host logged it. Reconciling by rev
 //   this way, the host's order wins whenever two clients edit at once.
 // - A mutation is never resent blindly (hut_proto::caps): only one the
-//   session says did not run (`conch-server unavailable`, or `hut-server unavailable` from an app before 27.1, i.e. disconnected,
+//   session says did not run (`conch-server unavailable`, or `conch-server unavailable` from an app before 27.1, i.e. disconnected,
 //   or `not done:`) stays queued. Anything else (refused, timed out,
 //   unverified) is dropped, and the copy asks the host what is true. A
 //   tab's close is the exception: a holder's id is never used again, so
@@ -36,7 +36,7 @@
 //   of what is gone, a move into a panel that is gone, a rename of a tab
 //   or a resize beside a panel that is gone) is dropped; whatever the host
 //   still refuses is dropped too.
-// - A daemon without the `layout` cap (an older hut-server) answers
+// - A daemon without the `layout` cap (an older conch-server) answers
 //   "unknown command": the copy goes `unsupported` and the workspace keeps
 //   its own local layout, as before #58. So does one that answers a schema
 //   1 document (tabs of split trees): it is a daemon from before panels

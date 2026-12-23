@@ -5,11 +5,11 @@ version = "261223.414.302"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
-# No tauri dependency, ever: hut-server links this crate and must build as a
+# No tauri dependency, ever: conch-server links this crate and must build as a
 # static musl binary for hosts that have no GUI stack.
 
 # `pty`: local shells on a pty (`pty::Ptys`). On by default, which is what
-# hut-server and the desktop app get; the iOS/Android app turns it off, since
+# conch-server and the desktop app get; the iOS/Android app turns it off, since
 # a phone has no local shell and portable-pty must stay out of its link. The
 # pane names and rows (`check_session`, `PaneSession`) build either way.
 [features]
@@ -18,7 +18,7 @@ pty = ["dep:portable-pty"]
 
 [dependencies]
 # The wire shapes (fs_list rows, search matches, git status) serialize once,
-# here, so the local app and hut-server can't drift apart on field names.
+# here, so the local app and conch-server can't drift apart on field names.
 serde = { version = "1", features = ["derive"] }
 # Content search: one matcher for literal/regex × case × whole-word.
 regex = "1"
@@ -27,7 +27,7 @@ ignore = "0.4"
 # Base hashes for conflict-checked saves: hex SHA-256 of the file's bytes.
 sha2 = "0.11.0"
 # Event payloads (fs://, lsp://, pty://) and the LSP wire: the same JSON the
-# app's frontend already reads, so hut-server can relay them verbatim.
+# app's frontend already reads, so conch-server can relay them verbatim.
 serde_json = "1"
 # A pane's output events carry their bytes base64 (pane_io), not as a JSON
 # number array.
@@ -39,7 +39,7 @@ notify = "8"
 # resize through the master.
 portable-pty = { version = "0.9", optional = true }
 # A holder pane's screen as text (screen.rs): its Snapshot painted on the
-# same terminal model the holder keeps it in (hut-server's hold.rs).
+# same terminal model the holder keeps it in (conch-server's hold.rs).
 vt100 = "0.18"
 # Signals: hanging up a shell's process group, killing a language server's.
 libc = "0.2"

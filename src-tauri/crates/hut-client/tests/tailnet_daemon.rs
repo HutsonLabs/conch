@@ -1,7 +1,7 @@
 //! #67: the tailnet-to-SSH failover end to end on this machine: a real
-//! `hut-server` daemon (started by a real `hut-server proxy`, the SSH
-//! carrier minus SSH, as in transport_mem.rs), hut-server's own tailnet
-//! listener in front of it (`hut_server::tailnet::serve`, bound to loopback
+//! `conch-server` daemon (started by a real `conch-server proxy`, the SSH
+//! carrier minus SSH, as in transport_mem.rs), conch-server's own tailnet
+//! listener in front of it (`conch_server::tailnet::serve`, bound to loopback
 //! through its test seam), a faked tailscaled that names the owner, a real
 //! shell holder, and the app's `Preferred` transport choosing between the
 //! two on every attempt.
@@ -26,9 +26,9 @@ use std::time::Duration;
 use hut_client::tailnet::{Preferred, Target, Via};
 use hut_client::{ClientEvent, Outcome, RemoteClient, Transport};
 use hut_proto::heartbeat::LinkState;
-use hut_server::holders::HoldersDir;
-use hut_server::paths::{self, PathEnv, ServerPaths};
-use hut_server::tailnet::{self as listener, localapi::LocalApi, BindAddrs};
+use conch_server::holders::HoldersDir;
+use conch_server::paths::{self, PathEnv, ServerPaths};
+use conch_server::tailnet::{self as listener, localapi::LocalApi, BindAddrs};
 use serde_json::json;
 use support::faulty::FaultyTransport;
 use support::mem::{MemDaemon, MemHome};
@@ -39,7 +39,7 @@ const WAIT: Duration = Duration::from_secs(15);
 const OWNER: i64 = 1420423027850566;
 
 /// A tailscaled LocalAPI on a Unix socket that says this host is the
-/// owner's and every caller is the owner's untagged iPad (hut-server's
+/// owner's and every caller is the owner's untagged iPad (conch-server's
 /// tests/tailnet.rs fakes the refusals).
 fn fake_tailscaled(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
@@ -94,7 +94,7 @@ impl Drop for Holders {
     }
 }
 
-/// hut-server's tailnet listener in front of the home's daemon for `ws`.
+/// conch-server's tailnet listener in front of the home's daemon for `ws`.
 fn listen(home: &MemHome, tailscaled: &Path) -> (listener::Server, Target) {
     let p = ServerPaths::resolve_on_host(&path_env(home), "ws");
     let target = listener::Target { stdin_socket: p.stdin_socket, stdout_socket: p.stdout_socket, stderr_socket: p.stderr_socket };

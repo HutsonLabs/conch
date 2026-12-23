@@ -3,7 +3,7 @@
 <!--
   The iOS app's privacy manifest. term.hut collects nothing and tracks
   nothing; it talks only to the SSH servers you add (and GitHub, for the
-  hut-server download).
+  conch-server download).
 
   Required-reason APIs, as linked into libapp.a (llvm-nm -u):
     * File timestamp — stat/fstat/lstat/fstatat (Rust std::fs::metadata on

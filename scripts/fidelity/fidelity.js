@@ -29,9 +29,9 @@ const E = "\x1b";
 const BEL = "\x07";
 const ST = "\x1b\\";
 
-/// The backends a run can go through: the per-shell `hut-server hold`
+/// The backends a run can go through: the per-shell `conch-server hold`
 /// (docs/hut-server-next.html) every pane runs under, read either of the
-/// two ways the app reads one: `hut-server attach` (a local pane's
+/// two ways the app reads one: `conch-server attach` (a local pane's
 /// Attachment, a remote pane's own channel) or the session's `term`
 /// capability (#47/#48).
 export const BACKENDS = ["holder-attach", "holder-cap"];
@@ -48,7 +48,7 @@ export function backendFrom(env = process.env) {
   return b;
 }
 
-/// `hut-server attach --seq-marks`'s marks (hut_proto::attach::seq_mark,
+/// `conch-server attach --seq-marks`'s marks (hut_proto::attach::seq_mark,
 /// `ESC ] 7707 ; seq=N BEL`) taken out of its stdout chunk by chunk, as the
 /// app's panes::SeqMarks does before a holder pane's bytes reach the page:
 /// a mark split across chunks is held until it is whole, and what is left

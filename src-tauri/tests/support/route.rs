@@ -1,4 +1,4 @@
-//! Harness for the suites that drive an SSH workspace through hut-server end
+//! Harness for the suites that drive an SSH workspace through conch-server end
 //! to end: `remote_route.rs` (D3.2/D4.1 routing and the session manager),
 //! `remote_chaos.rs` (T5.1–T5.4) and `remote_perf.rs` (the Phase 4 perf
 //! gate).
@@ -8,7 +8,7 @@
 //! and none of that may reach another suite's host. The app under test is a
 //! headless `th web` (`support::daemon`) whose `~/.ssh` knows the fixture as
 //! [`ALIAS`], and whose release wiring (`support::install`) installs the
-//! real, cross-built `hut-server` from the fixture's asset server, exactly as
+//! real, cross-built `conch-server` from the fixture's asset server, exactly as
 //! a first connect to a user's host does.
 //!
 //! The oracle reaches the host with `docker exec` ([`Fixture::exec_as`]),
@@ -39,7 +39,7 @@ pub fn dead_conn() -> Value {
 }
 
 /// A `th web` whose `~/.ssh` knows `fx` as [`ALIAS`] (and [`DEAD_ALIAS`]),
-/// installing hut-server from the fixture's asset server, plus `env`.
+/// installing conch-server from the fixture's asset server, plus `env`.
 pub fn app(name: &str, fx: &Fixture, env: &[(&str, &str)]) -> Daemon {
     let mut opts = DaemonOpts {
         env: vec![
@@ -107,7 +107,7 @@ pub fn wait_state(c: &mut WsClient, conn: &Value, state: &str, timeout: Duration
 
 // --- the host ---------------------------------------------------------------
 
-/// `ps` lines of hut-server processes on the host: `(pid, args)`. A shell
+/// `ps` lines of conch-server processes on the host: `(pid, args)`. A shell
 /// still wrapping one (`sh -c '<binary> proxy ...'`) is not a process of its
 /// own.
 pub fn server_procs(fx: &Fixture) -> Vec<(u32, String)> {
@@ -121,17 +121,17 @@ pub fn server_procs(fx: &Fixture) -> Vec<(u32, String)> {
         .collect()
 }
 
-/// The running `hut-server proxy` processes.
+/// The running `conch-server proxy` processes.
 pub fn proxies(fx: &Fixture) -> Vec<(u32, String)> {
     server_procs(fx).into_iter().filter(|(_, a)| a.contains(" proxy --identifier ")).collect()
 }
 
-/// The running `hut-server run` daemons.
+/// The running `conch-server run` daemons.
 pub fn daemons(fx: &Fixture) -> Vec<(u32, String)> {
     server_procs(fx).into_iter().filter(|(_, a)| a.contains(" run ")).collect()
 }
 
-/// Kill every hut-server process and remove its state and logs, so a case
+/// Kill every conch-server process and remove its state and logs, so a case
 /// starts from a host no app has connected to (the installed binary stays).
 pub fn reset_servers(fx: &Fixture) {
     fx.exec_as("root", "pkill -9 -f '(hut|conch)-serve[r]' || true; sleep 0.2");
@@ -234,7 +234,7 @@ pub fn holder_pid(fx: &Fixture, pane: &str) -> Option<u64> {
     holders(fx).into_iter().find(|(p, _)| p == pane).map(|(_, pid)| pid)
 }
 
-/// The `--client` of a `hut-server proxy` command line (16 hex digits).
+/// The `--client` of a `conch-server proxy` command line (16 hex digits).
 pub fn proxy_client(args: &str) -> Option<String> {
     let mut words = args.split_whitespace();
     words.by_ref().find(|w| *w == "--client")?;

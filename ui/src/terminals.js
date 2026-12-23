@@ -381,7 +381,7 @@ function publishCell() {
 
 // --- Whose size a held pane takes ---
 // Several clients may show one holder (another window on serve-web, the
-// iPad, `hut-server attach`), and it has one size: the client that last
+// iPad, `conch-server attach`), and it has one size: the client that last
 // focused or typed into the pane sets it (resizePolicy.js). The others show
 // the pane at the holder's size, letterboxed in their host, and send
 // nothing until they are used.
@@ -546,7 +546,7 @@ function ownShell(tab) {
 // - Opening: with a saved copy, the tabs and panels are built from it
 //   straight away (offline, too: what the user left is what opens), then the
 //   host is asked. Without one (the first time, or a host that just got
-//   hut-server), the workspace opens from its own saved tabs as before, then
+//   conch-server), the workspace opens from its own saved tabs as before, then
 //   adopts the host's layout: shells the host doesn't have are added to it,
 //   panel by panel, so no device's shells are dropped by adopting.
 // - Every structural edit here (a new shell and the panel it went to, a

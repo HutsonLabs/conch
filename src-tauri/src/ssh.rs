@@ -5,11 +5,11 @@
 // deals only in the small `SshConn` value and the helper methods below.
 //
 // What rides the pool: connect, auth, host keys and the agent (the connect
-// modal's probe and fixes), the hut-server install and its doctor (exec,
-// SFTP/SCP upload), the exec channel `hut-server proxy` runs on
+// modal's probe and fixes), the conch-server install and its doctor (exec,
+// SFTP/SCP upload), the exec channel `conch-server proxy` runs on
 // (remote::transport), and the workspace's terminals (holders over their own
 // channels, kept off the server as Zed keeps them). A workspace's files,
-// search, git, watches, language servers and agents are its hut-server's
+// search, git, watches, language servers and agents are its conch-server's
 // (remote::session); the SFTP/exec arms that served them are gone.
 //
 // russh is fully async and drives each session on a background task it spawns
@@ -155,7 +155,7 @@ pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 
 // The shared connection descriptor, carried by every workspace command.
 // Absence (a `None` on the command) means "local"; presence names the SSH
-// host, whose hut-server session runs the command (web::dispatch).
+// host, whose conch-server session runs the command (web::dispatch).
 #[derive(serde::Deserialize, serde::Serialize, Clone, Hash, Eq, PartialEq, Debug)]
 pub struct SshConn {
     pub host: String,
@@ -297,7 +297,7 @@ impl ChannelIo {
 /// connection carries a kill signal next to its handle. The pool fires it
 /// whenever it lets go of the connection (disconnect, eviction, found dead:
 /// `Pooled`'s Drop) and sends an explicit SSH disconnect besides. Every
-/// reader (PTY, the hut-server proxy channel, port forwards, exec) selects on
+/// reader (PTY, the conch-server proxy channel, port forwards, exec) selects on
 /// it, so each ends at once with `lost` and drops its write half.
 ///
 /// The sender being dropped counts as fired too: a reader must never outlive
@@ -816,7 +816,7 @@ async fn pump_pty(
 /// final); anything else is `Channel`.
 ///
 /// The channel is closed if `exec` fails, or if this future is dropped half
-/// way — the hut-server client drops a connect attempt at its deadline, and
+/// way — the conch-server client drops a connect attempt at its deadline, and
 /// a channel opened just before that used to stay open on the host for the
 /// life of the connection.
 async fn exec_on(handle: &Handle<Client>, cmd: &str) -> Result<Channel<client::Msg>, ExecOpenError> {
@@ -951,14 +951,14 @@ impl SshManager {
         //
         // Persistent shell (Tier 3a, remote): with a session name, the
         // channel's PTY goes to the pane backend's client on the far host
-        // instead: `hut-server attach` to the pane's holder
+        // instead: `conch-server attach` to the pane's holder
         // (remote::holders), which remote::term shows over the
         // workspace's session instead while it has `term`. The shape is
         // identical from here — one
         // process on one PTY whose bytes we forward — so generations, gates
         // and replay are untouched, and a re-attach after a restart is just
         // another spawn_pty. `session` is None whenever the remote has no
-        // persistence (no hut-server for holders), which is what
+        // persistence (no conch-server for holders), which is what
         // puts the pane back on this plain login shell with Tier 1 catching
         // the fall.
         //
@@ -1143,7 +1143,7 @@ impl SshManager {
     }
 
     /// Open an exec channel running `cmd` on the pooled connection, without
-    /// blocking: the hut-server proxy's carrier (`remote::transport`), whose
+    /// blocking: the conch-server proxy's carrier (`remote::transport`), whose
     /// connect is a future the client may drop at its deadline.
     ///
     /// With `stall`, a pooled connection that can't open the channel within
@@ -1245,7 +1245,7 @@ impl SshManager {
     }
 
     /// Upload one local file to the absolute path `remote` over SFTP, for the
-    /// hut-server install. This waits for the server to accept the
+    /// conch-server install. This waits for the server to accept the
     /// subsystem request, so a host without an sftp subsystem
     /// fails at once with a message naming sftp (the install then falls back
     /// to `upload_scp`) instead of stalling in the SFTP handshake.
@@ -1473,7 +1473,7 @@ impl SshManager {
         found
     }
 
-    /// Connect to `conn` the way the hut-server install does: a strict
+    /// Connect to `conn` the way the conch-server install does: a strict
     /// host-key check, `authenticating` called once the transport is up and
     /// authentication starts (the connect dialog's "Connecting" →
     /// "Authenticating"), and the structured diagnosis on failure, so the
@@ -2004,7 +2004,7 @@ fn shell_quote(s: &str) -> String {
 }
 
 // The same quoting for modules that build their own remote commands (the
-// hut-server install's host scripts). Re-exported rather than making
+// conch-server install's host scripts). Re-exported rather than making
 // `shell_quote` public so every call site still reads as ssh's rule.
 pub(crate) fn quote_arg(s: &str) -> String {
     shell_quote(s)
@@ -2041,7 +2041,7 @@ pub fn ssh_disconnect(ssh_mgr: tauri::State<'_, SshManager>, conn: SshConn) {
 
 // Resolve the remote workspace path the user typed (`~`, `~/src/foo`, or a
 // relative path) into an absolute one, before it's stored on the anchor. The
-// host's hut-server answers it (the `fs` capability's realpath): the
+// host's conch-server answers it (the `fs` capability's realpath): the
 // webview's invoke handler and dispatch send it to the workspace's session,
 // so this body runs only for a call that bypassed them.
 #[tauri::command(async)]
@@ -2848,7 +2848,7 @@ pub(crate) mod test_server {
                 return Err(russh::Error::Disconnect);
             }
             if cmd.ends_with(" proxy --identifier doctor") {
-                // Not a hut-server: bytes no frame decoder accepts (a length
+                // Not a conch-server: bytes no frame decoder accepts (a length
                 // prefix past MAX_FRAME_LEN), and the channel left open.
                 session.data(channel, bytes::Bytes::from_static(&[0xff; 8]))?;
             }

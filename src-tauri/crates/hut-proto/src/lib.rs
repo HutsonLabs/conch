@@ -1,10 +1,10 @@
-// hut-proto: the wire protocol between Conch and conch-server (the hut-server crate).
+// hut-proto: the wire protocol between Conch and conch-server (the conch-server crate).
 //
 // This crate holds the pure logic both ends of a remote connection share
 // (docs/plans/remote-server.md, "Architecture"): the prost `Envelope` and its
 // u32-LE length framing, the seq/ack replay buffer, the heartbeat and
 // reconnect state machine, the install planner, and `RemoteError`; and holder
-// protocol v1 (`hold`), between hut-server and a shell holder, with the
+// protocol v1 (`hold`), between conch-server and a shell holder, with the
 // `term` capability's messages (`term`) that carry holder panes over a
 // session, and the `layout` capability's names (`layout`). Apart from the test-only `hold::fake` (feature `fake`), it does
 // no I/O of its own:

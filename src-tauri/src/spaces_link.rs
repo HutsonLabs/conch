@@ -618,7 +618,7 @@ pub fn spaces_clone(chosen: String, resp: Value, key_sent: bool) -> Result<Value
 // iPad's only destination, and one of the desktop's. Nothing new dials: each
 // step is one `SshManager::exec` on the pooled connection the server's
 // projects already use, as host_facts and ports_scan reach a host — not the
-// hut-server session, which serves a project's files and git once it is
+// conch-server session, which serves a project's files and git once it is
 // open, and may still be installing when the link arrives.
 //
 // Everything that reaches the remote shell is quoted (`q`, ssh.rs's rule):

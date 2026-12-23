@@ -7,13 +7,13 @@
 //! request may be resent.
 //!
 //! T8.1 tightens it for the cut-over: every such command runs on its SSH
-//! workspace's hut-server session (`remote::session::Sessions`,
+//! workspace's conch-server session (`remote::session::Sessions`,
 //! `hut_proto::caps::carrier`), with two exceptions the plan names: an SSH
 //! workspace's terminals keep their own SSH channel, and local-only commands
 //! stay in the app. Nothing is left of the legacy SSH arms or the
 //! `HUT_REMOTE_LEGACY` switch that kept them.
 //!
-//! #46 adds hut-server's `term` capability for holder panes. Its `term.*`
+//! #46 adds conch-server's `term` capability for holder panes. Its `term.*`
 //! requests are protocol messages, not dispatch commands, so they sit beside
 //! the inventory rather than in it; an SSH workspace's terminals move to the
 //! session only when its server advertises `term`, and none does yet, so
@@ -159,7 +159,7 @@ fn the_layout_requests_are_no_dispatch_commands() {
 
 #[test]
 fn a_hello_without_term_routes_every_command_as_today() {
-    // What the app asks for today, and what hut-server serves today: no
+    // What the app asks for today, and what conch-server serves today: no
     // `term`, so the negotiated caps change nothing.
     let today = ["fs", "search", "git", "watch", "lsp", "agents"].map(String::from);
     let mut cmds: Vec<String> = conn_commands(DISPATCH).into_iter().collect();
@@ -187,7 +187,7 @@ fn a_hello_with_term_moves_only_the_terminals_to_the_session() {
 // --- T8.1: the cut-over -----------------------------------------------------------
 
 /// The carrier every table row must have for a workspace of `kind`: its
-/// hut-server session, except an SSH workspace's terminals (their own SSH
+/// conch-server session, except an SSH workspace's terminals (their own SSH
 /// channel) and local-only rows (the app).
 fn expected_carrier(route: Route, kind: ConnKind) -> Carrier {
     match (route, kind) {
@@ -246,7 +246,7 @@ fn the_companions_follow_their_command_to_the_session() {
 fn the_companions_are_only_those_of_a_routed_command() {
     // What is left once the three a paired device was asked about itself
     // (`anchors_load`, `resolve_local_dir`, `nav_probe`) and a terminal's
-    // (`pty_write`, `pty_resize`, `pty_kill`: hut-server serves no terminal
+    // (`pty_write`, `pty_resize`, `pty_kill`: conch-server serves no terminal
     // since its `pty` capability went with pairing) are gone: each acts on
     // something a routed command started, and an SSH host's session serves
     // it beside that command.

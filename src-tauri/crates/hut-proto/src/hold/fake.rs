@@ -1,6 +1,6 @@
-// A fake holder that speaks protocol v1, for testing clients (`hut-server
+// A fake holder that speaks protocol v1, for testing clients (`conch-server
 // attach`, the daemon's holder connections, the app's pane transport) before
-// and beside the real `hut-server hold`. Built with the `fake` feature.
+// and beside the real `conch-server hold`. Built with the `fake` feature.
 //
 // Two layers:
 // - `FakeHolder`, a plain state machine: feed it a `Request`, get back the

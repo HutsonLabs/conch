@@ -18,23 +18,23 @@
 //! of its own. So TLS and certificate words (`tls`, `rustls`, `cert`,
 //! `certificate`, `x509`) are allowed in the direct-link module set, and only
 //! there: `DIRECT_LINK_FILES` (the DirectTransport module and the client's
-//! admission) plus every file in `crates/hut-server/src/direct/` (the server's
+//! admission) plus every file in `crates/conch-server/src/direct/` (the server's
 //! listener, admission and authorized keys). Every other crate source is
 //! still scanned for them. `rcgen` is narrower still: it may appear only in
-//! `crates/hut-server/src/direct/`, where it builds the server's own
+//! `crates/conch-server/src/direct/`, where it builds the server's own
 //! self-signed certificate from the identity key. Mutual TLS, invites,
 //! approvals and peer RPC stay forbidden everywhere, and no crate may use
 //! `rcgen` to mint a client identity.
 //!
 //! On 2026-11-06 the owner approved one opt-in way in besides SSH (Spaces
 //! #62, docs/hut-server-next.html §8), reversing "SSH is the only remote
-//! transport": a tailnet listener in hut-server that feeds the same hut-proto
+//! transport": a tailnet listener in conch-server that feeds the same hut-proto
 //! frames into the same daemon. It is off by default, binds only the host's
 //! tailnet addresses, and admits only the Tailscale login that owns the host
 //! (WhoIs through tailscaled). SSH stays the default and the only install
 //! path. So the tailnet part of this suite allows a `Carrier::Tailnet` beside
-//! the existing carriers, and a TCP listener in hut-server's tailnet module
-//! (`crates/hut-server/src/tailnet.rs` or `tailnet/`). Neither has to exist
+//! the existing carriers, and a TCP listener in conch-server's tailnet module
+//! (`crates/conch-server/src/tailnet.rs` or `tailnet/`). Neither has to exist
 //! yet; both pass whether or not they do.
 //!
 //! This suite pins the removal. Most of it is a plain-text scan of the
@@ -586,7 +586,7 @@ fn the_cap_table_knows_only_local_and_ssh_workspaces() {
 
 #[test]
 fn nothing_serves_a_paired_client_its_workspace_document() {
-    // The app published its anchors for hut-server so a paired client could
+    // The app published its anchors for conch-server so a paired client could
     // mirror them (`hut_core::workspace_doc`); nothing asks for them now.
     assert!(
         !root().join("crates/hut-core/src/workspace_doc.rs").exists(),
@@ -737,11 +737,11 @@ fn device_keys_and_discovery_are_allowed_again() {
 
 // --- the tailnet listener, and what stays gone around it -------------------------------
 
-/// Whether `file` (relative to src-tauri/) is hut-server's tailnet module,
+/// Whether `file` (relative to src-tauri/) is conch-server's tailnet module,
 /// the one place a crate may open a network listener.
 fn is_tailnet_module(file: &str) -> bool {
     let file = file.replace('\\', "/");
-    file == "crates/hut-server/src/tailnet.rs" || file.starts_with("crates/hut-server/src/tailnet/")
+    file == "crates/conch-server/src/tailnet.rs" || file.starts_with("crates/conch-server/src/tailnet/")
 }
 
 /// Names that open a network socket. A crate's sockets are Unix sockets
@@ -775,7 +775,7 @@ const DIRECT_LINK_FILES: &[&str] = &["crates/hut-client/src/direct.rs", "crates/
 /// (the listener, admission, authorized keys, tests). The only place a crate
 /// may name `rcgen`, and the only server code that may open the direct
 /// listener (D3).
-const DIRECT_DIR: &str = "crates/hut-server/src/direct/";
+const DIRECT_DIR: &str = "crates/conch-server/src/direct/";
 
 /// Production files outside the direct-link set that may name TLS and
 /// certificate words, by exact path. hut-proto's identity.rs defines the
@@ -784,10 +784,10 @@ const DIRECT_DIR: &str = "crates/hut-server/src/direct/";
 const TLS_SCHEMA_FILES: &[&str] = &["crates/hut-proto/src/identity.rs"];
 
 /// Production files that may open a TCP listener, by exact path, beyond the
-/// tailnet and direct modules. hut-server's doctor.rs binds 127.0.0.1 at a
+/// tailnet and direct modules. conch-server's doctor.rs binds 127.0.0.1 at a
 /// port only to probe whether it is free: it never accepts or serves. No
 /// broader exemption for TcpListener exists.
-const PORT_PROBE_FILES: &[&str] = &["crates/hut-server/src/doctor.rs"];
+const PORT_PROBE_FILES: &[&str] = &["crates/conch-server/src/doctor.rs"];
 
 fn norm(file: &str) -> String {
     file.replace('\\', "/")
@@ -842,9 +842,9 @@ fn crate_sources() -> Vec<Source> {
 
 #[test]
 fn the_tailnet_module_is_named_exactly() {
-    assert!(is_tailnet_module("crates/hut-server/src/tailnet.rs"));
-    assert!(is_tailnet_module("crates/hut-server/src/tailnet/whois.rs"));
-    for not in ["crates/hut-server/src/daemon.rs", "crates/hut-core/src/tailnet.rs", "crates/hut-server/src/tailnets.rs", "src/tailnet.rs"] {
+    assert!(is_tailnet_module("crates/conch-server/src/tailnet.rs"));
+    assert!(is_tailnet_module("crates/conch-server/src/tailnet/whois.rs"));
+    for not in ["crates/conch-server/src/daemon.rs", "crates/hut-core/src/tailnet.rs", "crates/conch-server/src/tailnets.rs", "src/tailnet.rs"] {
         assert!(!is_tailnet_module(not), "{not} counted as the tailnet module");
     }
 }
@@ -872,8 +872,8 @@ fn the_schema_and_probe_exemptions_are_exact_paths() {
     assert!(is_tls_schema("crates/hut-proto/src/identity.rs"));
     assert!(!is_tls_schema("crates/hut-proto/src/keys.rs"), "only identity.rs of hut-proto is exempt");
     assert!(!is_tls_schema("crates/hut-proto/src/identity_extra.rs"));
-    assert!(is_port_probe("crates/hut-server/src/doctor.rs"));
-    assert!(!is_port_probe("crates/hut-server/src/daemon.rs"), "only doctor.rs may open a listener outside the tailnet and direct modules");
+    assert!(is_port_probe("crates/conch-server/src/doctor.rs"));
+    assert!(!is_port_probe("crates/conch-server/src/daemon.rs"), "only doctor.rs may open a listener outside the tailnet and direct modules");
     assert!(forbidden_in("crates/hut-proto/src/keys.rs", "cert"), "TLS words still refused in other hut-proto files");
 }
 
@@ -915,7 +915,7 @@ fn rcgen_is_named_only_in_the_servers_direct_module() {
             }
         }
     }
-    assert!(found.is_empty(), "rcgen outside crates/hut-server/src/direct/: {found:#?}");
+    assert!(found.is_empty(), "rcgen outside crates/conch-server/src/direct/: {found:#?}");
 }
 
 #[test]
@@ -923,7 +923,7 @@ fn a_non_direct_crate_file_using_tls_words_still_fails() {
     // The exemption is for the direct-link set only: the same TLS code in any
     // other crate file, the client's or the server's, is still caught.
     let snippet = "use rustls::ServerConfig;\nlet pin: x509::Certificate = todo!();\nlet c = TlsStream::new();\n";
-    for file in ["crates/hut-server/src/daemon.rs", "crates/hut-client/src/lib.rs", "crates/hut-client/src/direct_helpers.rs"] {
+    for file in ["crates/conch-server/src/daemon.rs", "crates/hut-client/src/lib.rs", "crates/hut-client/src/direct_helpers.rs"] {
         let (code, blank, comments) = lex(snippet);
         let src = Source { file: file.to_string(), code, blank, comments };
         let found = scan_forbidden(&src);
@@ -941,11 +941,11 @@ fn a_non_direct_crate_file_using_tls_words_still_fails() {
 fn the_direct_link_alone_may_name_tls_and_certificates() {
     let direct = "crates/hut-client/src/direct.rs";
     let admission = "crates/hut-client/src/admission.rs";
-    let server_direct = "crates/hut-server/src/direct/mod.rs";
+    let server_direct = "crates/conch-server/src/direct/mod.rs";
     let other = "crates/hut-client/src/lib.rs";
-    let server = "crates/hut-server/src/daemon.rs";
+    let server = "crates/conch-server/src/daemon.rs";
     assert!(is_direct_link(direct) && is_direct_link(admission) && is_direct_link(server_direct));
-    assert!(!is_direct_link("crates/hut-server/src/direct.rs"), "a sibling of the direct dir is not the direct dir");
+    assert!(!is_direct_link("crates/conch-server/src/direct.rs"), "a sibling of the direct dir is not the direct dir");
     assert!(!is_direct_link("crates/hut-client/src/admission_extra.rs"));
     assert!(!is_direct_link(server) && !is_direct_link(other));
     // The exemption is live: the real modules do name TLS, and they are scanned.
@@ -971,14 +971,14 @@ fn the_direct_link_alone_may_name_tls_and_certificates() {
     // rcgen: refused in the client's direct-link files, allowed only in the server's direct module.
     assert!(forbidden_in(direct, "rcgen") && forbidden_in(admission, "rcgen"));
     assert!(!forbidden_in(server_direct, "rcgen"), "rcgen refused in the server's direct module");
-    assert!(forbidden_in(server, "rcgen") && forbidden_in("crates/hut-server/src/identity.rs", "rcgen"));
+    assert!(forbidden_in(server, "rcgen") && forbidden_in("crates/conch-server/src/identity.rs", "rcgen"));
 }
 
 #[test]
 fn no_crate_depends_on_a_certificate_stack() {
     // TLS is allowed (D2), and so is mDNS (D1, D6); certificates and the
     // x509 stacks stay out while the default is pinned raw keys. rcgen is the
-    // one exception, and only for hut-server, whose direct module builds the
+    // one exception, and only for conch-server, whose direct module builds the
     // server's own certificate.
     let mut found = Vec::new();
     for krate in std::fs::read_dir(root().join("crates")).unwrap().flatten() {
@@ -986,7 +986,7 @@ fn no_crate_depends_on_a_certificate_stack() {
         if !manifest.exists() {
             continue;
         }
-        let banned: &[&str] = if krate.file_name() == "hut-server" {
+        let banned: &[&str] = if krate.file_name() == "conch-server" {
             &["native-tls", "openssl", "x509-parser"]
         } else {
             &["native-tls", "openssl", RCGEN, "x509-parser"]

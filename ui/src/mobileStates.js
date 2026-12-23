@@ -10,7 +10,7 @@
 //   unknown   an empty ring            no word; VoiceOver: "status unknown"
 //                                      (offline: not down, just not known)
 //
-// A server's connection is hut-server's: SSH only starts it (the first
+// A server's connection is conch-server's: SSH only starts it (the first
 // connect stage, connectStages.js), so no word here says SSH, and a
 // connected server reads "Connected", its label "connected to conch-server".
 // A server that was never connected (Add server) is NOT_CONNECTED.

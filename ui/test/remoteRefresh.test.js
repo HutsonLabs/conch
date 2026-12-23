@@ -1,7 +1,7 @@
 // Pins the window's side of `remote://refresh {conn}` (ui/src/remoteStatus.js;
 // docs/plans/remote-server.md, Phase 6).
 //
-// hut-server holds the events it pushes (fs://, git://, lsp://) for a client
+// conch-server holds the events it pushes (fs://, git://, lsp://) for a client
 // that is away, up to a budget; past it the oldest go, and the resync after
 // the reconnect says how many were lost. The app turns that into one
 // `remote://refresh {conn}`, and the window re-reads what those events would

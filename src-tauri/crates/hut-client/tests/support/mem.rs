@@ -1,6 +1,6 @@
-//! Temp homes and the real `hut-server` binary for `MemTransport` tests.
+//! Temp homes and the real `conch-server` binary for `MemTransport` tests.
 //!
-//! `MemTransport` runs `hut-server proxy` as a child process (see
+//! `MemTransport` runs `conch-server proxy` as a child process (see
 //! `hut_client::mem` for why the daemon can't run in-process), so these
 //! tests need the binary. Cargo only exposes `CARGO_BIN_EXE_*` to the
 //! package that owns the binary, so `server_bin` builds it with the same
@@ -16,14 +16,14 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use hut_client::MemTransport;
-use hut_server::paths::{PathEnv, ServerPaths};
+use conch_server::paths::{PathEnv, ServerPaths};
 
 use super::faulty::DaemonControl;
 
 /// Idle timeout for test daemons, so a leaked one dies on its own.
 pub const TEST_IDLE_MS: &str = "20000";
 
-/// The `hut-server` binary, built once per test process.
+/// The `conch-server` binary, built once per test process.
 pub fn server_bin() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -32,16 +32,16 @@ pub fn server_bin() -> PathBuf {
         let profile_dir = exe.parent().and_then(Path::parent).expect("target/<profile>").to_path_buf();
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut cmd = Command::new(cargo);
-        cmd.args(["build", "--quiet", "-p", "hut-server", "--bin", "conch-server"])
+        cmd.args(["build", "--quiet", "-p", "conch-server", "--bin", "conch-server"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("CARGO_TARGET_DIR", profile_dir.parent().expect("target dir"));
         if profile_dir.file_name().is_some_and(|n| n == "release") {
             cmd.arg("--release");
         }
-        let status = cmd.status().expect("run cargo build -p hut-server");
-        assert!(status.success(), "building hut-server failed");
+        let status = cmd.status().expect("run cargo build -p conch-server");
+        assert!(status.success(), "building conch-server failed");
         let bin = profile_dir.join("conch-server");
-        assert!(bin.exists(), "no hut-server at {}", bin.display());
+        assert!(bin.exists(), "no conch-server at {}", bin.display());
         bin
     })
     .clone()

@@ -2,7 +2,7 @@
 // decision behind terminals.js's sizing of a pane's xterm.
 //
 // A shell holder has one PTY, so one size, and every client attached to it
-// (this window, a browser on serve-web, the iPad, `hut-server attach`) can
+// (this window, a browser on serve-web, the iPad, `conch-server attach`) can
 // resize it; the last resize wins. tmux settled the same question with
 // `window-size latest`, and so does this: the client that last focused or
 // typed into the pane drives its size. Every other client shows the pane

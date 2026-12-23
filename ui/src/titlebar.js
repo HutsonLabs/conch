@@ -101,7 +101,7 @@ function toggleMenu(btn, menu) {
 // editor stopped saving and the tree stopped listing, all with nothing on
 // screen to connect the three — which is what made "reload the app" look like
 // the diagnosis. Now the server's badge says it, and its menu offers the
-// redial. A workspace hut-server reports on (`remote://state`, remoteUi.js)
+// redial. A workspace conch-server reports on (`remote://state`, remoteUi.js)
 // is read from the remote store instead, which also knows "connecting" and
 // "reconnecting" and which stage failed.
 const downConns = new Set();
@@ -962,7 +962,7 @@ export function initTitlebar() {
     else downConns.add(key);
     if (selectedPlace().key === key) paintConn();
   });
-  // The hut-server store: repaint when the selected server moves.
+  // The conch-server store: repaint when the selected server moves.
   remoteStatus.subscribe((key) => {
     if (selectedPlace().key === key) paintConn();
   });

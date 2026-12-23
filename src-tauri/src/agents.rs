@@ -12,7 +12,7 @@
 // readers derive what they need from the directory on demand (agent_context.rs).
 //
 // This machine's list goes through hut_core::agents, the same
-// code an SSH host's hut-server runs for its agents
+// code an SSH host's conch-server runs for its agents
 // (the `agents` capability), so a caller never has to know which host an
 // agent is on. The headless spawn (`th agent run`) still runs the spawn
 // snippet below through `sh -c` here.

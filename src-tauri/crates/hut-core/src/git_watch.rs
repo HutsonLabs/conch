@@ -1,5 +1,5 @@
 // git_watch: the git capability's two pushers, ported from
-// src-tauri/src/worktrees.rs for hut-server (the app's own copies still run
+// src-tauri/src/worktrees.rs for conch-server (the app's own copies still run
 // its local and SSH workspaces; until they move here a fix to one belongs in
 // both).
 //
@@ -16,7 +16,7 @@
 //   that exists, re-armed deeper once the directory appears) that emits `worktree://changed`
 //   { anchorId, repoPath, worktrees } with a fresh scan whenever it changes.
 //
-// Both emit to an `EventSink` under the app's event names, so hut-server
+// Both emit to an `EventSink` under the app's event names, so conch-server
 // relays them to the client verbatim. A registration lives as long as the
 // owner keeps it; nothing here is per connection. A repo's status watch is
 // held by a set of subscribers (the app's per-client registry): one

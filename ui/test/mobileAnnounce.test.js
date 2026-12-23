@@ -13,7 +13,7 @@ import {
 test("the phrases: accessibility H's waiting sentence, one sentence for several, the link's drop and return", () => {
   expect(waitingPhrase(["term.hut"])).toBe("term.hut is waiting on you");
   expect(waitingPhrase(["term.hut", "vtparse"])).toBe("term.hut and vtparse are waiting on you");
-  expect(waitingPhrase(["term.hut", "vtparse", "hut-server"])).toBe("term.hut, vtparse and hut-server are waiting on you");
+  expect(waitingPhrase(["term.hut", "vtparse", "conch-server"])).toBe("term.hut, vtparse and conch-server are waiting on you");
   expect(waitingPhrase([])).toBe("");
   expect(finishedPhrase(["vtparse"])).toBe("vtparse finished");
   expect(stoppedPhrase(["homelab", "sensors"])).toBe("homelab and sensors stopped with an error");

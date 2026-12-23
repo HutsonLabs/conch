@@ -75,7 +75,7 @@ test("the end time reads as the clock does in the mockups: hours without a leadi
 });
 
 test("a server reads as its health: connected, connecting, disconnected, unknown", () => {
-  // The connection is hut-server's (SSH was only how it started): the word
+  // The connection is conch-server's (SSH was only how it started): the word
   // is plain "Connected", and VoiceOver hears what it's connected to.
   expect(stateOf({ state: "connected" })).toEqual({
     kind: "done", word: "Connected", glyph: "ok", tone: "done", label: "connected to conch-server",
@@ -115,7 +115,7 @@ test("add-server: a server never connected reads Not connected, an empty ring", 
   });
 });
 
-test("no server or session word says SSH: the connection is hut-server's", () => {
+test("no server or session word says SSH: the connection is conch-server's", () => {
   const words = [
     ...["connected", "connecting", "reconnecting", "disconnected", "warp"].map((state) => stateOf({ state })),
     ...["waiting", "working", "done", "idle", "error", "ended"].map((s) => stateOf(card(s))),

@@ -12,7 +12,7 @@
 //
 // What a pass leaves alone:
 //   - a remote project whose host isn't connected right now. git_fetch on a
-//     `conn` goes through that host's hut-server session, and asking it would
+//     `conn` goes through that host's conch-server session, and asking it would
 //     dial the host — an SSH connect (perhaps a password prompt, perhaps a
 //     server install) that nobody asked for, from a timer.
 //   - a directory that isn't a repo, or a repo with no remote: git says so

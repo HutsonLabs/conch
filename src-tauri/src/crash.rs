@@ -3,7 +3,7 @@
 // A GUI launch has no terminal, so a panic's message went to a stderr nobody
 // reads: the crash report showed only `panic_cannot_unwind` under tao's
 // `send_event`, with the cause gone. The hook below appends every panic, on
-// any thread, to `<logs>/panic.log` (the same `<logs>` as hut-server's
+// any thread, to `<logs>/panic.log` (the same `<logs>` as conch-server's
 // `server-<id>.log`; on a phone `<HOME>/logs`, see `panic_dir`) before the
 // default hook prints it as before.
 //
@@ -57,7 +57,7 @@ pub fn guard<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
 
 /// `<logs>`: `~/Library/Logs/Conch` on macOS (through 26.12.15
 /// `~/Library/Logs/term-hut`, left alone), `<data>/logs` elsewhere
-/// (hut-server's paths::logs_dir). None on a phone, which has no logs to read.
+/// (conch-server's paths::logs_dir). None on a phone, which has no logs to read.
 pub(crate) fn logs_dir() -> Option<PathBuf> {
     if cfg!(mobile) {
         return None;
@@ -92,7 +92,7 @@ fn append(dir: &Path, entry: &str) -> std::io::Result<()> {
     f.write_all(entry.as_bytes())
 }
 
-/// One panic, as the log holds it: hut-server's text (thread, location,
+/// One panic, as the log holds it: conch-server's text (thread, location,
 /// message, backtrace) under a UTC timestamp and this build's version.
 fn format_entry(at: SystemTime, thread: &str, location: &str, message: &str, backtrace: &str) -> String {
     format!(
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn the_app_logs_where_the_server_does() {
         let ours = logs_dir().unwrap();
-        assert_eq!(ours, hut_server::paths::logs_dir(&hut_server::paths::PathEnv::from_process()));
+        assert_eq!(ours, conch_server::paths::logs_dir(&conch_server::paths::PathEnv::from_process()));
         if cfg!(target_os = "macos") {
             assert!(ours.ends_with("Library/Logs/Conch"), "{}", ours.display());
         }

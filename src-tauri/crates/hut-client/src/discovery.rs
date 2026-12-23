@@ -1,7 +1,7 @@
 // Finding conch servers to add (CD16, #85; docs/plans/conch-direct.html §3 D6).
 //
 // Three ways to find a server, each yielding `Candidate`s:
-// - the LAN: an mDNS browse for `_conch._tcp` (hut-server's `discovery`
+// - the LAN: an mDNS browse for `_conch._tcp` (conch-server's `discovery`
 //   announces it while the direct listener is on). A LAN candidate carries the
 //   server's identity fingerprint from the TXT record;
 // - the tailnet: `probe_tailnet` connects to the conch port on each given
@@ -26,7 +26,7 @@ use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
-/// The DNS-SD service type the server announces (`hut_server::discovery`).
+/// The DNS-SD service type the server announces (`conch_server::discovery`).
 pub const SERVICE_TYPE: &str = "_conch._tcp.local.";
 
 /// The TXT record format this client reads. Other versions are skipped.

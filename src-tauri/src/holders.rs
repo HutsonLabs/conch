@@ -1,7 +1,7 @@
 //! Local panes held by shell holders: the pane seam's (panes.rs) backend on
 //! this machine (#42), and since #52 the only one.
 //!
-//! A holder (`hut-server hold`, hut_server::hold) owns one shell's PTY,
+//! A holder (`conch-server hold`, conch_server::hold) owns one shell's PTY,
 //! numbers and keeps its output, keeps its screen, and serves holder
 //! protocol v1 on a socket in the holders dir until the shell exits. It is
 //! in its own session, so it outlives the app; the app attaches to it rather
@@ -14,7 +14,7 @@
 //!   below), so what macOS grants (Full Disk Access, Local Network) is
 //!   granted to the holder, and the copy's identity has to survive updates:
 //!   - A macOS release bundles `Contents/Helpers/hold` (scripts/release.sh):
-//!     hut-server, whose `hold` is this app's, Developer ID-signed with the
+//!     conch-server, whose `hold` is this app's, Developer ID-signed with the
 //!     fixed identifier (release.sh's `HOLD_ID`). It is copied as it is to
 //!     `~/.term-hut/bin/hold`, one path for every version, and TCC knows it
 //!     by identifier and team, so a grant made once outlives every update.
@@ -43,19 +43,19 @@
 //!   Attaching sizes the holder to the tab, as tmux's `window-size latest`
 //!   did; after that only the page's pty_resize does: a re-attach after a
 //!   lost connection doesn't. Holder v1 says nothing when another client
-//!   (another app's attachment, the term cap, `hut-server attach`) resizes
+//!   (another app's attachment, the term cap, `conch-server attach`) resizes
 //!   it, so after output the attachment asks its `Info`
 //!   (`hut_proto::term::SizeWatch`); the size, when it is news, and each of
 //!   our own resizes go to the page as `pty://size/<term_id>`.
 //! * Program status (OSC 7501, #61): the holder keeps the pane's records in
-//!   its record (hut_server::hold), written before the output that changed
+//!   its record (conch_server::hold), written before the output that changed
 //!   them. The attachment reads the record when it starts and whenever an
 //!   `Info` it asked after output comes back, and tells the page
 //!   (`pty://status/<term_id>`) when the records differ from what it last
 //!   told.
 //! * Shell integration (OSC 133/7) is the plain shell's (shells::plain_launch),
 //!   handed to the holder as the shell's argv and environment.
-//! * Discovery is the holders dir (hut_server::holders): an app restart lists
+//! * Discovery is the holders dir (conch_server::holders): an app restart lists
 //!   the live holders, the page keeps the panes whose ids it saved, and each
 //!   re-attaches with an ordinary pty_spawn. A holder does not know which
 //!   project its pane is in, so the app keeps that beside it, one small file
@@ -82,7 +82,7 @@ use hut_proto::hold::{read_frame, write_frame, HoldError, Reply, Request, HOLD_P
 use hut_proto::install::prune_unused;
 use hut_proto::program_status::StatusRecord;
 use hut_proto::term::{Ask, SizeWatch};
-use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
+use conch_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
 use hut_core::pane_io::{OrderedWriter, INPUT_LIMITS};
 
 use crate::panes::{session_row, LocalAttach, LocalPane, PaneBackend, PaneSession, RemoteAttach, RemotePane};
@@ -116,8 +116,8 @@ const REPAINT: &[u8] = b"\x1b[?1049l\x1b[H\x1b[2J";
 
 // --- Hold mode ---------------------------------------------------------------
 
-/// `term-hut hold …`: hut-server's `hold` flags, which
-/// hut_server::holders::SpawnOpts::args writes.
+/// `term-hut hold …`: conch-server's `hold` flags, which
+/// conch_server::holders::SpawnOpts::args writes.
 #[derive(clap::Parser)]
 #[command(name = "hold", no_binary_name = true)]
 struct HoldCli {
@@ -131,9 +131,9 @@ struct HoldCli {
     cols: u16,
     #[arg(long, default_value_t = 24)]
     rows: u16,
-    #[arg(long, default_value_t = hut_server::hold::DEFAULT_BUFFER)]
+    #[arg(long, default_value_t = conch_server::hold::DEFAULT_BUFFER)]
     buffer: usize,
-    #[arg(long, default_value_t = hut_server::hold::DEFAULT_LINGER.as_millis() as u64)]
+    #[arg(long, default_value_t = conch_server::hold::DEFAULT_LINGER.as_millis() as u64)]
     linger_ms: u64,
     #[arg(long)]
     dir: Option<PathBuf>,
@@ -152,7 +152,7 @@ fn parse_env(s: &str) -> Result<(OsString, OsString), String> {
 }
 
 /// Run as a holder: `args` are what follows `hold`. Returns the process
-/// exit code (hut_server::hold::run's: 0, `EXIT_PANE_HELD`, or 1).
+/// exit code (conch_server::hold::run's: 0, `EXIT_PANE_HELD`, or 1).
 pub fn hold_main(args: Vec<OsString>) -> i32 {
     use clap::Parser;
     let cli = match HoldCli::try_parse_from(args) {
@@ -162,7 +162,7 @@ pub fn hold_main(args: Vec<OsString>) -> i32 {
             return 64;
         }
     };
-    let code = hut_server::hold::run(hut_server::hold::HoldArgs {
+    let code = conch_server::hold::run(conch_server::hold::HoldArgs {
         pane: cli.pane,
         cwd: cli.cwd,
         env: cli.env,
@@ -194,7 +194,7 @@ fn hold_bin(home: &Path) -> PathBuf {
 /// Where the bundled, Developer ID-signed holder is installed: one path for
 /// every version, so the grants TCC keeps for it stay put.
 fn signed_hold_bin(home: &Path) -> PathBuf {
-    hut_server::holders::signed_hold_bin(home)
+    conch_server::holders::signed_hold_bin(home)
 }
 
 /// The signed holder a macOS release bundles beside the app's executable
@@ -400,21 +400,21 @@ fn hold_exe() -> Result<PathBuf, String> {
 /// mods need it: `conch panes`, `conch mod link`, claude-mods/shared/
 /// sidebar.ts): holders put `~/.conch/bin` first on the shell's PATH, and
 /// on a host conch-server runs on, its daemon keeps `bin/conch` and `bin/th`
-/// there pointing at itself (hut_server::ctl::link_th). A Mac with the app
+/// there pointing at itself (conch_server::ctl::link_th). A Mac with the app
 /// alone had neither, so its panes had no `conch` unless the person ran
 /// `conch install-cli`, and the mods' cards never showed. The app's binary
-/// answers those verbs the same (cli.rs: hut_server::ctl::is_verb), so the
+/// answers those verbs the same (cli.rs: conch_server::ctl::is_verb), so the
 /// link points at it when there is none, or the one there leads nowhere or
-/// to an older version's server (hut_server::ctl::link_stale); a working link
+/// to an older version's server (conch_server::ctl::link_stale); a working link
 /// of the same or a newer version is left to its daemon.
 fn link_conch_cli(home: &Path, exe: &Path) {
     // One at a time: panes open together, and swap_link stages by pid.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let dir = hut_core::app_dir::under(home);
-    for link in [hut_server::ctl::CONCH_LINK, hut_server::ctl::TH_LINK] {
+    for link in [conch_server::ctl::CONCH_LINK, conch_server::ctl::TH_LINK] {
         let path = dir.join(link);
-        if let Some(why) = hut_server::ctl::link_stale(&path) {
+        if let Some(why) = conch_server::ctl::link_stale(&path) {
             match hut_core::app_dir::swap_link(&path, exe) {
                 Ok(()) => tracing::info!(link = %path.display(), exe = %exe.display(), "holders: linked the conch CLI ({why})"),
                 Err(e) => tracing::warn!(link = %path.display(), "holders: could not link the conch CLI: {e}"),
@@ -584,7 +584,7 @@ fn holder_rows(dir: &HoldersDir, panes_base: Option<&Path>, on_host: bool) -> Re
 
 /// Stop the panes among `sessions` that this machine's holders hold.
 fn kill_held(sessions: &[String]) -> Result<(), String> {
-    kill_in(&hut_server::holders::holders_dir(), panes_dir().as_deref(), sessions)
+    kill_in(&conch_server::holders::holders_dir(), panes_dir().as_deref(), sessions)
 }
 
 /// Send `sig` to a holder's shell over its socket.
@@ -642,7 +642,7 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "t
 pub(crate) fn sweep_stale_after_update() {
     std::thread::spawn(|| {
         std::thread::sleep(STALE_SWEEP_DELAY);
-        let dir = hut_server::holders::holders_dir();
+        let dir = conch_server::holders::holders_dir();
         let Ok(recs) = our_holders(&dir) else { return };
         let stale = stale_holders(&recs, env!("CARGO_PKG_VERSION"));
         if !stale.is_empty() {
@@ -658,7 +658,7 @@ pub(crate) fn sweep_stale_after_update() {
 /// running. Until a launch finds none, everything keeps using `~/.term-hut`.
 pub(crate) fn move_app_dir() {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
-    let live = hut_server::holders::holders_dir().list().map_or(true, |recs| !recs.is_empty());
+    let live = conch_server::holders::holders_dir().list().map_or(true, |recs| !recs.is_empty());
     match hut_core::app_dir::migrate(&home, live) {
         hut_core::app_dir::Migration::Moved => tracing::info!("moved ~/.term-hut to ~/.conch"),
         hut_core::app_dir::Migration::HolderLive => tracing::info!("~/.term-hut stays the app dir while holders run"),
@@ -692,10 +692,10 @@ fn numeric_version(v: &str) -> Option<Vec<u64>> {
 // --- Reading a screen -----------------------------------------------------------
 
 /// `pane`'s screen as text, and `history` lines above it, from its holder's
-/// Snapshot (hut_server::attach::screen: Hello and a Snapshot, nothing that
+/// Snapshot (conch_server::attach::screen: Hello and a Snapshot, nothing that
 /// attaches, sizes or writes), or None when no holder here has it.
 pub(crate) fn capture(pane: &str, history: u32) -> Result<Option<String>, String> {
-    capture_in(&hut_server::holders::holders_dir(), pane, history)
+    capture_in(&conch_server::holders::holders_dir(), pane, history)
 }
 
 fn capture_in(dir: &HoldersDir, pane: &str, history: u32) -> Result<Option<String>, String> {
@@ -703,9 +703,9 @@ fn capture_in(dir: &HoldersDir, pane: &str, history: u32) -> Result<Option<Strin
     if dir.lookup(pane).map_err(|e| e.to_string())?.is_none() {
         return Ok(None);
     }
-    match hut_server::attach::screen(dir, pane, history) {
+    match conch_server::attach::screen(dir, pane, history) {
         Ok(text) => Ok(Some(text)),
-        Err(hut_server::attach::Ended::NotFound(_)) => Ok(None),
+        Err(conch_server::attach::Ended::NotFound(_)) => Ok(None),
         Err(e) => Err(format!("reading the screen of {pane}: {e:?}")),
     }
 }
@@ -859,9 +859,9 @@ struct ModsTab {
     tell: ModsFn,
 }
 
-/// One holders dir's watcher (hut_server::mods), and the tabs it tells.
+/// One holders dir's watcher (conch_server::mods), and the tabs it tells.
 struct ModsHub {
-    watcher: Arc<hut_server::mods::Watcher>,
+    watcher: Arc<conch_server::mods::Watcher>,
     tabs: Arc<Mutex<Vec<ModsTab>>>,
 }
 
@@ -875,7 +875,7 @@ fn mods_hub(dir: &HoldersDir) -> Arc<ModsHub> {
     }
     let tabs: Arc<Mutex<Vec<ModsTab>>> = Arc::default();
     let told = tabs.clone();
-    let watcher = hut_server::mods::Watcher::new(dir.clone(), move |c| {
+    let watcher = conch_server::mods::Watcher::new(dir.clone(), move |c| {
         let tells: Vec<ModsFn> = lock(&told).iter().filter(|t| t.of == c.pane).map(|t| t.tell.clone()).collect();
         let job = c.pane.strip_prefix("job:");
         tells.iter().for_each(|f| f(c.now, job, &c.mods));
@@ -1212,7 +1212,7 @@ impl PaneBackend for HolderPanes {
         crate::shells::check_session(pane.session)?;
         crate::shells::check_project(pane.project)?;
         let on_host = crate::hostspawn::sessions_run_on_host();
-        let dir = hut_server::holders::holders_dir();
+        let dir = conch_server::holders::holders_dir();
         dir.prepare().map_err(|e| format!("holders dir {}: {e}", dir.dir.display()))?;
         let rec = match dir.lookup(pane.session).map_err(|e| e.to_string())? {
             Some(rec) => rec,
@@ -1244,7 +1244,7 @@ impl PaneBackend for HolderPanes {
 
     /// The holders, then the legacy panes.
     fn list_raw(&self) -> Result<String, String> {
-        let recs = our_holders(&hut_server::holders::holders_dir())?;
+        let recs = our_holders(&conch_server::holders::holders_dir())?;
         let base = panes_dir();
         if let Some(base) = &base {
             prune_projects(base, &recs);
@@ -1258,7 +1258,7 @@ impl PaneBackend for HolderPanes {
 
     fn list(&self) -> Result<Vec<PaneSession>, String> {
         let on_host = crate::hostspawn::sessions_run_on_host();
-        let mut rows = holder_rows(&hut_server::holders::holders_dir(), panes_dir().as_deref(), on_host)?;
+        let mut rows = holder_rows(&conch_server::holders::holders_dir(), panes_dir().as_deref(), on_host)?;
         rows.extend(crate::legacy_tmux::list());
         Ok(rows)
     }
@@ -1296,11 +1296,11 @@ mod tests {
         std::fs::create_dir_all(app.parent().unwrap()).unwrap();
         std::fs::write(&app, "app").unwrap();
         let dir = hut_core::app_dir::under(h.path());
-        let conch = dir.join(hut_server::ctl::CONCH_LINK);
+        let conch = dir.join(conch_server::ctl::CONCH_LINK);
         // None there (an app-only Mac): linked, and th with it.
         link_conch_cli(h.path(), &app);
         assert_eq!(std::fs::read_link(&conch).unwrap(), app);
-        assert_eq!(std::fs::read_link(dir.join(hut_server::ctl::TH_LINK)).unwrap(), app);
+        assert_eq!(std::fs::read_link(dir.join(conch_server::ctl::TH_LINK)).unwrap(), app);
         // A daemon's working link stays the daemon's.
         let daemon = h.path().join("conch-server");
         std::fs::write(&daemon, "srv").unwrap();

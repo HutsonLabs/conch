@@ -465,7 +465,7 @@ async fn a_large_response_cut_mid_frame_resumes_and_arrives_on_the_slow_link() {
 }
 
 /// The same with the daemon answering the flush before its resend, as
-/// hut-server does now: the client must work with either order.
+/// conch-server does now: the client must work with either order.
 #[tokio::test(start_paused = true)]
 async fn a_large_response_cut_mid_frame_resumes_when_the_ack_comes_first() {
     cut_mid_frame_on_a_slow_link(true).await;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-build the conch-server release assets (the hut-server crate's binary) and write the manifest the app
+# Cross-build the conch-server release assets (the conch-server crate's binary) and write the manifest the app
 # embeds (docs/plans/remote-server.md, F2.1).
 #
 # The app compiles src-tauri/conch-server-manifest.json in (hut_proto::manifest)
@@ -19,7 +19,7 @@
 #   --version V      build as release V instead of the checkout's version, to
 #                    rehearse a release that hasn't been cut; needs --manifest
 #
-# The version is the hut-server crate's Cargo.toml version, which release.sh keeps in
+# The version is the conch-server crate's Cargo.toml version, which release.sh keeps in
 # lockstep with the app. With --version, the build runs in a scratch copy of
 # src-tauri/ whose workspace crates are bumped to V (the server reports
 # CARGO_PKG_VERSION, which no environment variable can override), so no
@@ -81,8 +81,8 @@ MANIFEST_DIR="$(dirname "$MANIFEST")"
 [[ -d "$MANIFEST_DIR" && -w "$MANIFEST_DIR" ]] \
   || die "--manifest: directory $MANIFEST_DIR does not exist or is not writable"
 
-CURRENT="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TAURI/crates/hut-server/Cargo.toml" | head -1)"
-[[ -n "$CURRENT" ]] || die "could not read the version from crates/hut-server/Cargo.toml"
+CURRENT="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TAURI/crates/conch-server/Cargo.toml" | head -1)"
+[[ -n "$CURRENT" ]] || die "could not read the version from crates/conch-server/Cargo.toml"
 VERSION="${VERSION:-$CURRENT}"
 
 command -v cargo-zigbuild >/dev/null || die "cargo-zigbuild not found (cargo binstall cargo-zigbuild; brew install zig)"
@@ -174,10 +174,10 @@ LINUX_ARGS=()
 for t in "${LINUX_TARGETS[@]}"; do LINUX_ARGS+=(--target "$t"); done
 # The Linux musl builds turn off the crate's default `pam` feature: libpam can't
 # be linked statically, and password admission (direct/password.rs) is refused
-# there (`method_not_allowed`), fail closed. hut-server has no other features, so
+# there (`method_not_allowed`), fail closed. conch-server has no other features, so
 # nothing else is dropped. The macOS build keeps the defaults, PAM included.
-(cd "$TAURI" && cargo zigbuild --release -p hut-server --no-default-features "${LINUX_ARGS[@]}")
-(cd "$TAURI" && cargo build --release -p hut-server --target "$MAC_TARGET")
+(cd "$TAURI" && cargo zigbuild --release -p conch-server --no-default-features "${LINUX_ARGS[@]}")
+(cd "$TAURI" && cargo build --release -p conch-server --target "$MAC_TARGET")
 
 # --- compress, hash, and write the manifest ----------------------------------
 # Everything is staged next to its destination and moved into place only once

@@ -7,7 +7,7 @@
 //
 // The backend is a fake (harness.js): one SSH workspace on build-box whose
 // files live in a Map, with fs_read_text / fs_write_text answering the way
-// hut-server does (a hash with every read, a base-hash check on every write,
+// conch-server does (a hash with every read, a base-hash check on every write,
 // hut-core's `conflict: … (now <hex>)` refusal). Link state arrives as the
 // backend's remote://state events, pushed by each test.
 //

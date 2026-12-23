@@ -17,7 +17,7 @@
 //! cargo test --test local_holders
 //! ```
 
-// The holders and hut_server are desktop-only (Cargo.toml).
+// The holders and conch_server are desktop-only (Cargo.toml).
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 mod support;
@@ -25,8 +25,8 @@ mod support;
 use std::path::Path;
 use std::time::Duration;
 
-use hut_server::holders::{HolderRecord, HoldersDir};
-use hut_server::paths::PathEnv;
+use conch_server::holders::{HolderRecord, HoldersDir};
+use conch_server::paths::PathEnv;
 use serde_json::json;
 
 use support::daemon::{Daemon, DaemonOpts, WsClient};

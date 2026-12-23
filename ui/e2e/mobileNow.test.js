@@ -62,7 +62,7 @@ describe.skipIf(!ready)("the iPhone's Now tab", () => {
       expect(await texts(ui, ".m-now-sec:not(.m-now-down) h2")).toEqual(["Waiting on you", "Working"]);
       expect(await texts(ui, ".m-now-count")).toEqual(["2", "2"]);
       // Waiting newest first; studio's and box's.
-      expect(await rowsOf(ui, "waiting")).toEqual(["conch", "hut-server"]);
+      expect(await rowsOf(ui, "waiting")).toEqual(["conch", "conch-server"]);
       expect((await rowsOf(ui, "working")).sort()).toEqual(["conch", "vtparse"]);
       expect(await ui.page.locator('.m-now-row[data-state="ended"], .m-now-row[data-state="done"]').count()).toBe(0);
       // Nothing of pi's (the sensors agent waits there; homelab's errored).
@@ -96,7 +96,7 @@ describe.skipIf(!ready)("the iPhone's Now tab", () => {
     const ui = await openNow();
     try {
       const labels = await ui.page.$$eval(".m-now-row", (els) => els.map((e) => e.getAttribute("aria-label")));
-      expect(labels[1]).toBe("claude, hut-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago.");
+      expect(labels[1]).toBe("claude, conch-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago.");
       expect(labels[0]).toMatch(/^claude, conch, Waiting on you: .+ 2 minutes ago\.$/);
       expect(labels.find((l) => l.startsWith("codex"))).toMatch(/^codex, vtparse, Working: Rewriting Parser advance as a table-driven state machine\./);
       expect(await ui.page.getAttribute(`${SEC("waiting")} .m-now-row:nth-child(2)`, "aria-description")).toBe("Branch fix/attach-resize. Server box.");
@@ -131,7 +131,7 @@ describe.skipIf(!ready)("the iPhone's Now tab", () => {
       expect(nav.route.ref).toMatch(new RegExp(`^${STUDIO}/termhut/`));
       expect(JSON.stringify(ui.backend.calls.filter((c) => /pty|attach|watch/.test(c.cmd)))).toContain("hut_sh_termhutwait");
       expect(await ui.page.evaluate(() => /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName ?? ""))).toBe(false);
-      // Back on Now: hut-server's background claude has no pane — its own
+      // Back on Now: conch-server's background claude has no pane — its own
       // shell, running the agents command.
       // It opened on Projects, over its project: back down, then Now.
       expect((await view(ui)).tab).toBe("projects");

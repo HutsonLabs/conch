@@ -1,6 +1,6 @@
 // lsp_install: language-server discovery and auto-install on the host that
 // will run the servers, ported from src-tauri/src/lsp_install.rs for
-// hut-server (the app's own copy still serves its local and SSH
+// conch-server (the app's own copy still serves its local and SSH
 // workspaces; until it moves here a fix to one belongs in both).
 //
 // - `workspace_langs(root)` → { exts: { "py": 12, … }, truncated }: the

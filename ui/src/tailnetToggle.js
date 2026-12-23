@@ -2,7 +2,7 @@
 // dialog (sshModal.js) and the phone's server sheet (mobileServerSheet.js).
 //
 // The backend's `remote_tailnet {conn, on?, name?, port?, check?}` owns it
-// (src-tauri/src/remote/tailnet.rs): turning it on runs `hut-server tailnet
+// (src-tauri/src/remote/tailnet.rs): turning it on runs `conch-server tailnet
 // on` on the host and keeps the host's tailnet address; this device's
 // session then tries that address before its usual connection, and falls
 // back to it. Off is the default: no answer yet, or a failed one, reads as

@@ -2,7 +2,7 @@
 // running the install for it on the workspace's own host.
 //
 // Three commands, run on this machine. An SSH workspace's are its
-// hut-server's (`hut_core::lsp_install`, the same tally, probe and install
+// conch-server's (`hut_core::lsp_install`, the same tally, probe and install
 // run where the server would run), which its `conn` routes them to before
 // they get here:
 //
@@ -27,7 +27,7 @@
 //     Homebrew's own installer doesn't wait on a keypress nobody can give
 //     it. The same environment the probe after it searches — the reason an
 //     install can no longer "finish" into a dir the probe never looks in —
-//     and the same code hut-server runs on an SSH host. `/bin/sh` rather
+//     and the same code conch-server runs on an SSH host. `/bin/sh` rather
 //     than the login shell itself: that may be fish, and the recipes are sh
 //     (it was `/bin/zsh`, which a Linux machine often doesn't have).
 //

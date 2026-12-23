@@ -647,7 +647,7 @@ async function bootstrap() {
   initTitlebar(); // path/branch dropdowns; registers its listener too
   initTopbar(); // the top bar's pin and reveal, and what it carries
   initNotifications(); // the bell and its menu
-  // hut-server workspaces: the remote:// events, the incident details (in
+  // conch-server workspaces: the remote:// events, the incident details (in
   // the server menu) and their remedies. Before initAnchors, so the first emit hydrates the workspace.
   initRemoteUi({
     openTerminal: () => {

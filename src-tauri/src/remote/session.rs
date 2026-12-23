@@ -1,4 +1,4 @@
-// One hut-server session per remote workspace (docs/plans/remote-server.md,
+// One conch-server session per remote workspace (docs/plans/remote-server.md,
 // D3.2, D4.1, Phase 6 and E7.1).
 //
 // Every SSH command whose `hut_proto::caps` route is a capability the server
@@ -25,7 +25,7 @@
 // kill the daemon the previous one started).
 //
 // Which server events cross is [`relay`]'s to say: an SSH host's, the
-// namespaces hut-server serves it. The server's events reach the relay
+// namespaces conch-server serves it. The server's events reach the relay
 // straight from the client's reader (`RemoteClient::set_event_sink`), never
 // through the bounded channel the chip's state changes use, so a language
 // server's diagnostics can't crowd those out.
@@ -129,7 +129,7 @@
 //
 // Test hooks, read from the environment when the app starts:
 // - `HUT_REMOTE_MEM_SERVER` / `HUT_REMOTE_MEM_HOME`: every SSH conn's
-//   session runs over `MemTransport` with that `hut-server` binary and
+//   session runs over `MemTransport` with that `conch-server` binary and
 //   `$HOME` on this machine instead of over SSH (the `server_mem` mode);
 // - `HUT_REMOTE_HEARTBEAT_MS`, `HUT_REMOTE_RECONNECT_TIMEOUT_MS` and
 //   `HUT_REMOTE_BACKGROUND_RETRY_MS` shorten Zed's 5 s heartbeat, the 30 s
@@ -159,7 +159,7 @@ use tokio::task::JoinHandle;
 use super::install::InstallSettings;
 use crate::ssh::SshConn;
 
-/// The `hut-server` binary for `MemTransport` sessions.
+/// The `conch-server` binary for `MemTransport` sessions.
 pub const MEM_SERVER_ENV: &str = "HUT_REMOTE_MEM_SERVER";
 /// The `$HOME` `MemTransport` sessions run in.
 pub const MEM_HOME_ENV: &str = "HUT_REMOTE_MEM_HOME";
@@ -1513,7 +1513,7 @@ fn hosted_server_key(key: &str, conn: &SshConn) -> String {
     }
 }
 
-/// The event namespaces hut-server pushes for an SSH workspace: its
+/// The event namespaces conch-server pushes for an SSH workspace: its
 /// watchers (`fs://changed`, `fs://file-changed`), git status and worktree
 /// watches, and language servers (`lsp://diagnostics`, `lsp://status`,
 /// `lsp://install`, …). Not `pty://`: an SSH terminal is its own channel,
@@ -1927,7 +1927,7 @@ async fn lookup(client: &RemoteClient, path: &str) -> Found {
     }
 }
 
-/// The registrations hut-server keeps per subscriber (a tree watch, the
+/// The registrations conch-server keeps per subscriber (a tree watch, the
 /// open files, a repo's status watch): the laptop multiplexes the GUI and
 /// every browser tab over one connection per host, so each of these carries
 /// the requesting client's `clientId`, and one tab's unwatch or open-file
@@ -1945,7 +1945,7 @@ pub fn session_args(client: &str, cmd: &str, mut args: Value) -> Value {
     args
 }
 
-/// Whether `cmd` runs through hut-server for an SSH workspace
+/// Whether `cmd` runs through conch-server for an SSH workspace
 /// (`hut_proto::caps::carrier`): a command its `COMMAND_CAPS` row routes to
 /// a capability, or a companion that goes with one. Not `pty`: an SSH
 /// terminal is its own SSH channel, so it works while the server is down.
@@ -2130,7 +2130,7 @@ const IDENTIFIER_LEN: usize = 7;
 /// explains). Every app of this version opening the anchor, a Mac and an
 /// iPad alike, names the same daemon, and a fresh connect attaches to it
 /// while it holds another client's session rather than killing it
-/// (`hut-server proxy`). Another version is another daemon, as the server
+/// (`conch-server proxy`). Another version is another daemon, as the server
 /// installed for it is another binary. A dev build is a version of its own,
 /// so it never shares a release build's daemon.
 pub fn identifier(conn: &SshConn) -> String {
@@ -2159,7 +2159,7 @@ fn server_build() -> String {
 }
 
 /// The identifier of `conn`'s daemon when every session runs the local
-/// `hut-server` in `home` (`HUT_REMOTE_MEM_HOME`): the anchor's, told apart
+/// `conch-server` in `home` (`HUT_REMOTE_MEM_HOME`): the anchor's, told apart
 /// by the home too. Apps on one machine with homes of their own are
 /// separate hosts, but a home too long for the sockets sends their state
 /// dirs to the one shared `/tmp/hut-<uid>`, where the same identifier
@@ -2185,7 +2185,7 @@ fn short_name(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! The session manager over `MemTransport`: the real `hut-server proxy`
+    //! The session manager over `MemTransport`: the real `conch-server proxy`
     //! and daemon, run on this machine in a temp `$HOME`, so the tests need
     //! no SSH host. The SSH carrier itself is covered by
     //! tests/remote_route.rs against the sshd fixture.
@@ -2202,7 +2202,7 @@ mod tests {
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
-    /// The `hut-server` binary, built once per test process with the same
+    /// The `conch-server` binary, built once per test process with the same
     /// cargo, profile and target dir as this test (Cargo only gives
     /// `CARGO_BIN_EXE_*` to the package that owns a binary).
     fn server_bin() -> PathBuf {
@@ -2212,13 +2212,13 @@ mod tests {
             let profile_dir = exe.parent().and_then(Path::parent).expect("target/<profile>").to_path_buf();
             let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
             let mut cmd = std::process::Command::new(cargo);
-            cmd.args(["build", "--quiet", "-p", "hut-server", "--bin", "conch-server"])
+            cmd.args(["build", "--quiet", "-p", "conch-server", "--bin", "conch-server"])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .env("CARGO_TARGET_DIR", profile_dir.parent().expect("target dir"));
             if profile_dir.file_name().is_some_and(|n| n == "release") {
                 cmd.arg("--release");
             }
-            assert!(cmd.status().expect("run cargo build -p hut-server").success(), "building hut-server failed");
+            assert!(cmd.status().expect("run cargo build -p conch-server").success(), "building conch-server failed");
             profile_dir.join("conch-server")
         })
         .clone()
@@ -2512,7 +2512,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_failed_first_connect_is_one_incident_until_retry() {
         let home = Home::new();
-        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let h = Harness::with_bin(&home, home.path().join("no-such-conch-server"));
         let path = home.path().to_string_lossy().into_owned();
 
         let calls: Vec<_> = (0..5)
@@ -2602,7 +2602,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn restart_server_before_a_connect_is_a_first_connect() {
         let home = Home::new();
-        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let h = Harness::with_bin(&home, home.path().join("no-such-conch-server"));
         let path = home.path().to_string_lossy().into_owned();
         h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
         let out = h.sessions.remedy(&conn("dead"), "RestartServer").await.expect("restart");
@@ -3254,7 +3254,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn upload_instead_of_download_reinstalls_by_upload_and_retries() {
         let home = Home::new();
-        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let h = Harness::with_bin(&home, home.path().join("no-such-conch-server"));
         let path = home.path().to_string_lossy().into_owned();
         h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
         assert_eq!(h.fresh_connects("dead"), 1);
@@ -3277,7 +3277,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn reinstall_server_discards_the_binary_and_retries() {
         let home = Home::new();
-        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let h = Harness::with_bin(&home, home.path().join("no-such-conch-server"));
         let path = home.path().to_string_lossy().into_owned();
         h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
 
@@ -3324,7 +3324,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn remote_remedy_takes_the_uis_remedy_names_and_server_dir() {
         let home = Home::new();
-        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let h = Harness::with_bin(&home, home.path().join("no-such-conch-server"));
         let path = home.path().to_string_lossy().into_owned();
         h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
         let remedy = |remedy: &str, extra: Value| {
@@ -3357,11 +3357,11 @@ mod tests {
         let h = Harness::new(&home);
         let session = h.sessions.session(&conn("box"));
         let mut err = RemoteError::new(Stage::Install, Kind::Fixable, Remedy::CopyInstallCommand);
-        err.detail = "curl -fL https://example/hut-server.gz -o x".into();
+        err.detail = "curl -fL https://example/conch-server.gz -o x".into();
         session.show("disconnected", None, Some(err));
         let args = json!({ "conn": { "host": "box" }, "remedy": "copy_install_command" });
         let out = h.sessions.window_command("remote_remedy", &args).await.expect("a window command");
-        assert_eq!(out, Ok(json!("curl -fL https://example/hut-server.gz -o x")));
+        assert_eq!(out, Ok(json!("curl -fL https://example/conch-server.gz -o x")));
     }
 
     /// `remote_state {conn}` answers the chip's object, and a workspace's
@@ -3385,7 +3385,7 @@ mod tests {
         assert_eq!(now["state"], "connected");
     }
 
-    /// hut-server keys its watch registrations by `clientId`: every one the
+    /// conch-server keys its watch registrations by `clientId`: every one the
     /// app sends carries the requesting client's id, whatever the request
     /// said (a tab can't act as another), and nothing else gains one.
     #[test]
@@ -3406,7 +3406,7 @@ mod tests {
         }
     }
 
-    /// Through the session to a real hut-server: a watch registered for a
+    /// Through the session to a real conch-server: a watch registered for a
     /// client is served (the server takes the `clientId`).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_watch_is_registered_for_its_client() {
@@ -3421,7 +3421,7 @@ mod tests {
         }
     }
 
-    /// Kill -9 every hut-server daemon running in `home` (their pid files).
+    /// Kill -9 every conch-server daemon running in `home` (their pid files).
     fn kill_daemons(home: &Home) {
         let mut stack = vec![home.path().to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -3823,7 +3823,7 @@ mod tests {
 
     fn no_sessions() -> Sessions {
         let transport_for: TransportFor = Arc::new(|conn: &SshConn| {
-            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
+            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/conch-server"), PathBuf::from("/nonexistent"), identifier(conn)))
                 as Arc<dyn Transport>
         });
         Sessions::new(transport_for, Arc::new(|_: &str, _: Value| {}))
@@ -3898,7 +3898,7 @@ mod tests {
     /// returned log: for driving a session's event pump by hand.
     fn recording_sessions() -> (Sessions, Recorded) {
         let transport_for: TransportFor = Arc::new(|conn: &SshConn| {
-            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
+            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/conch-server"), PathBuf::from("/nonexistent"), identifier(conn)))
                 as Arc<dyn Transport>
         });
         let events: Recorded = Arc::default();
@@ -3916,7 +3916,7 @@ mod tests {
         (session, tx)
     }
 
-    /// A server event is re-emitted only under the namespaces hut-server
+    /// A server event is re-emitted only under the namespaces conch-server
     /// pushes for an SSH workspace (`fs://`, `git://`, `lsp://`,
     /// `worktree://`). Anything else a host sends, whether the app's own
     /// events (`remote://state` for some other host, `file://open`,
@@ -3979,7 +3979,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_panic_under_a_sessions_lock_does_not_wedge_it() {
         let transport_for: TransportFor = Arc::new(|conn: &SshConn| {
-            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
+            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/conch-server"), PathBuf::from("/nonexistent"), identifier(conn)))
                 as Arc<dyn Transport>
         });
         let events: Recorded = Arc::default();
@@ -4257,7 +4257,7 @@ mod tests {
     }
 
     /// The window's `layout.*` requests ride the session to a real
-    /// hut-server's layout (no dispatch arm answers them, `Sessions::route`
+    /// conch-server's layout (no dispatch arm answers them, `Sessions::route`
     /// sends them by their cap), and the change is pushed back as
     /// `layout://changed` naming the host; a `layout.get` after it answers
     /// the ops since the rev the window had.
@@ -4529,7 +4529,7 @@ mod tests {
         assert!(format!("{left:?}").contains("second_version"), "{left:?}");
     }
 
-    /// The `hut-server run` daemon's pid for this home's only daemon.
+    /// The `conch-server run` daemon's pid for this home's only daemon.
     fn daemon_pid(home: &Home) -> Option<i32> {
         let mut stack = vec![home.path().to_path_buf()];
         while let Some(dir) = stack.pop() {

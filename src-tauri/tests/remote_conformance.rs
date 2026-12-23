@@ -5,13 +5,13 @@
 //! agent-launch commands return, and every transport must return the same
 //! thing. Each case runs once per [`Mode`]:
 //!
-//! - `server_ssh`: an SSH workspace, whose commands run on hut-server (D4.1):
-//!   the app installs the real, cross-built `hut-server` from the fixture's
+//! - `server_ssh`: an SSH workspace, whose commands run on conch-server (D4.1):
+//!   the app installs the real, cross-built `conch-server` from the fixture's
 //!   release-asset server on the first command, starts `proxy` over an exec
 //!   channel, and runs every such command on that one session.
 //! - `server_mem`: the same routing, with the session carried by
 //!   `MemTransport` instead of SSH (`HUT_REMOTE_MEM_SERVER`): the app runs
-//!   `hut-server proxy` on this machine, in a home of its own that is seeded
+//!   `conch-server proxy` on this machine, in a home of its own that is seeded
 //!   like the fixture. It pins the server path without docker's help.
 //!
 //! Phase 0 ran the same cases over the legacy paths as well (`legacy_ssh`,
@@ -21,7 +21,7 @@
 //! went when device pairing was removed (owner decision 2026-09-26): SSH is
 //! the only remote transport. Every case expects the correct result the
 //! server modes were always held to. After every case, `remote_state` must
-//! report the workspace `connected`: the commands really rode its hut-server
+//! report the workspace `connected`: the commands really rode its conch-server
 //! session.
 //!
 //! ## The seam
@@ -30,7 +30,7 @@
 //! with an isolated `$HOME`, over its Unix socket (`support/daemon.rs`). It
 //! sends the same `{type:"invoke", cmd, args}` WebSocket frames a browser
 //! sends, and they land in `web::dispatch`, which routes them by `conn`: to
-//! the SSH host's hut-server session for `{host}`.
+//! the SSH host's conch-server session for `{host}`.
 //!
 //! Every mode has a [`Host`]: the machine the workspace lives on, with an
 //! oracle that inspects it independently of the code under test. For
@@ -95,10 +95,10 @@ use support::daemon::{Daemon, DaemonOpts, WsClient};
 /// in every mode, and every mode must produce the same results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
-    /// hut-server on this machine over `MemTransport`, driven through the
+    /// conch-server on this machine over `MemTransport`, driven through the
     /// app like every other mode (Phase 4, T4.1).
     ServerMem,
-    /// hut-server over a real SSH exec channel (Phase 4, T4.1).
+    /// conch-server over a real SSH exec channel (Phase 4, T4.1).
     ServerSsh,
 }
 
@@ -351,7 +351,7 @@ const HOST_ALIAS: &str = "hut-conformance";
 /// knows exactly one ssh host, the fixture, and has no ssh-agent, so no
 /// personal keys or hosts leak in; with the release wiring that makes its
 /// first command install the
-/// real `hut-server` (cross-built for the fixture, published on the
+/// real `conch-server` (cross-built for the fixture, published on the
 /// fixture's asset server, vouched for by a test manifest; see
 /// `support::install`).
 fn server_ssh_app(fx: &Host) -> &'static Daemon {
@@ -379,10 +379,10 @@ fn server_ssh_app(fx: &Host) -> &'static Daemon {
 
 /// The ~/.ssh/config alias the `server_mem` app routes to `MemTransport`.
 /// It names no real host: with `HUT_REMOTE_MEM_SERVER` set, every SSH conn's
-/// session runs the local `hut-server`.
+/// session runs the local `conch-server`.
 const MEM_ALIAS: &str = "hut-conformance-mem";
 
-/// The `server_mem` app: SSH conns are served by the `hut-server` built from
+/// The `server_mem` app: SSH conns are served by the `conch-server` built from
 /// this checkout, run in `~/remote` of the app's own home. The "host" here is
 /// this machine, so the daemon's minimal `PATH` with the stub `th` and
 /// `claude` (`support::daemon`) is what makes this safe: the
@@ -531,16 +531,16 @@ fn run(mode: Mode, case: fn(&mut Ctx)) {
     let remote = mode.connect();
     let mut ctx = Ctx { mode, fx, remote };
     case(&mut ctx);
-    // The case's commands really went through hut-server: the session they
+    // The case's commands really went through conch-server: the session they
     // rode on is up.
     let state = ctx.ok("remote_state", json!({}));
-    assert_eq!(state["state"], "connected", "the workspace's hut-server session: {state}");
+    assert_eq!(state["state"], "connected", "the workspace's conch-server session: {state}");
 }
 
 /// Declare the cases once and get one `#[test]` per case per mode, e.g.
 /// `server_mem::fs_list_root` and `server_ssh::fs_list_root`. The first list
 /// is the `fs`/`search`/`git` cases; the second (after `;`) needs the `lsp`
-/// and `agents` capabilities hut-server serves from Phase 6.
+/// and `agents` capabilities conch-server serves from Phase 6.
 macro_rules! conformance {
     ($($case:ident),* $(,)? ; $($later:ident),* $(,)?) => {
         mod server_mem {

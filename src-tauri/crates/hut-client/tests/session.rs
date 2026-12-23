@@ -40,7 +40,7 @@ fn client(host: &FakeHost, caps: &[&str]) -> (Arc<RemoteClient>, Events) {
 
 // ---- hello and caps ----------------------------------------------------------------
 
-/// The app's own `Hello` asks for every capability hut-server serves, in the
+/// The app's own `Hello` asks for every capability conch-server serves, in the
 /// app's order, and no `pty`: the server's terminal capability served only
 /// paired devices and went with them (coordinator decision 2026-09-26). It
 /// asks for `term`, which carries holder panes only (#48); a legacy pane keeps

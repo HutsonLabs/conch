@@ -121,8 +121,8 @@ test("labels: a control's name is words, not a glyph, and doesn't say its own ro
 test("a row is one label in a fixed order: who, the state in words, what it's asking, when (H)", () => {
   expect(rowLabel({ agent: "claude", project: "term.hut", word: "Waiting on you", asking: "Allow edit to src/lib.rs?", minutes: 2 }))
     .toBe("claude, term.hut, Waiting on you: Allow edit to src/lib.rs? 2 minutes ago.");
-  expect(rowLabel({ agent: "claude", project: "hut-server", word: "Waiting on you", asking: "Run cargo test -p hut-proto? y or n", minutes: 6 }))
-    .toBe("claude, hut-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago.");
+  expect(rowLabel({ agent: "claude", project: "conch-server", word: "Waiting on you", asking: "Run cargo test -p hut-proto? y or n", minutes: 6 }))
+    .toBe("claude, conch-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago.");
   expect(rowLabel({ agent: "codex", project: "vtparse", word: "Working", asking: "Rewriting Parser advance as a table-driven state machine", minutes: 12 }))
     .toBe("codex, vtparse, Working: Rewriting Parser advance as a table-driven state machine. 12 minutes ago.");
   expect(rowLabel({ agent: "claude", project: "api", word: "Done" })).toBe("claude, api, Done.");

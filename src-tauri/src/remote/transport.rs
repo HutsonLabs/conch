@@ -1,4 +1,4 @@
-// `SshTransport`: how an SSH workspace's `RemoteClient` reaches hut-server
+// `SshTransport`: how an SSH workspace's `RemoteClient` reaches conch-server
 // (docs/plans/remote-server.md, "Architecture" and D3.2).
 //
 // Zed's `SshRemoteConnection::start_proxy` runs
@@ -10,7 +10,7 @@
 // channel on the pooled russh connection (`SshManager`), the ControlMaster
 // equivalent the plan's deviation table names:
 //
-// - a connect first makes sure the exact `hut-server` is installed
+// - a connect first makes sure the exact `conch-server` is installed
 //   (`install::install`, reporting every connection-UI stage), then opens an
 //   exec channel running the proxy command;
 // - the channel's stdout/stdin are the `Connection`'s framed stream, its
@@ -66,7 +66,7 @@ const EXEC_FAILED: [i32; 2] = [126, 127];
 /// taking that connection for dead and dialing a fresh one.
 const MAX_STALL: Duration = Duration::from_secs(5);
 
-/// Starts `hut-server proxy` for one SSH workspace.
+/// Starts `conch-server proxy` for one SSH workspace.
 pub struct SshTransport {
     app: tauri::AppHandle,
     conn: SshConn,

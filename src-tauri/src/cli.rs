@@ -43,7 +43,7 @@ enum Cmd {
     },
     /// Detached Claude agents from a shell (cron's entrypoint).
     Agent(AgentCmd),
-    /// The hut-server remote on an SSH host: install it, or diagnose a host.
+    /// The conch-server remote on an SSH host: install it, or diagnose a host.
     Remote(RemoteCmd),
     /// List this machine's persistent shells (shell holders, and any legacy
     /// pane from before them), or stop some.
@@ -77,7 +77,7 @@ enum SessionsAction {
     },
 }
 
-/// `conch remote …`: the SSH half of the hut-server remote
+/// `conch remote …`: the SSH half of the conch-server remote
 /// (docs/plans/remote-server.md). `install` runs exactly the install path a
 /// workspace connect runs; `doctor` runs every connection stage in order and
 /// prints each with pass/fail and its `RemoteError`, the report the UI's
@@ -90,7 +90,7 @@ struct RemoteCmd {
 
 #[derive(Subcommand)]
 enum RemoteAction {
-    /// Install (or verify) hut-server on an SSH host.
+    /// Install (or verify) conch-server on an SSH host.
     Install {
         /// `[user@]host[:port]`, or a ~/.ssh/config alias.
         host: String,
@@ -324,11 +324,11 @@ pub fn launch_paths() -> Vec<String> {
 
 pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
-    // Pane control from a shell in a pane (#59): hut-server's verbs, through
+    // Pane control from a shell in a pane (#59): conch-server's verbs, through
     // a local daemon's ctl.sock if one runs, else on this machine's holders
-    // directly (hut_server::ctl); `conch api` lists that daemon's methods (#60).
+    // directly (conch_server::ctl); `conch api` lists that daemon's methods (#60).
     // `conch open split` opens a file named so. Desktop only: a phone has no
-    // hut-server (Cargo.toml's non-mobile dependencies) and no shell to run th.
+    // conch-server (Cargo.toml's non-mobile dependencies) and no shell to run th.
     // Every verb th has (split, send, read, wait, status, panes, api), read
     // off its parser: `status` and `panes`, which the Claude mods call, once
     // fell through to opening the app.
@@ -336,8 +336,8 @@ pub fn parse() -> Launch {
     // the app knows to look); conch-server's hidden `agent run` is the same
     // spawn for hosts and panes without the app's CLI, and is_verb leaves it out.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if hut_server::ctl::is_verb(&first) {
-        std::process::exit(hut_server::ctl::th_status(std::env::args_os()));
+    if conch_server::ctl::is_verb(&first) {
+        std::process::exit(conch_server::ctl::th_status(std::env::args_os()));
     }
     if !matches!(
         first.as_str(),
@@ -2163,10 +2163,10 @@ mod tests {
     #[test]
     fn every_pane_verb_goes_to_th() {
         for v in ["split", "send", "read", "wait", "status", "panes", "api"] {
-            assert!(hut_server::ctl::is_verb(v), "{v}");
+            assert!(conch_server::ctl::is_verb(v), "{v}");
         }
         for v in ["web", "install-cli", "open", "agent", "remote", "sessions", "--help", "-V", "", "help"] {
-            assert!(!hut_server::ctl::is_verb(v), "{v}");
+            assert!(!conch_server::ctl::is_verb(v), "{v}");
         }
     }
 
@@ -2343,9 +2343,9 @@ mod tests {
     }
 
     /// A holder pane's row, as holders.rs lists one.
-    #[cfg(desktop)] // hut_server is desktop-only
+    #[cfg(desktop)] // conch_server is desktop-only
     fn held(session: &str, project: &str, foreground: Option<&str>, attached: u32) -> hut_core::pty::PaneSession {
-        let rec = hut_server::holders::HolderRecord {
+        let rec = conch_server::holders::HolderRecord {
             pane: session.into(),
             pid: 7,
             shell_pid: 8,

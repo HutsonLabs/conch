@@ -9,7 +9,7 @@
 // (`local_input`), so a terminal reads, writes and ends the same way on
 // either side.
 //
-// A persistent shell is a shell holder's (`hut-server hold`, hut_server::
+// A persistent shell is a shell holder's (`conch-server hold`, conch_server::
 // hold): this module only owns the names a pane goes by (`check_session`,
 // `check_project`) and the row the Shell sessions panel and `th sessions`
 // show for one ([`PaneSession`]).

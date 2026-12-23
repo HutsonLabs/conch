@@ -57,7 +57,7 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 | Shell | Tauri 2 mobile from the **same `src-tauri` crate**, with a mobile entry point; iOS 17+, Android 10+ | new target |
 | Local-only code | A `cfg(mobile)` switch turns off `portable-pty`, local shells, `conch` CLI and install, `conch web`, local LSP, fonts and the updater | done |
 | SSH | `russh` + `russh-sftp` in `ssh.rs`. Pure Rust, never runs the system `ssh` | exists |
-| Remote server | `hut-proto`, `hut-client`, `hut-server` (the `conch-server` binary), `remote/transport.rs`, `remote/wake.rs` | exists |
+| Remote server | `hut-proto`, `hut-client`, `conch-server` (the `conch-server` binary), `remote/transport.rs`, `remote/wake.rs` | exists |
 | Terminals | SSH exec channel running `conch-server attach <pane>` into the pane's shell holder | exists |
 | UI | Same `ui/` over real Tauri IPC, plus an `html.mobile` layout | new layout |
 | Keys | A P-256 key in the Secure Enclave or Android Keystore (`ecdsa-sha2-nistp256`), with a signer behind the same interface the ssh-agent path uses | new |

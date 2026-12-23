@@ -427,13 +427,13 @@ describe.skipIf(!ready)("spoken updates (accessibility H)", () => {
       await cardsRead(ui);
       await sleep(600);
       expect(await said(ui)).toEqual([]);
-      // hut-server's claude asks (conch's screen already showed its question).
+      // conch-server's claude asks (conch's screen already showed its question).
       installWorld(ui.backend);
       await cardsRead(ui);
       await ui.page.waitForFunction(() => window.__said.length > 0, null, { timeout: 8000 });
       await cardsRead(ui);
       await sleep(2000);
-      expect(await said(ui)).toEqual([["hut-server is waiting on you", "polite"]]);
+      expect(await said(ui)).toEqual([["conch-server is waiting on you", "polite"]]);
       // The region is a polite status, not something focus lands on.
       const r = await ui.page.evaluate(() => {
         const e = document.querySelector(".m-announce");

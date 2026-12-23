@@ -12,10 +12,10 @@
 //!   still passes one fails to parse (cli.rs's unit tests), and `th web`'s
 //!   state file no longer reports a sync port. The document itself stays:
 //!   `--workspace` loads and watches it as before.
-//! - **hut-server's `pty` capability.** It served paired devices' terminals.
+//! - **conch-server's `pty` capability.** It served paired devices' terminals.
 //!   An SSH workspace's terminals keep their own SSH channel (holders over SSH),
 //!   as Zed's are separate SSH sessions, so the server serves no terminal
-//!   and advertises no `pty` (hut-proto's caps tests, hut-server's handler
+//!   and advertises no `pty` (hut-proto's caps tests, conch-server's handler
 //!   tests, hut-client's hello test). `hut_core::pty` stays: the app's own
 //!   shells run on it.
 //! - **Test-only session code.** `Sessions::close` existed only for the unit
@@ -114,14 +114,14 @@ fn the_workspace_document_serves_no_websocket() {
     assert!(src.contains("pub fn init("), "the workspace document itself stays: `init` loads and watches it");
 }
 
-// --- hut-server's `pty` capability ---------------------------------------------------
+// --- conch-server's `pty` capability ---------------------------------------------------
 
 #[test]
-fn hut_server_runs_no_terminal() {
-    let dir = root().join("crates/hut-server/src");
+fn conch_server_runs_no_terminal() {
+    let dir = root().join("crates/conch-server/src");
     let mut files = Vec::new();
     rust_files(&dir, &mut files);
-    assert!(files.len() > 3, "found no hut-server sources in {}", dir.display());
+    assert!(files.len() > 3, "found no conch-server sources in {}", dir.display());
     let needles = ["hut_core::pty", "Ptys", "SpawnPty", "TMUX_SOCKET", "\"pty_"];
     let mut found = Vec::new();
     for path in files {
@@ -129,7 +129,7 @@ fn hut_server_runs_no_terminal() {
         let src = std::fs::read_to_string(&path).unwrap();
         found.extend(hits(&file, &code_only(without_tests(&src)), &needles));
     }
-    assert!(found.is_empty(), "hut-server still runs terminals:\n{}", found.join("\n"));
+    assert!(found.is_empty(), "conch-server still runs terminals:\n{}", found.join("\n"));
 }
 
 #[test]

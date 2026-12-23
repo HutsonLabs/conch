@@ -92,7 +92,7 @@ fn parse_reads_versions_from_records_and_falls_back_to_argv() {
         // The lock's pid now belongs to something else: not a holder.
         "104\t\t/usr/bin/vim notes.txt".to_string(),
         // A holder whose binary has no version in its name: unknown.
-        "105\t\t/opt/hut-server hold --pane p5".to_string(),
+        "105\t\t/opt/conch-server hold --pane p5".to_string(),
         // `ps` printed nothing: unknown.
         "106\t\t".to_string(),
         String::new(),
@@ -123,7 +123,7 @@ impl Drop for Scratch {
     }
 }
 
-/// The holders dir `hut_server::holders::holders_dir` picks under `home`.
+/// The holders dir `conch_server::holders::holders_dir` picks under `home`.
 fn data_holders(home: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/term-hut/holders")

@@ -1,5 +1,5 @@
 // rlimit: the open-files ceiling, raised once at startup by every
-// long-lived process (the app and hut-server).
+// long-lived process (the app and conch-server).
 //
 // macOS starts GUI apps and launchd jobs at a soft limit of 256 open files.
 // Every pty, language server pipe, git child, socket and watch takes

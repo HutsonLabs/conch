@@ -3,7 +3,7 @@
 //!
 //! The point of the extraction is one implementation for the laptop and an
 //! SSH host. A second copy left behind in src-tauri would drift from the one
-//! hut-server runs, and the conformance suite only catches that for the
+//! conch-server runs, and the conformance suite only catches that for the
 //! cases it happens to have. So this pins the move itself: the app depends on hut-core, and the function bodies that moved
 //! are no longer defined in the app's sources.
 //!

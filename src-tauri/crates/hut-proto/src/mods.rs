@@ -1,7 +1,7 @@
 // The `mods` capability's messages: what the Claude Code mods in a pane
 // (claude-mods/) report to Conch's own chrome, the Claude button and its
 // card sidebar (ui/src/claudeModsBar.js), and a card's button on its way
-// back. The host's half is hut-server's `mods` module: each mod holds a
+// back. The host's half is conch-server's `mods` module: each mod holds a
 // `conch mod link <mod>` child, which listens on a socket of its own beside
 // the holders, and a viewer (the daemon for its clients, the app for its own
 // machine's panes) connects to the sockets of the panes it watches.

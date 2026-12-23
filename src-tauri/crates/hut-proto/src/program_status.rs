@@ -1,7 +1,7 @@
 // OSC 7501, the Program Status Protocol (docs/rex/build/program-status.md):
 // any program, not only an agent with hooks, tells the terminal it is idle,
 // working, blocked on the user, done or failed, and why. The holder keeps
-// each pane's records (hut-server `hold`, in its `HolderRecord`), and the
+// each pane's records (conch-server `hold`, in its `HolderRecord`), and the
 // daemon and the app pass them on to the UI (#61).
 //
 // Three pure pieces, shared by the holder, the daemon and the app:

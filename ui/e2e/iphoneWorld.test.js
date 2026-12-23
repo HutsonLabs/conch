@@ -30,11 +30,11 @@ describe("the world", () => {
 
   test("the projects per server, with branches and ahead/behind (projects A, B; project header)", () => {
     expect(on("studio")).toEqual(["conch", "hut-docs", "dotfiles"]);
-    expect(on("box")).toEqual(["hut-server", "vtparse"]);
+    expect(on("box")).toEqual(["conch-server", "vtparse"]);
     expect(on("pi")).toEqual(["homelab", "sensors"]);
     const by = Object.fromEntries(PROJECTS.map((p) => [p.name, p]));
     expect([by["conch"].branch, by["conch"].ahead, by["conch"].behind]).toEqual(["ios-now", 2, 1]);
-    expect(by["hut-server"].branch).toBe("fix/attach-resize");
+    expect(by["conch-server"].branch).toBe("fix/attach-resize");
     expect(by.vtparse.branch).toBe("perf/table");
     expect(by.sensors.branch).toBe("mqtt-retry");
     for (const n of ["hut-docs", "dotfiles", "homelab"]) expect(by[n].branch).toBe("main");
@@ -51,14 +51,14 @@ describe("the world", () => {
     const up = AGENTS.filter((a) => a.server !== "pi");
     expect(up.filter((a) => a.state === "waiting").map(row)).toEqual([
       ["conch", "Allow edit to src/lib.rs?", "claude", "main", "studio", "2m"],
-      ["hut-server", "Run cargo test -p hut-proto? (y/n)", "claude", "fix/attach-resize", "box", "6m"],
+      ["conch-server", "Run cargo test -p hut-proto? (y/n)", "claude", "fix/attach-resize", "box", "6m"],
     ]);
     expect(up.filter((a) => a.state === "working").map(row)).toEqual([
       ["vtparse", "Rewriting Parser::advance as a table-driven state machine", "codex", "perf/table", "box", "12m"],
       ["conch", "Reading ui/src/mobileNav.js", "claude", "ios-now", "studio", "now"],
     ]);
     expect(up.filter((a) => a.state === "done" || a.state === "ended").map(row)).toEqual([
-      ["hut-server", "Opened PR #212: wake holders on SSH reconnect", "claude", "wake-reconnect", "box", "25m"],
+      ["conch-server", "Opened PR #212: wake holders on SSH reconnect", "claude", "wake-reconnect", "box", "25m"],
       ["vtparse", "All 48 tests pass. Benchmarks in BENCH.md: 2.3× faster on the vttest corpus", "claude", "main", "box", "1h"],
       ["conch", "Fixed: the key row no longer jumps when the keyboard docks", "claude", "keyrow-dock", "studio", "2h"],
     ]);
@@ -66,7 +66,7 @@ describe("the world", () => {
 
   test("the ended session (states F) and pi's last-known agents (states D)", () => {
     const ended = AGENTS.find((a) => a.state === "ended");
-    expect([ended.project, ended.endedAt, ended.title]).toEqual(["hut-server", "9:27", "claude · hut-server"]);
+    expect([ended.project, ended.endedAt, ended.title]).toEqual(["conch-server", "9:27", "claude · conch-server"]);
     expect(SCREENS[ended.session]).toContain("ended 9:27 · exit 0");
     const sensors = agent("sensors-wait");
     expect([sensors.server, sensors.state, sensors.lastLine, sensors.lastKnown]).toEqual(["pi", "waiting", "Retry MQTT with backoff? (y/n)", "9:12"]);
@@ -172,7 +172,7 @@ describe("the world's backend", () => {
     const rows = parseWindows(H.pane_list_remote({ conn: box }), "iphone1");
     expect(rows.map((r) => [r.id, r.name, r.project, r.dead, r.command])).toEqual([
       ["@h4102", "hut_mac0001_sh_vtparsework", "vtparse", false, "codex"],
-      ["@14", "hut_mac0001_sh_hutserverended", "hut-server", true, "claude"],
+      ["@14", "hut_mac0001_sh_hutserverended", "conch-server", true, "claude"],
       ["@h4105", "hut_mac0001_sh_vtparsedone", "vtparse", false, "claude"],
     ]);
     expect(rows.every((r) => r.paneKey === null)).toBe(true); // none is the phone's
@@ -199,7 +199,7 @@ describe("the world's backend", () => {
   test("claude_state: each claude's session as hut_core serializes it, matched to the holders asked about", () => {
     const st = H.claude_state({ conn: box, panePids: [4102, 4105] });
     expect(st.sessions.map((x) => [x.sessionId, x.kind, x.status, x.cwd])).toEqual([
-      ["hutserver-wait-session", "bg", "waiting", "/home/dev/code/hut-server"],
+      ["hutserver-wait-session", "bg", "waiting", "/home/dev/code/conch-server"],
       ["vtparse-done-session", "interactive", "idle", "/home/dev/code/vtparse"],
     ]);
     expect(st.sessions[0]).toMatchObject({ waitingFor: "input needed", jobNeeds: "Run cargo test -p hut-proto? (y/n)" });

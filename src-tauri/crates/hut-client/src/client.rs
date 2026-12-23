@@ -1,4 +1,4 @@
-// `RemoteClient`: one workspace's session with hut-server.
+// `RemoteClient`: one workspace's session with conch-server.
 //
 // Connect: the transport starts a fresh proxy, the client sends its `Hello`
 // and requires the server's `proto` to match exactly (a mismatch restarts
@@ -463,7 +463,7 @@ struct Rehydration {
     args: Value,
 }
 
-/// One workspace's connection to hut-server.
+/// One workspace's connection to conch-server.
 pub struct RemoteClient {
     shared: Arc<Shared>,
 }

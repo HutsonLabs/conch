@@ -158,7 +158,7 @@ fn grant_at(file: &Path, path: &str) -> Result<(), String> {
 /// Trust state of `path` for the CLI: `trusted` =
 /// projects[<path>].hasTrustDialogAccepted === true in ~/.claude.json,
 /// `exists` = whether ~/.claude.json itself exists. An SSH workspace's is
-/// read on the host by its hut-server (`hut_core::claude_cli`).
+/// read on the host by its conch-server (`hut_core::claude_cli`).
 #[tauri::command(async)]
 pub fn claude_trust_status(path: String, conn: Option<SshConn>) -> Result<Value, String> {
     crate::remote::local_only(conn.as_ref())?;
@@ -177,7 +177,7 @@ pub fn claude_trust_status(path: String, conn: Option<SshConn>) -> Result<Value,
 /// bypass). Preserves every other key in the file; refuses if the existing
 /// file doesn't parse. Temp file + rename in $HOME, permissions copied from
 /// the original (0600 when creating). An SSH workspace's grant is its
-/// hut-server's.
+/// conch-server's.
 #[tauri::command(async)]
 pub fn claude_trust_grant(path: String, conn: Option<SshConn>) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
@@ -188,7 +188,7 @@ pub fn claude_trust_grant(path: String, conn: Option<SshConn>) -> Result<(), Str
 //
 // ui/src/claudeSkin.js calls these on boot, on every committed theme pick
 // and when Settings ▸ Terminal ▸ Claude Code is switched. Each takes a
-// `conn`; an SSH host's run on its hut-server (hut_proto::caps, `agents`).
+// `conn`; an SSH host's run on its conch-server (hut_proto::caps, `agents`).
 
 fn home_dir() -> Result<PathBuf, String> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| "$HOME is not set".into())

@@ -2,7 +2,7 @@
 // `~/Library/Logs/Conch` on macOS, `~/.local/share/term-hut/logs` on
 // Linux), kept to about 5 MB × 3 files (#17).
 //
-// hut-server logs its side of every remote workspace (`server-<id>.log` on the
+// conch-server logs its side of every remote workspace (`server-<id>.log` on the
 // host), but the app logged nothing of its own: a workspace that wedged until
 // the user quit left no trace of what the client was waiting on. Now every
 // `tracing` event at `info` and up lands here: hut-client's (link state,

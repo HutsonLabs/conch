@@ -2,7 +2,7 @@
 //! app's half of hut_core::claude_mods, which does the work. The app is the
 //! sync's owner on its own machine (its shells' Claude Code is this
 //! machine's); on every other host Conch runs shells on, conch-server is
-//! (hut_server::claude_mods, from the copy it carries in its binary).
+//! (conch_server::claude_mods, from the copy it carries in its binary).
 //!
 //! Where the app's bundled marketplace is ([`bundled_candidates`]):
 //!   - macOS: `Conch.app/Contents/Resources/claude-mods`

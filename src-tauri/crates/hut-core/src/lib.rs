@@ -1,9 +1,9 @@
 // hut-core: the command implementations behind every workspace.
 //
 // fs, search, git, watch, lsp, pty, and agents move here from src-tauri
-// (docs/plans/remote-server.md, Phase 4) so that the local app and hut-server
+// (docs/plans/remote-server.md, Phase 4) so that the local app and conch-server
 // on an SSH host run the same code. The
-// crate must never depend on Tauri: hut-server is built as a static musl
+// crate must never depend on Tauri: conch-server is built as a static musl
 // binary for machines with no GUI stack.
 //
 // The first slice (B4.1) is fs, search, and git. Each function works on the
@@ -13,7 +13,7 @@
 // The second slice (Phase 6) is watch, lsp, pty, and agents: the parts that
 // push as well as answer. What they push goes to an `EventSink` under the
 // app's own event names and payloads, so the local app can hand them to its
-// webviews and hut-server can relay them to a client unchanged. The git
+// webviews and conch-server can relay them to a client unchanged. The git
 // status service and worktree watcher (`git_watch`) and the language-server
 // auto-install (`lsp_install`) push the same way. The rest of the agents
 // capability answers without pushing: the context card (`agent_context`)

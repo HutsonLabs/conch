@@ -1,5 +1,5 @@
 // claude_cli: the Claude Code CLI's own state on this host, ported from
-// src-tauri/src/claude.rs for hut-server (the app's copy still serves its
+// src-tauri/src/claude.rs for conch-server (the app's copy still serves its
 // local and SSH hosts; until it moves here a fix to one belongs in both).
 //
 // That state is workspace trust. Headless sessions in a dir the user never
@@ -115,7 +115,7 @@ pub fn trust_status(home: &Path, path: &str) -> Result<Value, CoreError> {
 /// beside it, the original's permissions (0600 for a new file, as the CLI
 /// makes it), then a rename over.
 ///
-/// Grants in this process run one at a time: hut-server serves each
+/// Grants in this process run one at a time: conch-server serves each
 /// request on its own thread, and two read-modify-writes interleaved would
 /// lose one grant while both report success. Each write still takes a temp
 /// name of its own (as `pty::write_conf` does), so nothing can rename

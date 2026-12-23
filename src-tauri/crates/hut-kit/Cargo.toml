@@ -21,7 +21,7 @@ name = "kit"
 path = "src/main.rs"
 
 [dependencies]
-# vcs, jj, land and git: the same code the app and hut-server use for
+# vcs, jj, land and git: the same code the app and conch-server use for
 # worktrees, jj workspaces and landing. Without `pty` (portable-pty): kit
 # never opens a terminal.
 hut-core = { path = "../hut-core", default-features = false }

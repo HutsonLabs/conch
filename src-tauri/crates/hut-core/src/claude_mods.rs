@@ -2,12 +2,12 @@
 //! Claude Code plugin marketplace named `conch` that Conch ships, registers
 //! with the host's Claude Code, and turns on and off from Settings › Claude
 //! mods. Shared by the app (its own Mac: src-tauri/src/claude_mods.rs) and
-//! conch-server (every host it runs shells on: hut_server::claude_mods), so
+//! conch-server (every host it runs shells on: conch_server::claude_mods), so
 //! the mods reach the Claude Code that runs in a pane wherever that pane is.
 //!
 //! What ships the marketplace is a [`Bundle`]: the app's bundled folder
 //! (`Bundle::Dir`), or the copy conch-server carries inside its binary
-//! (`Bundle::Embedded`, built from claude-mods/ by hut-server's build.rs).
+//! (`Bundle::Embedded`, built from claude-mods/ by conch-server's build.rs).
 //!
 //! Claude Code reads the marketplace from a stable copy, `~/.conch/claude-mods`
 //! ([`crate::app_dir`]), not from the bundle: a translocated or renamed .app,
@@ -76,7 +76,7 @@ static CHANGED: AtomicBool = AtomicBool::new(false);
 
 // --- where things are ------------------------------------------------------------
 
-/// A bundle's files, as hut-server's build.rs embeds them: paths relative to
+/// A bundle's files, as conch-server's build.rs embeds them: paths relative to
 /// the marketplace's root, `/`-separated, sorted.
 pub type Files = &'static [(&'static str, &'static [u8])];
 
@@ -791,7 +791,7 @@ mod tests {
 
     /// A fake `claude` on PATH: `claude plugin …` as Claude Code 2.1.353
     /// answers it, its state in files under `$FAKE`, every call in
-    /// `$FAKE/calls.log`. hut-server's tests/claude_mods.rs uses the same one.
+    /// `$FAKE/calls.log`. conch-server's tests/claude_mods.rs uses the same one.
     pub const FAKE_CLAUDE: &str = include_str!("../tests/fake_claude.sh");
 
     #[test]

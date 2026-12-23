@@ -1,7 +1,7 @@
 //! Chaos over a real SSH link (docs/plans/remote-server.md, Phase 5: T5.1,
 //! T5.2, T5.3, T5.4; test layer 5).
 //!
-//! An SSH workspace served by hut-server (see remote_route.rs) loses its
+//! An SSH workspace served by conch-server (see remote_route.rs) loses its
 //! link or its daemon while requests are in flight:
 //! - T5.1/T5.3: the ssh port goes silent for 30 s (`iptables DROP` inside
 //!   the fixture, so nothing is closed, as when a laptop loses its network).
@@ -752,7 +752,7 @@ fn a_new_app_takes_a_shell_over_from_a_legacy_hut_server_daemon() {
     let app = pane_app_with("chaos-legacy-new", fx, &[("HUT_REMOTE_HEARTBEAT_MS", "1000")]);
     let mut c = app.client();
     connect_client(fx, &mut c, &[]);
-    assert_eq!(fx.ls(&dir), [binary_name(fx.release)], "conch-server installed, hut-server pruned");
+    assert_eq!(fx.ls(&dir), [binary_name(fx.release)], "conch-server installed, conch-server pruned");
     let both = daemons(fx);
     assert_eq!(both.len(), 2, "the legacy daemon runs on from its deleted binary: {both:?}");
     assert!(both.iter().any(|(_, a)| a.contains(&binary_name(fx.release))), "{both:?}");

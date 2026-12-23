@@ -6,7 +6,7 @@
 //! Zed parity: `zed_parity::proxy_reconnect` — "`--reconnect` ... errors if
 //! none is running", with Zed's own code 90 (`ProxyLaunchError::ServerNotRunning`).
 //!
-//! The hut-server lifecycle tests (crates/hut-server/tests/proxy.rs) check
+//! The conch-server lifecycle tests (crates/conch-server/tests/proxy.rs) check
 //! that the binary really exits with these codes; this file pins the table.
 
 use hut_proto::proxy_exit::{remote_error_for_exit, ProxyExit};

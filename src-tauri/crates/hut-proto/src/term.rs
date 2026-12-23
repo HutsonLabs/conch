@@ -1,5 +1,5 @@
 // The `term` capability's messages (docs/hut-server-next.html, phase 2
-// "term cap"): hut-server reaches each holder pane's holder and multiplexes
+// "term cap"): conch-server reaches each holder pane's holder and multiplexes
 // it over the one hut-proto session, so an SSH workspace's shells need no
 // SSH channel of their own. Like every command these ride a `Request` /
 // `Response` as JSON, and the pushes ride an `Event`; bytes are base64
@@ -8,7 +8,7 @@
 //
 // They mirror holder protocol v1 (`hold.rs`), so the server forwards rather
 // than translates:
-// - `term.spawn` starts a holder as `hut-server hold` does, with the same
+// - `term.spawn` starts a holder as `conch-server hold` does, with the same
 //   pane id, cwd, env, argv and size, and answers `{}`.
 // - `term.attach{pane, from_seq}` answers `{}` and then pushes the pane's
 //   output from `from_seq` on: `term.output{pane, seq, bytes}` under the
@@ -85,7 +85,7 @@ pub struct Pane {
     pub pane: String,
 }
 
-/// Most raw output a holder's `Snapshot` `tail` carries (hut-server
+/// Most raw output a holder's `Snapshot` `tail` carries (conch-server
 /// `hold.rs`): the whole tail a snapshot with no `max_tail` sends.
 pub const MAX_TAIL: usize = 4 * 1024 * 1024;
 
@@ -127,7 +127,7 @@ impl Snapshot {
     }
 }
 
-/// `term.spawn` args: `hut-server hold`'s flags.
+/// `term.spawn` args: `conch-server hold`'s flags.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spawn {
     /// Names the holder's socket and is the shell's `HUT_PANE`.
@@ -144,7 +144,7 @@ pub struct Spawn {
     #[serde(default = "default_rows")]
     pub rows: u16,
     /// Start the login shell (an empty `argv`) with term.hut's shell
-    /// integration (`hut-server hold --shell-integration`), as the app's
+    /// integration (`conch-server hold --shell-integration`), as the app's
     /// `shellIntegration` setting asks. Absent is off, so a client that
     /// predates it gets the plain shell it always did, and it is left out
     /// when off, so a server that predates it sees the args it knew (and
@@ -260,7 +260,7 @@ pub enum Ask {
 /// output (at most once a `PROBE_GAP`, and once more at its end if output
 /// came meanwhile) the connection asks the holder's `Info`, whose
 /// `cols`/`rows` are news only when they differ from what it knew, its own
-/// resizes included. Used by the term cap's links (hut-server `term.rs`)
+/// resizes included. Used by the term cap's links (conch-server `term.rs`)
 /// and the app's local attachments.
 #[derive(Debug, Default, Clone)]
 pub struct SizeWatch {

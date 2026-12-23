@@ -22,7 +22,7 @@
 // event) forces a fresh scan.
 //
 // Where it runs: on the workspace's host. A remote anchor's scan, probe and
-// install all go through `conn` to that host's hut-server, which runs the
+// install all go through `conn` to that host's conch-server, which runs the
 // same hut_core code the app runs here — so a Linux box over ssh gets the
 // same servers, by the same no-sudo recipes, found by the same search, as
 // a Linux laptop would. The servers land where the remote LSP client

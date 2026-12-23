@@ -161,7 +161,7 @@ fn doctor_prints_each_stage_with_pass_or_fail() {
 
 // --- doctor's own checks: a server that installs but doesn't work ----------------------
 
-/// Plant a stand-in hut-server at the default path that install accepts (a
+/// Plant a stand-in conch-server at the default path that install accepts (a
 /// manifest vouches for its hash, and `version` prints the release's), and
 /// whose `proxy` runs `proxy_body`. Returns that manifest's path, for
 /// `HUT_SERVER_MANIFEST`.

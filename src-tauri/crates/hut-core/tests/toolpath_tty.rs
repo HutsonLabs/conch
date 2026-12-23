@@ -1,6 +1,6 @@
 // The login shell is read even when this process has a controlling
 // terminal — `th web` started from one, a dev build, cargo test, a
-// hut-server under a pty. An interactive shell that isn't in the
+// conch-server under a pty. An interactive shell that isn't in the
 // terminal's foreground stops itself on SIGTTIN the moment it touches the
 // terminal, which used to cost every reading its full timeout and then
 // the rc file's PATH. The test re-runs itself on a pty to get one.

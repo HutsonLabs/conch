@@ -233,7 +233,7 @@ export const CLAUDE_REPLY = [
   "  claim first and resize only if it's still",
   "  the latest.",
   "",
-  "⏺ Update(crates/hut-server/src/attach.rs)",
+  "⏺ Update(crates/conch-server/src/attach.rs)",
   "  ⎿  User rejected update to attach.rs",
   "      88    let size = req.size;",
   "      89 -  holder.resize(size)?;",
@@ -275,7 +275,7 @@ async function sessionD({ ui, page, sleep }) {
     "test result: ok. 41 passed; 0 failed; 0 ignored; finished in 0.84s",
     "",
     "hutson@studio ~/code/conch main 2.1s",
-  ].join("\r\n") + `\r\n${osc("A")}❯ ${osc("B")}git commit -am "hut-server: record the size claim before resizing"`);
+  ].join("\r\n") + `\r\n${osc("A")}❯ ${osc("B")}git commit -am "conch-server: record the size claim before resizing"`);
   await sleep(300);
   await keyboardOn(page);
   await page.evaluate(() => {
@@ -327,12 +327,12 @@ const choices = (opts, sel) => opts.map((o, i) => (i + 1 === sel ? ` ${BLUE(`❯
 const claudeAsk = (sel) => [
   "> the attach resize race: when the phone and",
   "  the mac attach at once, the holder ends up",
-  "  at the wrong size. fix it in hut-server",
+  "  at the wrong size. fix it in conch-server",
   "",
   "⏺ I'll look at how attach applies the size",
   "  claim.",
   "",
-  "⏺ Read(crates/hut-server/src/attach.rs)",
+  "⏺ Read(crates/conch-server/src/attach.rs)",
   "  ⎿  Read 214 lines",
   "",
   '⏺ Search(pattern: "fn resize", path: "crates")',
@@ -346,7 +346,7 @@ const claudeAsk = (sel) => [
   "",
   RULE,
   " Edit file",
-  " crates/hut-server/src/attach.rs",
+  " crates/conch-server/src/attach.rs",
   "╌".repeat(56),
   " 88    let size = req.size;",
   " 89 -  holder.resize(size)?;",
@@ -660,7 +660,7 @@ async function statesC({ ui, page, sleep }) {
   await page.waitForSelector(".m-sst-banner", { timeout: 8000 }).catch(() => {});
 }
 
-/// States F: hut-server's Ended row, its transcript on the tab it attached.
+/// States F: conch-server's Ended row, its transcript on the tab it attached.
 async function statesF({ ui, page, sleep }) {
   await page.waitForSelector('.m-pj-row[data-state="ended"]', { timeout: 15000 });
   await page.click('.m-pj-row[data-state="ended"]');
@@ -815,12 +815,12 @@ export const MOCKUP_STATES = {
       await goOffline(env.page);
       await env.sleep(300);
     } },
-    // Opening claude on box: hut-server's shell, the connect at its
+    // Opening claude on box: conch-server's shell, the connect at its
     // handshake (step 2 of 3), its SSH sign-in done 0.6 s before.
     B: { nav: SESSION("hutserver", "dev@box.tail3c1e.ts.net:0"), worldOpts: PI_UP, steps: statesB },
     // claude at work in conch on studio, then the link drops.
     C: { nav: SESSION(), worldOpts: PI_UP, steps: statesC },
-    // The ended hut-server claude on box, opened from its project's Ended row.
+    // The ended conch-server claude on box, opened from its project's Ended row.
     F: { nav: PROJECT_OF("hutserver"), worldOpts: PI_UP, steps: statesF },
   },
   accessibility: {

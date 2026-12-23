@@ -1,5 +1,5 @@
 //! #36: the scripted fake holder (`hut_proto::hold::fake`, feature `fake`),
-//! what `hut-server attach` (#40) and the app lanes test against until the
+//! what `conch-server attach` (#40) and the app lanes test against until the
 //! real holder (#39) lands.
 #![cfg(unix)]
 

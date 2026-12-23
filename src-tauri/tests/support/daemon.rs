@@ -23,16 +23,16 @@
 //! - a minimal `PATH` (the system directories, after `~/.local/bin` of its
 //!   own home), whose `~/.local/bin` holds a stub `claude` (echoes its
 //!   stdin, spawns nothing) and the fixture's stub `th`
-//!   (docker/sshd-test/stub-th.sh), so an agent launch or a hut-server's
+//!   (docker/sshd-test/stub-th.sh), so an agent launch or a conch-server's
 //!   `th agent run` never reaches the user's real CLIs;
 //! - its own tmux socket directory (`TMUX_TMPDIR` inside the home), so a
-//!   terminal it or its hut-server opens never lands on the user's
+//!   terminal it or its conch-server opens never lands on the user's
 //!   `tmux -L hut` server, and the tmux servers there are killed with it;
 //! - none of the developer's `HUT_*`, `XDG_*`, `TMUX*` or `CLAUDE_*`
 //!   variables: a daemon is configured by its [`DaemonOpts`] only.
 //!
 //! When the test process exits, the wrapper stops the app, kills the tmux
-//! servers, hut-server daemons and local shell holders that ran under its
+//! servers, conch-server daemons and local shell holders that ran under its
 //! home (by the home's name in their command line), and removes the home.
 //! [`Daemon::relaunch`] quits the app alone and starts it again on the same
 //! home, as a user's quit and relaunch would.
@@ -125,7 +125,7 @@ impl Daemon {
     fn launch(home: PathBuf, opts: DaemonOpts) -> Daemon {
         let sock = home.join("web.sock");
         let log = home.join("web.log");
-        // The wrapper finds the hut-server daemons by the home's name in
+        // The wrapper finds the conch-server daemons by the home's name in
         // their command line (their log path): one whose state went to the
         // shared /tmp/hut-<uid>, because the home is too long for its
         // sockets, has no pid file under the home.
@@ -146,7 +146,7 @@ impl Daemon {
                done
                for p in $(pgrep -f -- "${3##*/}/"); do
                  case "$(ps -o comm= -p "$p")" in
-                   *hut-server*|*conch-server*) kill "$p" 2>/dev/null ;;
+                   *conch-server*|*conch-server*) kill "$p" 2>/dev/null ;;
                    # A local shell holder (the app's own binary, copied
                    # into the home as hold-<version>); its shell hangs
                    # up with it.

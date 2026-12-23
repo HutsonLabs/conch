@@ -1,6 +1,6 @@
 // toolpath: the one answer to "where do this host's tools live", shared by
 // a language server's install, its probe and its launch — on the laptop
-// (the app) and on an SSH host (hut-server) alike.
+// (the app) and on an SSH host (conch-server) alike.
 //
 // Why one answer: the three used to disagree. Installs ran in a login shell,
 // which knows the user's profile; probes and launches searched this
@@ -45,7 +45,7 @@
 // The app configures one thing (`configure`): under Flatpak the host is on
 // the far side of the sandbox, so every command crosses through
 // flatpak-spawn (its `wrap`), the login shell is the host's, and the host's
-// system dirs are read under /run/host. hut-server never configures it.
+// system dirs are read under /run/host. conch-server never configures it.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -427,7 +427,7 @@ fn tool_line(bin: &Path, args: &[&str], path: &str) -> Option<String> {
 /// In a session of its own (setsid), not just a process group: an
 /// interactive shell (`zsh -i`) with a controlling terminal it isn't the
 /// foreground of stops itself on SIGTTIN, which is every run from a
-/// terminal — `th web`, a dev build, cargo test, hut-server under a pty.
+/// terminal — `th web`, a dev build, cargo test, conch-server under a pty.
 /// Without a terminal it has nothing to wait for. The session is still
 /// one process group, so it is killed whole.
 ///

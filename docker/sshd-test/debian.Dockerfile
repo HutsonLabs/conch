@@ -1,5 +1,5 @@
 # sshd test host, Debian flavour: the glibc/GNU-userland remote that the
-# hut-server conformance suite and install tests run against (see
+# conch-server conformance suite and install tests run against (see
 # docs/plans/remote-server.md, T0.2). Built and run by scripts/sshd-fixture.sh;
 # nothing here is secret — the login key is generated on the test machine at
 # fixture start and handed in through HUT_FIXTURE_PUBKEY, and the host keys

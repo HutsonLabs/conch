@@ -1,6 +1,6 @@
 // watch: file-system change events for the tree and the open editor files
 // (plan, "Capabilities": `watch`), moved out of main.rs's TreeWatch so the
-// local app and hut-server run one watcher.
+// local app and conch-server run one watcher.
 //
 // Two feeds, as in the app:
 //

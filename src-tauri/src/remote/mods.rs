@@ -1,5 +1,5 @@
 // What a host's pane's Claude Code mods report, for a tab that shows the
-// pane (`hut_proto::mods`; hut-server's mods.rs is the host's half; a pane on
+// pane (`hut_proto::mods`; conch-server's mods.rs is the host's half; a pane on
 // this machine is holders.rs' `Attachment::on_mods`).
 //
 // A tab's watch is a thread that says `mods.watch` over the workspace's

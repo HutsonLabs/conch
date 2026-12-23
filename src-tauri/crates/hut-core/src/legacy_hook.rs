@@ -2,7 +2,7 @@
 //
 // Earlier releases added a `PermissionRequest` hook to ~/.claude/settings.json
 // and a link at `<app dir>/bin/hut-hook` that pointed at the app (or
-// hut-server) binary. That feature is gone, but those files outlive it: a
+// conch-server) binary. That feature is gone, but those files outlive it: a
 // left-over entry would run the binary on every permission prompt with an
 // argument it no longer knows. `retire` takes our entry out of settings.json
 // and removes the link. Everything else in the file, and anything the user

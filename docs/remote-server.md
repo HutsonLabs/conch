@@ -13,6 +13,19 @@ flight, and language servers stay warm. What it recovers from on its own is
 in [remote-recovery.md](remote-recovery.md). This page covers what the
 server needs from a host, and what to do when it can't start.
 
+## What a Linux host needs
+
+Nothing beyond what the install already runs: the server is a static binary
+(the `x86_64`/`aarch64` musl builds) with no shared libraries, so the install
+does not install `libpam` or any other package on the host. Those builds are
+made without the `pam` feature, so **password admission is refused** on a Linux
+host (`method_not_allowed`); every key-based admission path works. Password
+admission is available only in a build with the `pam` feature (default on for
+macOS, which uses the system PAM stack); a Linux build that enables it needs
+libpam at link time (`libpam0g-dev` on Debian/Ubuntu, `pam-devel` on Fedora)
+and libpam at run time (`libpam0g` / `pam`). The desktop app does not link
+libpam, so building Conch on Linux needs no PAM package.
+
 ## What gets installed, and where
 
 - **The binary.** `~/.hutsonlabs/conch/server/conch-server-{channel}-{version}`, for example
@@ -22,7 +35,7 @@ server needs from a host, and what to do when it can't start.
   (a pane still running on one keeps running), and empties and removes
   `~/.hut_server`, where releases through 26.11.10 installed. A newer version
   stays, so an older Conch on another machine never deletes it.
-- **The old name.** Releases through 26.12.15 called the server `hut-server`
+- **The old name.** Releases through 26.12.15 called the server `conch-server`
   and installed `hut-server-{channel}-{version}` in `~/.hutsonlabs/term.hut/server`.
   A host set up by one of those keeps working: a binary of this exact version
   there, under either name, is used as it is and where it is; older ones are

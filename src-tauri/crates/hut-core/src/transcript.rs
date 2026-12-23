@@ -22,7 +22,7 @@
 // TUI session that was working on it: the session whose transcript named
 // the file in its current turn, else the one working in a directory that
 // holds it — so ⌘⇧Y reviews an agent running in a terminal tab the same
-// way it reviews a detached one, here and (through hut-server, which
+// way it reviews a detached one, here and (through conch-server, which
 // records its host's history with this same module) on an SSH host.
 //
 // None of this is a documented interface: a record shaped otherwise is

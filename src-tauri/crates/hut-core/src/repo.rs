@@ -1,6 +1,6 @@
 // repo: the rest of the git capability, the commands behind the git view
 // (diffs, history, blame, staging, commits, branches, stashes, remotes) and
-// Claude's worktrees, for hut-server to serve on the host that holds the
+// Claude's worktrees, for conch-server to serve on the host that holds the
 // repo.
 //
 // Each is the app's local arm (src-tauri/src/worktrees.rs) with the same

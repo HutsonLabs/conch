@@ -42,13 +42,13 @@ const applies = () => calls.filter(([cmd]) => cmd === "anchors_apply").map(([, a
 
 test("several projects on a server, one save, none active, the server saved with them", async () => {
   const before = mod.activeAnchor()?.id ?? null;
-  const ids = await mod.addRemoteProjects(BOX, ["/home/dev/code/hut-server", "/home/dev/code/vtparse"]);
+  const ids = await mod.addRemoteProjects(BOX, ["/home/dev/code/conch-server", "/home/dev/code/vtparse"]);
   expect(ids).toHaveLength(2);
   const saves = applies();
   expect(saves).toHaveLength(1);
   const ops = saves[0];
   expect(ops.filter((o) => o.op === "upsert").map((o) => [o.anchor.path, o.anchor.connection])).toEqual([
-    ["/home/dev/code/hut-server", BOX],
+    ["/home/dev/code/conch-server", BOX],
     ["/home/dev/code/vtparse", BOX],
   ]);
   expect(ops.filter((o) => o.op === "upsert").map((o) => o.anchor.id)).toEqual(ids);
@@ -56,7 +56,7 @@ test("several projects on a server, one save, none active, the server saved with
   expect(ops.filter((o) => o.op === "upsertServer")).toEqual([{ op: "upsertServer", server: BOX }]);
   expect(mod.activeAnchor()?.id ?? null).toBe(before);
   expect(mod.allAnchors().filter((a) => a.connection?.host === BOX.host).map((a) => a.path)).toEqual([
-    "/home/dev/code/hut-server", "/home/dev/code/vtparse",
+    "/home/dev/code/conch-server", "/home/dev/code/vtparse",
   ]);
 });
 

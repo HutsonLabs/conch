@@ -47,8 +47,8 @@ async function openSession() {
   return ui;
 }
 
-/// The ended hut-server session on box (iphoneWorld.js hutserver-ended, a
-/// legacy pane listed dead): Projects › hut-server › its Ended row, as a
+/// The ended conch-server session on box (iphoneWorld.js hutserver-ended, a
+/// legacy pane listed dead): Projects › conch-server › its Ended row, as a
 /// person gets there; its transcript painted on the tab it attached.
 async function openEnded() {
   const ui = await bootPhone(pw, {
@@ -231,8 +231,8 @@ describe.skipIf(!ready)("the session's states (states B, C, F)", () => {
       expect(await phase(ui)).toBe("ended");
       // The title: Done's check and "Ended" (no end time on record here),
       // the capsule's own state line, read from the session's agent card.
-      await p.waitForFunction(() => document.querySelector(".m-ses-title")?.getAttribute("aria-label") === "claude in hut-server, ended");
-      expect(await p.textContent(".m-ses-name")).toBe("claude · hut-server");
+      await p.waitForFunction(() => document.querySelector(".m-ses-title")?.getAttribute("aria-label") === "claude in conch-server, ended");
+      expect(await p.textContent(".m-ses-name")).toBe("claude · conch-server");
       expect(await p.isVisible(".m-ses-state")).toBe(true);
       expect(await p.textContent(".m-ses-state")).toBe("Ended");
       expect(await p.locator(".m-ses-state .m-glyph.done").count()).toBe(1);
@@ -240,7 +240,7 @@ describe.skipIf(!ready)("the session's states (states B, C, F)", () => {
       expect(await p.locator(".m-sst-word").count()).toBe(0);
       // It stays so: nothing redraws the label away from the state.
       await sleep(1500);
-      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in hut-server, ended");
+      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in conch-server, ended");
       expect(await p.textContent(".m-ses-state")).toBe("Ended");
       // The transcript stays at full strength; no keyboard, no session bar.
       expect(await p.evaluate(() => getComputedStyle(document.getElementById("terminal-pane")).opacity)).toBe("1");
@@ -285,7 +285,7 @@ describe.skipIf(!ready)("the session's states (states B, C, F)", () => {
       }, before);
       const route = (await navNow(ui)).route;
       expect(route.ref.startsWith("dev@box.tail3c1e.ts.net:0/hutserver/term:")).toBe(true);
-      expect(ui.backend.callsOf("pty_spawn").at(-1)).toMatchObject({ cwd: "/home/dev/code/hut-server", conn: connOf("box") });
+      expect(ui.backend.callsOf("pty_spawn").at(-1)).toMatchObject({ cwd: "/home/dev/code/conch-server", conn: connOf("box") });
       // Claude Code, typed into the new shell once it listens (agentTab.js,
       // as Project's New agent); nothing written anywhere else.
       const agentPty = ui.ids().at(-1);

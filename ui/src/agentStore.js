@@ -169,11 +169,11 @@ async function loadOnce() {
     for (const id of [...screensKept.keys()]) if (!seen.has(id)) screensKept.delete(id);
     // Each host's Claude state, by its panes' pids (agentSessions.panePid),
     // and its detached agents: this machine's here, an SSH host's from its
-    // hut-server, against that host's own process tree.
+    // conch-server, against that host's own process tree.
     const claude = new Map();
     const detached = new Map();
     // The hosts listed, this machine, and every connected server that
-    // couldn't list (no hut-server holding panes there: its detached agents
+    // couldn't list (no conch-server holding panes there: its detached agents
     // still run — the phone's server list counts them).
     const reach = [...listed];
     const has = (key) => reach.some((h) => (h.conn ? connKey(h.conn) : "") === key);
@@ -234,7 +234,7 @@ async function loadOnce() {
 }
 
 /// Claude Code's own state on a host (hut_core::claude_state), or null when
-/// the app can't read it (an older backend or hut-server, the browser
+/// the app can't read it (an older backend or conch-server, the browser
 /// preview): the cards then go by their screens and the listing.
 function claudeState(panePids, conn) {
   const ask = invoke("claude_state", conn ? { panePids, conn } : { panePids });

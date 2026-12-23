@@ -1,6 +1,6 @@
 // Admission on the device's side (CD11, #80: by account key; CD12, #81: by
 // account password; docs/plans/conch-direct.html §3 D1, §4, §5 issues 11 and
-// 12). The server's half is hut-server's `direct::admit`; the messages and the
+// 12). The server's half is conch-server's `direct::admit`; the messages and the
 // signed bytes are hut-proto's `admission` module, so both sides build the same thing.
 //
 // The caller has already completed the TLS handshake with its device key (no

@@ -4,7 +4,7 @@
 // chip that reads it (docs/plans/remote-server.md, T8.2 → G8.2, "Tell the
 // user once", and Phase 6).
 //
-// Why a store rather than the titlebar's old `downConns` set: with hut-server
+// Why a store rather than the titlebar's old `downConns` set: with conch-server
 // required, "up or down" is no longer the whole story. A workspace is
 // connecting (and which Zed status stage it is on), connected, reconnecting
 // (requests are queued, nothing is failing yet) or disconnected (and which

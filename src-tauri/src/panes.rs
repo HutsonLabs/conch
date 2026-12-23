@@ -2,9 +2,9 @@
 //! resizes, lists or kills a persistent shell goes through a [`PaneBackend`].
 //!
 //! A pane is a shell that outlives the app, held by a shell holder
-//! (`hut-server hold`, docs/hut-server-next.html): this machine's by
+//! (`conch-server hold`, docs/hut-server-next.html): this machine's by
 //! holders::HolderPanes (#42), an SSH host's by remote::holders (#43), whose
-//! channel runs `hut-server attach` (Route::SshTerminal) or which
+//! channel runs `conch-server attach` (Route::SshTerminal) or which
 //! remote::term shows over the workspace's session (#48). Holders are the
 //! only backend for new panes (#52); a phone, which has no local shell,
 //! holds its hosts' panes the same way ([`RemoteOnly`]). Callers name the
@@ -70,7 +70,7 @@ pub(crate) struct RemotePane<'a> {
 pub(crate) struct RemoteAttach {
     /// The `sh` the channel execs.
     pub cmd: String,
-    /// A pane in a shell holder: `cmd` is its `hut-server attach
+    /// A pane in a shell holder: `cmd` is its `conch-server attach
     /// --seq-marks`, and the pane is shown by remote::term, over the
     /// workspace's session when it advertises `term` and over `cmd`'s
     /// channel when not (#48).
@@ -82,7 +82,7 @@ pub(crate) struct RemoteAttach {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) struct HeldPane {
-    /// The host's installed hut-server.
+    /// The host's installed conch-server.
     pub bin: String,
     /// The pane id, its holder's name.
     pub pane: String,
@@ -122,7 +122,7 @@ pub(crate) trait PaneBackend: Send + Sync {
     /// What an SSH PTY channel execs to create (if missing) and show a
     /// remote pane, or to watch someone else's. Called before the channel
     /// opens: a backend may run its own `ssh exec`s on `conn` first (the
-    /// holders install hut-server and start the pane's holder).
+    /// holders install conch-server and start the pane's holder).
     fn remote_attach(&self, ssh: &SshManager, conn: &SshConn, pane: &RemotePane<'_>) -> Result<RemoteAttach, String>;
 
     /// This machine's panes, raw, for the page's parser (shellReconcile.js).
@@ -261,7 +261,7 @@ pub(crate) fn session_row(rec: &HolderRecord, project: Option<String>, on_host: 
     }
 }
 
-/// `hut-server attach --seq-marks`'s marks (hut_proto::attach::seq_mark,
+/// `conch-server attach --seq-marks`'s marks (hut_proto::attach::seq_mark,
 /// `ESC ] 7707 ; seq=N BEL`) taken out of a channel's output, chunk by chunk:
 /// a mark split across two reads is held until it is whole. What's left is
 /// the pane's bytes. A mark says the next byte is holder output `N`, so

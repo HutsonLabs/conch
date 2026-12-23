@@ -17,7 +17,7 @@
 //!   (install_plan.rs has the probe half)
 //!
 //! Not pure logic, so covered elsewhere: "Socket path too long / NFS" and
-//! "Stale pid file / orphan sockets" (hut-server lifecycle, T2.x/T2.10).
+//! "Stale pid file / orphan sockets" (conch-server lifecycle, T2.x/T2.10).
 //!
 //! §3 "Never lose work": `unacked_*` (read-retry vs verify-before-retry).
 //! §5 "Tell the user once": `incident_*`.

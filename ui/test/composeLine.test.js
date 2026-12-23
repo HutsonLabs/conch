@@ -40,7 +40,7 @@ test("history steps back newest first and returns to the draft", () => {
 // permission or choice prompt (agentSessions.js reads those).
 const RULE = "─".repeat(40);
 const CLAUDE_INPUT = [
-  "⏺ Update(crates/hut-server/src/attach.rs)",
+  "⏺ Update(crates/conch-server/src/attach.rs)",
   "  ⎿  User rejected update to attach.rs",
   "",
   "⏺ What should I do instead?",
@@ -51,10 +51,10 @@ const CLAUDE_INPUT = [
   "  ⏵⏵ accept edits on (shift+tab to cycle)",
 ].join("\n");
 const PERMISSION = [
-  "⏺ Update(crates/hut-server/src/attach.rs)",
+  "⏺ Update(crates/conch-server/src/attach.rs)",
   RULE,
   " Edit file",
-  " crates/hut-server/src/attach.rs",
+  " crates/conch-server/src/attach.rs",
   "",
   " Do you want to make this edit to attach.rs?",
   " ❯ 1. Yes",

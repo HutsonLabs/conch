@@ -1,4 +1,4 @@
-// hut-client: term.hut's side of the link to hut-server
+// hut-client: term.hut's side of the link to conch-server
 // (docs/plans/remote-server.md, "Architecture" and Phase 5).
 //
 // One `RemoteClient` per remote workspace speaks hut-proto to the resident

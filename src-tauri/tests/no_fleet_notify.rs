@@ -15,19 +15,19 @@
 //!   (the plan-limit rings): only the dashboard's cards and drawer called
 //!   them, and `housekeep_remove` / `housekeep_autoclean` delete worktrees and
 //!   branches, which is no command to leave lying around with no caller;
-//! - the hut-server rows that served that sweep and those cards on an SSH
+//! - the conch-server rows that served that sweep and those cards on an SSH
 //!   host (`housekeep_scan_repo`, `housekeep_remove_leftover`,
 //!   `housekeep_session_tree`, `housekeep_footprint`), their handlers, and
 //!   `hut_core::housekeep` behind them: the app was their only client;
 //! - `agent_answer_text` (a card's one-line reply field) and
 //!   `claude_agents_registry` (every `claude` on a host, for the dashboard
 //!   and the sessions drawer): Tauri command, web arm, protocol row and
-//!   hut-server handler all go, because no surface that survived calls them.
+//!   conch-server handler all go, because no surface that survived calls them.
 //!
 //! The ⌘⇧A fleet palette followed (owner request 2026-10-10), and with it
 //! the backend only the palette's list needed: `fleet.rs` and its
 //! `fleet_list` command, the state-deriving `adapters/`, hut-core's dir
-//! snapshot and hut-server's `snapshots` flag on `agents_list`. ⌘⇧Y review
+//! snapshot and conch-server's `snapshots` flag on `agents_list`. ⌘⇧Y review
 //! and the new-agent dialog, its other readers, ask `agents_list` and the
 //! open workspaces instead.
 //!
@@ -209,8 +209,8 @@ fn the_fleet_palettes_backend_is_gone() {
     let core = code(&root().join("crates/hut-core/src/agents.rs"));
     assert!(core.contains("pub fn list("), "hut-core's agents.rs parsed");
     assert!(!core.contains("pub fn snapshot("), "hut_core::agents still snapshots an agent's dir");
-    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
-    assert!(!handlers.contains("\"snapshots\""), "hut-server's agents_list still takes `snapshots`");
+    let handlers = code(&root().join("crates/conch-server/src/handlers.rs"));
+    assert!(!handlers.contains("\"snapshots\""), "conch-server's agents_list still takes `snapshots`");
 }
 
 #[test]
@@ -248,9 +248,9 @@ fn the_housekeeping_protocol_rows_go_with_the_sweep() {
     let rows: Vec<&str> =
         hut_proto::caps::command_caps().iter().map(|c| c.name).filter(|n| n.starts_with("housekeep_")).collect();
     assert!(rows.is_empty(), "COMMAND_CAPS still lists {rows:?}");
-    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
+    let handlers = code(&root().join("crates/conch-server/src/handlers.rs"));
     assert!(handlers.contains("\"agent_context\""), "the handlers parsed");
-    assert!(!handlers.contains("\"housekeep_"), "hut-server still answers a housekeep_* request");
+    assert!(!handlers.contains("\"housekeep_"), "conch-server still answers a housekeep_* request");
     assert!(!root().join("crates/hut-core/src/housekeep.rs").exists(), "hut_core::housekeep still exists");
     assert!(!code(&root().join("crates/hut-core/src/lib.rs")).contains("mod housekeep"), "hut-core still declares housekeep");
     assert!(
@@ -266,12 +266,12 @@ fn the_cards_reply_and_the_cli_registry_go_with_the_dashboard() {
     assert!(commands.iter().any(|c| c.ends_with("agents_list")), "the registry parsed: {commands:?}");
     let dispatch = dispatch_commands();
     assert!(dispatch.contains("fs_list"), "the arms parsed: {dispatch:?}");
-    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
+    let handlers = code(&root().join("crates/conch-server/src/handlers.rs"));
     assert!(handlers.contains("\"agent_context\""), "the handlers parsed");
     for gone in GONE {
         assert!(!commands.iter().any(|c| c.ends_with(gone)), "{gone} is still a Tauri command");
         assert!(!dispatch.contains(gone), "web::dispatch still answers {gone}");
         assert!(hut_proto::caps::command_cap(gone).is_none(), "COMMAND_CAPS still lists {gone}");
-        assert!(!handlers.contains(&format!("\"{gone}\"")), "hut-server still answers {gone}");
+        assert!(!handlers.contains(&format!("\"{gone}\"")), "conch-server still answers {gone}");
     }
 }

@@ -5,7 +5,7 @@
 // caller falls back to the text-search tier.
 //
 // Where the server runs follows the workspace: a local anchor gets a child
-// process here; an SSH workspace's language servers are its hut-server's
+// process here; an SSH workspace's language servers are its conch-server's
 // (`hut_core::lsp`, the same client on the host), which the command's
 // `conn` routes to before anything here runs. The `Transport` enum is how
 // bytes go out and how the thing is killed, and the reader side is a plain
@@ -568,7 +568,7 @@ fn reader_loop(server: Arc<Server>, reader: Box<dyn Read + Send>) {
 
 /// Which server a command means: the launch command, the workspace root it
 /// runs in, and the host — this machine (`conn` None), or an ssh workspace,
-/// whose servers are its hut-server's and are refused here. Every command
+/// whose servers are its conch-server's and are refused here. Every command
 /// builds one of these from its wire arguments and hands it down; nothing
 /// below the commands sees a bare `conn`.
 struct Target<'a> {
@@ -725,7 +725,7 @@ async fn ready_server(
 
 /// Is `bin` installed on this machine: nav_probe's answer (the launch's own
 /// search, `xcrun:` through the toolchain). An SSH host's is its
-/// hut-server's; one handed here reads as not installed. ui/src/lsp.js
+/// conch-server's; one handed here reads as not installed. ui/src/lsp.js
 /// caches the answer per (host, binary) for the run.
 #[tauri::command(async)]
 pub fn lsp_probe(bin: String, conn: Option<SshConn>) -> bool {

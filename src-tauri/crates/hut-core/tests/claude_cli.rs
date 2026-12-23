@@ -1,6 +1,6 @@
 //! hut-core claude_cli: workspace trust grants under concurrency.
 //!
-//! hut-server runs each request on its own thread in one process, so two
+//! conch-server runs each request on its own thread in one process, so two
 //! `claude_trust_grant`s (two anchors opening at once) can run together.
 //! Each is a read-modify-write of ~/.claude.json; every grant must land,
 //! every call must report the truth, and no temp file may be left behind.

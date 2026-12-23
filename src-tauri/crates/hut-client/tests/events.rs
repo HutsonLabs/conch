@@ -1,7 +1,7 @@
 //! What the server says unasked (docs/plans/remote-server.md, Phase 6, and
 //! "Architecture": the client re-emits the server's events verbatim).
 //!
-//! hut-server pushes a watcher's change, a language server's diagnostics, a
+//! conch-server pushes a watcher's change, a language server's diagnostics, a
 //! git status snapshot and a shell's output as `Event` envelopes carrying the
 //! app's own event name and JSON payload. The client hands each one to its
 //! subscribers as `ClientEvent::ServerEvent`, name and payload untouched,
@@ -12,7 +12,7 @@
 //! have told it; a resync that lost nothing reports nothing.
 //!
 //! The fake daemon covers the protocol on tokio's paused clock; the real
-//! `hut-server` (over `MemTransport`) covers a watcher's `fs://changed`
+//! `conch-server` (over `MemTransport`) covers a watcher's `fs://changed`
 //! arriving end to end, and its event budget producing `EventsLost`.
 
 mod support;

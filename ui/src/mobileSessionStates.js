@@ -5,7 +5,7 @@
 //
 //   stages   (B) the server is connecting, or reconnecting through the
 //            connect stages: connectStages.js foldStages' three (SSH, start
-//            hut-server, attach), "Step 2 of 3", each stage as shape + word
+//            conch-server, attach), "Step 2 of 3", each stage as shape + word
 //            + time, in a polite live region; Cancel goes back (Retry once a
 //            stage failed). A first connect has no terminal yet: a still
 //            skeleton stands in its place.

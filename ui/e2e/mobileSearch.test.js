@@ -88,7 +88,7 @@ describe.skipIf(!ready)("the iPhone's Search tab", () => {
       expect(await focused(ui)).toBe(false);
       expect(await texts(ui, ".m-srecents h2")).toEqual(["Recent searches"]);
       expect(await texts(ui, ".m-srecents .m-srow-title")).toEqual(["hostkey", "mobileNav", "cargo test"]);
-      expect(await texts(ui, ".m-sopened .m-srow-title")).toEqual(["conch · claude", "keyRow.js", "vtparse", "New agent in hut-server"]);
+      expect(await texts(ui, ".m-sopened .m-srow-title")).toEqual(["conch · claude", "keyRow.js", "vtparse", "New agent in conch-server"]);
       expect(await texts(ui, ".m-sopened time")).toEqual(["2m", "1h", "3h", "Yesterday"]);
       // Each names its kind in words; the session carries its live state.
       expect(await texts(ui, '.m-sopened .m-srow[data-kind="session"] .m-state')).toEqual(["Waiting on you"]);
@@ -135,11 +135,11 @@ describe.skipIf(!ready)("the iPhone's Search tab", () => {
       expect(await texts(ui, '.m-srow[data-kind="command"] .m-srow-title')).toEqual(["Customize key rows", "Copy this iPhone's key", "Keyboard"]);
       // Two keyRow.js-like names can't be confused: each says where it lives.
       expect(await texts(ui, '.m-srow[data-kind="file"] .m-srow-title')).toEqual(["keyRow.js", "hostkey.rs"]);
-      expect(await texts(ui, '.m-srow[data-kind="file"] .m-srow-meta')).toEqual(["ui/src·conch", "src/ssh·hut-server"]);
+      expect(await texts(ui, '.m-srow[data-kind="file"] .m-srow-meta')).toEqual(["ui/src·conch", "src/ssh·conch-server"]);
       expect(await texts(ui, '.m-srow[data-kind="file"] mark')).toEqual(["key", "key"]);
       // Files: asked of each project on a connected server; pi is down.
       const roots = ui.backend.callsOf("fs_search").filter((c) => c.query === "key").map((c) => c.root).sort();
-      expect(roots).toEqual(["/Users/hutson/code/conch", "/Users/hutson/code/dotfiles", "/Users/hutson/code/hut-docs", "/home/dev/code/hut-server", "/home/dev/code/vtparse"]);
+      expect(roots).toEqual(["/Users/hutson/code/conch", "/Users/hutson/code/dotfiles", "/Users/hutson/code/hut-docs", "/home/dev/code/conch-server", "/home/dev/code/vtparse"]);
       expect(ui.backend.callsOf("fs_search").some((c) => c.conn?.host === connOf("pi").host)).toBe(false);
       // A scope narrows; the counts stay; a kind's whole list.
       await ui.page.click('.m-sscope[data-scope="files"]');

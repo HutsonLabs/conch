@@ -92,7 +92,7 @@ describe("stagesModel (states B)", () => {
   ];
   const m = stagesModel({ server: { state: "connecting", status: "handshaking" }, seen, name: "claude", serverName: "box", host: "box.tail3c1e.ts.net" });
 
-  test("always three: SSH, start hut-server, attach; step 2 of 3", () => {
+  test("always three: SSH, start conch-server, attach; step 2 of 3", () => {
     expect(m.heading).toBe("Opening claude on box");
     expect(m.sub).toBe("Step 2 of 3 · usually a couple of seconds");
     expect(m.step).toEqual({ step: 2, of: 3 });
@@ -181,17 +181,17 @@ describe("droppedModel (states C)", () => {
 describe("endedModel (states F)", () => {
   const at = new Date(2026, 11, 18, 9, 27).getTime();
   test("Ended with its time, read-only, New claude session and Review", () => {
-    const e = endedModel({ card: { id: "box|hut_x", agent: "claude", status: "error", ended: true, endedAt: at }, name: "claude", project: "hut-server" });
+    const e = endedModel({ card: { id: "box|hut_x", agent: "claude", status: "error", ended: true, endedAt: at }, name: "claude", project: "conch-server" });
     expect(e.state).toMatchObject({ kind: "ended", word: "Ended · 9:27", glyph: "done", tone: "done" });
-    expect(e.titleLabel).toBe("claude in hut-server, ended at 9:27");
+    expect(e.titleLabel).toBe("claude in conch-server, ended at 9:27");
     expect(e.why).toBe("claude exited. This scrollback is read-only.");
     expect(e.primary).toBe("New claude session");
     expect(e.review).toEqual({ target: "box|hut_x", label: "Review what it changed" });
   });
   test("no end time on record: just Ended", () => {
-    const e = endedModel({ card: { id: "c", agent: "claude", ended: true, endedAt: null }, name: "claude", project: "hut-server" });
+    const e = endedModel({ card: { id: "c", agent: "claude", ended: true, endedAt: null }, name: "claude", project: "conch-server" });
     expect(e.state.word).toBe("Ended");
-    expect(e.titleLabel).toBe("claude in hut-server, ended");
+    expect(e.titleLabel).toBe("claude in conch-server, ended");
   });
   test("another agent: its own name for what exited; New agent starts Claude Code (agentTab.js); never a stop or delete", () => {
     const e = endedModel({ card: { id: "c", agent: "codex", ended: true }, name: "codex", project: "vtparse" });

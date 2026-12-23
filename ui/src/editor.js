@@ -3561,7 +3561,7 @@ const tabConn = (t) => (t.conn === undefined ? activeConn() : t.conn);
 const isLocalTab = (t) => tabConn(t) == null;
 
 /// A file tab closed (or the pane emptied): close its document on the
-/// language servers its requests opened it on, so a host's hut-server stops
+/// language servers its requests opened it on, so a host's conch-server stops
 /// holding it for a restarted daemon. A tab never loaded made no requests.
 function closeLspDoc(t) {
   if (t.kind === "file" && t.conn !== undefined) lspClose(t.path, t.conn);
@@ -3569,7 +3569,7 @@ function closeLspDoc(t) {
 
 /// Watch the open local files for outside changes. The set names its conn
 /// (this machine), so the backend never takes these paths to the host the
-/// tree is on. A host's open files aren't watched yet: its hut-server could
+/// tree is on. A host's open files aren't watched yet: its conch-server could
 /// (`fs_watch_files` naming that host's conn), but the backend keeps one
 /// open-file set per window and this local one holds it, so remote buffers
 /// still get no outside-change notice.
@@ -3957,7 +3957,7 @@ export function initEditor() {
   // executeCommand carries nothing, and the edit arrives out of band. It's
   // the same applier the action's own `edit` goes through — including the
   // open-buffer-vs-disk rule, which is the part that must not be duplicated.
-  // A host's hut-server names the host the edit is for, so it lands there
+  // A host's conch-server names the host the edit is for, so it lands there
   // even when another workspace has come to the front since.
   listen("lsp://apply-edit", (e) => {
     if (!e.payload) return;

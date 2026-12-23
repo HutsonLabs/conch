@@ -1,6 +1,6 @@
 // agent_context: what an agent's Claude Code CLI will read, for the context
 // card ("What this agent knows"), ported from src-tauri/src/agent_context.rs
-// for hut-server (the app's copy still serves its local and SSH anchors;
+// for conch-server (the app's copy still serves its local and SSH anchors;
 // until it moves here a fix to one belongs in both).
 //
 // Memory, the CLAUDE.md chain, skills, hooks and MCP servers, as paths plus

@@ -1,6 +1,6 @@
 #!/bin/sh
 # A fake `claude` for the Claude mods tests (src/claude_mods.rs, and
-# hut-server's tests/claude_mods.rs): `claude plugin …` as Claude Code
+# conch-server's tests/claude_mods.rs): `claude plugin …` as Claude Code
 # 2.1.353 answers it, its state in files under $FAKE (default: $HOME/.fake-claude),
 # every call in $FAKE/calls.log.
 F="${FAKE:-$HOME/.fake-claude}"

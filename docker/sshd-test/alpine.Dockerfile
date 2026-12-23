@@ -1,7 +1,7 @@
 # sshd test host, Alpine flavour: the musl/busybox remote. Same contract as
 # debian.Dockerfile — see that file and scripts/sshd-fixture.sh — but with
 # busybox's `wget`, `grep`, `find` and `sh`, which is exactly the userland the
-# legacy remote commands and the hut-server installer must survive.
+# legacy remote commands and the conch-server installer must survive.
 # bash is installed only because entrypoint.sh is shared with the Debian image;
 # the login shell stays busybox ash. python3 runs the stub language server, as
 # on Debian, and iproute2 gives the chaos and perf suites `tc netem`.

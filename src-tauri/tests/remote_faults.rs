@@ -15,11 +15,11 @@
 //!   ends the workspace `disconnected` with one `Bug` carrying the panic
 //!   text;
 //! - a holder pane riding the `term` cap (#48) whose daemon is killed
-//!   mid-typing: the pane moves to its own `hut-server attach` channel with
+//!   mid-typing: the pane moves to its own `conch-server attach` channel with
 //!   no keystroke lost or doubled, and back to the cap once a daemon is.
 //!
 //! Gated behind `HUT_SSH_IT=1`, in its own fixture scope (`faults`), because
-//! the cases kill hut-server processes and plant faults on the host. They
+//! the cases kill conch-server processes and plant faults on the host. They
 //! run one at a time.
 //!
 //! ```sh
@@ -159,7 +159,7 @@ fn type_in(c: &mut WsClient, term: &str, text: &str) {
     call(c, "pty_write", json!({ "termId": term, "data": text })).expect("pty_write");
 }
 
-/// How many `hut-server attach` runs the host has for `pane`: a pane on
+/// How many `conch-server attach` runs the host has for `pane`: a pane on
 /// its own channel has one, a pane on the term cap none.
 fn attaches(fx: &Fixture, pane: &str) -> usize {
     let out = fx.exec_as("hut", &format!("pgrep -f {} || true", q(&format!("[a]ttach {pane}"))));

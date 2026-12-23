@@ -19,7 +19,7 @@
 // keeps the staged changes staged (hut_core::repo::merge_upstream). Either
 // way a failure stays in the modal, git's words verbatim, and nothing is
 // committed. A remote anchor runs the same commands on its own host through
-// its hut-server session.
+// its conch-server session.
 //
 // All text lands via textContent (dom.js), so a commit subject can't smuggle
 // markup into the page.

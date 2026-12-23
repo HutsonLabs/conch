@@ -1178,7 +1178,7 @@ pub(crate) fn fs_list_tokens_release(client: &str) {
 /// `{ stale: true, token }` (no entries key), so stale checks stay cheap on
 /// both sides. With `includeIgnored: false`, gitignored entries are dropped
 /// server-side BEFORE the cap, so a huge ignored build/ can't crowd out
-/// real source files. An SSH workspace's listing is its hut-server's.
+/// real source files. An SSH workspace's listing is its conch-server's.
 #[tauri::command(async)]
 fn fs_list(
     path: String,
@@ -1291,7 +1291,7 @@ pub(crate) struct TreeWatch {
     file_watchers: Mutex<HashMap<String, hut_core::watch::Watches>>,
 }
 
-/// One registration's watcher: hut_core's (the one hut-server runs), with
+/// One registration's watcher: hut_core's (the one conch-server runs), with
 /// its payloads handed to `emit`.
 fn watches_into(emit: impl Fn(serde_json::Value) + Send + Sync + 'static) -> hut_core::watch::Watches {
     hut_core::watch::Watches::new(Arc::new(move |_event: &str, payload: serde_json::Value| emit(payload)))
@@ -1398,7 +1398,7 @@ pub(crate) fn fs_watch_for_client(
     path: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    // An SSH workspace's tree is watched by its hut-server.
+    // An SSH workspace's tree is watched by its conch-server.
     remote::local_only(conn.as_ref())?;
     tree_watch_for(state, client, &path, move |payload| {
         web::emit_all(&app, "fs://changed", payload);
@@ -1466,7 +1466,7 @@ pub(crate) fn fs_watch_files_for_client(
 /// changes (git checkout, another app) instead of autosaving over them. The
 /// frontend re-sends the full set whenever a tab opens or closes; an empty
 /// set drops the watcher. Remote buffers are never registered here: an SSH
-/// workspace's files are its hut-server's to watch. GUI webview entry point; browsers
+/// workspace's files are its conch-server's to watch. GUI webview entry point; browsers
 /// reach fs_watch_files_for_client through web dispatch with their client id.
 /// Queued, as fs_watch says: each set replaces the last, so they must land in
 /// the order they were sent.
@@ -1517,7 +1517,7 @@ impl WatchQueue {
 /// (binary) files so the webview never tries to load a huge/garbage buffer.
 /// With `with_hash` the reply is `{text, hash}`, the hash being the base
 /// hash a conflict-checked save sends back (the same contract as an SSH
-/// workspace served by hut-server).
+/// workspace served by conch-server).
 #[tauri::command(async)]
 fn fs_read_text(path: String, with_hash: Option<bool>, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
     remote::local_only(conn.as_ref())?;
@@ -1534,7 +1534,7 @@ fn fs_read_text(path: String, with_hash: Option<bool>, conn: Option<SshConn>) ->
 /// With `base_hash` (hex SHA-256 of what the editor loaded) a file that
 /// changed underneath is refused with a `conflict:` error instead of being
 /// overwritten; without it the save is unconditional. An SSH workspace's
-/// saves are its hut-server's, with the same check. Either way the save is
+/// saves are its conch-server's, with the same check. Either way the save is
 /// recorded in the file's host's local history (hut_core::history), which
 /// never fails or delays it beyond its own bookkeeping.
 #[tauri::command(async)]
@@ -1548,7 +1548,7 @@ fn fs_write_text(path: String, contents: String, base_hash: Option<String>, conn
 
 /// The local history's versions of `path` (improvement #6), newest first,
 /// with the store's size and limits: `{entries, bytes, cap, days, dir}`.
-/// An SSH workspace's history is its host's, through its hut-server.
+/// An SSH workspace's history is its host's, through its conch-server.
 #[tauri::command(async)]
 fn history_list(path: String, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
     remote::local_only(conn.as_ref())?;
@@ -1625,7 +1625,7 @@ fn fs_rename(
 
 /// Delete via Finder so the entry lands in the Trash and stays recoverable.
 /// A hard `remove_dir_all` from a sidebar click is far too easy to misfire.
-/// An SSH workspace's deletes are its hut-server's: a remote host has no
+/// An SSH workspace's deletes are its conch-server's: a remote host has no
 /// Trash, so there they are hut-core's guarded permanent delete.
 #[tauri::command(async)]
 fn fs_trash(path: String, conn: Option<SshConn>) -> Result<(), String> {
@@ -1766,7 +1766,7 @@ fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
 /// of a truncated read can cut a multi-byte character in half, so the decode
 /// is lossy — one replacement glyph at the very end beats refusing the file.
 ///
-/// An SSH workspace's head read is its hut-server's.
+/// An SSH workspace's head read is its conch-server's.
 #[tauri::command(async)]
 fn fs_read_head(
     path: String,
@@ -1796,7 +1796,7 @@ fn fs_read_head(
 }
 
 /// Copy a dropped file or directory into `dest_dir` (drag-in from Finder).
-/// An SSH workspace's drop is sent to its hut-server with the dropped
+/// An SSH workspace's drop is sent to its conch-server with the dropped
 /// item's contents (`remote::session`). An existing name in the destination
 /// errs with `exists:` unless the caller opted into `overwrite` or
 /// `keep_both`, same semantics as fs_rename. Returns `{ path }` — the
@@ -1917,7 +1917,7 @@ fn fs_search(root: String, query: String, conn: Option<SshConn>) -> Result<Vec<S
 //
 // fs_search above matches *names*; this matches *contents*, with
 // hut_core::search (a gitignore-aware, binary-safe walk), the same search an
-// SSH workspace's hut-server runs.
+// SSH workspace's conch-server runs.
 
 /// Search file *contents* under `root` for the ⌘⇧F panel: hut-core's walk,
 /// following symlinks as the local arm always has (a linked directory's hits
@@ -2140,7 +2140,7 @@ fn asset_grant_dir(dir: String, conn: Option<SshConn>) -> Option<String> {
 }
 
 /// A granted asset's bytes: read here for this machine, or through the
-/// server's hut-server session (whose `fs_read_bytes` answers `{$bin}`).
+/// server's conch-server session (whose `fs_read_bytes` answers `{$bin}`).
 pub(crate) async fn asset_bytes(app: &tauri::AppHandle, origin: assets::Origin, path: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let Some(conn) = assets::remote(origin) else {
@@ -2766,7 +2766,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
 
 /// What the Claude Code processes on this machine are doing, from the CLI's
 /// own files (hut_core::claude_state), for the Sessions sidebar. `pane_pids` are the panes' shell pids to resolve to the
-/// claude under each. An SSH host's is its hut-server's.
+/// claude under each. An SSH host's is its conch-server's.
 #[tauri::command(async)]
 fn claude_state(
     pane_pids: Vec<u32>,
@@ -2823,7 +2823,7 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
 /// iOS hands an app `HOME` = its sandbox container, whose top level the app
 /// may not write on a device (only Documents/, Library/ and tmp/ are its).
 /// Every "this machine" path the shared code keeps under `~` (the install id
-/// that keys this phone's hut-server instances, the server cache, shell
+/// that keys this phone's conch-server instances, the server cache, shell
 /// snapshots) therefore moves to a private, writable home
 /// in Library/, before anything reads HOME or starts a thread. Tauri's own
 /// app data dir (and with it ssh::HostStore) follows it.
@@ -2850,7 +2850,7 @@ pub fn run() {
     hut_core::rlimit::raise_fd_limit();
     // A local pane's shell holder (holders.rs), run from the copy of this
     // binary in ~/.term-hut/bin: it lives as long as its shell, so no more of
-    // the app than hut_server::hold.
+    // the app than conch_server::hold.
     #[cfg(desktop)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(holders::SUBCOMMAND)) {
         std::process::exit(holders::hold_main(std::env::args_os().skip(2).collect()));
@@ -3056,7 +3056,7 @@ pub fn run() {
             omarchy::watch(app.handle());
             app.manage(ssh::SshManager::default());
             app.manage(ports::PortForwards::default());
-            // SSH workspaces' hut-server sessions, made by their first command.
+            // SSH workspaces' conch-server sessions, made by their first command.
             app.manage(remote::session::for_app(app.handle().clone()));
             // Which retry at once when the Mac wakes or its network changes.
             remote::wake::observe(app.handle());
@@ -3144,7 +3144,7 @@ pub fn run() {
         })
         // The webview's invokes reach the commands below directly, skipping
         // `web::dispatch`; an SSH workspace's routed command takes the one
-        // hop into it that its hut-server session lives behind.
+        // hop into it that its conch-server session lives behind.
         .invoke_handler({
             let commands: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             #[cfg(desktop)]

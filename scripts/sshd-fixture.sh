@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sshd test fixtures for the hut-server work (docs/plans/remote-server.md,
+# sshd test fixtures for the conch-server work (docs/plans/remote-server.md,
 # T0.2): throwaway Debian/Alpine sshd containers plus a release-asset HTTP
 # server laid out like GitHub releases, all on one private docker network.
 # Full docs: docker/sshd-test/README.md.

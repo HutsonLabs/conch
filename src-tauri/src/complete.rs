@@ -199,7 +199,7 @@ pub fn claude_complete_cancel(state: State<'_, CompleteState>, id: u64) {
 // needs that the webview can't know is what the anchor's host *is*. A remote
 // workspace's shell is on that host, so the answer must be too — `uname`,
 // the distro and the login shell over the pooled SSH connection, not this
-// Mac's: GNU `find` on a Linux box, BSD `find` on a Mac. Not a hut-server
+// Mac's: GNU `find` on a Linux box, BSD `find` on a Mac. Not a conch-server
 // command (it isn't in `routes_through_server`), so it runs here and reaches
 // the host by `SshManager::exec`, as remote::holders' listing does.
 

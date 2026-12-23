@@ -531,7 +531,7 @@ test("the last line: what the agent last said (its ⏺ or • line), not the pro
 
 test("background cards on a server: its key, connection and name, and the line it last gave", () => {
   const conn = { host: "box", user: "dev" };
-  const job = sess({ sessionId: "bg1", name: "hut-server", kind: "bg", status: "waiting", cwd: "/r/app", waitingFor: "input needed",
+  const job = sess({ sessionId: "bg1", name: "conch-server", kind: "bg", status: "waiting", cwd: "/r/app", waitingFor: "input needed",
     jobNeeds: "Run cargo test -p hut-proto? (y/n)", updatedAt: 9_000 });
   const busy = sess({ sessionId: "bg2", name: "docs", kind: "bg", status: "busy", cwd: "/r/app", jobDetail: "writing the guide" });
   const places = [{ path: "/r/app", project: "app" }];

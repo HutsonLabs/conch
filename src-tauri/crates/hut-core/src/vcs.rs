@@ -85,7 +85,7 @@ impl Mode {
 }
 
 /// This process's mode: 0 Auto, 1 Git. One per host: the app's for local
-/// workspaces, each hut-server's for its own.
+/// workspaces, each conch-server's for its own.
 static MODE: AtomicU8 = AtomicU8::new(0);
 
 /// Set this process's mode (the window sends its `vcsBackend` setting with

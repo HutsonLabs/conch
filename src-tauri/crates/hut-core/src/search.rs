@@ -8,7 +8,7 @@
 // pipes, sockets, devices), binaries and non-UTF-8 files.
 //
 // Symlinks: the app's local arm has always followed them, so a symlinked
-// directory's hits come back twice. hut-server must not (the conformance
+// directory's hits come back twice. conch-server must not (the conformance
 // suite's server modes pin that), so it's an option: the local app passes
 // `follow_symlinks: true` to keep its behavior, the server takes the
 // default, which skips symlinked files and directories as `grep -r` does.

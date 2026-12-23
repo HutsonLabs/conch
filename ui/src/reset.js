@@ -73,7 +73,7 @@ async function reconnectAll(conn) {
     // Unconditional by design: a half-open link our keepalives haven't timed
     // out yet still looks open from here, and asking for a reconnect is the
     // user telling us what we can't yet tell ourselves. The SSH pool (the
-    // terminals') is dropped, and the workspace's hut-server session runs
+    // terminals') is dropped, and the workspace's conch-server session runs
     // its Retry: after a failed first connect nothing else would dial again.
     // When the server is wedged (its requests time out) or this is the
     // second ⌘⇧R in a row, it restarts the server instead.

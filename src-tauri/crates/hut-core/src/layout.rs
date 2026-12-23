@@ -45,7 +45,7 @@
 //
 // Storage ([`Store`]): one file per project, `<dir>/<name>-<hash>.json`,
 // holding the document and its last [`LOG_LEN`] ops. The dir sits beside the
-// holders dir (hut-server's `HoldersDir::layouts_dir`), which belongs to no
+// holders dir (conch-server's `HoldersDir::layouts_dir`), which belongs to no
 // daemon version: two app versions run two daemons that share the holders,
 // and so share the layout too. A change takes the project's `.lock` (flock),
 // re-reads the file under it, applies the op and replaces the file through a

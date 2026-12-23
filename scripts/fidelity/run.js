@@ -10,15 +10,15 @@
 // The tmux backend this harness was first run against went with tmux in
 // #52; docs/fidelity-tmux-baseline.md keeps its last table as history.
 //
-// holder-attach: the fixture runs under a real `hut-server hold` (built on
+// holder-attach: the fixture runs under a real `conch-server hold` (built on
 // first run) in a scratch holders dir, and is read through the attach path a
-// remote holder pane's channel runs, `hut-server attach <pane> --escape
+// remote holder pane's channel runs, `conch-server attach <pane> --escape
 // none --seq-marks`, its seq marks taken out as panes::SeqMarks does (a
 // local pane's in-process Attachment hands the page the same Output
 // bytes). The fixture waits for a key sent through attach, so every byte
 // it prints is live output, not a Snapshot repaint.
 //
-// holder-cap: hut-server's fidelity_term_cap example runs the daemon's
+// holder-cap: conch-server's fidelity_term_cap example runs the daemon's
 // `Terms` in-process, starts the same holder with `term.spawn`, and shows
 // the pane as the app's remote::term TermPane does over the `term` cap
 // (snapshot painted, `term.attach` from its seq, `term.output` painted from
@@ -40,8 +40,8 @@ import { backendFrom, classify, createSeqMarkStrip, fixtureBytes, fixtureScript,
 const ROOT = resolve(import.meta.dir, "../..");
 const COLS = 80, ROWS = 24;
 
-/// The holder backend: `hut-server hold` running the fixture, read through
-/// `hut-server attach`. Resolves once the fixture's shell has exited.
+/// The holder backend: `conch-server hold` running the fixture, read through
+/// `conch-server attach`. Resolves once the fixture's shell has exited.
 async function captureHolder(fixture, { onChunk }) {
   const bin = buildServer();
   const version = Bun.spawnSync([bin, "version"]).stdout.toString().trim();
@@ -96,10 +96,10 @@ async function captureHolder(fixture, { onChunk }) {
   }
 }
 
-/// `hut-server`, built (debug) if it needs to be; its path.
+/// `conch-server`, built (debug) if it needs to be; its path.
 function buildServer() {
   const manifest = join(ROOT, "src-tauri/Cargo.toml");
-  const build = Bun.spawnSync(["cargo", "build", "-q", "--manifest-path", manifest, "-p", "hut-server", "--bin", "conch-server"],
+  const build = Bun.spawnSync(["cargo", "build", "-q", "--manifest-path", manifest, "-p", "conch-server", "--bin", "conch-server"],
     { stdout: "inherit", stderr: "inherit" });
   if (build.exitCode !== 0) throw new Error(`building conch-server exited ${build.exitCode}`);
   return join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "src-tauri/target"), "debug/conch-server");
@@ -111,7 +111,7 @@ function buildServer() {
 async function captureHolderCap(fixture, { onChunk }) {
   const bin = buildServer();
   const proc = Bun.spawn(
-    ["cargo", "run", "-q", "--manifest-path", join(ROOT, "src-tauri/Cargo.toml"), "-p", "hut-server",
+    ["cargo", "run", "-q", "--manifest-path", join(ROOT, "src-tauri/Cargo.toml"), "-p", "conch-server",
       "--example", "fidelity_term_cap", "--", bin, fixture, DONE],
     { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
   );

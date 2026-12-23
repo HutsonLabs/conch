@@ -421,7 +421,7 @@ fn the_removed_files_are_gone() {
     for gone in [
         "src-tauri/crates/hut-core/src/osc_tap.rs",
         "src-tauri/crates/hut-core/examples/fidelity_capture.rs",
-        "src-tauri/crates/hut-server/tests/osc_tap.rs",
+        "src-tauri/crates/conch-server/tests/osc_tap.rs",
         "ui/src/tmuxStream.js",
         "ui/src/tmuxOffer.js",
         "ui/src/tmuxOfferUi.js",

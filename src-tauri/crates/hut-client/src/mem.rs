@@ -2,10 +2,10 @@
 // layer 2: "client ↔ daemon over MemTransport and a real Unix socket pair in
 // a tempdir").
 //
-// It runs the real `hut-server proxy` binary as a child process with `HOME`
+// It runs the real `conch-server proxy` binary as a child process with `HOME`
 // pointed at a temp dir, so the daemon, its pid file, and its three Unix
 // sockets all live in that isolated home. The daemon can't be hosted
-// in-process: `hut_server::daemon::run` installs a process-wide panic hook
+// in-process: `conch_server::daemon::run` installs a process-wide panic hook
 // that exits the process (a panic is how the failure matrix crashes it),
 // initializes the process-global `ServerLog`, and serves blocking sockets on
 // its own threads until it idles out. A child process is also the only way
@@ -37,7 +37,7 @@ pub const SCRUBBED_ENV: [&str; 7] = [
 /// locally.
 #[derive(Debug, Clone)]
 pub struct MemTransport {
-    /// The `hut-server` binary.
+    /// The `conch-server` binary.
     pub server_bin: PathBuf,
     /// `$HOME` for the proxy and the daemon it spawns.
     pub home: PathBuf,

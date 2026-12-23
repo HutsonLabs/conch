@@ -95,7 +95,7 @@ export function hostKeyView(probe, { name = "" } = {}) {
 }
 
 /// Ready (D): `{ title, text, found, open }`. `ms` from Connect to ready;
-/// `installed`: hut-server was put on the server just now.
+/// `installed`: conch-server was put on the server just now.
 export function readyView({ name = "", device = "this iPhone", ms = 0, installed = false, projects = 0, method = "key" } = {}) {
   const s = Math.max(1, Math.round(ms / 1000));
   const how = method === "tailnet" ? "over Tailscale" : `with ${device}'s key`;

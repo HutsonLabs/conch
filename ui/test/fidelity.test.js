@@ -154,7 +154,7 @@ test("show() makes bytes readable and short", () => {
 
 test("the table has a row per probe and both boundaries", () => {
   const rows = classify(fixtureBytes(), { lines: burstLines() });
-  const md = table({ client: rows, written: rows }, { backend: "holder-attach", version: "hut-server 26.11.4" });
+  const md = table({ client: rows, written: rows }, { backend: "holder-attach", version: "conch-server 26.11.4" });
   expect(md).toContain("| Probe |");
   for (const p of PROBES) expect(md).toContain(p.label);
   expect(md).toMatch(/passed through: \d+ · rewritten: \d+ · dropped: \d+/);

@@ -1,11 +1,11 @@
-# The app package is also the workspace root. The hut-server remote server
+# The app package is also the workspace root. The conch-server remote server
 # (docs/plans/remote-server.md) lives in crates/: hut-proto is the wire
-# protocol, hut-core the Tauri-free command implementations, hut-server the
+# protocol, hut-core the Tauri-free command implementations, conch-server the
 # binary a remote host runs, hut-client the app's side of the link
 # (RemoteClient and its transports). All share this Cargo.lock and target/, and
 # scripts/release.sh keeps every member's version in lockstep with the app.
 [workspace]
-members = [".", "crates/hut-proto", "crates/hut-core", "crates/hut-server", "crates/hut-client", "crates/hut-kit"]
+members = [".", "crates/hut-proto", "crates/hut-core", "crates/conch-server", "crates/hut-client", "crates/hut-kit"]
 resolver = "2"
 
 [package]
@@ -31,18 +31,18 @@ tauri-build = { version = "2", features = [] }
 # On every platform: links follow you to the iPad (docs/mockups/ipad-parity).
 tauri-plugin-deep-link = "2"
 # HTTPS in-process: redeeming a Spaces launch ticket (src/spaces_link.rs),
-# and on a phone, which has no curl, the hut-server install's fallback
+# and on a phone, which has no curl, the conch-server install's fallback
 # (download the release asset, verify its sha256, upload it over SFTP).
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # The Tauri-free command implementations (fs, search, git) the local arms
-# call, the same code hut-server runs on a remote host. Without its `pty`
+# call, the same code conch-server runs on a remote host. Without its `pty`
 # feature (portable-pty) here: the desktop table below turns it back on, and
 # iOS/Android keep only the pane names the remote path shares.
 hut-core = { path = "crates/hut-core", default-features = false }
 # The wire protocol, install planner, manifest and recovery policy that
 # src/remote/ drives (the SSH install, `th remote doctor`).
 hut-proto = { path = "crates/hut-proto" }
-# RemoteClient and the Transport trait: SSH workspaces reach hut-server
+# RemoteClient and the Transport trait: SSH workspaces reach conch-server
 # through src/remote/session.rs over an SshTransport (src/remote/transport.rs).
 hut-client = { path = "crates/hut-client" }
 # `devtools` keeps the webview inspector (right-click → Inspect Element) in
@@ -105,9 +105,11 @@ tracing-log = { version = "0.2", default-features = false, features = ["log-trac
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 hut-core = { path = "crates/hut-core", features = ["pty"] }
 # Local panes under shell holders (src/holders.rs): the app runs its own
-# binary as `hold` (hut_server::hold) and finds holders through
-# hut_server::holders.
-hut-server = { path = "crates/hut-server" }
+# binary as `hold` (conch_server::hold) and finds holders through
+# conch_server::holders. No `pam` feature: password admission (libpam, dynamic)
+# is the server's alone, and the desktop app links no libpam (Linux CI and
+# release runners need no libpam-dev for it).
+conch-server = { path = "crates/conch-server", default-features = false }
 portable-pty = "0.9"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
@@ -178,7 +180,7 @@ bytes = "1" # ChannelMsg payloads in the exec-fold tests; already in the graph v
 # tested against.
 hut-proto = { path = "crates/hut-proto", features = ["fake"] }
 # A holder's Snapshot painted, to check what a re-attach shows; temp dirs for
-# its sockets. Both already in the graph through hut-server.
+# its sockets. Both already in the graph through conch-server.
 vt100 = "0.18"
 tempfile = "3"
 # The PQ-only TLS spike (tests/pq_tls_spike.rs, plan conch-direct §3 D2, issue #70):

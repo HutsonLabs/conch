@@ -1,6 +1,6 @@
 //! #36: holder protocol v1 (`hut_proto::hold`).
 //!
-//! v1 is frozen: a newer hut-server talks to an older holder over it for as
+//! v1 is frozen: a newer conch-server talks to an older holder over it for as
 //! long as that holder's shell lives. The golden-bytes tests pin every frame's
 //! exact wire layout, so a change to v1 fails here rather than in the field.
 //! Every test name starts `hold_`, so `cargo test -p hut-proto hold` runs them.

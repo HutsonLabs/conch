@@ -34,8 +34,8 @@
 //! and points every hook there, so nothing installed names the app bundle,
 //! and an app update moves nothing out from under a hook.
 //!
-//! Local projects only. A remote host has no kit (hut-server ships alone,
-//! and no hut-server capability runs one), so the UI skips kit for SSH
+//! Local projects only. A remote host has no kit (conch-server ships alone,
+//! and no conch-server capability runs one), so the UI skips kit for SSH
 //! workspaces rather than showing this machine's answer for them.
 
 use std::io::Read;

@@ -1,11 +1,11 @@
 //! An SSH workspace's watches, language servers and git status service
-//! served by hut-server, as the app's own events (docs/plans/remote-server.md,
+//! served by conch-server, as the app's own events (docs/plans/remote-server.md,
 //! Phase 6 on the client side: T6.1, T6.2, rehydration from T5.6, and §4
 //! "Keep a way in").
 //!
 //! The app (`th web`, `support::daemon`) routes every SSH command whose cap
 //! table route is `fs`, `search`, `git`, `watch`, `lsp` or `agents` through
-//! the workspace's hut-server session, including git's pushers
+//! the workspace's conch-server session, including git's pushers
 //! (`git_status_watch`/`unwatch`/`poke`, `watch_worktrees`), and the
 //! conn-less `fs_unwatch`/`fs_watch_files` to the host their client's watch
 //! lives on. What the server pushes (`fs://changed`, `lsp://diagnostics`,
@@ -17,15 +17,15 @@
 //! daemon still holding everything and replays nothing.
 //!
 //! SSH terminals are the exception, exactly as in Zed: `pty_spawn` keeps
-//! its own SSH channel, so a terminal opens while hut-server is
+//! its own SSH channel, so a terminal opens while conch-server is
 //! down or not even installed.
 //!
 //! Two carriers:
-//! - `server_mem`: the app runs the local `hut-server` over `MemTransport`
+//! - `server_mem`: the app runs the local `conch-server` over `MemTransport`
 //!   (`HUT_REMOTE_MEM_SERVER`) in a home of its own; no docker needed, but
 //!   it boots the app like every suite that does.
 //! - SSH: the sshd fixture in its own scope (`events`), with the real
-//!   cross-built `hut-server` installed from the fixture's asset server.
+//!   cross-built `conch-server` installed from the fixture's asset server.
 //!   The oracle reaches the host with `docker exec`.
 //!
 //! Gated behind `HUT_SSH_IT=1`; the SSH cases run one at a time.
@@ -85,23 +85,23 @@ fn wait_change(c: &mut WsClient, root: &str, dir: &str, timeout: Duration) -> Op
 }
 
 /// Whether one of `ancestors` (process command lines, nearest first) is a
-/// `hut-server run` daemon: the process was started by hut-server, not by
+/// `conch-server run` daemon: the process was started by conch-server, not by
 /// the app's legacy SSH or local arms.
 fn under_daemon(ancestors: &[String]) -> bool {
-    ancestors.iter().any(|a| (a.contains("conch-server") || a.contains("hut-server")) && a.contains(" run "))
+    ancestors.iter().any(|a| (a.contains("conch-server") || a.contains("conch-server")) && a.contains(" run "))
 }
 
 // --- server_mem -------------------------------------------------------------------
 
 /// The ssh alias the mem app's workspace uses. It names no real host: every
-/// SSH conn's session runs the local `hut-server`.
+/// SSH conn's session runs the local `conch-server`.
 const MEM_ALIAS: &str = "hut-events-mem";
 
 fn mem_conn() -> Value {
     json!({ "host": MEM_ALIAS })
 }
 
-/// A fresh app whose SSH workspaces are served by the local `hut-server`
+/// A fresh app whose SSH workspaces are served by the local `conch-server`
 /// in `<home>/remote`, with that directory made.
 fn mem_app(name: &str) -> (Daemon, PathBuf) {
     let opts = DaemonOpts {
@@ -187,7 +187,7 @@ fn server_mem_a_host_change_is_the_apps_fs_event_and_unwatch_follows_the_watch()
 }
 
 /// Language servers for an SSH workspace are the daemon's: the stub runs
-/// under `hut-server run`, and its diagnostics reach the web client as
+/// under `conch-server run`, and its diagnostics reach the web client as
 /// `lsp://diagnostics` exactly as the local arm emits them. The git status
 /// service is the daemon's too: its snapshot arrives as `git://status`.
 #[test]
@@ -270,7 +270,7 @@ fn fixture() -> &'static Fixture {
     FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-events", &[]))
 }
 
-/// One case at a time, on a host with no hut-server running, and a fresh
+/// One case at a time, on a host with no conch-server running, and a fresh
 /// app with no session yet.
 fn start(fx: &Fixture, name: &str) -> (MutexGuard<'static, ()>, Daemon) {
     let guard = serial();
@@ -446,7 +446,7 @@ fn ssh_a_restarted_daemon_is_given_back_the_watches_and_documents() {
 }
 
 /// Plan §4, "Keep a way in": an SSH terminal is its own SSH channel, not
-/// the server's. With no hut-server installed or running on the
+/// the server's. With no conch-server installed or running on the
 /// host, a terminal still opens and runs, and opening it installs and
 /// starts nothing.
 #[test]
@@ -474,7 +474,7 @@ fn ssh_a_terminal_opens_while_the_server_is_down() {
     }
     assert!(seen.contains("hut-42"), "the shell ran the command: {seen:?}");
 
-    assert!(proxies(fx).is_empty(), "a terminal starts no hut-server: {:?}", proxies(fx));
+    assert!(proxies(fx).is_empty(), "a terminal starts no conch-server: {:?}", proxies(fx));
     assert!(daemons(fx).is_empty(), "{:?}", daemons(fx));
     assert!(!fx.exists(&fx.default_binary()), "a terminal installs nothing");
     let state = call(&mut c, "remote_state", json!({})).expect("remote_state");

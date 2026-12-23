@@ -2,7 +2,7 @@
 // screenshot run (bun ui/e2e/mobileShots.js): an iPhone-sized page on
 // `?mobile=1`, two connected servers and one that isn't, three projects, a
 // device key, and a shell whose prompt announces itself (OSC 133), as a
-// held shell on a host does with shell integration on (hut-server hold
+// held shell on a host does with shell integration on (conch-server hold
 // --shell-integration). `bootPhone(pw, { world: "iphone" })` boots on the
 // iPhone mockups' world instead (iphoneWorld.js: studio, box and pi down, their
 // projects and agents in every state), the world the redesign's suites pin.

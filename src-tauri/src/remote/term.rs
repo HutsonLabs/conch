@@ -1,7 +1,7 @@
-// A host's holder pane shown over the workspace's hut-server session when
+// A host's holder pane shown over the workspace's conch-server session when
 // it advertises `term`, and over the pane's own SSH channel when it doesn't
 // (#48; docs/hut-server-next.html, phase 2 "term cap", and the crash story:
-// "the app switches each pane to its own SSH channel running hut-server
+// "the app switches each pane to its own SSH channel running conch-server
 // attach, straight to the holder ... panes move back to the term cap").
 //
 // remote::holders makes sure the pane's holder is up (over `ssh exec`, so it
@@ -12,7 +12,7 @@
 //   pane is `term.attach`ed over it and its `term.output` painted, so a
 //   host's panes share one channel. A fresh pane is `term.resize`d to the
 //   tab, its `term.snapshot` painted, and attached from the snapshot's seq.
-// - Channel: otherwise the pane's own PTY channel execs `hut-server attach
+// - Channel: otherwise the pane's own PTY channel execs `conch-server attach
 //   --seq-marks` (remote::holders::attach_cmd), fresh, or with `--from-seq`
 //   when it takes over mid-session.
 // - The pane counts `rendered`, the holder seq of the next byte the tab has
@@ -48,7 +48,7 @@
 //   size it: going back to the cap doesn't (#55). `term.resized`, the
 //   holder's size whoever set it, goes to the tab as `pty://size`, on
 //   either transport, for the page to tell another client's size from its
-//   own (ui/src/resizePolicy.js). A channel's `hut-server attach` sizes
+//   own (ui/src/resizePolicy.js). A channel's `conch-server attach` sizes
 //   the holder to its PTY as it starts: a switch to the channel does.
 // - Program status (OSC 7501, #61): `term.status`, the pane's records
 //   whole, goes to the tab as `pty://status` whichever transport carries
@@ -106,7 +106,7 @@ pub(crate) enum Sent {
     Unknown(String),
 }
 
-/// The workspace's hut-server session, as a pane sees it.
+/// The workspace's conch-server session, as a pane sees it.
 pub(crate) trait Cap: Send + Sync {
     /// Whether the session can carry the pane now: `Connected`, `term`
     /// negotiated.
@@ -123,7 +123,7 @@ pub(crate) trait Cap: Send + Sync {
     fn request(&self, cmd: &str, args: Value) -> Sent;
 }
 
-/// Opens a pane's own channel: `hut-server attach` from `from_seq` (fresh
+/// Opens a pane's own channel: `conch-server attach` from `from_seq` (fresh
 /// when `None`), at `size`, its output and end to `out`.
 pub(crate) trait Channels: Send + Sync {
     fn open(&self, from_seq: Option<u64>, size: PtyGrid, out: Arc<ChannelOut>) -> Result<Arc<dyn Channel>, String>;
@@ -809,7 +809,7 @@ impl ChannelOut {
 
 // --- The app's side: a host's session, its panes, the SSH channel, the tab ---
 
-/// A host's hut-server session as its holder panes see it, and the panes
+/// A host's conch-server session as its holder panes see it, and the panes
 /// shown on that host: one per `SshConn::key`, made by whichever comes
 /// first, the session ([`watch`]) or a pane ([`open_remote`]).
 pub(crate) struct HostLink {
@@ -1093,7 +1093,7 @@ impl Screen for TabScreen {
 }
 
 /// A pane's own PTY channel on the workspace's SSH connection, running
-/// `hut-server attach --seq-marks` (from a seq when it takes over).
+/// `conch-server attach --seq-marks` (from a seq when it takes over).
 struct SshChannels {
     app: tauri::AppHandle,
     conn: crate::ssh::SshConn,
@@ -1689,28 +1689,28 @@ mod tests {
         assert!(lock(&tab.exits).is_empty());
     }
 
-    // hut_server and its holders are desktop-only (Cargo.toml), so is this.
+    // conch_server and its holders are desktop-only (Cargo.toml), so is this.
     #[cfg(desktop)]
     mod real_holder {
         use super::*;
 
-        // --- The real thing: a holder, hut-server's `Terms`, `hut-server attach` ---
+        // --- The real thing: a holder, conch-server's `Terms`, `conch-server attach` ---
         //
         // remote::holders' stand-in host: `sh` with a temp HOME stands in for
-        // the host, and its `hut-server` re-runs this test binary as the real
-        // hold and attach. The daemon is hut-server's own `Terms` in this
+        // the host, and its `conch-server` re-runs this test binary as the real
+        // hold and attach. The daemon is conch-server's own `Terms` in this
         // process; killing it stops its answers and its pushes.
 
         use crate::remote::holders::tests::{host, run, sh, Reap};
         use std::io::{Read as _, Write as _};
         use std::process::{Child, ChildStdin, Stdio};
 
-        /// hut-server's term cap over the stand-in's holders, as a session that
+        /// conch-server's term cap over the stand-in's holders, as a session that
         /// can lose its daemon and get a fresh one.
         struct Daemon {
-            dir: hut_server::holders::HoldersDir,
+            dir: conch_server::holders::HoldersDir,
             /// The live daemon's `Terms`, and its number.
-            terms: Mutex<Option<(Arc<hut_server::term::Terms>, u64)>>,
+            terms: Mutex<Option<(Arc<conch_server::term::Terms>, u64)>>,
             epoch: AtomicU64,
             pane: Mutex<Weak<TermPane>>,
             /// The session is down while its daemon lives on (a sleep, a link
@@ -1722,7 +1722,7 @@ mod tests {
         }
 
         impl Daemon {
-            fn new(dir: hut_server::holders::HoldersDir) -> Arc<Daemon> {
+            fn new(dir: conch_server::holders::HoldersDir) -> Arc<Daemon> {
                 Arc::new(Daemon {
                     dir,
                     terms: Mutex::default(),
@@ -1750,7 +1750,7 @@ mod tests {
                         pane.on_cap_event(name, payload);
                     }
                 };
-                *lock(&self.terms) = Some((Arc::new(hut_server::term::Terms::new(self.dir.clone(), Arc::new(sink))), n));
+                *lock(&self.terms) = Some((Arc::new(conch_server::term::Terms::new(self.dir.clone(), Arc::new(sink))), n));
                 self.changed();
             }
 
@@ -1785,7 +1785,7 @@ mod tests {
             }
         }
 
-        /// `hut-server attach` run by the stand-in host's `sh`, its stdin the
+        /// `conch-server attach` run by the stand-in host's `sh`, its stdin the
         /// channel's input. Closing it ends attach as the app's closing its
         /// channel does.
         struct ShChannels {
@@ -1901,13 +1901,13 @@ mod tests {
                 .replacen(" hold --pane", &format!(" hold {extra} --pane"), 1);
             let (_, err, code) = run(home, &script);
             assert_eq!(code, 0, "spawn: {err}");
-            let env = hut_server::paths::PathEnv {
+            let env = conch_server::paths::PathEnv {
                 home: home.into(),
                 xdg_data_home: None,
                 xdg_runtime_dir: None,
                 uid: unsafe { libc::getuid() },
             };
-            let daemon = Daemon::new(hut_server::holders::HoldersDir::resolve_with(&env, false));
+            let daemon = Daemon::new(conch_server::holders::HoldersDir::resolve_with(&env, false));
             daemon.start();
             let channels = Arc::new(ShChannels {
                 home: home.into(),
@@ -1933,7 +1933,7 @@ mod tests {
             /// The holder's `term.snapshot` screen, as VT.
             fn holder_vt(&self) -> Vec<u8> {
                 let dir = self.daemon.dir.clone();
-                let terms = Arc::new(hut_server::term::Terms::new(dir, Arc::new(|_: &str, _: Value| {})));
+                let terms = Arc::new(conch_server::term::Terms::new(dir, Arc::new(|_: &str, _: Value| {})));
                 let v = terms.run(proto::SNAPSHOT, &json!({ "pane": self.pane.pane })).expect("the holder's snapshot");
                 serde_json::from_value::<Snapshot>(v).unwrap().screen_vt
             }

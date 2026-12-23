@@ -4,7 +4,7 @@
 //!
 //! The hover and diagnostics expectations are the conformance suite's
 //! (tests/remote_conformance.rs, `lsp_*`), byte for byte. The rest pins
-//! the app's lsp.rs behavior that hut-server depends on: one `initialize`
+//! the app's lsp.rs behavior that conch-server depends on: one `initialize`
 //! per (root, command) however often it's asked for (T6.2), full-text
 //! document sync with close, the status book and its `lsp://status`
 //! events, and a crashed server reported and replaced.

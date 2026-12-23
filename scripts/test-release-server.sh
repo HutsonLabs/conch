@@ -51,7 +51,7 @@ PUBLISH="$ROOT/scripts/publish-release.sh"
 RELEASE="$ROOT/scripts/release.sh"
 COMMITTED="$ROOT/src-tauri/conch-server-manifest.json"
 TARGETS=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin)
-VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/src-tauri/crates/hut-server/Cargo.toml" | head -1)"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/src-tauri/crates/conch-server/Cargo.toml" | head -1)"
 
 BUILD_IT=1
 [[ "${1:-}" == "--no-build" ]] && BUILD_IT=0

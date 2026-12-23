@@ -11,7 +11,7 @@
 // own login is the identity, which the host's tailscaled checks (WhoIs)
 // before the listener reads a byte.
 //
-// Turning it on from a device that has SSH to the host runs `hut-server
+// Turning it on from a device that has SSH to the host runs `conch-server
 // tailnet on --json` there (installing the server first, as a connect
 // would) and records what it reports: the host's tailnet IPv4 address
 // (`addresses`), not its MagicDNS name. The status only has the addresses,
@@ -42,7 +42,7 @@ pub const FILE: &str = "tailnet-hosts.json";
 /// How long a probe waits for the listener's answer to `Hello`.
 pub const PROBE_WAIT: Duration = Duration::from_secs(5);
 
-/// How long `hut-server tailnet on|off` may take on the host.
+/// How long `conch-server tailnet on|off` may take on the host.
 const EXEC_WAIT: Duration = Duration::from_secs(20);
 
 /// Each host's tailnet listener, as this device knows it.
@@ -92,7 +92,7 @@ impl TailnetHosts {
     }
 }
 
-/// `hut-server tailnet … --json`.
+/// `conch-server tailnet … --json`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct HostStatus {
     pub tailnet: String,
@@ -119,7 +119,7 @@ pub fn pick_target(status: &HostStatus) -> Result<Target, String> {
     }
 }
 
-/// Run `hut-server tailnet <verb> --json` on `conn`'s host with the binary
+/// Run `conch-server tailnet <verb> --json` on `conn`'s host with the binary
 /// a connect installs (installing it first if need be).
 fn host_tailnet(ssh: &SshManager, conn: &SshConn, opts: &super::install::InstallOptions, verb: &str) -> Result<HostStatus, String> {
     let installed = super::install::install(ssh, conn, opts, &mut |_| {}).map_err(|e| e.detail)?;

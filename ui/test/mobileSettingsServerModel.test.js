@@ -12,7 +12,7 @@ const PI_ERR = { stage: "connect", kind: "transient", retryable: true, remedy: "
 const a = (id, path, connection = STUDIO) => ({ id, path, connection });
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl hutson@iphone";
 
-test("a connected server: Connected (to hut-server), its address, its projects with their branches; no Reconnect", () => {
+test("a connected server: Connected (to conch-server), its address, its projects with their branches; no Reconnect", () => {
   const p = serverPage({
     key: "k", conn: STUDIO, name: "studio", address: "hutson@studio", entry: { state: "connected" },
     projects: [a("termhut", "/Users/hutson/code/term.hut"), a("dotfiles", "/Users/hutson/code/dotfiles/")],

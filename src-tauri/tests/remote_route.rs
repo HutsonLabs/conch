@@ -1,10 +1,10 @@
-//! An SSH workspace served by hut-server, end to end
+//! An SSH workspace served by conch-server, end to end
 //! (docs/plans/remote-server.md, T3.2, C4.1/D4.1).
 //!
 //! The app (`th web`, `support::daemon`) is pointed at an sshd fixture host
 //! and sent the same invoke frames the frontend sends. Its first `fs`,
 //! `search` or `git` command for the host must:
-//! - install the real `hut-server` (cross-built, served by the fixture's
+//! - install the real `conch-server` (cross-built, served by the fixture's
 //!   release-asset server) with `src/remote/install.rs`;
 //! - open ONE exec channel on the pooled SSH connection running
 //!   `<binary> proxy --identifier <workspace>` (`SshTransport`);
@@ -27,10 +27,10 @@
 //! Panes held by shell holders on the host (#43, src/remote/holders.rs) are
 //! the other route: `pty_spawn` with a pane
 //! id keeps its own SSH channel (`Route::SshTerminal`), which runs
-//! `hut-server attach` (installing hut-server and starting the pane's
-//! `hut-server hold` over exec channels first). The
+//! `conch-server attach` (installing conch-server and starting the pane's
+//! `conch-server hold` over exec channels first). The
 //! pane survives a dropped connection, an app restart and the daemon being
-//! killed (it never needs the daemon), a plain `ssh -t host hut-server
+//! killed (it never needs the daemon), a plain `ssh -t host conch-server
 //! attach <pane>` joins the same shell (#45), and a legacy pane, left in the
 //! host's old tmux server from before holders, is attached where it is.
 //! A browser never gets persistent shells, so these cases start the app with
@@ -38,7 +38,7 @@
 //! webview gets them.
 //!
 //! Gated behind `HUT_SSH_IT=1`, in its own fixture scope (`route`), because
-//! the cases kill hut-server processes on the host. They run one at a time.
+//! the cases kill conch-server processes on the host. They run one at a time.
 //!
 //! ```sh
 //! HUT_SSH_IT=1 cargo test --test remote_route
@@ -74,7 +74,7 @@ fn no_sftp() -> &'static Fixture {
     FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-route-no-sftp", &["--no-sftp"]))
 }
 
-/// One case at a time, on a host with no hut-server running, and a fresh
+/// One case at a time, on a host with no conch-server running, and a fresh
 /// app with no session yet.
 fn start(fx: &Fixture, name: &str) -> (MutexGuard<'static, ()>, Daemon) {
     let guard = serial();
@@ -103,7 +103,7 @@ fn the_first_command_installs_the_server_and_starts_one_proxy() {
     let mut obs = app.client();
     let mut c = app.client();
 
-    let listing = call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("fs_list over hut-server");
+    let listing = call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("fs_list over conch-server");
     assert!(listing["entries"].as_array().is_some_and(|e| !e.is_empty()), "{listing}");
 
     assert!(fx.exists(&fx.default_binary()), "the first command installed {}", fx.default_binary());
@@ -590,7 +590,7 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
     let app1 = pane_app("route-held-1", fx);
     let mut c = app1.client();
 
-    // First open: hut-server is installed, the pane's holder started, the
+    // First open: conch-server is installed, the pane's holder started, the
     // channel attached to it.
     spawn_pane(&mut c, fx, term, pane);
     type_in(&mut c, term, "echo held-$((6*7))\n");
@@ -670,7 +670,7 @@ fn a_holder_pane_keeps_working_when_the_daemon_dies() {
     assert_eq!(holder_pid(fx, pane), Some(pid), "the same holder");
 }
 
-/// `ssh -t host hut-server attach <pane>`, from a plain terminal with no
+/// `ssh -t host conch-server attach <pane>`, from a plain terminal with no
 /// term.hut in it, joins the shell the app's tab is on: it paints the
 /// screen, what either side types the other sees, and detaching with `~.`
 /// leaves the shell (and the tab) running.

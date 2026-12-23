@@ -79,7 +79,7 @@ export const FIRST_RUN = {
   help: "How Conch connects",
 };
 
-/// The first run's help: signing in is the first step; hut-server after.
+/// The first run's help: signing in is the first step; conch-server after.
 /// (The word SSH stays out: ui/test/remoteNaming.test.js keeps it to the
 /// connect stage and the key strings.)
 export const HOW_IT_CONNECTS = [

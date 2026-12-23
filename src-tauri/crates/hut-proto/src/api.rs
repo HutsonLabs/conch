@@ -1,4 +1,4 @@
-// `th api list` / `th api describe` (#60): every method a hut-server daemon
+// `th api list` / `th api describe` (#60): every method a conch-server daemon
 // knows, with its request class and a JSON example, generated from the cap
 // table (`caps.rs`) so the listing can't drift from what routes and resends.
 //
@@ -9,18 +9,18 @@
 // app, or an SSH workspace's own channel), its class, whether the daemon
 // answers it (its capability is among those the daemon serves), and an
 // example of its args (a request) or payload (an event) from [`example`].
-// hut-server adds its `ctl.sock` verbs (`th split/send/read/wait`) in front
+// conch-server adds its `ctl.sock` verbs (`th split/send/read/wait`) in front
 // and answers the whole list over `ctl.sock`, so `th api` shows what the
 // running daemon serves rather than what `th`'s own build would.
 //
 // The examples are what keeps the shapes honest: this crate's tests parse
-// every `term.*` example into its `term.rs` type, and hut-server's parse the
+// every `term.*` example into its `term.rs` type, and conch-server's parse the
 // layout and ctl examples into theirs and check every dispatch example's
 // keys against the args its handler reads. A row with no example fails the
 // tests, so a new row can't be listed without one.
 //
 // A served command's args are the dispatch command's (camelCase) without
-// `conn`, which only routes (hut-server `handlers.rs`); a row the app runs
+// `conn`, which only routes (conch-server `handlers.rs`); a row the app runs
 // itself (local-only, or a terminal on its SSH channel) takes the web
 // dispatch's args, `conn` included.
 

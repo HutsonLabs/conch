@@ -39,7 +39,7 @@ export { SERVERS };
 /// Is each of `names` installed on `conn`'s host (null: here) — cached for
 /// the run per host, since the answer only changes when the user installs
 /// something (probeFresh is for then). One call answers the batch: nav_probe
-/// here, lsp_install_probe on an ssh host's hut-server — the same
+/// here, lsp_install_probe on an ssh host's conch-server — the same
 /// hut_core::toolpath search either way, the one the launch makes.
 const probes = createProbeCache((names, conn) =>
   conn?.host

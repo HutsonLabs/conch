@@ -1,9 +1,9 @@
-// The `HUT_BUILD_REMOTE_SERVER` dev path: build hut-server from this checkout
+// The `HUT_BUILD_REMOTE_SERVER` dev path: build conch-server from this checkout
 // for the probed host and upload it, instead of installing a release asset
 // (docs/plans/remote-server.md, "Dev override" row and F2.1).
 //
 // Released binaries only match the committed conch-server-manifest.json until
-// hut-server's source changes, so agents, CI and the ServerSsh conformance
+// conch-server's source changes, so agents, CI and the ServerSsh conformance
 // mode need a sanctioned way to put a fresh build on a host.
 // Zed's is `ZED_BUILD_REMOTE_SERVER` (zed `crates/remote/src/transport.rs`,
 // `build_remote_server_from_source`), and this copies its rules:
@@ -18,7 +18,7 @@
 // path runs only when the variable is set to a non-empty value, because it is
 // the one path that skips the manifest hash check (`manifest::Source::
 // DevBuild`) and that must never happen by accident. Zed's `nomusl` has no
-// counterpart: hut-server only targets musl on Linux.
+// counterpart: conch-server only targets musl on Linux.
 //
 // The installer consults `plan` before `install::plan_install`, as Zed does:
 // a dev build is uploaded and extracted like a locally downloaded asset and
@@ -63,7 +63,7 @@ impl DevBuild {
             Cargo::Build => "build",
             Cargo::Zigbuild => "zigbuild",
         };
-        [subcommand, "--package", "hut-server", "--target", self.target.triple(), "--target-dir"]
+        [subcommand, "--package", "conch-server", "--target", self.target.triple(), "--target-dir"]
             .into_iter()
             .map(str::to_string)
             .chain([target_dir.to_string_lossy().into_owned()])
@@ -83,7 +83,7 @@ pub fn reuses_existing(value: Option<&str>) -> bool {
     matches!(value, Some("false" | "no" | "off" | "0"))
 }
 
-/// Decide whether to build hut-server from source for `target`.
+/// Decide whether to build conch-server from source for `target`.
 ///
 /// `value` is `HUT_BUILD_REMOTE_SERVER` (`None` when unset), `host` is
 /// `Target::host()`, and `binary_exists` is whether the host already has the

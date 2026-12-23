@@ -1,6 +1,6 @@
-// What a live shell holder (`hut-server hold`) says about itself: the
-// record in its lock file, which `hut-server holders --json` lists. Here
-// rather than in hut-server so a client that only reads a host's listing
+// What a live shell holder (`conch-server hold`) says about itself: the
+// record in its lock file, which `conch-server holders --json` lists. Here
+// rather than in conch-server so a client that only reads a host's listing
 // (the app, a phone's included) needn't link the server. Not part of the
 // holder protocol (hold.rs): a record is read off disk or out of a listing,
 // never framed.
@@ -22,7 +22,7 @@ pub struct HolderRecord {
     pub pid: u32,
     /// The shell it runs (its session and process group leader).
     pub shell_pid: u32,
-    /// The hut-server version the holder runs from.
+    /// The conch-server version the holder runs from.
     pub version: String,
     /// The directory the shell started in.
     pub cwd: String,

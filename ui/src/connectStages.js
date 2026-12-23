@@ -78,7 +78,7 @@ export function stageRows(seen, { error = null, done = false } = {}) {
 //
 // SSH is only how the connect starts (owner, 2026-12): the first stage says
 // SSH ("Connecting over SSH", "Signed in over SSH"); every later one names
-// hut-server, whose connection it is from then on.
+// conch-server, whose connection it is from then on.
 
 /// The connect folds, in order: `{ id, of: [status ids], label, done, needs? }`.
 /// `label` is the stage as it runs (or waits); `done` once it has. `needs`:

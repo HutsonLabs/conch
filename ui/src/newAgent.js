@@ -675,7 +675,7 @@ class NewAgentDialog {
 
   /// Offer Claude trust for the launch's folder on this machine. The dialog's
   /// path may be `~`-relative; the backend resolves it (resolve_local_dir).
-  /// A server's folder is its own hut-server's to trust (the project menu's
+  /// A server's folder is its own conch-server's to trust (the project menu's
   /// row): the local check can't read that host's ~/.claude.json.
   async offerTrust(cwd, conn) {
     if (conn || !cwd) return;

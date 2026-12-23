@@ -3,23 +3,23 @@
 // same backend on this machine.
 //
 // Making, listing and stopping panes runs over the workspace's pooled SSH
-// connection, never the hut-server session, so a pane opens and keeps
+// connection, never the conch-server session, so a pane opens and keeps
 // working with the daemon down or not yet started (Route::SshTerminal). Showing one is remote::term's (#48): over the
 // session when it advertises `term`, else over the attach below:
 //
-// - The binary is the installed, SHA-checked `hut-server` (install.rs), at
+// - The binary is the installed, SHA-checked `conch-server` (install.rs), at
 //   the path its install resolved. A host that hasn't got it is installed
 //   first, as the daemon's first connect does; the path is kept per host
 //   for the run (and forgotten when it stops executing). A host it can't be
 //   installed on gets plain shells (`holders_probe_remote`).
-// - Spawn: `hut-server hold --pane <id> …` started over an exec channel
+// - Spawn: `conch-server hold --pane <id> …` started over an exec channel
 //   (backgrounded with its stdio closed, so the channel ends; the holder is
 //   in a session of its own), which waits until the holder is listed. A
 //   holder that lost the race to another (EXIT_PANE_HELD) is as good. With
 //   the `shellIntegration` setting on (shells::integration_on) it is told
 //   `--shell-integration`, so the host's login shell gets the OSC 133 / 7
-//   marks a local one does (hut_server::hold::integrate).
-// - Attach: the pane's PTY channel execs `hut-server attach <id> --escape
+//   marks a local one does (conch_server::hold::integrate).
+// - Attach: the pane's PTY channel execs `conch-server attach <id> --escape
 //   none --seq-marks`. Every spawn is a fresh attach: the tab's xterm is
 //   reset on every spawn (terminals.js), so the screen comes back from the
 //   holder's snapshot, then live. The seq marks are taken out before the
@@ -37,7 +37,7 @@
 //
 // - Reading a pane's screen (the Sessions view's agent cards): its holder's
 //   snapshot as text (hut_core::screen), from the session's `term.snapshot`
-//   when the term cap carries the host, else `hut-server holders --screen`
+//   when the term cap carries the host, else `conch-server holders --screen`
 //   over SSH; a legacy pane's from its window.
 //
 // Watching another term.hut's pane (crate::Watch) reaches only a legacy
@@ -63,7 +63,7 @@ const PANES_DIR: &str = "panes";
 const PROJECTS_MARK: &str = "#hut-projects";
 const LEGACY_MARK: &str = "#hut-legacy";
 
-/// How long a new holder has to show up in `hut-server holders`: 100 polls
+/// How long a new holder has to show up in `conch-server holders`: 100 polls
 /// of 50 ms.
 const SPAWN_POLLS: u32 = 100;
 
@@ -89,7 +89,7 @@ fn forget_bin(conn: &SshConn, bin: &str) {
     }
 }
 
-/// The host's installed hut-server: the one this run verified, or a fresh
+/// The host's installed conch-server: the one this run verified, or a fresh
 /// install with the window's `remote.*` settings, one at a time per host
 /// alongside the workspace session's own (transport::serialized_install).
 pub(crate) fn server_bin(ssh: &SshManager, conn: &SshConn) -> Result<String, RemoteError> {
@@ -149,14 +149,14 @@ fn failed(what: &str, err: &str, code: i32) -> String {
 
 // --- Scripts ---------------------------------------------------------------------
 
-/// `"pane":"<id>"` as `hut-server holders --json` writes it (serde_json,
+/// `"pane":"<id>"` as `conch-server holders --json` writes it (serde_json,
 /// compact): a fixed string `grep -F` finds a pane's record by. A pane id
 /// is check_session's [A-Za-z0-9_-], so it needs no JSON escaping.
 fn record_needle(pane: &str) -> String {
     format!("\"pane\":\"{pane}\"")
 }
 
-/// Lists the host's panes: `hut-server holders --json`, then each holder
+/// Lists the host's panes: `conch-server holders --json`, then each holder
 /// pane's project (`PROJECTS_MARK`, `<id>\t<project>` lines), then the
 /// legacy panes (`LEGACY_MARK`, the same lines; legacy_tmux.rs, nothing on
 /// a host with none). Fails only with the holders listing.
@@ -413,7 +413,7 @@ pub(crate) fn kill_remote(ssh: &SshManager, conn: &SshConn, sessions: &[String])
 
 /// A host's pane's screen as text, with up to `history` lines above it
 /// (shells::pane_capture_remote): the holder's snapshot over the session's
-/// term cap when it carries the host, else read by the host's hut-server
+/// term cap when it carries the host, else read by the host's conch-server
 /// over SSH; a legacy pane's from its window. Read only.
 pub(crate) fn capture_remote(ssh: &SshManager, conn: &SshConn, pane: &str, history: u32) -> Result<String, String> {
     check_session(pane)?;
@@ -445,7 +445,7 @@ pub struct HoldersInfo {
     pub reason: Option<String>,
 }
 
-/// Can `conn`'s host hold panes: is hut-server installed there, installing
+/// Can `conn`'s host hold panes: is conch-server installed there, installing
 /// it if not.
 ///
 /// A host that answered "no" is an ordinary host whose panes are
@@ -516,12 +516,12 @@ pub(super) mod tests {
         // A host with no legacy panes lists holders alone.
         let bare = HostPanes::parse(&format!("[]\n{PROJECTS_MARK}\n{LEGACY_MARK}\n")).unwrap();
         assert_eq!((bare.raw().as_str(), plan(&bare, "hut_a")), ("", Plan::Spawn));
-        assert!(HostPanes::parse("sh: hut-server: not found").is_err());
+        assert!(HostPanes::parse("sh: conch-server: not found").is_err());
     }
 
     #[test]
     fn a_hosts_holder_says_its_foreground_program_so_the_panel_can_call_it_idle() {
-        // As `hut-server holders --json` lists it: the program in the
+        // As `conch-server holders --json` lists it: the program in the
         // terminal's foreground, which the page reads from the command
         // field as it does a tmux window's (shellSessions.js isIdle).
         let at_prompt = HolderRecord { foreground: Some("zsh".into()), ..record("hut_a", 10, 11) };
@@ -553,7 +553,7 @@ pub(super) mod tests {
         );
     }
 
-    // hut_server and its holders are desktop-only (Cargo.toml), so is this.
+    // conch_server and its holders are desktop-only (Cargo.toml), so is this.
     #[cfg(desktop)]
     pub(in crate::remote) use stand_in_host::{host, run, sh, Reap};
     #[cfg(desktop)]
@@ -562,9 +562,9 @@ pub(super) mod tests {
 
         // --- The scripts, run: `sh` on this machine stands in for the host ---
         //
-        // A stand-in `hut-server` (a shell script) re-runs this test binary as
+        // A stand-in `conch-server` (a shell script) re-runs this test binary as
         // one (`server_entry`), so `hold`, `attach` and `holders` are the real
-        // hut_server code. Its HOME is a temp dir, so its holders dir is too.
+        // conch_server code. Its HOME is a temp dir, so its holders dir is too.
 
         /// Not a test of its own: the stand-in's body. Its args come in
         /// HUT_TEST_ARG_<n>, and its real stdout as fd 3 (libtest's own lines
@@ -581,17 +581,17 @@ pub(super) mod tests {
                 Some("holders") => {
                     let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
                     match flag("--screen") {
-                        Some(pane) => exit_code(hut_server::attach::print_screen(
+                        Some(pane) => exit_code(conch_server::attach::print_screen(
                             None,
                             &pane,
                             flag("--history").map_or(0, |h| h.parse().unwrap()),
                         )),
-                        None => exit_code(hut_server::attach::list(None, args.iter().any(|a| a == "--json"))),
+                        None => exit_code(conch_server::attach::list(None, args.iter().any(|a| a == "--json"))),
                     }
                 }
                 Some("attach") => {
                     let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
-                    exit_code(hut_server::attach::run(hut_server::attach::AttachArgs {
+                    exit_code(conch_server::attach::run(conch_server::attach::AttachArgs {
                         pane: args[1].clone(),
                         from_seq: flag("--from-seq").map(|s| s.parse().unwrap()),
                         escape: None,
@@ -599,7 +599,7 @@ pub(super) mod tests {
                         dir: None,
                     }))
                 }
-                other => panic!("the stand-in hut-server got {other:?}"),
+                other => panic!("the stand-in conch-server got {other:?}"),
             };
             std::process::exit(code);
         }
@@ -608,11 +608,11 @@ pub(super) mod tests {
             [0, 1, 80, 81, 82].into_iter().find(|&n| code == std::process::ExitCode::from(n as u8)).unwrap_or(1)
         }
 
-        /// A temp HOME with the stand-in at `<home>/bin/hut-server`.
+        /// A temp HOME with the stand-in at `<home>/bin/conch-server`.
         pub(in crate::remote) fn host() -> (tempfile::TempDir, String) {
             // Short, under /tmp: the holders' socket paths must fit sun_path.
             let home = tempfile::Builder::new().prefix("hh").tempdir_in("/tmp").unwrap();
-            let bin = home.path().join("bin/hut-server");
+            let bin = home.path().join("bin/conch-server");
             std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
             let exe = std::env::current_exe().unwrap();
             std::fs::write(
@@ -655,13 +655,13 @@ pub(super) mod tests {
         pub(in crate::remote) struct Reap(pub(in crate::remote) tempfile::TempDir);
         impl Drop for Reap {
             fn drop(&mut self) {
-                let env = hut_server::paths::PathEnv {
+                let env = conch_server::paths::PathEnv {
                     home: self.0.path().into(),
                     xdg_data_home: None,
                     xdg_runtime_dir: None,
                     uid: unsafe { libc::getuid() },
                 };
-                let dir = hut_server::holders::HoldersDir::resolve_with(&env, false);
+                let dir = conch_server::holders::HoldersDir::resolve_with(&env, false);
                 for r in dir.list().unwrap_or_default() {
                     unsafe {
                         libc::killpg(r.shell_pid as libc::pid_t, libc::SIGKILL);
@@ -752,7 +752,7 @@ pub(super) mod tests {
                 return;
             }
             let home = tempfile::tempdir().unwrap();
-            let bin = home.path().join("hut-server");
+            let bin = home.path().join("conch-server");
             std::fs::write(&bin, "#!/bin/sh\necho '[]'\n").unwrap();
             std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let out = Command::new("/bin/zsh")

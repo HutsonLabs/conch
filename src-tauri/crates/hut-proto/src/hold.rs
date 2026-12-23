@@ -1,5 +1,5 @@
-// Holder protocol: what hut-server (or `hut-server attach`) says to a shell
-// holder (`hut-server hold`) over the holder's Unix socket
+// Holder protocol: what conch-server (or `conch-server attach`) says to a shell
+// holder (`conch-server hold`) over the holder's Unix socket
 // (docs/hut-server-next.html, "Inside a holder").
 //
 // VERSION RULE. v1 never changes: not a field, not a tag, not a meaning. A
@@ -114,7 +114,7 @@ pub struct Info {
     pub pid: u32,
     /// The shell it runs.
     pub shell_pid: u32,
-    /// The hut-server version the holder runs from, e.g. `26.11.3`.
+    /// The conch-server version the holder runs from, e.g. `26.11.3`.
     pub version: String,
     /// The shell's working directory, as far as the holder knows.
     pub cwd: String,

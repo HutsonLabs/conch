@@ -143,11 +143,11 @@ describe("ready (D)", () => {
   test("the projects: names, ~ paths, branches, no duplicates, open ones first", () => {
     const rows = projectRows({
       home: "/home/dev",
-      open: [{ path: "/home/dev/code/hut-server" }],
-      repos: [{ path: "/home/dev/code/vtparse", branch: "perf/table" }, { path: "/home/dev/code/hut-server", branch: "main" }, { path: "/home/dev/dotfiles", branch: "main" }],
+      open: [{ path: "/home/dev/code/conch-server" }],
+      repos: [{ path: "/home/dev/code/vtparse", branch: "perf/table" }, { path: "/home/dev/code/conch-server", branch: "main" }, { path: "/home/dev/dotfiles", branch: "main" }],
     });
     expect(rows).toEqual([
-      { name: "hut-server", path: "/home/dev/code/hut-server", shown: "~/code/hut-server", branch: "main" },
+      { name: "conch-server", path: "/home/dev/code/conch-server", shown: "~/code/conch-server", branch: "main" },
       { name: "vtparse", path: "/home/dev/code/vtparse", shown: "~/code/vtparse", branch: "perf/table" },
       { name: "dotfiles", path: "/home/dev/dotfiles", shown: "~/dotfiles", branch: "main" },
     ]);

@@ -108,7 +108,7 @@ pub fn migrate(home: &Path, holders_live: bool) -> Migration {
 }
 
 /// `link` pointed at `exe`, swapped in atomically when it points elsewhere
-/// (the `conch` and `th` links the app and hut-server keep on the PATH).
+/// (the `conch` and `th` links the app and conch-server keep on the PATH).
 pub fn swap_link(link: &Path, exe: &Path) -> Result<(), CoreError> {
     if std::fs::read_link(link).is_ok_and(|t| t == exe) {
         return Ok(());

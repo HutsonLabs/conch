@@ -13,7 +13,7 @@
 #
 # scripts/release.sh releases the ID of the commit it builds (main's tip): it is the version in
 # tauri.conf.json, the root and every workspace crate's Cargo.toml (so CARGO_PKG_VERSION,
-# hut-server's version, the updater's latest.json, About), the dmg/deb/rpm/flatpak/Arch
+# conch-server's version, the updater's latest.json, About), the dmg/deb/rpm/flatpak/Arch
 # packages and the release tag (with its v: v261215.905.122), and the iOS build's
 # CFBundleVersion (scripts/testflight.sh; its CFBundleShortVersionString is App Store
 # Connect's next marketing version, scripts/asc_beta.py --next-marketing). It is valid semver

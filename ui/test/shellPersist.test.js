@@ -2,7 +2,7 @@
 // definite answer from the host is kept for the run. A probe that could not
 // reach the host — rejected, or timed out — settles "unavailable, retry
 // later" and the next caller asks again; a settled "no" is forgotten when a
-// connection to the host comes up. A host persists on hut-server's shell
+// connection to the host comes up. A host persists on conch-server's shell
 // holders (holders_probe_remote), and this machine always does (#52).
 import { test, expect, beforeAll } from "bun:test";
 import { installDelegatingTauri } from "./support/tauriShim.js";
@@ -52,7 +52,7 @@ let n = 0;
 // A fresh host per test: the caches are module state.
 const host = () => ({ host: `box${++n}`, user: "me", port: 22 });
 const probes = () => calls.filter((c) => c === "holders_probe_remote").length;
-const yes = async () => ({ available: true, path: "/h/hut-server" });
+const yes = async () => ({ available: true, path: "/h/conch-server" });
 
 test("a probe that can't reach the host is not cached: the next call re-probes and attaches", async () => {
   const conn = host();
@@ -73,7 +73,7 @@ test("a probe that can't reach the host is not cached: the next call re-probes a
   expect(sp.sessionFor(PANE, { conn })).toBe(`hut_test1234_${PANE}`);
 });
 
-test("a definite 'no' (hut-server can't be installed there) is kept for the run", async () => {
+test("a definite 'no' (conch-server can't be installed there) is kept for the run", async () => {
   const conn = host();
   const before = probes();
   probe = async () => ({ available: false, reason: "conch-server could not be installed (Probe): unsupported" });

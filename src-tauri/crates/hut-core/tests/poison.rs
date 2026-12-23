@@ -1,6 +1,6 @@
 //! A panic under a shared lock fails one request, not every later one (#13).
 //!
-//! hut-server catches a handler's panic, but the services behind the
+//! conch-server catches a handler's panic, but the services behind the
 //! handlers live as long as the daemon. With `.lock().unwrap()` a panic
 //! while one of their mutexes was held poisoned it, and every later request
 //! that touched it panicked in turn until the daemon was replaced. The git

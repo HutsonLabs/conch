@@ -1,6 +1,6 @@
 // pane_io: the two directions of a terminal pane's bytes, shared by every
 // place that drives a shell (the app's local PTYs and holder attachments,
-// `hut-server hold`, and `pty::Ptys`).
+// `conch-server hold`, and `pty::Ptys`).
 //
 // Input goes through an [`OrderedWriter`]: one thread per pane owns the
 // blocking write, and callers only enqueue. A program that stops reading

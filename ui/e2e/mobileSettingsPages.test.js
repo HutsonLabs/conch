@@ -54,7 +54,7 @@ describe.skipIf(!ready)("Settings › a server, Settings › This iPhone's key",
       // Pushed into Settings: the list gets the screen (settings B, note 1).
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
       expect(await ui.page.isVisible(".m-tacc")).toBe(false);
-      // F3's word, as shape + word; hut-server's connection, never "SSH".
+      // F3's word, as shape + word; conch-server's connection, never "SSH".
       expect(await ui.page.textContent(`${ROW("state")} .m-state`)).toBe("Connected");
       expect(await ui.page.getAttribute(`${ROW("state")} .m-glyph`, "class")).toBe("m-glyph ok");
       expect(await ui.page.getAttribute(ROW("state"), "aria-label")).toBe("Status, Connected");

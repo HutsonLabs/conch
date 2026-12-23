@@ -1,6 +1,6 @@
 // lsp: language servers owned by whoever runs hut-core (plan,
 // "Capabilities": `lsp`), ported from src-tauri/src/lsp.rs's local path
-// for hut-server. The app's own local language servers still run through
+// for conch-server. The app's own local language servers still run through
 // src-tauri/src/lsp.rs; routing them here is B4.1's remaining work.
 //
 // One server process per (launch command, workspace root), spawned on this
@@ -8,7 +8,7 @@
 // behavior is the app's:
 //
 // - `initialize` runs once per server, however many callers race to it;
-//   `initialized` follows it. On hut-server this is what keeps a language
+//   `initialized` follows it. On conch-server this is what keeps a language
 //   server warm across a dropped connection (T6.2: the count stays 1).
 // - Documents are synced full-text: `didOpen` the first time a path is
 //   synced, `didChange` with a bumped version after, `didClose` on close
@@ -28,7 +28,7 @@
 //   nothing, since whoever killed it is telling the story.
 //
 // Everything is blocking and std-only: a reader thread per server routes
-// replies to waiting callers over channels. hut-server calls it from its
+// replies to waiting callers over channels. conch-server calls it from its
 // own worker threads (and the local app will, from its blocking pool).
 
 use std::collections::HashMap;

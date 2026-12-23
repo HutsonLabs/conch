@@ -247,7 +247,7 @@ export function launchKey(cmd, root, conn = null) {
 
 /// Which language servers each open document was synced to, so closing its
 /// tab can close it on each of them (`lsp_close`) and on no other host: a
-/// host's hut-server gives a restarted daemon back only the documents still
+/// host's conch-server gives a restarted daemon back only the documents still
 /// open. A document is `path` on `conn` (the same path on two hosts is two
 /// documents); `take` answers its servers, each `{ root, cmd, conn }` once,
 /// and forgets them.

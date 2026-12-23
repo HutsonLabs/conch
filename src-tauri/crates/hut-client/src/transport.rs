@@ -1,4 +1,4 @@
-// The `Transport` trait: how a `RemoteClient` reaches `hut-server proxy`.
+// The `Transport` trait: how a `RemoteClient` reaches `conch-server proxy`.
 //
 // Zed's `RemoteConnection::start_proxy` runs `proxy --identifier <id>
 // [--reconnect]` on the host (here also `--generation <n>`, the attempt's
@@ -90,7 +90,7 @@ pub struct Attempt {
     pub client: u64,
 }
 
-/// A way to start `hut-server proxy` for one workspace.
+/// A way to start `conch-server proxy` for one workspace.
 pub trait Transport: Send + Sync + 'static {
     /// Start a proxy: a fresh one (`reconnect = false`, which kills any
     /// daemon already running for the workspace and spawns a new one,

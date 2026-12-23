@@ -38,9 +38,9 @@
 //
 // A local holder's shell gets the same: the holder is handed the integrated
 // shell's argv and environment. A remote one (an SSH host's, or one the
-// daemon's `term.spawn` starts) gets it from its holder: `hut-server hold
+// daemon's `term.spawn` starts) gets it from its holder: `conch-server hold
 // --shell-integration` installs these scripts under the host's own HOME and
-// calls [`launch`] there (hut_server::hold::integrate), since only the host
+// calls [`launch`] there (conch_server::hold::integrate), since only the host
 // knows its shell and environment.
 
 use std::path::{Path, PathBuf};

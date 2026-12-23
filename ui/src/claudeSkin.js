@@ -7,7 +7,7 @@
 // watches it, so running sessions on the skin repaint), and
 // `claude_skin_enable` points Claude's `theme` setting at it, or puts back
 // what it said before. Both take a `conn`: an SSH host's run on its
-// hut-server, where its Claude sessions run. A host whose server predates
+// conch-server, where its Claude sessions run. A host whose server predates
 // the skin answers "unknown command", and is left as it is.
 //
 // What triggers a sync is a *committed* pick — the settings change, not

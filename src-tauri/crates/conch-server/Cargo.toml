@@ -1,0 +1,69 @@
+[package]
+name = "conch-server"
+# Must equal the app version: the client installs the server whose version
+# matches its own exactly (Zed's rule), and `conch-server version` reports this
+# value via CARGO_PKG_VERSION. scripts/release.sh bumps it with the app.
+version = "261223.414.302"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[features]
+default = ["pam"]
+# Password admission (direct/password.rs) checks the host account through
+# libpam's C API, linked dynamically. A static musl binary cannot use it (no
+# static libpam, and a static PAM can't load its modules), so the Linux musl
+# release builds use `--no-default-features`: password admission is then
+# refused with `method_not_allowed`, and every other admission path is unchanged.
+pam = []
+
+[lib]
+name = "conch_server"
+path = "src/lib.rs"
+
+# The binary is `conch-server` (the crate keeps its name, conch-rename D5).
+[[bin]]
+name = "conch-server"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+hut-core = { path = "../hut-core" }
+hut-proto = { path = "../hut-proto" }
+# flock, poll, setsid, kill, statfs: the few syscalls std doesn't wrap.
+libc = "0.2"
+# A pushed event's encoded size, checked against the frame limit before it
+# is buffered.
+prost = "0.14"
+# Command args and results are JSON objects, the web dispatch's shapes.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# fs_read_bytes frames its bytes as `{"$bin": <base64>}`, as the web
+# dispatch does.
+base64 = "0.22"
+# The holder's screen (hold.rs says why vt100 over alacritty_terminal).
+vt100 = "0.18"
+# `th wait --for <regex>` (ctl.rs); hut-core already builds it.
+regex = "1"
+# The server's identity key (identity.rs): an Ed25519 keypair from a
+# random seed, already in the lockfile through rustls.
+ring = "0.17"
+# The non-loopback interface addresses `identity` reports (identity.rs).
+if-addrs = "0.13"
+# The direct listener (direct/mod.rs): TLS 1.3 with X25519MLKEM768 only, aws-lc-rs,
+# raw Ed25519 device keys, and the identity's self-signed certificate (rcgen).
+rustls = "0.23.43"
+rcgen = "0.14"
+mdns-sd = "0.23"
+# The account password (direct/password.rs) is cleared after the check.
+zeroize = "1"
+
+[dev-dependencies]
+# The scripted holder (hut_proto::hold::fake) that attach is tested against.
+hut-proto = { path = "../hut-proto", features = ["fake"] }
+# kill/getsid/getuid for lifecycle assertions, and temp HOMEs for isolation.
+libc = "0.2"
+# JSON request args and results for the command-dispatch tests.
+serde_json = "1"
+tempfile = "3"
+# Paints a holder's Snapshot to check what it shows.
+vt100 = "0.18"

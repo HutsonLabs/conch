@@ -122,7 +122,7 @@ listen(`pty://exit/${TERM_ID}`, (e) => {
 
 /// The pane to attach for `anchor`, or null for a plain login shell. This
 /// machine always holds panes; a remote host is asked whether it can (which
-/// installs hut-server there if it isn't yet).
+/// installs conch-server there if it isn't yet).
 async function sessionFor(anchor, project) {
   const conn = anchor?.connection ?? null;
   try {

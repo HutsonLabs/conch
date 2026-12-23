@@ -1,10 +1,10 @@
-//! Harness for the hut-server install suites (`remote_install.rs`,
+//! Harness for the conch-server install suites (`remote_install.rs`,
 //! `remote_doctor.rs`; docs/plans/remote-server.md T3.1, T3.3–T3.5).
 //!
 //! The suites drive the real app binary as `th remote install` and
 //! `th remote doctor` against the docker sshd fixtures, with the release
 //! download pointed at the fixture's release-asset server. What they install
-//! is the real `hut-server`, cross-built here for the fixture's architecture
+//! is the real `conch-server`, cross-built here for the fixture's architecture
 //! (static musl via `cargo zigbuild`, as the release is), gzipped, published
 //! into the asset tree under the GitHub release layout, and listed in a test
 //! manifest the app is told to use instead of the embedded one:
@@ -80,10 +80,10 @@ pub fn q(s: &str) -> String {
 
 // --- the release under test -------------------------------------------------------
 
-/// The hut-server release the suites publish: one real binary for the
+/// The conch-server release the suites publish: one real binary for the
 /// fixture's target, plus manifests that do and don't vouch for it.
 pub struct Release {
-    /// hut-server's Cargo.toml version, which is also the app's.
+    /// conch-server's Cargo.toml version, which is also the app's.
     pub version: String,
     /// The fixture's target triple.
     pub target: String,
@@ -124,11 +124,11 @@ pub fn legacy_binary_name(release: &Release) -> String {
     format!("hut-server-stable-{}", release.version)
 }
 
-fn hut_server_version() -> String {
-    let toml = std::fs::read_to_string(repo_root().join("src-tauri/crates/hut-server/Cargo.toml")).unwrap();
+fn conch_server_version() -> String {
+    let toml = std::fs::read_to_string(repo_root().join("src-tauri/crates/conch-server/Cargo.toml")).unwrap();
     toml.lines()
         .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"').map(str::to_string))
-        .expect("hut-server version")
+        .expect("conch-server version")
 }
 
 /// Build (once per process) and describe the release for `platform`
@@ -142,22 +142,22 @@ fn build_release(platform: &str) -> Release {
     let target = match platform {
         "linux/arm64" => "aarch64-unknown-linux-musl",
         "linux/amd64" => "x86_64-unknown-linux-musl",
-        other => panic!("no hut-server target for fixture platform {other}"),
+        other => panic!("no conch-server target for fixture platform {other}"),
     }
     .to_string();
-    let version = hut_server_version();
+    let version = conch_server_version();
     // Its own target dir: the outer `cargo test` may still hold the suite's.
     let work = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hut-install-it");
     let target_dir = work.join("target");
     std::fs::create_dir_all(&work).unwrap();
     let out = Command::new("cargo")
-        .args(["zigbuild", "--release", "-p", "hut-server", "--target", &target])
+        .args(["zigbuild", "--release", "-p", "conch-server", "--target", &target])
         .current_dir(repo_root().join("src-tauri"))
         .env("CARGO_TARGET_DIR", &target_dir)
         .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .output()
         .expect("run cargo zigbuild (cargo install cargo-zigbuild; brew install zig)");
-    assert!(out.status.success(), "cargo zigbuild hut-server failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "cargo zigbuild conch-server failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let bin = std::fs::read(target_dir.join(&target).join("release/conch-server")).unwrap();
 
     let asset = format!("conch-server-stable-{version}-{target}.gz");
@@ -461,7 +461,7 @@ impl Fixture {
         names
     }
 
-    /// Put a file that is not hut-server at `path`, executable, as a corrupt
+    /// Put a file that is not conch-server at `path`, executable, as a corrupt
     /// install would leave it. Returns its SHA-256.
     pub fn plant_corrupt_binary(&self, path: &str) -> String {
         self.plant_script(path, "#!/bin/sh\necho corrupt\n")
@@ -592,7 +592,7 @@ impl Client {
             let _ = tx.send(child.wait_with_output());
         });
         // Generous: the backoff cases wait 5 s by design, and the dev-build
-        // case compiles hut-server.
+        // case compiles conch-server.
         let out = match rx.recv_timeout(Duration::from_secs(600)) {
             Ok(out) => out.expect("wait term-hut"),
             Err(_) => {

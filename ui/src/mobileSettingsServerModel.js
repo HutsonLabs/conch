@@ -4,7 +4,7 @@
 // mobileDeviceKey.js draw them.
 //
 // A server's page: its state in F3's word (mobileStates.js: SSH only starts
-// a connection, so a connected server reads "Connected", to hut-server), the
+// a connection, so a connected server reads "Connected", to conch-server), the
 // address it signs in as, its projects (a tap pushes the project), and the
 // server's ⋯ — PRJ1's menu (mobileProjectsModel.js serverMenu: Add project,
 // Edit server, Install key, Forget server). A server that can't be reached

@@ -299,7 +299,7 @@ pub struct LiveHolders {
 /// line per lock whose pid is alive: `pid`, the record after the pid line,
 /// and the process's argv, tab-separated. Parse it with `LiveHolders::parse`.
 ///
-/// It reads every dir `hut_server::holders::holders_dir` can pick (the data
+/// It reads every dir `conch_server::holders::holders_dir` can pick (the data
 /// dir's `holders/`, `$XDG_RUNTIME_DIR/hut/.holders`, `/tmp/hut-<uid>/
 /// .holders`), so a host that moved its dir is still covered. "Alive" is
 /// `kill -0` on the lock's pid rather than the lock itself (`sh` has no

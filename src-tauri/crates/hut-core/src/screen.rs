@@ -1,12 +1,12 @@
 // A holder pane's screen as plain text: what the Sessions view reads an
 // agent's state off (the ask, the spinner, the prompt; ui/src/agentSessions.js
-// readScreen). The holder keeps the screen itself (hut_server::hold) and hands
+// readScreen). The holder keeps the screen itself (conch_server::hold) and hands
 // it out as a Snapshot (hut_proto::hold, v1 `Snapshot{cols, rows, screen_vt,
 // tail, seq}`): `screen_vt` paints the screen on a fresh terminal of
 // `cols` x `rows`, `tail` is the raw output that led up to it. This renders
 // that onto a vt100 terminal and reads the text back, the same way on this
 // machine (the app, from the holder's socket) and on an SSH host
-// (`hut-server holders --screen`, or the term cap's `term.snapshot` read in
+// (`conch-server holders --screen`, or the term cap's `term.snapshot` read in
 // the app). Read only: nothing here reaches the pane.
 
 use std::num::NonZeroU16;
@@ -80,7 +80,7 @@ mod tests {
     use super::*;
 
     /// What a holder's Snapshot would carry for `output` on a `cols` x
-    /// `rows` terminal: the screen as VT (hut_server::hold paints it with
+    /// `rows` terminal: the screen as VT (conch_server::hold paints it with
     /// vt100's contents_formatted) and the output itself as the tail.
     fn snapshot(cols: u16, rows: u16, output: &[u8]) -> (Vec<u8>, Vec<u8>) {
         let mut p = vt100::Parser::new(NonZeroU16::new(rows).unwrap(), NonZeroU16::new(cols).unwrap(), 0);

@@ -80,7 +80,7 @@ fn trampoline_makes_the_command_its_own_responsible_process() {
 /// app binary's own `hold` mode, as the app spawns it.
 #[test]
 fn a_pane_holder_starts_disclaimed_and_its_shell_inherits_that() {
-    use hut_server::holders::{HoldersDir, SpawnOpts};
+    use conch_server::holders::{HoldersDir, SpawnOpts};
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = HoldersDir::at(tmp.path().join("holders"));

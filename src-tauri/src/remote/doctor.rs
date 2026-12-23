@@ -7,13 +7,13 @@
 // So doctor doesn't re-implement connect, probe and install: it runs
 // `install::install` and attributes a failure to the check its `Stage`
 // belongs to. Only the stages after install are its own: it starts
-// `hut-server proxy` over an exec channel (spawn), exchanges `Hello`
+// `conch-server proxy` over an exec channel (spawn), exchanges `Hello`
 // (handshake), sends one `Ping`, and makes one read request, the way the
 // client's session will. Once install passes it also lists the host's live
 // shell holders per version (the versions prune keeps), and the workspace's
-// daemon (`hut-server status`): one per host account × version, shared by
+// daemon (`conch-server status`): one per host account × version, shared by
 // every app of this version (#54), so it says which clients it serves.
-// Last, the host's tailnet listener (#66): its setting (`hut-server tailnet
+// Last, the host's tailnet listener (#66): its setting (`conch-server tailnet
 // status`) and, when it is on, whether its address is reachable from here
 // and admits us (a `Hello` answered over it). It is a line of the report,
 // not a check: SSH works without it, and a listener only runs while a
@@ -111,7 +111,7 @@ pub struct Report {
     /// The host's live holders per version (what prune keeps), once install
     /// passed; `Err` says why they couldn't be listed.
     pub holders: Option<Result<LiveHolders, String>>,
-    /// The workspace's daemon (`hut-server status`), once install passed;
+    /// The workspace's daemon (`conch-server status`), once install passed;
     /// `Err` says why it couldn't be asked.
     pub daemon: Option<Result<DaemonStatus, String>>,
     /// The host's tailnet listener, once install passed; `Err` says why it
@@ -129,7 +129,7 @@ fn tailnet_json<S: serde::Serializer>(t: &Option<Result<super::tailnet::DoctorTa
     }
 }
 
-/// `hut-server status --json`: the workspace daemon for this host account
+/// `conch-server status --json`: the workspace daemon for this host account
 /// and version, and the clients it holds a session for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
@@ -430,7 +430,7 @@ mod tests {
         let conn = server.conn();
         let ssh = std::sync::Arc::new(SshManager::default());
         let (s, c) = (ssh.clone(), conn.clone());
-        let command = format!("{} proxy --identifier {IDENTIFIER}", q("/opt/hut-server"));
+        let command = format!("{} proxy --identifier {IDENTIFIER}", q("/opt/conch-server"));
         let channel = tokio::task::spawn_blocking(move || s.exec_stream(&c, &command)).await.unwrap().unwrap();
         assert_eq!(server.stats.channels(), 1);
 

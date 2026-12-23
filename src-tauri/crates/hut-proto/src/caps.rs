@@ -1,6 +1,6 @@
 // Command → capability table (docs/plans/remote-server.md, "Capabilities").
 // Every `web/dispatch.rs` command that takes a `conn` is either served by
-// `hut-server` under exactly one capability or declared local-only, and is
+// `conch-server` under exactly one capability or declared local-only, and is
 // classed as a read or a mutation for replay after a daemon restart
 // (`recovery::classify` looks the class up here, so routing and resend policy
 // come from the same row). The src-tauri/tests/command_caps.rs meta-test
@@ -15,7 +15,7 @@
 // of row: protocol messages, served by the session of an SSH workspace; so
 // are the `mods` capability's (`mods.*`, `mods.rs`).
 
-/// A capability a `hut-server` advertises in its `Hello`.
+/// A capability a `conch-server` advertises in its `Hello`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cap {
     Fs,
@@ -66,11 +66,11 @@ impl Cap {
 /// Where a `conn`-taking command runs for a remote workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
-    /// Served by `hut-server` under this capability.
+    /// Served by `conch-server` under this capability.
     Cap(Cap),
     /// Always runs in the local app (connection management and the like).
     LocalOnly,
-    /// A terminal. SSH workspaces keep it on its own SSH channel (`hut-server
+    /// A terminal. SSH workspaces keep it on its own SSH channel (`conch-server
     /// attach` over SSH), outside the server, exactly as Zed
     /// does, so "Open terminal on host" works while the server is down. A
     /// server that advertises `term` serves it instead ([`route`]); with no
@@ -147,7 +147,7 @@ pub const COMPANIONS: [&str; 4] = ["fs_unwatch", "fs_watch_files", "unwatch_work
 /// them: they go where `pty_spawn` went, an SSH workspace's own channel.
 const TERMINAL_COMPANIONS: [&str; 3] = ["pty_write", "pty_resize", "pty_kill"];
 
-/// Whether `hut-server` serves `cmd` at all: a table row routed to a
+/// Whether `conch-server` serves `cmd` at all: a table row routed to a
 /// capability, or a [`COMPANIONS`] command. Terminals, local-only rows and
 /// commands the table doesn't know are the app's (an SSH workspace's
 /// terminals ride their own channel, see [`carrier`]).
@@ -182,14 +182,14 @@ pub enum Carrier {
     /// This app runs it: a local workspace's command, a local-only one, or
     /// one whose arm takes no `conn` for an SSH workspace.
     App,
-    /// The workspace's hut-server session (`remote::session::Sessions`).
+    /// The workspace's conch-server session (`remote::session::Sessions`).
     Session,
     /// The SSH workspace's own SSH channel: its terminals, kept off the
     /// server as Zed keeps them, so "Open terminal on host" works while the
     /// server is down.
     SshChannel,
-    /// The workspace's hut-server session, reached over the host's opt-in
-    /// tailnet listener instead of an SSH proxy (hut-server's `tailnet`):
+    /// The workspace's conch-server session, reached over the host's opt-in
+    /// tailnet listener instead of an SSH proxy (conch-server's `tailnet`):
     /// the same frames into the same daemon, so it carries exactly what
     /// `Session` would ([`carrier_over_tailnet`]).
     Tailnet,
@@ -219,7 +219,7 @@ pub fn carrier_for(cmd: &str, conn: ConnKind, caps: &[String]) -> Carrier {
     }
 }
 
-/// [`carrier_for`] for an SSH workspace whose session reaches hut-server
+/// [`carrier_for`] for an SSH workspace whose session reaches conch-server
 /// over the tailnet listener: what the session would carry goes over the
 /// tailnet connection; the rest is unchanged (a terminal without `term`
 /// still needs its own SSH channel).
@@ -390,7 +390,7 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("remote_state", LocalOnly),
     mutation("remote_remedy", LocalOnly),
     // "Also allow over Tailscale" (#66): this device's record of the host's
-    // tailnet listener, and `hut-server tailnet on|off` run over SSH.
+    // tailnet listener, and `conch-server tailnet on|off` run over SSH.
     mutation("remote_tailnet", LocalOnly),
     // Drive the local Finder / LaunchServices; for a remote path they are a
     // no-op or an error by design (main.rs).
@@ -398,7 +398,7 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("fs_open_default", LocalOnly),
     // Remote ports (src/ports.rs): a listener scan and a direct-tcpip
     // forward on the workspace's own SSH session, like its terminals. The
-    // forward binds a port on this machine, which no hut-server can do.
+    // forward binds a port on this machine, which no conch-server can do.
     read("ports_scan", LocalOnly),
     mutation("ports_forward", LocalOnly),
     read("ports_address", LocalOnly),
@@ -407,7 +407,7 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("host_facts", LocalOnly),
 ];
 
-/// The `term` capability's requests: protocol messages hut-server answers
+/// The `term` capability's requests: protocol messages conch-server answers
 /// for holder panes (args and replies in `term.rs`). Attaching and taking a
 /// snapshot only look, so a lost one is resent; input, a resize, a spawn or
 /// a kill changes the shell, so a lost one is never resent blindly (typed

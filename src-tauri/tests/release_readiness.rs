@@ -79,7 +79,7 @@ fn script(name: &str) -> PathBuf {
 
 /// The version every crate is at in this checkout (conch-server's Cargo.toml).
 fn current_version() -> String {
-    let toml = fs::read_to_string(repo_root().join("src-tauri/crates/hut-server/Cargo.toml")).unwrap();
+    let toml = fs::read_to_string(repo_root().join("src-tauri/crates/conch-server/Cargo.toml")).unwrap();
     toml.lines()
         .find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')))
         .expect("conch-server version")
@@ -303,7 +303,7 @@ fn current_version_from_git() -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo_root())
-        .args(["show", "HEAD:src-tauri/crates/hut-server/Cargo.toml"])
+        .args(["show", "HEAD:src-tauri/crates/conch-server/Cargo.toml"])
         .output()
         .unwrap();
     text(&out.stdout)
@@ -1361,7 +1361,7 @@ impl ReleaseFixture {
         .unwrap();
         fs::write(root.join("src-tauri/Cargo.toml"), format!("[package]\nname = \"term-hut\"\nversion = \"{v}\"\n"))
             .unwrap();
-        for krate in ["hut-proto", "hut-core", "hut-client", "hut-server"] {
+        for krate in ["hut-proto", "hut-core", "hut-client", "conch-server"] {
             let dir = root.join("src-tauri/crates").join(krate);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{krate}\"\nversion = \"{v}\"\n")).unwrap();
@@ -1681,11 +1681,11 @@ fn every_package_ships_the_claude_mods() {
     let flatpak = read_doc("flatpak/com.hutsonlabs.termhut.yml");
     assert!(flatpak.contains("cp -R usr/lib/conch/claude-mods /app/lib/conch/claude-mods"), "the Flatpak installs the mods");
     // And every conch-server carries them in its binary, for the hosts it
-    // runs shells on (hut-server build.rs, src/claude_mods.rs): its build
+    // runs shells on (conch-server build.rs, src/claude_mods.rs): its build
     // embeds ../claude-mods, refuses to build without it, and the
     // build script's other-version rehearsal copies it beside its src-tauri.
-    let build_rs = read_doc("src-tauri/crates/hut-server/build.rs");
-    assert!(build_rs.contains(r#"join("../../../claude-mods")"#) && build_rs.contains("panic!("), "hut-server embeds the mods");
+    let build_rs = read_doc("src-tauri/crates/conch-server/build.rs");
+    assert!(build_rs.contains(r#"join("../../../claude-mods")"#) && build_rs.contains("panic!("), "conch-server embeds the mods");
     let server = read_doc("scripts/build-conch-server.sh");
     assert!(server.contains(r#"cp -R "$ROOT/claude-mods" "$WORK/claude-mods""#), "the rehearsal copy has the mods");
 }

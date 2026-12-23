@@ -32,8 +32,8 @@ const card = (o) => ({ status: "idle", agent: "claude", activity: null, ended: f
 const CARDS = [
   card({ id: "vtparse-done", hostKey: BOX, project: "vtparse", status: "idle", activity: at(60), lastLine: "All 48 tests pass." }),
   card({ id: "termhut-work", hostKey: STUDIO, project: "term.hut", status: "working", activity: at(0), lastLine: "Reading ui/src/mobileNav.js", ref: "s/termhut/term:2" }),
-  card({ id: "hutserver-wait", hostKey: BOX, project: "hut-server", status: "waiting", activity: at(6), lastLine: "Run cargo test -p hut-proto? (y/n)", background: true, ref: "b/hutserver/agent:x" }),
-  card({ id: "hutserver-ended", hostKey: BOX, project: "hut-server", status: "error", ended: true, endedAt: new Date(2026, 11, 18, 9, 33).getTime(), activity: at(8), lastLine: "Opened PR #212: wake holders on SSH reconnect" }),
+  card({ id: "hutserver-wait", hostKey: BOX, project: "conch-server", status: "waiting", activity: at(6), lastLine: "Run cargo test -p hut-proto? (y/n)", background: true, ref: "b/hutserver/agent:x" }),
+  card({ id: "hutserver-ended", hostKey: BOX, project: "conch-server", status: "error", ended: true, endedAt: new Date(2026, 11, 18, 9, 33).getTime(), activity: at(8), lastLine: "Opened PR #212: wake holders on SSH reconnect" }),
   card({ id: "vtparse-work", hostKey: BOX, project: "vtparse", agent: "codex", status: "working", activity: at(12), lastLine: "Rewriting Parser::advance as a table-driven state machine" }),
   card({ id: "termhut-wait", hostKey: STUDIO, project: "term.hut", status: "waiting", activity: at(2), lastLine: "Allow edit to src/lib.rs?", ref: "s/termhut/holder:hut_sh_termhutwait" }),
   card({ id: "termhut-done", hostKey: STUDIO, project: "term.hut", status: "done", activity: at(4), lastLine: "Fixed: the key row no longer jumps" }),
@@ -131,10 +131,10 @@ test("VoiceOver: one sentence per row in accessibility H's order — agent, proj
   const rows = model().groups.flatMap((g) => g.rows);
   const by = (id) => rows.find((r) => r.id === id);
   expect(by("termhut-wait").label).toBe("claude, term.hut, Waiting on you: Allow edit to src/lib.rs? 2 minutes ago.");
-  expect(by("hutserver-wait").label).toBe("claude, hut-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago.");
+  expect(by("hutserver-wait").label).toBe("claude, conch-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago.");
   expect(by("vtparse-work").label).toBe("codex, vtparse, Working: Rewriting Parser advance as a table-driven state machine. 12 minutes ago.");
   expect(by("termhut-work").label).toBe("claude, term.hut, Working: Reading ui/src/mobileNav.js. just now.");
-  expect(by("hutserver-ended").label).toBe("claude, hut-server, Ended at 9:33: Opened PR #212: wake holders on SSH reconnect. 8 minutes ago.");
+  expect(by("hutserver-ended").label).toBe("claude, conch-server, Ended at 9:33: Opened PR #212: wake holders on SSH reconnect. 8 minutes ago.");
   // Branch and server are VoiceOver's more content, not the label (H, note 2).
   expect(by("termhut-wait").description).toBe("Branch main. Server studio.");
   expect(by("termhut-wait").hint).toBe("Opens the session");

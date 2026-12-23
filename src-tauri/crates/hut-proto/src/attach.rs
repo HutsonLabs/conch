@@ -1,6 +1,6 @@
-// `hut-server attach <pane>`: the contract between the command at the end of
+// `conch-server attach <pane>`: the contract between the command at the end of
 // a pane's SSH channel and whoever started it (the app's
-// `Route::SshTerminal`, or a human's `ssh host hut-server attach p1`).
+// `Route::SshTerminal`, or a human's `ssh host conch-server attach p1`).
 //
 // Its stdout is the pane's bytes and nothing else, so, as for the proxy
 // (`proxy_exit`), the only side channel is the exit status. The codes sit
@@ -14,7 +14,7 @@
 // client counting stdout bytes always knows the holder seq it is at and can
 // reattach with `--from-seq`. A mark is an OSC sequence a terminal ignores.
 
-/// Why `hut-server attach` exited.
+/// Why `conch-server attach` exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachExit {
     /// The shell exited (the holder said `Exited`); its status is not

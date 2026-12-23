@@ -6,19 +6,19 @@
 //
 // The ladder, top rung first:
 //
-//   Tier 3a — a shell holder (`hut-server hold`, src-tauri/src/holders.rs)
+//   Tier 3a — a shell holder (`conch-server hold`, src-tauri/src/holders.rs)
 //             owns the shell, outside the app. The process, its jobs and its
 //             real scrollback survive an app restart, a webview reload, and
 //             an LRU eviction. Panes still in tmux from before the upgrade
 //             run on there as legacy until they end (legacyTmux.js). Applies
 //             to REMOTE anchors too — the same rung rebuilt on `ssh exec`,
-//             with hut-server holding the shells on the far host (see
+//             with conch-server holding the shells on the far host (see
 //             hostReady).
 //   Tier 1  — a plain-text scrollback tail on disk, replayed above a fresh
 //             shell. No dependencies, so it is what catches the fall when a
 //             host can't hold panes, or the holder simply died.
 //
-// Nothing here may ever throw into a boot path. A host without hut-server, a
+// Nothing here may ever throw into a boot path. A host without conch-server, a
 // corrupt snapshot, a listing that can't be read — every one of those has to
 // degrade to "an ordinary empty shell", which is precisely what the app did
 // before any of this existed.
@@ -250,7 +250,7 @@ const persistable = (conn) => !!conn;
 /// How long hostReady waits on each of its backend calls before settling
 /// "unavailable, retry later". The backend bounds them itself (a dial is
 /// CONNECT_TIMEOUT, 10 s, each exec 15 s, and the probe may install
-/// hut-server), so this is the backstop for a call that never comes back at all:
+/// conch-server), so this is the backstop for a call that never comes back at all:
 /// `restoreTabs` awaits hostReady before a workspace's first terminal, and a
 /// hung call there used to mean no terminal until restart. An object so a
 /// test can shorten them.
@@ -285,7 +285,7 @@ function forgetHostKey(key) {
 /// host awaits the same promise, so the sweep cannot run twice and race
 /// itself — the same discipline `readyPromise` gives the local host.
 ///
-/// Never throws and never rejects. A host hut-server can't be installed on
+/// Never throws and never rejects. A host conch-server can't be installed on
 /// resolves "unavailable" for the run: its panes get a plain login shell with
 /// Tier 1 catching the fall. A host that could not be ASKED — unreachable,
 /// a connection lost mid-probe, a call that timed out — resolves
@@ -319,7 +319,7 @@ export function hostReady(conn) {
       if (!installId) return settle(false);
       let probe;
       try {
-        // hut-server is what the host needs to hold panes (installed on
+        // conch-server is what the host needs to hold panes (installed on
         // the way if it isn't). Rejects only when the host could not be
         // asked, or the install could not be done for now.
         probe = await within(invoke("holders_probe_remote", { conn }), hostTimeouts.probeMs);
@@ -473,7 +473,7 @@ export async function listAgentPanes(conns = []) {
       const raw = await within(invoke("pane_list_remote", { conn }), hostTimeouts.listMs);
       return { conn, sessions: agentPanes(parseWindows(raw, installId), installId) };
     } catch {
-      // Down, or no hut-server there: its agents are read once it answers.
+      // Down, or no conch-server there: its agents are read once it answers.
       return null;
     }
   }));

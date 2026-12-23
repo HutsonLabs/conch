@@ -5,7 +5,7 @@
 // them up returned. They go to an `EventSink`, named and shaped exactly as
 // the app's frontend already receives them (`fs://changed`,
 // `lsp://diagnostics`, `pty://output/<term_id>`, …). The local app's sink
-// forwards to its webviews; hut-server's forwards to the connected client,
+// forwards to its webviews; conch-server's forwards to the connected client,
 // which relays them verbatim.
 // Neither side translates, so the two can't drift.
 

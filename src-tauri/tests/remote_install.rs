@@ -730,7 +730,7 @@ fn a_full_disk_prunes_old_versions_then_retries() {
     // The older versions prune takes free 13 MiB: room for the transfer
     // (the .gz and the binary it unpacks to, side by side) with margin.
     // Sized to the 3 MiB each all four had, they freed 6 MiB, which
-    // hut-server outgrew with the holders (x86_64 musl: a 4.7 MB binary
+    // conch-server outgrew with the holders (x86_64 musl: a 4.7 MB binary
     // from a 2 MB .gz). The nightly
     // that stays is small, so the four still fit the 16 MiB home.
     fx.sh(
@@ -861,7 +861,7 @@ fn a_refused_sftp_upload_falls_back_to_scp() {
 
 // --- F2.1: the HUT_BUILD_REMOTE_SERVER dev path -----------------------------------------
 
-/// `HUT_BUILD_REMOTE_SERVER=1` builds hut-server from this checkout for the
+/// `HUT_BUILD_REMOTE_SERVER=1` builds conch-server from this checkout for the
 /// host, uploads it, and verifies it against its own hash: no download, and
 /// a binary no manifest lists. The next connect without the override sees
 /// that hash missing from the manifest and reinstalls the release.

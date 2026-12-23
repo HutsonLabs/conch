@@ -1,6 +1,6 @@
 //! The Phase 4 perf gate (docs/plans/remote-server.md, Phase 4): with 100 ms
 //! of latency on the link, listing a 2,000-entry directory is at least 3x
-//! faster through hut-server than through the legacy SFTP/exec arms, and a
+//! faster through conch-server than through the legacy SFTP/exec arms, and a
 //! repo-wide content search at least 1.5x.
 //!
 //! The plan asks 3x of the search too, which no transport can meet at this

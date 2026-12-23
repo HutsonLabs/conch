@@ -7,7 +7,7 @@
 //
 // The channel. Each mod holds `conch mod link <mod>` open and reports a
 // snapshot of itself (`{ id: <plugin name>, …its own fields }`) through it
-// (claude-mods/shared/sidebar.ts → hut-server's mods.rs → hut_proto::mods);
+// (claude-mods/shared/sidebar.ts → conch-server's mods.rs → hut_proto::mods);
 // a pane's set arrives whole, as `pty://mods/<term>` with `{ gen, now, mods }`
 // (terminals.js wire → setModReports; `now` is the host's clock). The design
 // site's demo backend sends the same from its scenes (design/app/demo.ts,

@@ -1,5 +1,5 @@
-// The client half of the hut-server remote (docs/plans/remote-server.md,
-// WS-D): getting the right `hut-server` onto an SSH host, proving it runs,
+// The client half of the conch-server remote (docs/plans/remote-server.md,
+// WS-D): getting the right `conch-server` onto an SSH host, proving it runs,
 // and routing an SSH workspace's commands through it.
 //
 // `install` puts the binary in place over the pooled `SshManager` connection
@@ -7,13 +7,13 @@
 // recovery chain in `hut_proto::recovery`. `doctor` runs every stage of a
 // connection in order and reports each one, for `th remote doctor` and the
 // UI's "Copy diagnostics". `transport` is the `SshTransport` a
-// `RemoteClient` starts `hut-server proxy` with, and `session` keeps one
+// `RemoteClient` starts `conch-server proxy` with, and `session` keeps one
 // `RemoteClient` per SSH workspace and runs every served command through
 // it: it is the only way to an SSH workspace's files, search, git, watches,
 // language servers and agents (the legacy SFTP/exec arms are gone, Phase 8).
 // `wake` retries those sessions when the Mac wakes or its network changes.
 // `holders` holds a host's panes in shell holders over the workspace's own
-// SSH connection (Route::SshTerminal), installing hut-server for them, and
+// SSH connection (Route::SshTerminal), installing conch-server for them, and
 // `term` shows each one over the session's `term` cap while it has one,
 // falling back to the pane's own attach channel (#48). `tailnet` keeps the
 // hosts this device also reaches over their tailnet listener (#66), which
@@ -34,7 +34,7 @@ use crate::ssh::SshConn;
 
 /// Refuse a remote `conn` in a command that runs on this machine. Dispatch
 /// and the webview's invoke handler send an SSH workspace's served commands
-/// to its hut-server session before any command runs
+/// to its conch-server session before any command runs
 /// (`hut_proto::caps::carrier`), so a command handed an SSH conn anyway was
 /// reached some other way, and it must not act on this machine's disk in
 /// that host's place.

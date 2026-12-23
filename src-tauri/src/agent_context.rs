@@ -7,7 +7,7 @@
 // its own; it reads the CLI's files where the CLI keeps them.
 //
 // This machine's context is enumerated here; an SSH workspace's is its
-// hut-server's (`hut_core::agent_context`), which the command's `conn`
+// conch-server's (`hut_core::agent_context`), which the command's `conn`
 // routes to before this runs. The enumeration runs over a minimal
 // filesystem trait so the tests drive the exact production walk against
 // fixture trees and against a recording mock.

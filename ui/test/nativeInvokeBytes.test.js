@@ -3,7 +3,7 @@
 // `fs_read_bytes` callers do `new Uint8Array(await invoke(...))`, so the
 // reply must be an ArrayBuffer on every transport. The app's own command
 // hands the webview one directly, but an invoke the app answers through
-// web::dispatch (an SSH workspace routed to hut-server) comes back as JSON,
+// web::dispatch (an SSH workspace routed to conch-server) comes back as JSON,
 // where bytes are framed as `{ $bin: <base64> }`, the same frame the
 // WebSocket transport unwraps.
 // The webview must unwrap it too, or image, media and hex previews of
