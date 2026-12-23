@@ -16,12 +16,15 @@
 //! Decision D2 (same plan, §3) makes the direct link TLS 1.3 with the server
 //! pinned by its self-signed certificate, and the client sends no certificate
 //! of its own. So TLS and certificate words (`tls`, `rustls`, `cert`,
-//! `certificate`, `x509`) are allowed in exactly one production file,
-//! `crates/hut-client/src/direct.rs` (the DirectTransport module), and are
-//! still forbidden in every other crate source. Nothing else is exempted:
-//! mTLS, invites, approvals and peer RPC stay forbidden everywhere, and `rcgen`
-//! (a dev-dependency of the spike and the direct-link tests) must not be used
-//! by a production crate to mint a client identity.
+//! `certificate`, `x509`) are allowed in the direct-link module set, and only
+//! there: `DIRECT_LINK_FILES` (the DirectTransport module and the client's
+//! admission) plus every file in `crates/hut-server/src/direct/` (the server's
+//! listener, admission and authorized keys). Every other crate source is
+//! still scanned for them. `rcgen` is narrower still: it may appear only in
+//! `crates/hut-server/src/direct/`, where it builds the server's own
+//! self-signed certificate from the identity key. Mutual TLS, invites,
+//! approvals and peer RPC stay forbidden everywhere, and no crate may use
+//! `rcgen` to mint a client identity.
 //!
 //! On 2026-11-06 the owner approved one opt-in way in besides SSH (Spaces
 //! #62, docs/hut-server-next.html §8), reversing "SSH is the only remote
@@ -620,6 +623,11 @@ fn no_code_names_a_peer_or_a_pairing() {
     let mut found = Vec::new();
     for src in sources().into_iter().map(without_the_migration) {
         for (n, tok) in tokens(&src.code) {
+            // rustls's accessor for the other end's certificate chain (D2): a
+            // TLS name in the direct link, not a paired device.
+            if tok == "peer_certificates" && is_direct_link(&src.file) {
+                continue;
+            }
             if is_peer_name(tok) {
                 found.push(format!("{}:{n}: {tok}", src.file));
             }
@@ -741,32 +749,66 @@ fn is_tailnet_module(file: &str) -> bool {
 const NET_LISTENERS: &[&str] = &["TcpListener", "TcpSocket", "UdpSocket", "socket2"];
 
 /// Words that name invites or the mTLS identity: the pairing experiment's
-/// machinery, forbidden in every crate source, direct.rs included. Discovery
-/// (D1, D6) is not one of them, and neither are TLS or certificates (D2), which
-/// have their own list. The tailnet listener trusts tailscaled's WhoIs, not a
-/// certificate.
-const TRUST_WORDS: &[&str] = &["mtls", "rcgen", "invite", "invites", "invitation"];
+/// machinery, forbidden in every crate source, direct-link modules included.
+/// Discovery (D1, D6) is not one of them, and neither are TLS or certificates
+/// (D2), which have their own list. The tailnet listener trusts tailscaled's
+/// WhoIs, not a certificate. `rcgen` is not here: it has its own rule below.
+const TRUST_WORDS: &[&str] = &["mtls", "invite", "invites", "invitation"];
 
 /// Words that name TLS or a pinned certificate (D1, D2). The direct link needs
-/// them, so only DIRECT_LINK_FILE may name them; every other crate source is
-/// still scanned for them. (The app's own `th web` TLS lives in src/, which
-/// this scan leaves alone.)
+/// them, so only DIRECT_LINK_FILES and DIRECT_DIR may name them; every other
+/// crate source is still scanned for them. (The app's own `th web` TLS lives in
+/// src/, which this scan leaves alone.)
 const TLS_WORDS: &[&str] = &["tls", "rustls", "cert", "certs", "certificate", "certificates", "x509"];
 
-/// The one production file that may name TLS_WORDS: the DirectTransport
-/// module (D1, D2), relative to src-tauri/.
-const DIRECT_LINK_FILE: &str = "crates/hut-client/src/direct.rs";
+/// The crate that builds the server's own self-signed certificate from its
+/// identity key (D2). Allowed only in DIRECT_DIR, and never to mint a client
+/// identity.
+const RCGEN: &str = "rcgen";
 
-fn is_direct_link(file: &str) -> bool {
-    file.replace('\\', "/") == DIRECT_LINK_FILE
+/// The direct-link production files outside the server's direct module: the
+/// client's DirectTransport (D1-D3) and its admission (D1, D5). Relative to
+/// src-tauri/. Nothing else is exempt from the TLS and certificate words.
+const DIRECT_LINK_FILES: &[&str] = &["crates/hut-client/src/direct.rs", "crates/hut-client/src/admission.rs"];
+
+/// The server's direct-link module, relative to src-tauri/: every file in it
+/// (the listener, admission, authorized keys, tests). The only place a crate
+/// may name `rcgen`, and the only server code that may open the direct
+/// listener (D3).
+const DIRECT_DIR: &str = "crates/hut-server/src/direct/";
+
+fn norm(file: &str) -> String {
+    file.replace('\\', "/")
 }
 
-/// Whether `tok` in `file` is a trust word: an invite or mTLS word anywhere,
-/// or a TLS/certificate word outside the direct-link module.
+/// Whether `file` is one of the direct-link modules: the client's two files,
+/// or any file in the server's direct module.
+fn is_direct_link(file: &str) -> bool {
+    let file = norm(file);
+    DIRECT_LINK_FILES.contains(&file.as_str()) || file.starts_with(DIRECT_DIR)
+}
+
+/// Whether `file` is in the server's direct module (`DIRECT_DIR`).
+fn is_server_direct(file: &str) -> bool {
+    norm(file).starts_with(DIRECT_DIR)
+}
+
+/// Whether `tok` in `file` is forbidden: a trust word anywhere; a TLS or
+/// certificate word outside the direct-link modules; `rcgen` outside the
+/// server's direct module.
 fn forbidden_in(file: &str, tok: &str) -> bool {
     let ws = words(tok);
     let has = |list: &[&str]| ws.iter().any(|w| list.contains(&w.as_str()));
-    has(TRUST_WORDS) || (has(TLS_WORDS) && !is_direct_link(file))
+    has(TRUST_WORDS) || (has(TLS_WORDS) && !is_direct_link(file)) || (has(&[RCGEN]) && !is_server_direct(file))
+}
+
+/// Every forbidden token in `src`, as `file:line: token`.
+fn scan_forbidden(src: &Source) -> Vec<String> {
+    tokens(&src.code)
+        .into_iter()
+        .filter(|(_, tok)| forbidden_in(&src.file, tok))
+        .map(|(n, tok)| format!("{}:{n}: {tok}", src.file))
+        .collect()
 }
 
 /// The crates' production sources (not the app's `src/`).
@@ -786,14 +828,15 @@ fn the_tailnet_module_is_named_exactly() {
 #[test]
 fn only_the_tailnet_module_opens_a_network_listener() {
     let mut found = Vec::new();
-    for src in crate_sources().into_iter().filter(|s| !is_tailnet_module(&s.file)) {
+    // The direct listener (D3, all interfaces) is the other allowed one: DIRECT_DIR.
+    for src in crate_sources().into_iter().filter(|s| !is_tailnet_module(&s.file) && !is_server_direct(&s.file)) {
         for (n, tok) in tokens(&src.code) {
             if NET_LISTENERS.contains(&tok) {
                 found.push(format!("{}:{n}: {tok}", src.file));
             }
         }
     }
-    assert!(found.is_empty(), "network listeners outside crates/hut-server/src/tailnet: {found:#?}");
+    assert!(found.is_empty(), "network listeners outside the tailnet and direct modules: {found:#?}");
 }
 
 #[test]
@@ -814,48 +857,102 @@ fn the_tailnet_listener_never_binds_every_address() {
 fn no_crate_names_certificates_or_invites() {
     let mut found = Vec::new();
     for src in crate_sources() {
-        for (n, tok) in tokens(&src.code) {
-            if forbidden_in(&src.file, tok) {
-                found.push(format!("{}:{n}: {tok}", src.file));
-            }
-        }
+        found.extend(scan_forbidden(&src));
     }
     assert!(found.is_empty(), "TLS, certificate, invite or discovery code in the crates: {found:#?}");
 }
 
 #[test]
+fn rcgen_is_named_only_in_the_servers_direct_module() {
+    // rcgen builds the server's own self-signed certificate (D2). Nothing else
+    // in a crate may name it, least of all to mint a client identity.
+    let mut found = Vec::new();
+    for src in crate_sources() {
+        if is_server_direct(&src.file) {
+            continue;
+        }
+        for (n, tok) in tokens(&src.code) {
+            if words(tok).iter().any(|w| w == RCGEN) {
+                found.push(format!("{}:{n}: {tok}", src.file));
+            }
+        }
+    }
+    assert!(found.is_empty(), "rcgen outside crates/hut-server/src/direct/: {found:#?}");
+}
+
+#[test]
+fn a_non_direct_crate_file_using_tls_words_still_fails() {
+    // The exemption is for the direct-link set only: the same TLS code in any
+    // other crate file, the client's or the server's, is still caught.
+    let snippet = "use rustls::ServerConfig;\nlet pin: x509::Certificate = todo!();\nlet c = TlsStream::new();\n";
+    for file in ["crates/hut-server/src/daemon.rs", "crates/hut-client/src/lib.rs", "crates/hut-client/src/direct_helpers.rs"] {
+        let (code, blank, comments) = lex(snippet);
+        let src = Source { file: file.to_string(), code, blank, comments };
+        let found = scan_forbidden(&src);
+        for tok in ["rustls", "x509", "Certificate", "TlsStream"] {
+            assert!(found.iter().any(|f| f.ends_with(&format!(": {tok}"))), "{tok} not caught in {file}: {found:#?}");
+        }
+    }
+    // And the same snippet in a direct-link file is not forbidden.
+    let (code, blank, comments) = lex(snippet);
+    let direct = Source { file: "crates/hut-client/src/direct.rs".to_string(), code, blank, comments };
+    assert!(scan_forbidden(&direct).is_empty(), "TLS words refused in the direct link: {:?}", scan_forbidden(&direct));
+}
+
+#[test]
 fn the_direct_link_alone_may_name_tls_and_certificates() {
     let direct = "crates/hut-client/src/direct.rs";
+    let admission = "crates/hut-client/src/admission.rs";
+    let server_direct = "crates/hut-server/src/direct/mod.rs";
     let other = "crates/hut-client/src/lib.rs";
     let server = "crates/hut-server/src/daemon.rs";
-    assert!(is_direct_link(direct) && !is_direct_link("crates/hut-server/src/direct.rs"));
-    // The exemption is live: the real module does name TLS, and it is scanned.
-    let module = crate_sources().into_iter().find(|s| s.file.replace('\\', "/") == direct);
-    let module = module.expect("direct.rs is one of the crate sources");
-    assert!(tokens(&module.code).iter().any(|(_, t)| words(t).iter().any(|w| w == "rustls")), "direct.rs names no rustls");
-    // TLS and certificate words: allowed in direct.rs, refused in every other crate file.
+    assert!(is_direct_link(direct) && is_direct_link(admission) && is_direct_link(server_direct));
+    assert!(!is_direct_link("crates/hut-server/src/direct.rs"), "a sibling of the direct dir is not the direct dir");
+    assert!(!is_direct_link("crates/hut-client/src/admission_extra.rs"));
+    assert!(!is_direct_link(server) && !is_direct_link(other));
+    // The exemption is live: the real modules do name TLS, and they are scanned.
+    for file in [direct, admission, server_direct] {
+        assert!(crate_sources().iter().any(|s| s.file.replace('\\', "/") == file), "{file} is one of the crate sources");
+    }
+    let module = crate_sources().into_iter().find(|s| s.file.replace('\\', "/") == direct).unwrap();
+    assert!(tokens(&module.code).iter().any(|(_, t)| words(t).iter().any(|w| w == "rustls")), "{direct} names no rustls");
+    // TLS and certificate words: allowed in the direct-link set, refused in every other crate file.
     for tok in ["rustls", "TlsStream", "cert_der", "ServerCertVerifier", "x509"] {
-        assert!(!forbidden_in(direct, tok), "{tok} refused in the direct link");
+        for ok in [direct, admission, server_direct] {
+            assert!(!forbidden_in(ok, tok), "{tok} refused in {ok}");
+        }
         assert!(forbidden_in(other, tok), "{tok} allowed in {other}");
         assert!(forbidden_in(server, tok), "{tok} allowed in {server}");
     }
-    // mTLS, invite and rcgen words: still refused in direct.rs.
-    for tok in ["mtls", "MtlsIdentity", "invite", "Invites", "invitation", "rcgen"] {
-        assert!(forbidden_in(direct, tok), "{tok} allowed in the direct link");
+    // mTLS and invite words: still refused in every direct-link file.
+    for tok in ["mtls", "MtlsIdentity", "invite", "Invites", "invitation"] {
+        for ok in [direct, admission, server_direct] {
+            assert!(forbidden_in(ok, tok), "{tok} allowed in {ok}");
+        }
     }
+    // rcgen: refused in the client's direct-link files, allowed only in the server's direct module.
+    assert!(forbidden_in(direct, "rcgen") && forbidden_in(admission, "rcgen"));
+    assert!(!forbidden_in(server_direct, "rcgen"), "rcgen refused in the server's direct module");
+    assert!(forbidden_in(server, "rcgen") && forbidden_in("crates/hut-server/src/identity.rs", "rcgen"));
 }
 
 #[test]
 fn no_crate_depends_on_a_certificate_stack() {
     // TLS is allowed (D2), and so is mDNS (D1, D6); certificates and the
-    // x509 stacks stay out while the default is pinned raw keys.
-    let banned = ["native-tls", "openssl", "rcgen", "x509-parser"];
+    // x509 stacks stay out while the default is pinned raw keys. rcgen is the
+    // one exception, and only for hut-server, whose direct module builds the
+    // server's own certificate.
     let mut found = Vec::new();
     for krate in std::fs::read_dir(root().join("crates")).unwrap().flatten() {
         let manifest = krate.path().join("Cargo.toml");
         if !manifest.exists() {
             continue;
         }
+        let banned: &[&str] = if krate.file_name() == "hut-server" {
+            &["native-tls", "openssl", "x509-parser"]
+        } else {
+            &["native-tls", "openssl", RCGEN, "x509-parser"]
+        };
         let deps = dependencies(&manifest);
         found.extend(deps.iter().filter(|d| banned.contains(&d.as_str())).map(|d| format!("{}: {d}", manifest.display())));
     }
