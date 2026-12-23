@@ -27,6 +27,7 @@ tokio-rustls = "0.26.4"
 ring = "0.17"
 # The admission messages are prost messages (hut-proto admission.rs, CD11).
 prost = "0.14"
+mdns-sd = "0.23"
 
 [dev-dependencies]
 # Self-signed server certificates for the DirectTransport loopback tests.

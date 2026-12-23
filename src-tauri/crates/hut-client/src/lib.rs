@@ -25,6 +25,7 @@
 pub mod admission;
 pub mod client;
 pub mod direct;
+pub mod discovery;
 pub mod mem;
 pub mod tailnet;
 pub mod transport;

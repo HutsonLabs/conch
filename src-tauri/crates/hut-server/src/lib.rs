@@ -29,6 +29,8 @@
 // `tailnet` is the opt-in listener on the host's tailnet addresses that
 // admits only the host owner's devices (WhoIs through tailscaled) and
 // relays them into the daemon like a proxy.
+// `discovery` announces `_conch._tcp` over mDNS while the direct listener is on
+// (CD16, #85): the identity fingerprint in the TXT record, nothing else.
 // `direct` is the opt-in PQ-only TLS listener on all interfaces (CD10, #79): a
 // device-key check, then the same relay into the daemon.
 
@@ -38,6 +40,7 @@ pub mod attempt;
 pub mod claude_mods;
 pub mod ctl;
 pub mod daemon;
+pub mod discovery;
 pub mod devices;
 pub mod doctor;
 pub mod direct;

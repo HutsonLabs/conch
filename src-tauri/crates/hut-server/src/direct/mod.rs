@@ -83,6 +83,7 @@ use rustls::server::ServerConnection;
 use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureScheme, StreamOwned};
 
 use crate::devices;
+use crate::discovery::Announcer;
 use crate::handlers;
 use crate::identity;
 use crate::log::{log, Level};
@@ -581,18 +582,48 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // In the daemon
 // ---------------------------------------------------------------------------
 
+/// The `_conch._tcp` announce for a listener on `port`, keyed by the identity's
+/// fingerprint. A failure is logged and the listener runs without it.
+fn announce_listener(port: u16, data: &Path) -> Option<Announcer> {
+    let fingerprint = match crate::identity::public_key(data) {
+        Ok(key) => key.fingerprint().to_string(),
+        Err(e) => {
+            log(Level::Warn, format_args!("discovery: not announcing: {e}"));
+            return None;
+        }
+    };
+    let addrs = match crate::discovery::lan_addresses() {
+        Ok(addrs) => addrs,
+        Err(e) => {
+            log(Level::Warn, format_args!("discovery: not announcing: {e}"));
+            return None;
+        }
+    };
+    match Announcer::start(port, &addrs, &fingerprint) {
+        Ok(announcer) => {
+            log(Level::Info, format_args!("discovery: announcing {} on port {port}", crate::discovery::SERVICE_TYPE));
+            Some(announcer)
+        }
+        Err(e) => {
+            log(Level::Warn, format_args!("discovery: not announcing: {e}"));
+            None
+        }
+    }
+}
+
 /// Run the listener in the daemon whose sockets are `target`, for as long as
 /// `remote.direct` is on, on a thread of its own.
 pub fn run_in_daemon(target: Target) {
     let data = paths::data_dir(&PathEnv::from_process());
     std::thread::spawn(move || {
-        let mut current: Option<(u16, Server)> = None;
+        // The listener and, while it is up, its `_conch._tcp` announce (CD16).
+        let mut current: Option<(u16, Server, Option<Announcer>)> = None;
         let mut next_try = Instant::now();
         let mut last_failure = String::new();
         loop {
             let setting = Settings::load(&data);
             match &current {
-                Some((port, _)) if setting.on && *port == setting.port => {}
+                Some((port, _, _)) if setting.on && *port == setting.port => {}
                 Some(_) => {
                     current = None;
                     log(Level::Info, "direct: the listener is off");
@@ -603,7 +634,8 @@ pub fn run_in_daemon(target: Target) {
                         let addrs: Vec<String> = server.local_addrs().iter().map(|a| a.to_string()).collect();
                         log(Level::Info, format_args!("direct: listening on {}", addrs.join(", ")));
                         last_failure.clear();
-                        current = Some((setting.port, server));
+                        let announce = announce_listener(setting.port, &data);
+                        current = Some((setting.port, server, announce));
                     }
                     Err(e) => {
                         let why = format!("can't listen: {e}");
