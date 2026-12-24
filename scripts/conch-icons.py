@@ -2,8 +2,8 @@
 
 Glyph: the outline path (path7-1) of design/conch.svg with its group transform
 baked in, centred on a 1024pt canvas. Each variant (the Repos app's colour set,
-VARIANTS): a gradient background, the glyph as a glass layer (Icon Composer
-lifts it: specular, shadow), a Dark appearance with a near-black ground and the
+VARIANTS): a gradient background, the glyph as a flat layer (as Repos': no
+glass, specular, translucency or shadow), a Dark appearance with a near-black ground and the
 glyph in the variant's dark ink, and a white glyph for Clear and Tinted.
   python3 -I scripts/conch-icons.py   # writes src-tauri/icons/conch
 
@@ -141,13 +141,13 @@ def flat_svg(bg, ink, *, tile=True, ground=True, glyph=True, glyph_scale=1.0, si
 POS = {"scale": 1, "translation-in-points": [0, 0]}
 MONO = "#ffffff"     # the one symbol every icon shows in Clear and Tinted (as Repos')
 def layer(name, image, shown):
-    """A glass layer shown only in the appearances named in shown (of
+    """A flat layer shown only in the appearances named in shown (of
     "light", "dark", "tinted"; Clear is drawn from the tinted appearance).
     Tinted gets a plain white glyph: macOS makes the Clear and Tinted symbols
     from the brightness of that appearance's layers, so a coloured ink there
     (Lagoon's and Pine's dark teal and green, Rose's red) would give every
     icon a different grey, or none."""
-    return {"name": name, "image-name": image, "glass": True, "position": POS,
+    return {"name": name, "image-name": image, "glass": False, "position": POS,
             "hidden-specializations": [{"value": "light" not in shown},
                                        {"appearance": "dark", "value": "dark" not in shown},
                                        {"appearance": "tinted", "value": "tinted" not in shown}]}
@@ -159,9 +159,9 @@ def document(bg, ink, dark_ink):
             "layers": [layer("glyph", "glyph.svg", {"light"}), layer("glyph-dark", "glyph-dark.svg", {"dark"}),
                        layer("glyph-mono", "glyph-mono.svg", {"tinted"})],
             "position": POS,
-            "shadow": {"kind": "neutral", "opacity": 0.5},
-            "translucency": {"enabled": True, "value": 0.3},
-            "specular": True,
+            "shadow": {"kind": "none", "opacity": 0},
+            "translucency": {"enabled": False, "value": 0},
+            "specular": False,
         }],
         "supported-platforms": {"circles": ["watchOS"], "squares": "shared"},
     }
