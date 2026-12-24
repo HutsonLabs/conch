@@ -13,6 +13,8 @@
 # Both Linux jobs use linux-arm64 (the mini's spacer container), which is always up. spacer runs only
 # `run:` steps plus checkout. Linux tests run as an unprivileged user (root sees every process and file)
 # on a copy of the checkout.
+# The runner's container has no IP forwarding, so `docker run` there joins the network it names in
+# SPACES_JOB_NETWORK, as scripts/build-linux.sh does; without it apt and apk can't reach their mirrors.
 name: kit
 on:
   pull_request:
@@ -65,7 +67,7 @@ jobs:
       - name: CLI suite
         run: |
           rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          docker run --rm -v "$PWD:/src:ro" "rust:$rust-bookworm" sh -euc '
+          docker run --rm ${SPACES_JOB_NETWORK:+--network "$SPACES_JOB_NETWORK"} -v "$PWD:/src:ro" "rust:$rust-bookworm" sh -euc '
             apt-get update -qq && apt-get install -y -qq python3 >/dev/null
             useradd -m dev
             cp -a /src /home/dev/src && chown -R dev /home/dev/src
@@ -83,7 +85,7 @@ jobs:
       - name: CLI suite
         run: |
           rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          docker run --rm -v "$PWD:/src:ro" "rust:$rust-alpine" sh -euc '
+          docker run --rm ${SPACES_JOB_NETWORK:+--network "$SPACES_JOB_NETWORK"} -v "$PWD:/src:ro" "rust:$rust-alpine" sh -euc '
             apk add --no-cache musl-dev git python3 bash curl >/dev/null
             adduser -D dev
             cp -a /src /home/dev/src && chown -R dev /home/dev/src
