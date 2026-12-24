@@ -13,7 +13,7 @@ from pathlib import Path
 from kittest import REPO, KitCase
 
 INSTEADOF = "url.ssh://git@repos.hutson.cloud:2222/.insteadOf"
-HOOKS = {"PreToolUse", "WorktreeCreate", "WorktreeRemove", "Stop", "SubagentStop", "PostToolUse", "SessionStart",
+HOOKS = {"PreToolUse", "WorktreeCreate", "WorktreeRemove", "Stop", "SubagentStart", "SubagentStop", "PostToolUse", "SessionStart",
          "UserPromptSubmit", "SessionEnd"}
 TOOLS = ("repo-standard", "spaces-migrate", "spacer-runner")
 

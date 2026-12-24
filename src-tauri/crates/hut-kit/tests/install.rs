@@ -116,7 +116,7 @@ fn generic_installs_only_the_generic_set_and_points_at_the_binary() {
     assert!(bin.is_file());
     let q = format!("'{}'", bin.display());
     let hooks = h.kit_hooks();
-    assert_eq!(hooks.len(), 9, "{hooks:?}");
+    assert_eq!(hooks.len(), 10, "{hooks:?}");
     assert!(hooks.contains(&format!("{q} hook guard")), "{hooks:?}");
     let s = h.settings();
     assert_eq!(s["statusLine"]["command"], format!("{q} statusline"));
@@ -141,7 +141,7 @@ fn generic_installs_only_the_generic_set_and_points_at_the_binary() {
     let rec = h.record().unwrap();
     assert_eq!(rec["profiles"], serde_json::json!(["generic"]));
     let g = &rec["items"]["generic"];
-    assert_eq!(g["hooks"].as_array().unwrap().len(), 9);
+    assert_eq!(g["hooks"].as_array().unwrap().len(), 10);
     assert_eq!(g["statusline"], s["statusLine"]["command"]);
     let files: Vec<&str> = g["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
     assert!(files.contains(&h.home.join(".local/bin/kit").to_str().unwrap()));
@@ -181,7 +181,7 @@ fn ops_adds_its_set_reinstall_keeps_the_value_from_before_kit_and_uninstall_rest
         .map(|c| (c["key"].as_str().unwrap().to_string(), c["previous"].clone()))
         .collect();
     assert_eq!(ops, vec![(INSTEADOF.to_string(), Value::Null), ("fetch.prune".to_string(), Value::from("false"))]);
-    assert_eq!(h.kit_hooks().len(), 9); // still one of each
+    assert_eq!(h.kit_hooks().len(), 10); // still one of each
     let out = h.kit_ok(&["uninstall"]);
     assert!(out.contains("kit: profile ops uninstalled") && out.contains("kit: profile generic uninstalled"), "{out}");
     assert_eq!(h.gcfg("fetch.prune").as_deref(), Some("false"));
@@ -245,7 +245,7 @@ fn ops_alone_keeps_generic_and_generic_takes_ops_with_it() {
     h.kit_ok(&["install", "--profile", "ops"]);
     h.kit_ok(&["uninstall", "--profile", "ops"]);
     assert_eq!(h.record().unwrap()["profiles"], serde_json::json!(["generic"]));
-    assert_eq!(h.kit_hooks().len(), 9);
+    assert_eq!(h.kit_hooks().len(), 10);
     assert!(h.bin().is_file());
     assert!(h.settings().get("attribution").is_none());
     assert!(!h.home.join(".claude/CLAUDE.md").exists());
@@ -286,10 +286,10 @@ fn hooks_from_the_python_kit_or_a_moved_kit_are_replaced() {
     let cmds = h.hook_commands();
     assert!(!cmds.iter().any(|c| c.contains(old)), "{cmds:?}");
     assert!(cmds.contains(&"echo mine".to_string()) && cmds.contains(&"my-guard".to_string()));
-    assert_eq!(h.kit_hooks().len(), 9);
+    assert_eq!(h.kit_hooks().len(), 10);
     assert!(h.settings()["statusLine"]["command"].as_str().unwrap().contains(".local/libexec/kit/kit"));
     h.kit_ok(&["install", "--profile", "generic"]); // again: replaced, not added
-    assert_eq!(h.kit_hooks().len(), 9);
+    assert_eq!(h.kit_hooks().len(), 10);
     h.kit_ok(&["uninstall"]);
     let mut cmds = h.hook_commands();
     cmds.sort();

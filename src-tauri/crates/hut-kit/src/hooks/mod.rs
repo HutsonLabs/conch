@@ -9,6 +9,8 @@ crate::group! {
     common => [],
     land => [],
     stop => ["stop"],
+    rules => [],
+    subagent_start => ["subagent-start"],
     subagent_stop => ["subagent-stop"],
     session_start => ["context"],
     prompt => ["prompt"],

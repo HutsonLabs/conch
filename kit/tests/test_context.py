@@ -30,6 +30,10 @@ class ContextCase(KitCase):
     def setUp(self):
         super().setUp()
         self.env["KIT_TAILSCALE_IP"] = "100.9.9.9"
+        self.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = ""
+        # kit's rules are in CLAUDE.md, so the hooks don't repeat them (RulesTest covers the rest)
+        self.claude_md = self.write(self.home / ".claude" / "CLAUDE.md",
+                                    "<!-- devkit:begin -->\nrules\n<!-- devkit:end -->\n")
 
     def context(self, cwd, session="s1"):
         r = self.kit("hook", "context", input={"session_id": session, "cwd": str(cwd),
@@ -89,6 +93,57 @@ class StartTest(ContextCase):
         lines = self.context(root).strip().splitlines()
         self.assertEqual(len(lines), 6, lines)
         self.assertIn("is red", lines[0])
+
+
+class RulesTest(ContextCase):
+    """The rules the guard enforces reach every session and subagent that CLAUDE.md doesn't."""
+
+    def subagent(self, cwd, **env):
+        r = self.kit("hook", "subagent-start", input={"session_id": "s1", "agent_id": "a1", "cwd": str(cwd),
+                                                      "agent_type": "general-purpose",
+                                                      "hook_event_name": "SubagentStart"}, env={**self.env, **env})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        if not r.stdout.strip():
+            return ""
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "SubagentStart")
+        return out["additionalContext"]
+
+    def test_sent_without_the_claude_md_block(self):
+        self.claude_md.unlink()
+        root = self.repo()
+        for text in (self.context(root), self.subagent(root)):
+            self.assertIn(".scratch/", text)
+            self.assertIn("kit merge", text)
+            self.assertLessEqual(len(text.strip().splitlines()), 25)
+
+    def test_sent_when_claude_md_is_turned_off(self):
+        root = self.repo()
+        self.assertEqual(self.subagent(root), "")
+        self.assertIn(".scratch/", self.subagent(root, CLAUDE_CODE_DISABLE_CLAUDE_MDS="1"))
+        self.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+        self.assertIn(".scratch/", self.context(root))
+
+    def test_each_audience_gets_its_own_worktree_rule(self):
+        self.claude_md.unlink()
+        root = self.repo()
+        self.assertIn("isolation", self.context(root))
+        sub = self.subagent(self.worktree(root, "x"))
+        self.assertIn("commit", sub)
+        self.assertNotIn("isolation: \"worktree\"", sub)
+
+    def test_jj_rules_only_in_a_jj_repo(self):
+        self.claude_md.unlink()
+        root = self.repo()
+        self.assertNotIn("jj ", self.context(root) + self.subagent(root))
+        (root / ".jj").mkdir()
+        self.assertIn("jj describe -m", self.context(root))
+        self.assertIn("jj describe -m", self.subagent(root))
+
+    def test_nothing_outside_git_or_on_a_prompt(self):
+        self.claude_md.unlink()
+        self.assertEqual(self.subagent(self.tmp) + self.context(self.tmp), "")
+        self.assertEqual(self.prompt(self.repo()), "")
 
 
 class PeersTest(ContextCase):

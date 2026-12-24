@@ -12,7 +12,7 @@
 
 use super::json::Value;
 use super::kit::{Config, R};
-use super::{check_command, guard, jj_git_write, open_quote_writes, py, simple_commands, str_or_empty, tool_input, Ctx, GitWrite};
+use super::{check_command, decide, jj_git_write, open_quote_writes, py, simple_commands, str_or_empty, tool_input, Ctx, GitWrite};
 use super::{JJ_BOOKMARK, JJ_GIT, JJ_WORKSPACE};
 use crate::core::integration::integration;
 
@@ -35,7 +35,7 @@ pub fn rules() -> Value {
 
 /// `--explain`.
 pub fn explain(data: &Value, ctx: &Ctx) -> R<Value> {
-    let Some(denied) = guard(data, ctx)? else {
+    let Some(denied) = decide(data, ctx)?.0 else {
         return Ok(Value::Obj(vec![("verdict".into(), text("allow"))]));
     };
     let reason = match denied.get("hookSpecificOutput")? {

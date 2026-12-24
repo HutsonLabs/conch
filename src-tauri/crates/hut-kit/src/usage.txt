@@ -54,7 +54,8 @@ in the next prompt) so it is fixed forward, never gated up front.
                                              HutsonLabs setup); recorded in ~/.config/devkit/installed.json
   kit uninstall [--profile generic|ops|all]  undo what installed.json records, where still kit's
   kit hook <name>                            Claude Code hooks; JSON on stdin:
-      worktree-create, worktree-remove, stop, subagent-stop, post-tool, context, prompt, session-end, guard
+      worktree-create, worktree-remove, stop, subagent-start, subagent-stop, post-tool, context, prompt,
+      session-end, guard
 
 Also on PATH after install.sh: repo-standard (audit/adopt the repo standard; also kit repo-standard),
 spaces-migrate (also kit spaces-migrate), spacer-runner (CI on Spaces).

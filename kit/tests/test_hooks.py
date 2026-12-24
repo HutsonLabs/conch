@@ -104,8 +104,9 @@ class RemoveTest(KitCase):
 
 
 class StopTest(KitCase):
-    def stop(self, root, cwd, session="s1", active=False):
-        r = self.kit("hook", "stop", input={"session_id": session, "cwd": str(cwd), "stop_hook_active": active})
+    def stop(self, root, cwd, session="s1", active=False, **extra):
+        r = self.kit("hook", "stop", input={"session_id": session, "cwd": str(cwd), "stop_hook_active": active,
+                                            **extra})
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else None
 
@@ -141,6 +142,57 @@ class StopTest(KitCase):
         self.git(root, "merge", "-q", "--squash", "worktree-feat")
         self.git(root, "commit", "-q", "-m", "squashed")
         self.assertIsNone(self.stop(root, root))
+
+    @staticmethod
+    def task(agent, status="running", kind="subagent"):
+        """A background_tasks entry, as Claude Code 2.1.358 sends it (id: the agent's)."""
+        return {"id": agent, "type": kind, "status": status, "description": "x", "agent_type": "general-purpose"}
+
+    def test_a_running_agents_worktree_does_not_block(self):
+        root = self.repo()
+        wt = self.owned(root, "agent-a1b2")
+        self.commit(wt, "f", "x\n")
+        self.assertIsNone(self.stop(root, root, background_tasks=[self.task("a1b2")]))
+        # done, gone from the list, another agent, or not an agent: it blocks as before
+        out = self.stop(root, root, background_tasks=[self.task("a1b2", status="completed"), self.task("a1b"),
+                                                      self.task("a1b2", kind="shell")])
+        self.assertEqual(out["decision"], "block")
+
+    def test_only_the_running_agents_worktree_is_skipped(self):
+        root = self.repo()
+        for name in ("agent-a1", "agent-b2"):
+            self.commit(self.owned(root, name), "f", "x\n")
+        out = self.stop(root, root, background_tasks=[self.task("a1")])
+        self.assertIn("agent-b2", out["reason"])
+        self.assertNotIn("agent-a1", out["reason"])
+
+    def test_the_same_state_blocks_once_not_once_a_turn(self):
+        root = self.repo()
+        wt = self.owned(root, "feat")
+        self.commit(wt, "f", "x\n")
+        self.assertEqual(self.stop(root, root)["decision"], "block")
+        self.assertIn("systemMessage", self.stop(root, root, active=True))
+        self.assertIsNone(self.stop(root, root))  # the next turn: nothing changed
+        self.commit(wt, "g", "y\n")
+        self.assertEqual(self.stop(root, root)["decision"], "block")
+        self.assertIsNone(self.stop(root, root))
+        self.write(wt / "wip", "z\n")
+        self.assertIn("uncommitted changes", self.stop(root, root)["reason"])
+
+    def test_a_new_worktree_blocks_after_a_reported_one(self):
+        root = self.repo()
+        self.commit(self.owned(root, "one"), "f", "x\n")
+        self.stop(root, root)
+        self.commit(self.owned(root, "two"), "g", "x\n")
+        self.assertIn("worktree-two", self.stop(root, root)["reason"])
+
+    def test_each_session_is_told_once(self):
+        root = self.repo()
+        wt = self.owned(root, "feat")
+        self.commit(wt, "f", "x\n")
+        self.stop(root, root)
+        self.git(root, "config", "branch.worktree-feat.claudeSession", "s2")
+        self.assertEqual(self.stop(root, root, session="s2")["decision"], "block")
 
     def test_other_sessions_work_does_not_block(self):
         root = self.repo()

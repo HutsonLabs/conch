@@ -110,7 +110,7 @@ mod tests {
             spaces-migrate ssh status statusline sync tidy trace uninstall verify";
         let want: BTreeSet<&str> = commands.split_whitespace().collect();
         assert_eq!(all_commands().into_iter().collect::<BTreeSet<_>>(), want);
-        let hooks = "context guard post-tool prompt session-end stop subagent-stop worktree-create worktree-remove";
+        let hooks = "context guard post-tool prompt session-end stop subagent-start subagent-stop worktree-create worktree-remove";
         assert_eq!(names(hooks::COMMANDS).into_iter().collect::<BTreeSet<_>>(), hooks.split_whitespace().collect());
     }
 

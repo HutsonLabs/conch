@@ -69,7 +69,8 @@ and release for the repo you're in.
 - Never write files outside the repo. Scratch files, logs and temp output go in `.scratch/` (it
   ignores itself; `mktemp -p .scratch`). This overrides harness advice to use `/tmp` or `$TMPDIR`.
   `$CLAUDE_JOB_DIR/tmp` is fine when the variable is set (it lives under `~/.claude`, an allowed
-  place); when it isn't, use `.scratch`. The guard denies the other writes.
+  place); when it isn't, use `.scratch`. The guard moves a plain `/tmp/x` to `.scratch/tmp/x` and says
+  so; it denies the other writes.
 
 # Commands that worktree isolation accepts
 

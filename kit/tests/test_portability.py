@@ -28,6 +28,7 @@ class InstallTest(KitCase):
         self.assertIn("echo mine", cmds["Stop"])
         for ev, sub in [("WorktreeCreate", "hook worktree-create"), ("WorktreeRemove", "hook worktree-remove"),
                         ("Stop", "hook stop"), ("SubagentStop", "hook subagent-stop"),
+                        ("SubagentStart", "hook subagent-start"),
                         ("PostToolUse", "hook post-tool"),
                         ("SessionStart", "hook context"), ("UserPromptSubmit", "hook prompt"),
                         ("SessionEnd", "hook session-end"), ("PreToolUse", "hook guard")]:

@@ -90,10 +90,11 @@ Every hook is a `kit hook <name>` subcommand of the binary (`src-tauri/crates/hu
 |---|---|---|
 | WorktreeCreate | `.worktrees/<name>` on `worktree-<name>`, off local or origin main (whichever contains the other); then, in the background, clone gitignored caches from the main checkout and `kit sync` | none |
 | WorktreeRemove | stop processes left running in it, remove it, and its branch once merged; a dirty worktree is kept | < 1 s |
-| Stop | merge gate: a session running in an agent worktree has it landed (`kit merge`, worktree kept); worktrees its subagents still hold block once; then the [reply cap](#replies-scratch-files-and-background-commands); marks the worktree idle | git only, < 1 s; a merge when there's work to land |
+| Stop | merge gate: a session running in an agent worktree has it landed (`kit merge`, worktree kept); worktrees its subagents left unlanded block once, and again only when their work changes (one whose agent is still running doesn't); then the [reply cap](#replies-scratch-files-and-background-commands); marks the worktree idle | git only, < 1 s; a merge when there's work to land |
+| SubagentStart | kit's rules in short, for a subagent that doesn't get them from CLAUDE.md (`hooks/rules.rs`) | one file |
 | SubagentStop | a subagent in an agent worktree: uncommitted work blocks once for a commit, then kit lands it in main (`kit merge`) and removes the worktree; a failed merge blocks up to 3 times | a merge when there's work |
 | PostToolUse (edits, Bash) | `kit sync` the edited checkout; if main moved, rebuild main's derived files and start `kit verify` | async, never blocks |
-| SessionStart | a few lines, only those that apply: main is red; other live sessions in the repo, their worktree, branch and changed files ("don't edit these"); machines from `hosts.toml`; secret names from `secrets.toml`; the repo's `[release]`; its trace URL | local files and git, ~100 ms |
+| SessionStart | kit's rules in short when CLAUDE.md doesn't give them (the generic profile, or `CLAUDE_CODE_DISABLE_CLAUDE_MDS`); then a few lines, only those that apply: main is red; other live sessions in the repo, their worktree, branch and changed files ("don't edit these"); machines from `hosts.toml`; secret names from `secrets.toml`; the repo's `[release]`; its trace URL | local files and git, ~100 ms |
 | UserPromptSubmit | red main; other sessions again only if they changed; the same prompt sent to another session in the last 3 min; a one-line hint at the kit command for a release, cleanup, push or device install; marks the worktree's agent working | local files and git |
 | SessionEnd | clears the session's activity marker | one file |
 | PreToolUse (Bash, EnterWorktree, Write, Edit, MultiEdit, NotebookEdit) | the guard: see [Machine hygiene](#machine-hygiene-guard-and-reap) | ~40 ms; `ps` only for a build |
@@ -610,7 +611,9 @@ act on, and the path. Subagents' reports to their parent are not capped. Where C
 **Files stay in the repo.** The guard denies any write outside the repo: an Edit/Write/NotebookEdit
 path, or in Bash a `>`/`>>`/`&>` redirect, `tee`, `mkdir`/`touch`, the destination of
 `cp`/`mv`/`ln`/`install`/`rsync`, `curl -o`, `wget -O`, or `mktemp` without `-p`. Paths under
-`$TMPDIR` count as outside. `$CLAUDE_JOB_DIR/…` is read from the environment: under `~/.claude` (the
+`$TMPDIR` count as outside. A `/tmp/x`, `$TMPDIR/x` or bare `mktemp` is moved to
+`<checkout>/.scratch/tmp/` instead, and the agent is told, when every temp path in the call can move with
+certainty (`hooks/guard/redirect.rs`); otherwise it is denied like the rest. `$CLAUDE_JOB_DIR/…` is read from the environment: under `~/.claude` (the
 job's own dir) it is allowed, and it counts as outside when it's unset or points elsewhere. A few
 places are allowed: `/dev`, `~/.claude`,
 `~/.config/devkit`, and whatever `outside_ok` lists. The deny message points to

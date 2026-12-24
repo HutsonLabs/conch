@@ -1,4 +1,5 @@
-//! `kit hook context`: SessionStart. A few lines, only those that apply: main is red; the epic
+//! `kit hook context`: SessionStart. kit's rules when CLAUDE.md doesn't give them (hooks/rules.rs),
+//! then a few lines, only those that apply: main is red; the epic
 //! and its rule; other live sessions here and the files they changed; named machines; secret
 //! names; how this repo releases; its trace URL; jj. Local files and git only (never the
 //! network), and never fails: each line is a courtesy (Python's `quietly`).
@@ -10,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use super::common::{cwd, head, run_hook, s_or_empty, short, toml_str, toml_truthy, R};
+use super::rules::{rules, To};
 use crate::core::integration::{active_epic, flow, home_branch, integration};
 use crate::core::pyjson::{self, Py};
 use crate::core::repo::{common_state, name_of, py_str, root_of, toplevel, MANIFEST};
@@ -49,6 +51,7 @@ pub fn context_lines(data: &Py, top: &Path) -> Vec<String> {
             .ok()
             .and_then(|t| toml::from_str(&t).ok())
             .unwrap_or_default();
+        lines.insert(0, rules(&root, To::Session));
         lines.extend([hosts_line(), secrets_line(), release_line(&cfg), trace_line(&root, &cfg), jj_line(&root)]);
     }
     lines.into_iter().flatten().collect()

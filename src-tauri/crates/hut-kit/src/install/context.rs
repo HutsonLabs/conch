@@ -26,11 +26,12 @@ use super::install::Record;
 pub type Hook = (&'static str, &'static str, &'static [(&'static str, HookField)], Option<&'static str>);
 
 /// kit's hooks (kit:HOOKS).
-pub const HOOKS: [Hook; 9] = [
+pub const HOOKS: [Hook; 10] = [
     ("PreToolUse", "guard", &[("timeout", HookField::Int(30))], Some("Bash|EnterWorktree|Write|Edit|MultiEdit|NotebookEdit")),
     ("WorktreeCreate", "worktree-create", &[], None),
     ("WorktreeRemove", "worktree-remove", &[], None),
     ("Stop", "stop", &[("timeout", HookField::Int(120))], None),
+    ("SubagentStart", "subagent-start", &[("timeout", HookField::Int(5))], None),
     ("SubagentStop", "subagent-stop", &[("timeout", HookField::Int(120))], None),
     ("PostToolUse", "post-tool", &[("async", HookField::Bool(true)), ("timeout", HookField::Int(300))], Some("Edit|Write|MultiEdit|NotebookEdit|Bash")),
     ("SessionStart", "context", &[("timeout", HookField::Int(5))], None),

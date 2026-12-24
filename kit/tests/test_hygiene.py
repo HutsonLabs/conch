@@ -27,6 +27,12 @@ class GuardCase(KitCase):
         out = json.loads(r.stdout)
         return out if out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else None
 
+    def moved(self, tool, **tool_input):
+        """The tool input `kit hook guard` changes this call's to (a temp path moved into the checkout)."""
+        r = self.kit("hook", "guard", cwd=self.root, check=True,
+                     input={"tool_name": tool, "tool_input": tool_input, "cwd": str(self.root)})
+        return json.loads(r.stdout)["hookSpecificOutput"]["updatedInput"]
+
     def decide(self, cmd, cwd=None, agent=None, tool="Bash"):
         data = {"tool_name": tool, "tool_input": {"command": cmd} if cmd is not None else {},
                 "cwd": str(cwd or self.root)}
@@ -222,8 +228,11 @@ class WritesStayInTheRepoTest(GuardCase):
 
     def test_edit_tools(self):
         for tool in ("Write", "Edit", "MultiEdit"):
-            d = self.edit("/tmp/notes.md", tool)
-            self.assertIn("/tmp/notes.md is outside", d["hookSpecificOutput"]["permissionDecisionReason"])
+            d = self.edit("/var/tmp/notes.md", tool)
+            self.assertIn("/var/tmp/notes.md is outside", d["hookSpecificOutput"]["permissionDecisionReason"])
+        name = f"kit-test-{os.getpid()}.md"
+        self.assertEqual(self.moved("Write", file_path=f"/tmp/{name}", content="x"),
+                         {"file_path": f"{self.root}/.scratch/tmp/{name}", "content": "x"})
         self.assertIsNone(self.edit(self.root / "notes.md"))
         self.assertIsNone(self.edit("notes.md"))
         self.assertIsNone(self.edit(self.home / ".claude/CLAUDE.md"))
@@ -233,7 +242,7 @@ class WritesStayInTheRepoTest(GuardCase):
         self.assertIsNone(self.edit(self.root / "f.py", cwd=wt))  # the repo includes its main checkout
         nb = self.guard({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "/tmp/n.ipynb"},
                          "cwd": str(self.root)})
-        self.assertEqual(nb["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(nb["hookSpecificOutput"]["permissionDecision"], "deny")  # no such file to edit
 
     def test_outside_git_is_unrestricted(self):
         (self.tmp / "plain").mkdir()
@@ -241,12 +250,19 @@ class WritesStayInTheRepoTest(GuardCase):
         self.assertIsNone(self.decide("echo hi > /tmp/x", cwd=self.tmp / "plain"))
 
     def test_bash_writes(self):
-        for cmd in ("echo hi > /tmp/out.txt", "make 2>>/var/tmp/err.log", "cmd &> /tmp/all.log",
-                    "ls | tee -a /tmp/t.txt", "cp a.txt b.txt /tmp/", "mv x /tmp/x", "mkdir -p /tmp/work",
-                    "touch ~/notes", "curl -sL -o /tmp/f https://x.invalid", "wget -O /tmp/f https://x.invalid",
-                    "mktemp -d", "mktemp -p /tmp", 'echo x > "$TMPDIR/a"', "echo x > $CLAUDE_JOB_DIR/tmp/a",
-                    "cd /tmp && echo hi > out", "bash -c 'echo hi > /tmp/o'", "cat > /tmp/s.sh <<'EOF'\nx\nEOF"):
+        for cmd in ("make 2>>/var/tmp/err.log", "touch ~/notes", "cp a.txt b.txt /var/tmp/",
+                    "echo x > $CLAUDE_JOB_DIR/tmp/a", "cd /tmp && echo hi > out", "bash -c 'echo hi > /tmp/o'"):
             self.assertIn(".scratch", self.denied(cmd) or "", cmd)
+        # a plain temp path moves into the checkout instead
+        n = f"kit-test-{os.getpid()}"
+        to = f"{self.root}/.scratch/tmp"
+        for cmd, want in ((f"cmd &> /tmp/{n}.log", f"cmd &> {to}/{n}.log"),
+                          (f"ls | tee -a /tmp/{n}", f"ls | tee -a {to}/{n}"),
+                          (f'echo x > "$TMPDIR/{n}"', f'echo x > "{to}/{n}"'),
+                          (f"wget -O /tmp/{n} https://x.invalid", f"wget -O {to}/{n} https://x.invalid"),
+                          ("mktemp -d", f"mktemp -p {to} -d"), ("mktemp -p /tmp", f"mktemp -p {to}")):
+            self.assertEqual(self.moved("Bash", command=cmd)["command"], want)
+        self.assertTrue((self.root / ".scratch/tmp").is_dir())
         self.assertTrue((self.root / ".scratch/.gitignore").is_file())
 
     def test_bash_reads_and_in_repo_writes_pass(self):
@@ -259,7 +275,7 @@ class WritesStayInTheRepoTest(GuardCase):
     def test_outside_ok(self):
         self.config('outside_ok = ["/var/tmp"]\n')
         self.assertIsNone(self.decide("echo x > /var/tmp/a"))
-        self.assertIsNotNone(self.decide("echo x > /tmp/a"))
+        self.assertIsNotNone(self.decide("echo x > ~/a"))
 
 
 class ReapTest(KitCase):

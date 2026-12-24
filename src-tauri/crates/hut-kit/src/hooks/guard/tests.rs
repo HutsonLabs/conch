@@ -732,6 +732,171 @@ fn bash_writes() {
     assert!(py::isfile(&format!("{}/.scratch/.gitignore", t.root)));
 }
 
+// ---------- /tmp paths go to .scratch/tmp (redirect.rs) ----------
+
+/// What the hook prints for `tool`: (updated tool_input, the note), or Err(the deny reason).
+fn moved(t: &Case, tool: &str, input: &[(&str, &str)]) -> Option<Result<(Value, String), String>> {
+    let tin = input.iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string()))).collect();
+    let data = Value::Obj(vec![
+        ("tool_name".into(), Value::Str(tool.into())),
+        ("tool_input".into(), Value::Obj(tin)),
+        ("cwd".into(), Value::Str(t.root.clone())),
+    ]);
+    let ctx = Ctx { ps_out: Some(String::new()), free: Some(500.0), no_reap: true };
+    let out = hook(&data, &ctx).unwrap()?;
+    let o = out.get("hookSpecificOutput").unwrap().unwrap().clone();
+    let field = |k: &str| o.get(k).unwrap().cloned();
+    if let Some(r) = field("permissionDecisionReason") {
+        return Some(Err(r.as_str().unwrap().to_string()));
+    }
+    Some(Ok((field("updatedInput").unwrap(), field("additionalContext").unwrap().as_str().unwrap().to_string())))
+}
+
+fn moved_cmd(t: &Case, cmd: &str) -> String {
+    match moved(t, "Bash", &[("command", cmd)]) {
+        Some(Ok((v, _))) => v.get("command").unwrap().unwrap().as_str().unwrap().to_string(),
+        Some(Err(r)) => panic!("{cmd}: denied: {r}"),
+        None => panic!("{cmd}: left alone"),
+    }
+}
+
+/// A name nothing in the real /tmp has.
+fn fresh(name: &str) -> String {
+    format!("kit-test-{}-{name}", std::process::id())
+}
+
+#[test]
+fn tmp_writes_move_to_scratch() {
+    let t = Case::new();
+    let s = format!("{}/.scratch/tmp", t.root);
+    let (a, b) = (fresh("a"), fresh("b"));
+    for (cmd, want) in [
+        (format!("echo hi > /tmp/{a}"), format!("echo hi > {s}/{a}")),
+        (format!("echo hi >/tmp/{a}"), format!("echo hi >{s}/{a}")),
+        (format!("make 2>>/private/tmp/{a}"), format!("make 2>>{s}/{a}")),
+        (format!("ls | tee -a \"/tmp/{a}\" | wc -l"), format!("ls | tee -a \"{s}/{a}\" | wc -l")),
+        (format!("echo x > \"$TMPDIR/{a}\""), format!("echo x > \"{s}/{a}\"")),
+        (format!("echo x > ${{TMPDIR}}/{a}"), format!("echo x > {s}/{a}")),
+        ("cp README /tmp/".into(), format!("cp README {s}/")),
+        (format!("curl -sL -o /tmp/{a} https://x.invalid"), format!("curl -sL -o {s}/{a} https://x.invalid")),
+        // every mention moves together, so the command still agrees with itself
+        (
+            format!("rm -rf /tmp/{a} && mkdir -p /tmp/{a} && cd src; F=/tmp/{a}/log make --out=/tmp/{a}/o; cat /tmp/{a}/log"),
+            format!("rm -rf {s}/{a} && mkdir -p {s}/{a} && cd src; F={s}/{a}/log make --out={s}/{a}/o; cat {s}/{a}/log"),
+        ),
+        (
+            format!("cat > /tmp/{b}.sh <<'EOF'\necho hi\nEOF\nbash /tmp/{b}.sh"),
+            format!("cat > {s}/{b}.sh <<'EOF'\necho hi\nEOF\nbash {s}/{b}.sh"),
+        ),
+        ("mktemp -d".into(), format!("mktemp -p {s} -d")),
+        ("D=$(mktemp -d); ls \"$D\"".into(), format!("D=$(mktemp -p {s} -d); ls \"$D\"")),
+        (format!("mktemp /tmp/{a}.XXXXXX"), format!("mktemp {s}/{a}.XXXXXX")),
+    ] {
+        assert_eq!(moved_cmd(&t, &cmd), want, "{cmd}");
+    }
+    assert!(py::isdir(&s) && py::isfile(&format!("{}/.scratch/.gitignore", t.root)));
+    let Some(Ok((_, note))) = moved(&t, "Bash", &[("command", &format!("echo hi > /tmp/{a}"))]) else { panic!() };
+    has(&note, &format!("{s}/"), "the note names the new place");
+}
+
+#[test]
+fn other_rewrites_still_apply_to_a_moved_command() {
+    let t = Case::new();
+    let a = fresh("a");
+    let Some(Ok((v, note))) = moved(&t, "Bash", &[("command", &format!("cd {} && ls > /tmp/{a}", t.root)), ("description", "d")])
+    else {
+        panic!()
+    };
+    assert_eq!(
+        json::dumps(&v),
+        format!(r#"{{"command": "ls > {}/.scratch/tmp/{a}", "description": "d"}}"#, t.root)
+    );
+    assert!(note.contains("dropped a leading") && note.contains(".scratch/tmp"), "{note}");
+}
+
+#[test]
+fn edit_tools_move_too() {
+    let t = Case::new();
+    let a = fresh("n.md");
+    let new = format!("{}/.scratch/tmp/{a}", t.root);
+    let Some(Ok((v, note))) = moved(&t, "Write", &[("file_path", &format!("/tmp/{a}")), ("content", "/tmp/x")]) else { panic!() };
+    assert_eq!(json::dumps(&v), format!(r#"{{"file_path": "{new}", "content": "/tmp/x"}}"#));
+    has(&note, &new, "note");
+    // Edit needs the file: only one that was moved before
+    let edit = |t: &Case| moved(t, "Edit", &[("file_path", &format!("/tmp/{a}")), ("old_string", "a"), ("new_string", "b")]);
+    assert!(edit(&t).unwrap().is_err());
+    t.write(&new, "a");
+    assert!(edit(&t).unwrap().is_ok());
+    assert!(moved(&t, "Write", &[("file_path", "/tmp/../etc/x"), ("content", "")]).unwrap().is_err());
+    assert!(moved(&t, "Write", &[("file_path", "/var/tmp/x"), ("content", "")]).unwrap().is_err());
+}
+
+#[test]
+fn a_later_read_follows_the_moved_file() {
+    let t = Case::new();
+    let a = fresh("later");
+    let cat = format!("python3 /tmp/{a}.py | head");
+    assert!(moved(&t, "Bash", &[("command", &cat)]).is_none(), "nothing was moved yet");
+    t.write(&format!("{}/.scratch/tmp/{a}.py", t.root), "x");
+    assert_eq!(moved_cmd(&t, &cat), format!("python3 {}/.scratch/tmp/{a}.py | head", t.root));
+}
+
+#[test]
+fn files_that_are_really_in_tmp_are_still_read_there() {
+    let t = Case::new();
+    let real = format!("/tmp/{}", fresh("real"));
+    std::fs::write(&real, "x").unwrap();
+    let a = fresh("a");
+    let got = moved_cmd(&t, &format!("cp {real} /tmp/{a}"));
+    // written over in /tmp: the command may need what is there, so it stays denied
+    let over = moved(&t, "Bash", &[("command", &format!("sort {real} -o x > {real}"))]);
+    std::fs::remove_file(&real).unwrap();
+    assert_eq!(got, format!("cp {real} {}/.scratch/tmp/{a}", t.root));
+    assert!(over.unwrap().is_err());
+}
+
+#[test]
+fn what_cannot_be_moved_whole_is_denied_as_before() {
+    let t = Case::new();
+    let a = fresh("a");
+    for cmd in [
+        format!("cat > /tmp/{a}.sh <<'EOF'\necho hi > /tmp/{a}.out\nEOF"), // the script's own paths
+        format!("ssh host 'cat /tmp/{a}' > /tmp/{a}"),                      // another machine's /tmp
+        format!("kit ssh dev cat /tmp/{a} > /tmp/{a}"),
+        format!("docker run -v /tmp/{a}:/x y > /tmp/{a}"),
+        format!("python3 -c \"open('/tmp/{a}')\" > /tmp/{a}"),
+        format!("echo '$TMPDIR/x' > /tmp/{a}"),
+        format!("cd /tmp && echo hi > {a}"),
+        format!("bash -c 'echo hi > /tmp/{a}'"),
+        format!("echo x > /tmp/../{a}"),
+        format!("echo x > /tmp/{a}; echo y > ~/{a}"), // another place outside the repo
+    ] {
+        let r = moved(&t, "Bash", &[("command", &cmd)]);
+        has(&r.unwrap_or_else(|| panic!("{cmd}: allowed")).expect_err(&cmd), ".scratch", &cmd);
+    }
+}
+
+#[test]
+fn tmp_as_an_allowed_place_is_left_alone() {
+    let t = Case::new();
+    // the guard doesn't watch scp, and its /tmp may be the other machine's
+    assert!(moved(&t, "Bash", &[("command", "scp host:/tmp/kit-a /tmp/kit-a")]).is_none());
+    t.config("outside_ok = [\"/tmp\"]\n");
+    assert!(moved(&t, "Bash", &[("command", "echo x > /tmp/a")]).is_none());
+    assert!(moved(&t, "Write", &[("file_path", "/tmp/a"), ("content", "")]).is_none());
+}
+
+#[test]
+fn explain_agrees_with_the_hook_about_tmp() {
+    let t = Case::new();
+    let ctx = Ctx { ps_out: Some(String::new()), free: Some(500.0), no_reap: true };
+    let say = |cmd: String| json::dumps(&explain::explain(&t.input("Bash", Some(&cmd), None, None), &ctx).unwrap());
+    let a = fresh("a");
+    assert_eq!(say(format!("echo x > /tmp/{a}")), r#"{"verdict": "allow"}"#);
+    has(&say(format!("echo x > /var/tmp/{a}")), "deny", "elsewhere");
+    assert!(!py::isdir(&format!("{}/.scratch/tmp", t.root)), "explaining writes nothing");
+}
+
 #[test]
 fn bash_reads_and_in_repo_writes_pass() {
     let t = Case::new();
@@ -742,6 +907,29 @@ fn bash_reads_and_in_repo_writes_pass() {
         "echo hi > ~/.claude/x", "curl -O https://x.invalid",
     ] {
         assert!(t.decide(cmd).is_none(), "{cmd}");
+    }
+}
+
+#[test]
+fn a_quoted_text_over_several_lines_is_not_read_as_commands() {
+    let t = Case::new();
+    for cmd in [
+        "tool commit -m \"kit: moves files\n\n- goes to <checkout>/web and\n  > /messages.json, `cp a b /web`\"",
+        "tool commit -m 'first\nmkdir /web\nlast' && ls",
+        "tool -m \"it's\n> /web\" -m 'x'",
+    ] {
+        assert!(t.decide(cmd).is_none(), "{cmd}");
+    }
+    // what follows the quote, a script in quotes and a comment's apostrophe still count
+    for cmd in [
+        "tool -m 'a\nb' > ~/out",
+        "tool -m 'a\nb'\necho x > ~/out",
+        "bash -c 'echo a\necho b > ~/out'",
+        "# don't\necho x > ~/out",
+        "ls # it's\necho x > ~/out\necho 'y'",
+        "tool -m \"$(cat <<'EOF'\nit's > /web\nEOF\n)\"\necho x > ~/out",
+    ] {
+        has(&t.denied(cmd), "is outside", cmd);
     }
 }
 

@@ -10,7 +10,8 @@
 //! curl -o / wget -O, mktemp), with a pointer to <checkout>/.scratch/; the parent session (no
 //! agent_id) entering a worktree (EnterWorktree, `cd`); with site_from_main, the local site run from
 //! a worktree; and in a jj repo, git writes and jj commands that open an editor or TUI or that only
-//! kit may run. Otherwise the Bash command may be rewritten (rewrite.rs).
+//! kit may run. Otherwise the Bash command may be rewritten (rewrite.rs). A write to /tmp or $TMPDIR
+//! is moved to <checkout>/.scratch/tmp/ rather than denied, when the whole call can be (redirect.rs).
 //!
 //! `kit hook guard --explain` takes the same JSON and says what the hook decides as data, and
 //! `--rules` lists the git-in-a-jj-repo rules (explain.rs): Conch's conch-kit-guard mod shows them,
@@ -24,6 +25,7 @@ mod explain;
 pub mod json;
 pub mod kit;
 pub mod py;
+mod redirect;
 
 use std::sync::LazyLock;
 
@@ -90,12 +92,27 @@ pub struct Ctx {
     pub no_reap: bool,
 }
 
+/// The decision, and the call it is about: with its /tmp paths moved into .scratch/tmp
+/// (redirect.rs) when the guard allows that, else as it came.
+fn decide(data: &Value, ctx: &Ctx) -> R<(Option<Value>, Option<redirect::Moved>)> {
+    if let Some(moved) = redirect::redirect(data)? {
+        if guard(&moved.data, ctx)?.is_none() {
+            return Ok((None, Some(moved)));
+        }
+    }
+    Ok((guard(data, ctx)?, None))
+}
+
 /// `guard_hook`: the deny, else the rewrite, else None.
 pub fn hook(data: &Value, ctx: &Ctx) -> R<Option<Value>> {
-    if let Some(d) = guard(data, ctx)? {
-        return Ok(Some(d));
+    match decide(data, ctx)? {
+        (Some(d), _) => Ok(Some(d)),
+        (None, None) => super::rewrite::rewrite(data),
+        (None, Some(moved)) => {
+            moved.make_dir();
+            redirect::output(&moved, super::rewrite::rewrite(&moved.data)?).map(Some)
+        }
     }
-    super::rewrite::rewrite(data)
 }
 
 // ---------- patterns ----------
@@ -329,6 +346,53 @@ fn cut_open_quotes(text: &str) -> Option<String> {
     found.then(|| out.join("\n"))
 }
 
+/// `line` up to a comment (a `#` that starts a word outside quotes), whose apostrophes open nothing.
+fn before_comment(line: &str) -> &str {
+    line.match_indices('#')
+        .find(|(i, _)| (*i == 0 || line[..*i].ends_with([' ', '\t', ';'])) && open_quote(&line[..*i]).is_none())
+        .map_or(line, |(i, _)| &line[..i])
+}
+
+/// `text` with the lines of a quote that closes on a later one joined by spaces, so [`commands`],
+/// which reads line by line, sees one word and not commands in it. Heredoc bodies stay as they are.
+fn join_quoted_lines(text: &str) -> String {
+    let lines = py::splitlines(text);
+    let mut out: Vec<String> = Vec::new();
+    let mut ends: Vec<(bool, String)> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        if let Some((dash, end)) = ends.first() {
+            if (if *dash { line.trim_start_matches('\t') } else { line }) == end {
+                ends.remove(0);
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        ends = re(&HEREDOC)
+            .captures_iter(line)
+            .map(|c| (&c[1] == "-", c.get(2).or(c.get(3)).or(c.get(4)).unwrap().as_str().to_string()))
+            .collect();
+        let mut whole = line.to_string();
+        if ends.is_empty() && open_quote(before_comment(line)).is_some() {
+            let mut j = i;
+            while j < lines.len() && open_quote(&whole).is_some() {
+                whole.push(' ');
+                whole.push_str(lines[j]);
+                j += 1;
+            }
+            if open_quote(&whole).is_none() {
+                i = j;
+            } else {
+                whole = line.to_string(); // never closes: nothing to join
+            }
+        }
+        out.push(whole);
+    }
+    out.join("\n")
+}
+
 // ---------- writes ----------
 
 /// (argv without redirects, [redirect targets]).
@@ -371,7 +435,7 @@ fn flag_value(args: &[String], names: &[&str]) -> Vec<String> {
 /// (directory, path) for each place a Bash command writes a file.
 fn write_targets(cmd: &str, cwd: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (here, argv) in commands(cmd, cwd, 0, None, ";&|()<>", false) {
+    for (here, argv) in commands(&join_quoted_lines(cmd), cwd, 0, None, ";&|()<>", false) {
         let (args, targets) = split_redirects(&argv);
         let args: Vec<String> = args.iter().map(|a| unquote(a)).collect();
         out.extend(targets.iter().map(|t| (here.clone(), unquote(t))));
@@ -403,7 +467,10 @@ fn write_targets(cmd: &str, cwd: &str) -> Vec<(String, String)> {
             }
             "mktemp" => {
                 let d = flag_value(rest, &["-p", "--tmpdir"]);
-                if d.is_empty() {
+                let template = plain.iter().find(|a| a.contains('/') && d.is_empty());
+                if let Some(t) = template {
+                    out.push((here.clone(), t.clone()));
+                } else if d.is_empty() {
                     out.push((here.clone(), "$TMPDIR".into()));
                 } else {
                     out.extend(d.into_iter().map(|a| (here.clone(), a)));
