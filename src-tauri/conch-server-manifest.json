@@ -1,24 +1,24 @@
 {
-  "version": "261224.1550.312",
+  "version": "261224.2331.315",
   "channel": "stable",
   "assets": [
     {
       "target": "x86_64-unknown-linux-musl",
-      "name": "conch-server-stable-261224.1550.312-x86_64-unknown-linux-musl.gz",
-      "sha256": "ce43744095a23fadd0464dafcf603ca0631fb8e1a2b49f1b799a92ef7ad3cd66",
-      "binary_sha256": "75e913bd7918482816c234aee05034af7ca3ca139cdeb96d3f2ba053d7e9d4c2"
+      "name": "conch-server-stable-261224.2331.315-x86_64-unknown-linux-musl.gz",
+      "sha256": "e6b233f420e46cd3d87c5dd95b0d41191ac00ffce212cef8180a05eb7b545aa5",
+      "binary_sha256": "538aee947e1b45dbc46814834c0922f6efca458686efe80a48636e12edda5f91"
     },
     {
       "target": "aarch64-unknown-linux-musl",
-      "name": "conch-server-stable-261224.1550.312-aarch64-unknown-linux-musl.gz",
-      "sha256": "4e96266204daea287b87a036d6b2da98a7585e715305bdace8386ccedee23cdc",
-      "binary_sha256": "489685c60a4da63dc1230539a74779cf6673f7f041fa27ef33c046a1b4506bef"
+      "name": "conch-server-stable-261224.2331.315-aarch64-unknown-linux-musl.gz",
+      "sha256": "2ec25f1237aaf47bbbcda76b4aa87e65a96159bd6b1077b37480a5e09360f9f6",
+      "binary_sha256": "1a912c17bcf74839be50f18646ae45379ab401dbbb683ae2661bb1b298e4666e"
     },
     {
       "target": "aarch64-apple-darwin",
-      "name": "conch-server-stable-261224.1550.312-aarch64-apple-darwin.gz",
-      "sha256": "d650a907def431b5fc827b2c9f6fae744c4722b4b38593ed3cab858a042cf809",
-      "binary_sha256": "5c3da178d7403fc315591ba94577c0fa1e94fb79ddcdc1b875e08b537e2feb5e"
+      "name": "conch-server-stable-261224.2331.315-aarch64-apple-darwin.gz",
+      "sha256": "4c884d88cf53e550a333f41c4aaea2b776594a932ae95a03513e1e1810bb1831",
+      "binary_sha256": "c34126163a5b1a4f73e84668a63ec41532ad2f2e6aa4c92f66ead427b5845867"
     }
   ]
 }

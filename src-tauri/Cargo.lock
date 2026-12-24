@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "conch"
-version = "261224.1550.312"
+version = "261224.2331.315"
 dependencies = [
  "axum",
  "axum-server",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "conch-server"
-version = "261224.1550.312"
+version = "261224.2331.315"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -2598,7 +2598,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hut-client"
-version = "261224.1550.312"
+version = "261224.2331.315"
 dependencies = [
  "conch-server",
  "hut-proto",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "hut-core"
-version = "261224.1550.312"
+version = "261224.2331.315"
 dependencies = [
  "base64 0.22.1",
  "ignore",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "hut-kit"
-version = "261224.1550.312"
+version = "261224.2331.315"
 dependencies = [
  "fancy-regex",
  "glob",
@@ -2654,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "hut-proto"
-version = "261224.1550.312"
+version = "261224.2331.315"
 dependencies = [
  "base64 0.22.1",
  "hut-proto",
