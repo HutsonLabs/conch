@@ -569,6 +569,17 @@ fn jj_main_checkout_stays_on_main() {
     assert!(t.decide_at("jj edit @-", Some(&ws), Some("a1")).is_none());
 }
 
+#[test]
+fn a_redirect_is_not_an_argument_of_the_command() {
+    let (t, _, _) = jj_case();
+    for cmd in ["jj new main 2>&1", "jj new main 2>&1 | tail -3", "jj new main > out.txt 2>&1", "jj new main &> out.txt", "jj new 2>/dev/null"] {
+        assert!(t.decide(cmd).is_none(), "{cmd}");
+    }
+    for cmd in ["jj new feature 2>&1", "jj edit @- 2>/dev/null | cat"] {
+        has(&t.denied(cmd), "stays on main", cmd);
+    }
+}
+
 // ---------- ParentStaysPutTest ----------
 
 #[test]

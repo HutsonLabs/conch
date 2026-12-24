@@ -1188,6 +1188,24 @@ fn jj_bookmark_alias(x: &str) -> &str {
     }
 }
 
+/// argv without its redirects: [`simple_commands`] leaves `2>/dev/null`, `> FILE` and the `2>` of a
+/// `2>&1` among the words.
+fn without_redirects(argv: &[String]) -> Vec<String> {
+    static REDIRECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d*(?:>>|>\||>|<)(\S*)$").unwrap());
+    let mut out = Vec::new();
+    let mut words = argv.iter();
+    while let Some(w) = words.next() {
+        match REDIRECT.captures(w) {
+            Some(c) if c[1].is_empty() => {
+                words.next(); // the file
+            }
+            Some(_) => {}
+            None => out.push(w.clone()),
+        }
+    }
+    out
+}
+
 /// (directory, [subcommand words], rest) for a jj argv.
 fn jj_args(argv: &[String], here: &str) -> (String, Vec<String>, Vec<String>) {
     let mut d = here.to_string();
@@ -1351,7 +1369,7 @@ fn fnmatch_name(pattern: &str, name: &str) -> bool {
 /// jj in a jj repo: nothing interactive, the integration bookmark moves only by `kit merge`, pushes
 /// go through `kit push`, workspaces come from kit, and the main checkout stays on main.
 fn jj_check(here: &str, argv: &[String]) -> R<Option<Value>> {
-    let (d, sub, rest) = jj_args(argv, here);
+    let (d, sub, rest) = jj_args(&without_redirects(argv), here);
     if let Some(why) = jj_interactive(&sub, &rest) {
         return Ok(Some(deny(&format!("{why} Interactive jj commands hang an agent session; see the jj skill."))));
     }
