@@ -112,6 +112,7 @@ export const WHY = {
   question: "Claude is waiting on the question above.",
   elsewhere: "Your text didn't reach Claude's prompt box, so nothing was sent. See what the terminal shows.",
   readonly: "This pane is read-only here.",
+  moved: "This tab shows another session now, so nothing was sent.",
   gone: "The session didn't answer. See what the terminal shows.",
 };
 

@@ -68,7 +68,7 @@
   {
     "name": "conch-chat",
     "title": "Chat view",
-    "description": "Shows this session as a chat in Conch, over the same live Claude Code: messages, tool calls with their diffs, a prompt box, questions and permissions. The terminal stays one click away",
+    "description": "Adds a Chat / Terminal switch to a Claude tab: in the top bar, or behind the Claude button on a phone. Chat shows messages, tool calls with their diffs, a prompt box and Claude's questions, over the same live session",
     "defaultEnabled": false
   }
 ]

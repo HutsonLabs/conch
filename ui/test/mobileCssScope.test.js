@@ -13,7 +13,7 @@ const DIR = join(UI, "mobile");
 
 const SHEETS = [
   "tabbar", "now", "projects", "project", "project-files", "project-changes",
-  "session", "session-states", "dpad", "typing", "review", "search",
+  "session", "mods", "session-states", "dpad", "typing", "review", "search",
   "settings", "add-server", "sheet", "states", "a11y",
 ];
 

@@ -1,0 +1,55 @@
+/* The iPhone: Claude Code's mods on the session screen (mobileMods.js). Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* The Claude button hangs under ⋯, the same 44pt glass circle; it folds away
+   with the top while you type. */
+html.mobile .m-ses .m-ses-mods {
+  position: absolute; z-index: 3; top: calc(var(--m-sat) + 54px); right: calc(16px + var(--m-sar)); width: 44px; height: 44px;
+  --claude-ring: var(--bg-alt);
+}
+html.mobile .m-ses .m-ses-mods[hidden], html.mobile body[data-mses-mini] .m-ses .m-ses-mods { display: none !important; }
+html.mobile .m-ses .m-ses-mods > svg { width: 24px; height: 15px; display: block; }
+html.mobile .m-ses .m-ses-mods .claude-tone { right: 7px; bottom: 9px; width: 9px; height: 9px; }
+html.mobile .m-ses .m-ses-mods[data-tone="done"] .claude-tone { background: var(--green); border-color: var(--green); }
+html.mobile .m-ses .m-ses-mods[data-tone="error"] .claude-tone { background: var(--red); border-color: var(--red); }
+html.mobile .m-ses .m-ses-mods[data-tone="blocked"] .claude-tone { background: var(--yellow); border-color: var(--yellow); }
+html.mobile .m-ses .m-ses-mods[data-tone="working"] .claude-tone { border-color: var(--ctp-peach); animation: mods-pulse 1.2s ease-in-out infinite; }
+
+/* The sheet: Chat / Terminal, then the Mac's cards at a phone's sizes. The
+   sheet scrolls, not the list; no grip, ✕, jump or settings here. */
+html.mobile .m-mods { display: flex; flex-direction: column; gap: 14px; padding-bottom: 12px; color: var(--m-label); }
+html.mobile .m-mods-view { display: flex; gap: 2px; padding: 3px; border-radius: 25px; background: var(--m-soft); }
+html.mobile .m-mods-view button {
+  flex: 1; height: 44px; border: 0; border-radius: 22px; background: transparent; color: var(--m-label-2); font: 600 15px var(--font-ui);
+}
+html.mobile .m-mods-view button[aria-pressed="true"] { background: var(--bg); color: var(--m-label); }
+html.mobile .m-mods .mods-scroll { overflow: visible; gap: 10px; }
+html.mobile .m-mods .mods-card { border-radius: 18px; box-shadow: inset 0 0 0 1px var(--glass-edge); }
+html.mobile .m-mods .mods-card.urgent { box-shadow: inset 0 0 0 1.5px var(--yellow); }
+html.mobile .m-mods .mods-card-h { height: 48px; padding: 0 6px; touch-action: auto; cursor: default; }
+html.mobile .m-mods :is(.mods-grip, .mods-x, [data-act="jump"], [data-act="settings"], [data-act="sessions"]) { display: none; }
+html.mobile .m-mods .mods-fold { height: 44px; gap: 8px; padding: 0 6px; font-size: 15px; }
+html.mobile .m-mods .mods-fold .sum { font-size: 13px; color: var(--m-label-2); }
+html.mobile .m-mods .mods-card-b { padding: 0 14px 14px; }
+html.mobile .m-mods :is(.mods-kv, .mods-kv .mono, .mods-tl li, .mods-guard, .mods-guard .gh, .mods-ev, .mods-empty, .mods-none, .mods-pill) { font-size: 13px; }
+html.mobile .m-mods :is(.mods-empty, .mods-kv dt, .mods-tl .dur, .mods-guard .who, .mods-ev .meta) { color: var(--m-label-2); font-size: 12px; }
+html.mobile .m-mods .mods-guard code { font-size: 12px; overflow-wrap: anywhere; }
+html.mobile .m-mods .mods-pill { height: 26px; }
+html.mobile :is(.m-mods, .cchat) .mods-btn { min-height: 44px; padding: 0 16px; border-radius: 22px; font-size: 15px; }
+
+html.mobile .m-mods .mods-chip { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 22px; font-size: 13px; }
+
+/* The chat over the terminal's place, at a phone's sizes: 16px in its fields,
+   or iOS zooms the page to them. */
+html.mobile .cchat { font-size: 15px; }
+html.mobile .cchat-log { padding: 8px 4px; }
+html.mobile .cchat-compose { width: 100%; margin-bottom: 0; padding: 10px 12px; border-radius: 20px; }
+html.mobile :is(.cchat-input, .cchat-own) { font-size: 16px; }
+html.mobile .cchat-foot { font-size: 12px; }
+html.mobile .cchat :is(.cchat-tool-head, .cchat-think, .cchat-notes, .cchat-row.note, .cchat-soon) { font-size: 13px; }
+html.mobile .cchat :is(.cchat-opt, .cchat-hit, .cchat-more, details > summary) { min-height: 44px; box-sizing: border-box; align-content: center; }
+html.mobile .cchat :is(.cchat-opt, .cchat-hit) { align-items: center; font-size: 15px; }
+/* The pad's keys go to the terminal, which is under the chat. */
+html.mobile body:has(#terminal-pane .term-tab.active > .cchat) .m-ses .m-ses-layer { display: none; }
+/* Writing in the chat: the keyboard has the bar's place. */
+html.mobile body[data-mview="session"][data-mkb]:not([data-mtyping]) .m-ses .m-ses-bar { display: none; }
+html.mobile body[data-mview="session"][data-mkb]:not([data-mtyping]) #main { bottom: var(--m-kb); }
+html.mobile body[data-mview="session"][data-mkb]:not([data-mtyping]) #terminal-stack { margin-bottom: 8px; }

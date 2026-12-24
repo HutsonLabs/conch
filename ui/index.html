@@ -856,13 +856,13 @@
       @keyframes mods-pulse { 50% { background: var(--ctp-peach); } }
       /* Chat / Terminal, a well of two beside it: the one shown is lit. */
       #tb-chat-cap { -webkit-app-region: no-drag; gap: 0.0625rem; padding: 0 0.1875rem; }
-      #tb-chat-cap[hidden], :is(html.mobile, html.ipad) #tb-chat-cap { display: none; }
+      #tb-chat-cap[hidden], html.mobile #tb-chat-cap { display: none; }
       #tb-chat-cap button { height: 1.625rem; padding: 0 0.5rem; border: 0; border-radius: var(--well-door-r); background: transparent;
         color: var(--subtext); font: 0.71875rem var(--font-ui); cursor: pointer; }
       #tb-chat-cap button:hover { color: var(--text); }
       #tb-chat-cap button[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
       #tb-chat-cap button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-      :is(html.mobile, html.ipad) #tb-claude-cap, :is(html.mobile, html.ipad) #mods-sidebar { display: none !important; }
+      html.mobile #tb-claude-cap, html.mobile #mods-sidebar { display: none !important; }
 
       /* The card sidebar: a column right of the panels, the panels giving it
          their right-hand room while it's open. No surface of its own: each
@@ -4210,6 +4210,7 @@
     <link rel="stylesheet" href="mobile/project-files.css" />
     <link rel="stylesheet" href="mobile/project-changes.css" />
     <link rel="stylesheet" href="mobile/session.css" />
+    <link rel="stylesheet" href="mobile/mods.css" />
     <link rel="stylesheet" href="mobile/session-states.css" />
     <link rel="stylesheet" href="mobile/dpad.css" />
     <link rel="stylesheet" href="mobile/typing.css" />

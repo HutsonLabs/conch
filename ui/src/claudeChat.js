@@ -24,7 +24,7 @@ import { el, div } from "./dom.js";
 import { announce } from "./a11y.js";
 import { renderMarkdown } from "./markdown.js";
 import { chatHost, focusShell, writeToShell } from "./terminals.js";
-import { modReportsOf } from "./claudeModsModel.js";
+import { modReportsOf, paneViewOf } from "./claudeModsModel.js";
 import {
   ACT_MAX, CHAT, OWN_MAX, WHY, answerJson, asPaste, boxHash, cleanPrompt, complete, completing, inTerminal, matchCommands, mergeReport, newChat,
   rowsOf, stateLine, waitOf,
@@ -44,10 +44,14 @@ let stateOf = () => null;
 let focus = null;
 let styled = false;
 
+/// The background session the pane has open (`claude agents`), or null: a
+/// chat is one session's, and such a pane can move to another.
+const jobOf = (termId) => paneViewOf(termId)?.job ?? null;
+
 const reportOf = (termId) => modReportsOf(termId)?.mods?.find((m) => m.id === CHAT) ?? null;
 
 /// Whether the pane's session has the mod, on and reporting.
-function hasChat(termId) {
+export function hasChat(termId) {
   const r = modReportsOf(termId);
   if (!r?.mods?.some((m) => m.id === CHAT)) return false;
   const s = stateOf(r.conn);
@@ -86,6 +90,11 @@ export function syncChat(at) {
       shut(chat);
     } else if (hasChat(chat.termId)) {
       chat.goneAt = 0;
+      if (chat.job !== jobOf(chat.termId)) {
+        // Another session than the one it was opened on: nothing of that one's.
+        if (chat.box) shut(chat);
+        Object.assign(chat, { job: jobOf(chat.termId), text: "", picks: new Map(), opened: new Set(), pending: [] });
+      }
       if (!chat.box) mount(chat);
       take(chat);
     } else if (chat.box) {
@@ -97,12 +106,14 @@ export function syncChat(at) {
   drawSwitch();
 }
 
-export function openChat(termId) {
+/// `focus`: put the caret in the prompt box (not on a phone, where that is
+/// the keyboard coming up over the conversation).
+export function openChat(termId, { focus: caret = true } = {}) {
   if (chatShown(termId) || !hasChat(termId)) return;
-  const chat = chats.get(termId) ?? { termId, s: newChat(), text: "", picks: new Map(), opened: new Set(), pending: [], goneAt: 0 };
+  const chat = chats.get(termId) ?? { termId, job: jobOf(termId), s: newChat(), text: "", picks: new Map(), opened: new Set(), pending: [], goneAt: 0 };
   chats.set(termId, chat);
   mount(chat);
-  chat.input.focus();
+  if (caret) chat.input?.focus();
   drawSwitch();
   announce("Chat view. The terminal keeps running underneath.");
 }
@@ -194,6 +205,12 @@ function mount(chat) {
   chat.under = [...at.host.children];
   for (const c of chat.under) c.inert = true;
   at.host.appendChild(box);
+  // The styles land after the first rows, a keyboard comes up, a diff unfolds:
+  // whoever was reading the end still is.
+  chat.sizes = new ResizeObserver(() => {
+    if (chat.box && chat.atEnd) log.scrollTop = log.scrollHeight;
+  });
+  for (const e of [log, rows, live, pend]) chat.sizes.observe(e);
   chat.sayAt = setInterval(() => watch(chat), WATCH_MS);
   chat.clock = setInterval(() => drawStatus(chat), 1000);
   chat.s = newChat();
@@ -207,6 +224,7 @@ function mount(chat) {
 function shut(chat) {
   if (!chat.box) return;
   chat.text = chat.input.value;
+  chat.sizes.disconnect();
   clearInterval(chat.sayAt);
   clearInterval(chat.clock);
   clearTimeout(chat.acking);
@@ -551,6 +569,7 @@ async function submit(chat) {
   if (text.trimStart().startsWith("!")) return say(chat, "bang");
   const at = chatHost(chat.termId);
   if (!at || at.readOnly) return say(chat, "readonly");
+  const isHere = () => !!chat.box && chat.job === jobOf(chat.termId);
   chat.sending = true;
   chat.input.readOnly = true;
   drawStatus(chat);
@@ -558,9 +577,11 @@ async function submit(chat) {
   try {
     // A program that takes no paste marks isn't Claude's prompt box.
     const ready = at.bracketed ? await askMod(chat, "ready") : { ok: false, why: "elsewhere" };
+    if (!isHere()) return say(chat, "moved");
     if (!ready.ok) return say(chat, ready.why);
     await writeToShell(chat.termId, asPaste(text));
     const there = await askMod(chat, "check", `:${boxHash(text)}`);
+    if (!isHere()) return say(chat, "moved");
     if (!there.ok) return say(chat, there.why);
     await writeToShell(chat.termId, "\r");
     // One that waits behind the running turn shows until Claude reads it.
@@ -680,7 +701,8 @@ function onKey(chat, e) {
 
 /// claudeModsBar.js, once: `hostState(conn)` is a host's claude_mods_list
 /// answer, or null while it isn't known.
-export function initClaudeChat({ hostState }) {
+/// `caret`: whether a tab brought forward puts the keyboard in its chat.
+export function initClaudeChat({ hostState, caret = true }) {
   stateOf = hostState;
   document.getElementById("tb-chat-cap")?.addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -690,7 +712,7 @@ export function initClaudeChat({ hostState }) {
   });
   // A tab brought to the front puts the keyboard in its terminal; under a
   // chat that is out of reach, so the prompt box has it.
-  window.addEventListener("active-terminal-changed", () => setTimeout(() => {
+  if (caret) window.addEventListener("active-terminal-changed", () => setTimeout(() => {
     const chat = focus && chats.get(focus.termId);
     const on = document.activeElement;
     if (chat?.box && (!on || on === document.body)) chat.input.focus();

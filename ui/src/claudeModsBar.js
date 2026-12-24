@@ -623,7 +623,12 @@ function footEl(v) {
   return f;
 }
 
-function render() {
+// Who draws: the top bar and the sidebar, or the phone's button and sheet
+// (mobileMods.js, through initModCards).
+let draw = renderBar;
+const render = () => draw();
+
+function renderBar() {
   const cap = $("tb-claude-cap");
   const aside = $("mods-sidebar");
   if (!cap || !aside) return;
@@ -664,13 +669,18 @@ function render() {
   // Keep the keyboard where it was across a redraw.
   const had = aside.contains(document.activeElement) ? focusKey(document.activeElement) : null;
   const scroll = aside.querySelector(".mods-scroll")?.scrollTop ?? 0;
-  const list = div("mods-scroll");
-  for (const c of v.cards) list.appendChild(cardEl(c, v));
-  if (!v.cards.length) list.appendChild(v.note ? noteEl(v.note) : noneEl());
+  const list = cardList(v);
   aside.replaceChildren(list, footEl(v));
   list.scrollTop = scroll;
   if (had) aside.querySelector(had)?.focus();
   startTick();
+}
+
+function cardList(v) {
+  const list = div("mods-scroll");
+  for (const c of v.cards) list.appendChild(cardEl(c, v));
+  if (!v.cards.length) list.appendChild(v.note ? noteEl(v.note) : noneEl());
+  return list;
 }
 
 const focusKey = (e) => {
@@ -902,13 +912,53 @@ async function act(b) {
   }
 }
 
-/// Wire the button, the sidebar, ⌥⌘I and the events that change them.
-/// Desktop layouts only (main.js).
-export function initClaudeModsBar() {
+/// What every layout hears: the reports, the tab in front, the switches and
+/// the card prefs other windows share.
+function follows() {
   const ui = getUiState();
-  open = ui[OPEN_KEY] !== false;
   folded = new Set(Array.isArray(ui[FOLD_KEY]) ? ui[FOLD_KEY] : []);
   loadPrefs();
+  window.addEventListener("claude-mod-reports", render);
+  window.addEventListener("active-terminal-changed", render);
+  onSharedChange((keys) => {
+    if (keys.some((k) => Object.values(CARD_KEYS).includes(k))) {
+      loadPrefs();
+      render();
+    }
+  });
+}
+const hostState = (conn) => hosts.get(hostKey(conn))?.state ?? null;
+
+/// The phone's cards (mobileMods.js), which draws them itself: `draw()` on
+/// every change, `front()` the pane its session screen has in front, or null.
+/// Only that pane's cards stand in for the terminal, and only while it is.
+/// Returns what it draws with: `view(at)` that pane's cards, every one of them
+/// (there is no Settings here to bring a hidden one back), `list(v)` them as
+/// elements, `act(button)` a press on one, `focusKey(el)` what finds a control
+/// again after a redraw, and `say()` to tell the mods anew.
+export function initModCards({ draw: fn, front }) {
+  draw = fn;
+  follows();
+  hidden = new Set();
+  const shows = (termId) => (front() === termId ? shownOf(termId) : null);
+  initClaudeChat({ hostState, caret: false });
+  keepSaying(shows);
+  return {
+    view(at) {
+      hidden = new Set();
+      return (current = at ? viewOf(at) : null);
+    },
+    list: cardList, act, focusKey,
+    say: () => sayShown(shows),
+  };
+}
+
+/// Wire the button, the sidebar, ⌥⌘I and the events that change them.
+/// The Mac's layout only, the iPad's too (main.js).
+export function initClaudeModsBar() {
+  // An iPad starts with the cards closed: they take a third of its width.
+  open = getUiState()[OPEN_KEY] ?? !document.documentElement.classList.contains("ipad");
+  follows();
   $("claude-btn")?.addEventListener("click", capClick);
   const aside = $("mods-sidebar");
   aside?.addEventListener("click", (e) => {
@@ -950,10 +1000,8 @@ export function initClaudeModsBar() {
     e.stopPropagation();
     capClick();
   }, true);
-  window.addEventListener("claude-mod-reports", render);
-  initClaudeChat({ hostState: (conn) => hosts.get(hostKey(conn))?.state ?? null });
+  initClaudeChat({ hostState, caret: !document.documentElement.classList.contains("ipad") });
   keepSaying(shownOf);
-  window.addEventListener("active-terminal-changed", render);
   // Focus moving to another panel (a file, another shell) moves the tab
   // the cards follow; within the same one it changes nothing.
   // After panels.js's own focusin has moved its focus.
@@ -969,12 +1017,6 @@ export function initClaudeModsBar() {
       saveUiState({ [OPEN_KEY]: open });
     }
     flipRender();
-  });
-  onSharedChange((keys) => {
-    if (keys.some((k) => Object.values(CARD_KEYS).includes(k))) {
-      loadPrefs();
-      render();
-    }
   });
   window.addEventListener("claude-mods-state", (e) => {
     const { conn, state } = e.detail ?? {};

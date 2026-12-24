@@ -102,8 +102,8 @@ describe('the rows', () => {
   })
 })
 
-function machine(on: On) {
-  const link = mockLink(on)
+function machine(on: On, options: Parameters<typeof mockLink>[1] = {}) {
+  const link = mockLink(on, options)
   const clock = mock.clock(on, { now: 1_000_000 })
   const at = { rows: [] as SessionMessage[], box: '', state: { status: 'idle' } as { status: string; waitingFor?: string }, aborted: [] as string[], reads: 0 }
   let answer: ((text: string) => void) | undefined
@@ -184,6 +184,20 @@ describe('the session', () => {
     // The view went without a word: back to saying little.
     await settle(clock, 20_000)
     expect(link.reports.at(-1)).toMatchObject({ open: false })
+  })
+
+  test('a background session is a chat too, linked by its job', async ($, on) => {
+    const { link, clock, at } = machine(on, { job: '2d474550', panes: JSON.stringify([{ id: 'hut_sh_a', title: '', cwd: '/w', command: 'claude', pid: 1, jobs: 1 }]) })
+    at.rows = [said('user', 'hello', 'u1')]
+    await $.session.start(start)
+    await settle(clock)
+    expect(link.opened).toEqual([['conch', 'mod', 'link', 'conch-chat', '--job', '2d474550']])
+    link.act('watch', 'w1:0:0')
+    await settle(clock, 1000)
+    expect(link.reports.at(-1)).toMatchObject({ open: true, total: 1 })
+    link.act('ready', 'n1')
+    await settle(clock)
+    expect(link.reports.at(-1)).toMatchObject({ reply: { nonce: 'n1', ok: true } })
   })
 
   test('a prompt may be typed only into an empty prompt box, and Enter follows only its own text', async ($, on) => {

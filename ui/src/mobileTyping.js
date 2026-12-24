@@ -81,6 +81,9 @@ export function wants() {
 /// menu's Keyboard): the only way besides a tap in the terminal that it
 /// comes up (Q28).
 export function showKeyboard() {
+  // Under a chat (claudeChat.js) the terminal takes no keys: its prompt box.
+  const box = document.querySelector("#terminal-pane .term-tab.active > .cchat .cchat-input");
+  if (box) return box.focus();
   wants();
   focusTerminal();
 }

@@ -4,6 +4,10 @@
 // from the engine, and what the person writes there is typed into this pane
 // by Conch, so it is their prompt like any other (`@file`, `/command`).
 //
+// A background session (`claude agents`) has its chat in the pane that has it
+// open. That pane can move to another session, so the page types only while
+// the pane still shows this one, and Enter follows only this box's own word.
+//
 // The report (`conch mod link conch-chat`), while no chat view is open:
 //   { v, session, cwd, state, waitingFor, open: false }
 // and while one is (it says `watch` every few seconds):
@@ -451,9 +455,6 @@ export const register: Register = on => {
     waitingFor = now?.waitingFor
     startSidebar($, {
       mod: 'conch-chat',
-      // A prompt is typed into the pane, and a pane that has a background
-      // session open can move to another one under it.
-      isForegroundOnly: true,
       report: () => report($),
       act: (action, target) => act($, action, target ?? ''),
       // No chat to answer in any more: the terminal asks.
