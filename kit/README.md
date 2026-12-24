@@ -80,7 +80,15 @@ you changed since is kept and listed. `--profile ops` leaves generic installed; 
 removes everything. A second run is a no-op. The reap schedule is left alone when `KIT_NO_SCHEDULE`
 is set.
 
-On another machine, clone from origin and install:
+**Conch ships kit.** The app and conch-server each carry a kit for their platform, with these files (skills,
+templates, tools) inside it, so it installs without a checkout: `kit install` then writes them to
+`~/.local/libexec/kit/data` and uses them there. A checkout that the last install read is kept as the source
+while it exists. Each time the app or a conch-server daemon starts, it runs `kit install --refresh`: where kit
+is installed and older, this one replaces it in the same profile; otherwise nothing happens. It never installs
+kit for the first time and never puts an older kit over a newer one. Turn kit on in Conch's Settings, or on a
+remote host with `conch-server kit install --profile generic`.
+
+On a machine without Conch, or to work on kit, clone from origin and install:
 
     git clone ssh://git@repos.hutson.cloud:2222/HutsonLabs/conch.git ~/code/conch && ~/code/conch/kit/install.sh
 

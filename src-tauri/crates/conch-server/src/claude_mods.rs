@@ -37,15 +37,17 @@ pub fn sync_on() -> bool {
     !matches!(hut_proto::server_env::var(ENV).as_deref().map(str::trim), Some("off" | "0" | "false"))
 }
 
-/// The start-up sync, on a thread of its own: the host's login shell and
+/// The start-up sync (and, before it, kit's refresh: kit.rs), on a thread of its own: the host's login shell and
 /// `claude` may take seconds, and nothing waits on them. Silent without
 /// `claude` (nothing to register with); what it did or why it failed goes to
 /// the server log.
 pub fn spawn_sync() {
-    if !sync_on() {
-        return;
-    }
     let _ = std::thread::Builder::new().name("claude-mods".into()).spawn(|| {
+        // First: both write Claude Code's settings.
+        crate::kit::refresh();
+        if !sync_on() {
+            return;
+        }
         let Some(ctx) = ctx() else { return };
         match claude_mods::sync(&ctx) {
             Ok(s) if s.skipped.is_some() || !s.changed() => {}

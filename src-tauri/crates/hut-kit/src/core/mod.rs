@@ -32,6 +32,7 @@ pub mod config;
 pub mod drivers;
 pub mod hosts;
 pub mod http;
+pub mod data;
 pub mod integration;
 pub mod jj;
 pub mod jobs;

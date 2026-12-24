@@ -68,4 +68,20 @@ fn main() {
     src.push_str("];\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("claude_mods_files.rs");
     std::fs::write(out, src).unwrap();
+    embed_kit();
+}
+
+/// kit (crates/hut-kit) for this target, from `$CONCH_KIT_BINS/<target>/kit` (src/kit.rs). Unset: none.
+fn embed_kit() {
+    println!("cargo:rerun-if-env-changed=CONCH_KIT_BINS");
+    let src = match std::env::var_os("CONCH_KIT_BINS").filter(|v| !v.is_empty()) {
+        None => "pub static KIT: Option<&[u8]> = None;\n".to_string(),
+        Some(dir) => {
+            let kit = PathBuf::from(dir).join(std::env::var("TARGET").unwrap()).join("kit");
+            assert!(kit.is_file(), "CONCH_KIT_BINS is set, but there is no {}", kit.display());
+            println!("cargo:rerun-if-changed={}", kit.display());
+            format!("pub static KIT: Option<&[u8]> = Some(include_bytes!({:?}));\n", kit.display().to_string())
+        }
+    };
+    std::fs::write(PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("kit_bin.rs"), src).unwrap();
 }

@@ -172,6 +172,13 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    /// Run the kit this server carries: `conch-server kit install --profile
+    /// generic` sets it up on this host; the daemon then keeps it current.
+    #[command(disable_help_flag = true)]
+    Kit {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
     /// The opt-in tailnet listener (`remote.tailnet`, off by default):
     /// turn it on or off, or say what it would listen on and whom it would
     /// admit. A running daemon picks a change up within a second.
@@ -249,6 +256,7 @@ fn main() -> ExitCode {
         Cmd::Th { args } | Cmd::Conch { args } => {
             conch_server::ctl::main_from(std::iter::once("conch".into()).chain(args))
         }
+        Cmd::Kit { args } => conch_server::kit::cli(args),
         Cmd::Hold { pane, cwd, env, cols, rows, buffer, linger_ms, dir, shell_integration, argv } => {
             let linger = std::time::Duration::from_millis(linger_ms);
             conch_server::hold::run(conch_server::hold::HoldArgs {

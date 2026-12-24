@@ -34,8 +34,12 @@
 //! and points every hook there, so nothing installed names the app bundle,
 //! and an app update moves nothing out from under a hook.
 //!
-//! Local projects only. A remote host has no kit (conch-server ships alone,
-//! and no conch-server capability runs one), so the UI skips kit for SSH
+//! At launch an installed kit older than the app's is updated in its own
+//! profile, ops included ([`refresh`]).
+//!
+//! Local projects only. A remote host's conch-server carries its own kit and
+//! keeps an installed one current (conch_server::kit), but no conch-server
+//! capability answers these commands, so the UI skips kit for SSH
 //! workspaces rather than showing this machine's answer for them.
 
 use std::io::Read;
@@ -481,6 +485,26 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
+/// Whether this app is a packaged one, whose kit may replace an installed
+/// kit: a dev build's (under `target/`) may not, unless `CONCH_KIT` names one.
+fn ships_kit(exe: &Path, named: bool) -> bool {
+    named || !exe.ancestors().any(|a| a.file_name().is_some_and(|n| n == "target"))
+}
+
+/// At launch, on the calling thread (claude_mods::spawn_sync's): a kit that is
+/// installed here, in either profile, and older than this app's is updated
+/// (hut_core::kit_refresh). Never a first install.
+pub fn refresh() {
+    let named = hut_core::env::var_os(hut_core::env::KIT).is_some_and(|v| !v.is_empty());
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(home) = home().filter(|h| hut_core::kit_refresh::installed(h) && ships_kit(&exe, named)) else { return };
+    match hut_core::kit_refresh::refresh(&home, &host_env(), kit_bin) {
+        Ok(None) => {}
+        Ok(Some(did)) => tracing::info!("{did}"),
+        Err(e) => tracing::warn!("kit: {e}"),
+    }
+}
+
 /// Is there a kit, which version, and what installed.json says.
 #[tauri::command]
 pub async fn kit_info() -> Result<KitInfo, String> {
@@ -565,6 +589,14 @@ esac
         );
         let test_bin = candidates(Path::new("/x/target/debug/deps/conch_lib-123"));
         assert_eq!(test_bin[0], PathBuf::from("/x/target/debug/kit"));
+    }
+
+    #[test]
+    fn a_dev_builds_kit_never_replaces_the_installed_one() {
+        assert!(ships_kit(Path::new("/Applications/Conch.app/Contents/MacOS/term-hut"), false));
+        assert!(ships_kit(Path::new("/usr/bin/conch"), false));
+        assert!(!ships_kit(Path::new("/src/th/src-tauri/target/debug/conch"), false));
+        assert!(ships_kit(Path::new("/src/th/src-tauri/target/debug/conch"), true));
     }
 
     #[test]

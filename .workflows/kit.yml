@@ -84,7 +84,7 @@ jobs:
         run: |
           rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           docker run --rm -v "$PWD:/src:ro" "rust:$rust-alpine" sh -euc '
-            apk add --no-cache musl-dev git python3 bash >/dev/null
+            apk add --no-cache musl-dev git python3 bash curl >/dev/null
             adduser -D dev
             cp -a /src /home/dev/src && chown -R dev /home/dev/src
             python3 --version; git --version; uname -a

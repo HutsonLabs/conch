@@ -553,3 +553,118 @@ fn ops_reinstall_takes_back_the_rewrite_for_spaces_old_name_only_while_it_is_kit
     h.kit_ok(&["install", "--profile", "ops"]);
     assert_eq!(h.gcfg(OLD_INSTEADOF).as_deref(), Some("https://spaces.hutson.cloud/"));
 }
+
+// ---------- without a checkout, and refresh (what Conch runs) ----------
+
+impl Home {
+    /// kit as a packaged Conch has it: no source checkout to be found.
+    fn shipped(&self, args: &[&str]) -> Output {
+        self.cmd(env!("CARGO_BIN_EXE_kit")).env("KIT_DIR", "embedded").args(args).output().unwrap()
+    }
+
+    fn shipped_ok(&self, args: &[&str]) -> String {
+        let o = self.shipped(args);
+        assert!(o.status.success(), "kit {args:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    fn data(&self) -> PathBuf {
+        self.home.join(".local/libexec/kit/data")
+    }
+
+    /// Makes the installed kit one that says it is `version`.
+    fn pretend(&self, version: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::remove_file(self.bin()).unwrap();
+        std::fs::write(self.bin(), format!("#!/bin/sh\necho 'kit {version}'\n")).unwrap();
+        std::fs::set_permissions(self.bin(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn installed_version(&self) -> String {
+        String::from_utf8_lossy(&self.cmd(self.bin()).arg("--version").output().unwrap().stdout).trim().to_string()
+    }
+}
+
+#[test]
+fn installs_without_a_checkout_and_uninstall_takes_it_all() {
+    use std::os::unix::fs::PermissionsExt;
+    for profile in ["generic", "ops"] {
+        let h = Home::new(&format!("shipped-{profile}"));
+        h.shipped_ok(&["install", "--profile", profile]);
+        let skill = h.home.join(".claude/skills/jj/SKILL.md");
+        assert!(std::fs::read_to_string(&skill).unwrap().contains("jj"));
+        assert!(std::fs::canonicalize(&skill).unwrap().starts_with(h.data()), "the skill is the installed copy's");
+        // The installed kit finds its files with nothing set, dotfiles and modes included.
+        assert!(h.data().join("standard/templates/.githooks/pre-commit").is_file());
+        let mode = std::fs::metadata(h.data().join("bin/repo-standard")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111);
+        assert!(!h.data().join("tests").exists());
+        let repo = h.dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(h.cmd("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        let o = h.cmd(h.bin()).args(["repo-standard", "adopt", "."]).current_dir(&repo).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(std::fs::read_to_string(repo.join("scripts/check.sh")).unwrap().len() > 1000);
+        h.shipped_ok(&["uninstall"]);
+        assert!(!exists(&h.data()) && !exists(&h.home.join(".claude/skills/jj")) && h.record().is_none());
+    }
+}
+
+#[test]
+fn the_embedded_files_are_the_checkouts() {
+    let h = Home::new("embedded");
+    h.shipped_ok(&["install", "--profile", "generic"]);
+    let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../kit");
+    for f in ["install.sh", "README.md", "claude/CLAUDE.md", "claude/skills/jj/SKILL.md", "trace/server.ts", "standard/templates/.devkit.toml"] {
+        assert_eq!(std::fs::read(h.data().join(f)).unwrap(), std::fs::read(kit.join(f)).unwrap(), "{f}");
+    }
+}
+
+#[test]
+fn refresh_does_nothing_where_kit_is_not_installed() {
+    let h = Home::new("refresh-none");
+    assert_eq!(h.shipped_ok(&["install", "--refresh"]), "");
+    assert!(!h.home.join(".claude").exists() && !h.home.join(".local").exists() && h.record().is_none());
+}
+
+#[test]
+fn refresh_updates_an_older_install_in_its_own_profile() {
+    for (profile, want) in [("generic", vec!["generic"]), ("ops", vec!["generic", "ops"])] {
+        let h = Home::new(&format!("refresh-{profile}"));
+        h.shipped_ok(&["install", "--profile", profile]);
+        let hooks = h.kit_hooks().len();
+        let now = h.installed_version();
+        h.pretend("260101.1.1");
+        std::fs::write(h.data().join("claude/skills/jj/SKILL.md"), "old").unwrap();
+        let out = h.shipped_ok(&["install", "--refresh"]);
+        assert!(out.contains("260101.1.1"), "says what it replaced: {out}");
+        assert_eq!(h.installed_version(), now);
+        assert_eq!(h.kit_hooks().len(), hooks);
+        assert_eq!(h.record().unwrap()["profiles"], serde_json::json!(want));
+        assert_ne!(std::fs::read_to_string(h.home.join(".claude/skills/jj/SKILL.md")).unwrap(), "old");
+        // The same version again: nothing to do, nothing written.
+        let before = std::fs::read(h.home.join(".config/devkit/installed.json")).unwrap();
+        assert_eq!(h.shipped_ok(&["install", "--refresh"]), "");
+        assert_eq!(std::fs::read(h.home.join(".config/devkit/installed.json")).unwrap(), before);
+    }
+}
+
+#[test]
+fn refresh_never_goes_back() {
+    let h = Home::new("refresh-newer");
+    h.shipped_ok(&["install", "--profile", "generic"]);
+    h.pretend("999999.0.0");
+    assert_eq!(h.shipped_ok(&["install", "--refresh"]), "");
+    assert_eq!(h.installed_version(), "kit 999999.0.0");
+}
+
+#[test]
+fn refresh_keeps_a_checkout_the_install_reads() {
+    let h = Home::new("refresh-checkout");
+    h.kit_ok(&["install", "--profile", "generic"]); // from this checkout
+    let kit = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../kit")).unwrap();
+    h.pretend("260101.1.1");
+    h.shipped_ok(&["install", "--refresh"]);
+    assert_eq!(std::fs::canonicalize(h.home.join(".local/libexec/kit/kit-dir")).unwrap(), kit);
+    assert!(!h.data().exists());
+}

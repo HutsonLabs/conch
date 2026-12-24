@@ -4,7 +4,8 @@
 //! Python: kit/bin/kit `spawn`, `spawn_verify`, `main_moved`, `after_main_moved`.
 //!
 //! kit runs itself as this binary ([`exe`]). [`kit_dir`] finds the checkout's `kit/` directory
-//! (skills, workflows, templates, trace's client files) that install links from.
+//! (skills, workflows, templates, trace's client files) that install links from, or writes out the
+//! copy this binary carries (core/data.rs) where there is no checkout.
 
 use std::path::{Path, PathBuf};
 
@@ -24,15 +25,24 @@ pub const KIT_DIR_LINK: &str = "kit-dir";
 /// The link installs before the port finished left there: the Python kit, `<kit>/bin/kit`.
 pub const LEGACY_PYTHON_KIT_LINK: &str = "python-kit";
 
-/// The kit checkout's `kit/` directory: `$KIT_DIR`, else the `kit-dir` link beside this binary
-/// (an installed copy; an older install's `python-kit` link works too), else the nearest
-/// ancestor of this binary with `kit/install.sh` (a build in `<repo>/src-tauri/target/...`),
-/// else the checkout this binary was built from.
-pub fn kit_dir() -> Result<PathBuf, String> {
-    let is_kit = |d: &Path| d.join("install.sh").is_file() && d.join("standard").is_dir();
+/// `KIT_DIR`'s value for the files this binary carries, whatever checkout is around.
+pub const EMBEDDED: &str = "embedded";
+
+fn is_kit(d: &Path) -> bool {
+    d.join("install.sh").is_file() && d.join("standard").is_dir()
+}
+
+/// The directory with kit's files that is already on this machine: `$KIT_DIR`, else the `kit-dir`
+/// link beside this binary (an installed copy; an older install's `python-kit` link works too), else
+/// the nearest ancestor of this binary with `kit/install.sh` (a build in
+/// `<repo>/src-tauri/target/...`), else, in a debug build, the checkout it was built from.
+pub fn find_kit_dir() -> Result<Option<PathBuf>, String> {
     if let Some(d) = std::env::var_os("KIT_DIR").filter(|d| !d.is_empty()) {
+        if d == EMBEDDED {
+            return Ok(None);
+        }
         let d = PathBuf::from(d);
-        return if is_kit(&d) { Ok(d) } else { Err(format!("KIT_DIR={} is not a kit checkout's kit/ directory", d.display())) };
+        return if is_kit(&d) { Ok(Some(d)) } else { Err(format!("KIT_DIR={} is not a kit checkout's kit/ directory", d.display())) };
     }
     let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok();
     let beside = exe.as_deref().and_then(Path::parent).and_then(|bin| {
@@ -43,13 +53,40 @@ pub fn kit_dir() -> Result<PathBuf, String> {
         };
         link.or_else(legacy).filter(|d| is_kit(d))
     });
-    let found = beside
-        .or_else(|| exe.as_deref().and_then(|e| e.ancestors().skip(1).map(|d| d.join("kit")).find(|d| is_kit(d))))
-        .or_else(|| {
-            let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../kit"));
-            std::fs::canonicalize(built).ok().filter(|d| is_kit(d))
-        });
-    found.ok_or_else(|| "can't find the kit checkout (set KIT_DIR to <checkout>/kit)".to_string())
+    Ok(beside.or_else(|| exe.as_deref().and_then(|e| e.ancestors().skip(1).map(|d| d.join("kit")).find(|d| is_kit(d)))).or_else(|| {
+        let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../kit"));
+        if !cfg!(debug_assertions) {
+            return None;
+        }
+        std::fs::canonicalize(built).ok().filter(|d| is_kit(d))
+    }))
+}
+
+/// kit's files: [`find_kit_dir`], else the ones this binary carries, written out once per version.
+pub fn kit_dir() -> Result<PathBuf, String> {
+    if let Some(d) = find_kit_dir()? {
+        return Ok(d);
+    }
+    let h = home();
+    match super::data::current(&h) {
+        Some(d) => Ok(d),
+        None => super::data::write(&h).map_err(|e| format!("{}: {e}", super::data::dir(&h).display())),
+    }
+}
+
+/// kit's files for an install into `home`: a checkout (this binary's, else the one the last install
+/// read, while it is there), else the ones this binary carries, written afresh.
+pub fn kit_dir_for_install(home: &Path) -> Result<PathBuf, String> {
+    let own = std::fs::canonicalize(super::data::dir(home)).ok();
+    let checkout = |d: &PathBuf| std::fs::canonicalize(d).ok() != own;
+    if let Some(d) = find_kit_dir()?.filter(|d| own.is_none() || checkout(d)) {
+        return Ok(d);
+    }
+    let last = home.join(".local").join("libexec").join("kit").join(KIT_DIR_LINK);
+    if let Some(d) = std::fs::canonicalize(last).ok().filter(|d| is_kit(d) && checkout(d)) {
+        return Ok(d);
+    }
+    super::data::write(home).map_err(|e| format!("{}: {e}", super::data::dir(home).display()))
 }
 
 /// How to run kit as a command line: `[exe]` (what kit's merge tools are given).

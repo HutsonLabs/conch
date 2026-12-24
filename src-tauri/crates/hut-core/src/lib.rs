@@ -43,6 +43,8 @@ pub mod claude_skin;
 pub mod agents;
 pub mod claude_cli;
 pub mod claude_mods;
+// `kit_refresh` keeps an installed kit at the version Conch ships.
+pub mod kit_refresh;
 pub mod claude_state;
 pub mod env;
 pub mod error;

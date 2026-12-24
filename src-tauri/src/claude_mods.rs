@@ -83,6 +83,8 @@ fn ctx() -> Option<Ctx> {
 /// silent but for the log.
 pub fn spawn_sync() {
     std::thread::spawn(|| {
+        // First: both write Claude Code's settings.
+        crate::kit::refresh();
         let Some(ctx) = ctx() else { return };
         match hut_core::claude_mods::sync(&ctx) {
             Ok(s) if s.skipped.is_some() => {}

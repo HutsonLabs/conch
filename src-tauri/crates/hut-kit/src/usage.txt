@@ -52,6 +52,8 @@ in the next prompt) so it is fixed forward, never gated up front.
   kit run [--timeout 20m] [--idle 5m] [--done RE] [--fail RE] [--ready RE] -- CMD   run a script so it ends when its work does
   kit install [--profile generic|ops]        wire kit in (hooks, wrapper, skills...; ops, the default, adds
                                              HutsonLabs setup); recorded in ~/.config/devkit/installed.json
+  kit install --refresh                      where kit is installed and older than this one, install this one
+                                             in the same profile (Conch runs it when it starts)
   kit uninstall [--profile generic|ops|all]  undo what installed.json records, where still kit's
   kit hook <name>                            Claude Code hooks; JSON on stdin:
       worktree-create, worktree-remove, stop, subagent-start, subagent-stop, post-tool, context, prompt,

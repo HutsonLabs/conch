@@ -302,12 +302,12 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// This host's turn at the mods: the in-process mutex, then the lock file
 /// another Conch process on this host (an app beside a server) waits on.
-struct HostLock {
+pub(crate) struct HostLock {
     _file: Option<std::fs::File>,
     _one: std::sync::MutexGuard<'static, ()>,
 }
 
-fn host_lock(home: &Path) -> HostLock {
+pub(crate) fn host_lock(home: &Path) -> HostLock {
     let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = crate::app_dir::under(home);
     let _ = std::fs::create_dir_all(&dir);

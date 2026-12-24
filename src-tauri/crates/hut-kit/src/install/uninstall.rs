@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::context::{self, kit_root};
+use super::context;
 use super::install::{git_global, profile_arg, read_installed, schedule_allowed, sha256_file, write_installed};
 use super::reap;
 use crate::core::jj;
@@ -22,13 +22,17 @@ pub fn uninstall(home: &Path, profile: &str, schedule: bool) -> Result<(Vec<Stri
     let mut data = read_installed(home);
     let mut done = Vec::new();
     let mut left = Vec::new();
-    let kit = kit_root().ok();
+    let own = crate::core::data::dir(home);
+    let kit = crate::core::kit::find_kit_dir().ok().flatten().or_else(|| own.is_dir().then(|| own.clone()));
     let profiles: &[&str] = if profile == "ops" { &["ops"] } else { &["ops", "generic"] };
     for p in profiles {
         let rec = data.get_mut("items").and_then(|items| items.remove(p));
         if let Some(rec) = rec {
             undo_record(home, kit.as_deref(), &rec, &mut done, &mut left, schedule);
             done.push(format!("profile {p} uninstalled"));
+            if *p == "generic" && crate::core::data::remove(home) {
+                remove_libexec_dir(&own);
+            }
         }
     }
     write_installed(home, &mut data).map_err(|e| format!("{}: {e}", super::install::installed_file(home).display()))?;

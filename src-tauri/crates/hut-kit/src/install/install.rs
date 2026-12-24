@@ -274,7 +274,7 @@ pub fn install(home: &Path, profile: &str, schedule: bool, system: &str) -> Resu
     let mut o = Record::blank();
     let mut notes: Vec<String> = Vec::new();
     let mut retired_old_rewrite = false;
-    let kit = kit_root()?;
+    let kit = crate::core::kit::kit_dir_for_install(home)?;
     let devkit = s(&kit);
     let bin = place_binary(home, &kit, &mut g)?;
     let run = sh_word(&bin);
@@ -546,12 +546,45 @@ pub fn schedule_allowed() -> bool {
     std::env::var_os("KIT_NO_SCHEDULE").is_none_or(|v| v.is_empty())
 }
 
+/// Whether version `a` is newer than `b` (dotted numbers, part by part). One that can't be read is
+/// older than any that can.
+fn newer(a: &str, b: &str) -> bool {
+    let parts = |s: &str| s.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    parts(a).is_some_and(|a| parts(b).is_none_or(|b| a > b))
+}
+
+/// `kit install --refresh`, which Conch runs from the kit it ships each time it starts: the profile to
+/// install again and the version there now, when kit is installed and older than this one. None:
+/// nothing to do. Never a first install, and never an older kit over a newer one.
+fn stale(home: &Path) -> Option<(&'static str, String)> {
+    let data = read_installed(home);
+    let items = data.get("items")?;
+    // PROFILES is in order: ops implies generic.
+    let profile = PROFILES.into_iter().rev().find(|p| items.get(p).is_some())?;
+    let o = crate::core::run::Cmd::new(installed_bin(home)).args(["--version"]).timeout(std::time::Duration::from_secs(10)).output();
+    let have = o.stdout.trim().strip_prefix("kit ").unwrap_or("").to_string();
+    newer(env!("CARGO_PKG_VERSION"), &have).then_some((profile, if have.is_empty() { "an unknown version".into() } else { have }))
+}
+
 pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
+    let h = home();
+    if rest == ["--refresh"] {
+        let Some((profile, was)) = stale(&h) else { return Outcome::Exit(0) };
+        return match install(&h, profile, schedule_allowed(), crate::core::notify::system()) {
+            Ok(_) => {
+                println!("kit: updated {was} to {} (profile {profile})", env!("CARGO_PKG_VERSION"));
+                Outcome::Exit(0)
+            }
+            Err(e) => {
+                eprintln!("kit install: {e}");
+                Outcome::Exit(1)
+            }
+        };
+    }
     let profile = match profile_arg("install", rest, "ops", &PROFILES) {
         Ok(p) => p,
         Err(code) => return Outcome::Exit(code),
     };
-    let h = home();
     let done = match install(&h, &profile, schedule_allowed(), crate::core::notify::system()) {
         Ok(d) => d,
         Err(e) => {
@@ -593,6 +626,12 @@ mod tests {
 
     fn rec(json: &str) -> Py {
         pyjson::loads(json).unwrap()
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(newer("261224.637.308", "261224.54.3") && newer("261224.1.1", "") && newer("1.2", "garbled"));
+        assert!(!newer("261224.637.308", "261224.637.308") && !newer("1.2.3", "1.10.0"));
     }
 
     #[test]

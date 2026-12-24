@@ -40,7 +40,9 @@ const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
 /// The server's own under both names (`hut_proto::server_env`).
-const SCRUBBED: [&str; 17] = [
+const SCRUBBED: [&str; 19] = [
+    "CONCH_KIT",
+    "TERM_HUT_KIT",
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",

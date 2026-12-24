@@ -123,6 +123,8 @@ if [[ "$VERSION" != "$CURRENT" ]]; then
   mkdir "$WORK/src-tauri"
   # conch-server embeds Conch's Claude mods from ../claude-mods (its build.rs).
   cp -R "$ROOT/claude-mods" "$WORK/claude-mods"
+  # kit embeds its own files from ../kit (crates/hut-kit/build.rs).
+  cp -R "$ROOT/kit" "$WORK/kit"
   for entry in "$TAURI"/* "$TAURI"/.[!.]*; do
     case "$(basename "$entry")" in target|target-*) continue ;; esac
     [[ -e "$entry" ]] || continue
@@ -176,6 +178,17 @@ for t in "${LINUX_TARGETS[@]}"; do LINUX_ARGS+=(--target "$t"); done
 # be linked statically, and password admission (direct/password.rs) is refused
 # there (`method_not_allowed`), fail closed. conch-server has no other features, so
 # nothing else is dropped. The macOS build keeps the defaults, PAM included.
+# conch-server carries kit for its own target (crates/conch-server/src/kit.rs), so
+# kit is built first, size-tuned (the `kit` profile), and named by CONCH_KIT_BINS.
+(cd "$TAURI" && cargo zigbuild --profile kit -p hut-kit "${LINUX_ARGS[@]}")
+(cd "$TAURI" && cargo build --profile kit -p hut-kit --target "$MAC_TARGET")
+KITS="$TARGET_DIR/kit-bins"
+for t in "${LINUX_TARGETS[@]}" "$MAC_TARGET"; do
+  [[ -x "$TARGET_DIR/$t/kit/kit" ]] || die "expected kit not found: $TARGET_DIR/$t/kit/kit"
+  mkdir -p "$KITS/$t"
+  cp "$TARGET_DIR/$t/kit/kit" "$KITS/$t/kit"
+done
+export CONCH_KIT_BINS="$KITS"
 (cd "$TAURI" && cargo zigbuild --release -p conch-server --no-default-features "${LINUX_ARGS[@]}")
 (cd "$TAURI" && cargo build --release -p conch-server --target "$MAC_TARGET")
 
