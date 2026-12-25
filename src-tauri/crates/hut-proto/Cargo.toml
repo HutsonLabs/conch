@@ -1,7 +1,7 @@
 [package]
 name = "hut-proto"
 # Lockstep with the app version; scripts/release.sh bumps it.
-version = "261224.2331.315"
+version = "261225.306.317"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
