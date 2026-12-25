@@ -4,10 +4,10 @@
 //
 // The terminal's text size is its own setting (termFontSize, Q18), stepped
 // inline by A− · 13 pt · A+ within Settings' bounds (mobileSettingsModel.js).
-// Close session ends only a session this phone may end — its own holder,
-// through shellPersist.stopSessions as the desktop's Sessions view does
-// (Q8), or its own plain shell by closing the tab — and asks exactly once.
-// Another device's session is never this phone's to end. No row approves,
+// Close session ends the shell in front, whichever device started it, and
+// asks exactly once (mobileEndSession.js): its holder through
+// shellPersist.stopSessions as the desktop's Sessions view does (Q8), a
+// plain shell by closing its tab. No row approves,
 // stops or deletes an agent (noAgentControl.test.js).
 import { TERM_TEXT, clampTermText, stepTermText } from "./mobileSettingsModel.js";
 import { parseHolder } from "./hostLayout.js";
@@ -32,10 +32,11 @@ export function fontSize(size) {
 export const stepFont = stepTermText;
 
 /// Whose session it is: "own" (a holder this phone started: `own` is its
-/// name), "other" (a watched shell, or a card for another device's holder),
+/// name), "other" (a watched shell, or another device's holder: `foreign`,
+/// or its card says so),
 /// "plain" (this phone's shell with no holder).
-export function sessionKind({ watch = null, own = null, card = null } = {}) {
-  if (watch) return "other";
+export function sessionKind({ watch = null, own = null, foreign = false, card = null } = {}) {
+  if (watch || foreign) return "other";
   if (own) return "own";
   if (card?.session && card.holder?.mine === false) return "other";
   return "plain";
@@ -53,17 +54,14 @@ export function cardFor(cards, { paneId = null, key = null, hostKey = null } = {
   return list.find((c) => c?.session && c.hostKey === hostKey && parseHolder(c.session)?.key === key) ?? null;
 }
 
-/// Close session's row and what it does. `confirm`: "menu" (this menu asks),
-/// "tab" (the tab's own close asks: terminals.js closeTab, busy with another
-/// tab to show), or null (it can't). `stop`: end the holder through
-/// stopSessions before the tab goes.
-export function closeEntry({ kind, agent = null, tabCount = 1, busy = false }) {
-  const sub = agent ? `Ends the shell ${agent} runs in` : "Ends this shell";
-  if (kind === "other") return { disabled: true, sub: "Started on another device", confirm: null, stop: false };
-  if (kind === "own") return { disabled: false, sub, confirm: "menu", stop: true };
-  // A plain shell ends with its tab, and the phone keeps its last tab.
-  if (tabCount < 2) return { disabled: true, sub: "The only terminal here", confirm: null, stop: false };
-  return { disabled: false, sub, confirm: busy ? "tab" : "menu", stop: false };
+/// Close session's row. Any session with a shell behind it here can be
+/// ended, wherever it started (`holder`: its shell has a host-side name);
+/// another device's says so. The last tab is no exception.
+export function closeEntry({ kind, agent = null, holder = false }) {
+  const what = agent ? `Ends the shell ${agent} runs in` : "Ends this shell";
+  if (kind !== "other") return { disabled: false, sub: what };
+  if (!holder) return { disabled: true, sub: "Started on another device" };
+  return { disabled: false, sub: `${what}, on every device` };
 }
 
 /// Close tab: another device's session this phone attached (a watched tab)
@@ -75,13 +73,26 @@ const DOING = { waiting: "waiting on you", working: "working" };
 
 /// The confirmation before Close session (always asked, as the desktop's
 /// Sessions view asks: an agent's context goes with its shell).
-export function closePrompt({ title, agent = null, project = "", status = null }) {
+export function closePrompt({ title, agent = null, project = "", status = null, other = false }) {
   const where = project ? ` in ${project}` : "";
   const head = agent
     ? `This ends the shell ${agent} runs in,${where}, and closes its tab.`
     : `This ends the shell${where} and closes its tab.`;
   const doing = agent && DOING[status] ? ` ${agent} is ${DOING[status]}.` : "";
-  return { title: `Close “${title}”?`, body: head + doing, confirmLabel: "Close session" };
+  return { title: `Close “${title}”?`, body: head + (other ? " It was started on another device, and ends there too." : "") + doing, confirmLabel: "Close session" };
+}
+
+/// The confirmation before Close all sessions: how many, and which agents
+/// are in the middle of something.
+export function closeAllPrompt(targets, project = "") {
+  const n = targets.length;
+  const busy = targets.filter((t) => t.agent && DOING[t.status]).length;
+  return {
+    title: `Close ${n} sessions?`,
+    body: `This ends every shell${project ? ` in ${project}` : ""}, and the agents in them, on every device.`
+      + (busy ? ` ${busy === 1 ? "1 agent is" : `${busy} agents are`} still working or waiting on you.` : ""),
+    confirmLabel: "Close all",
+  };
 }
 
 /// The menu's rows, in session C's order (with L's D-pad beside Customize

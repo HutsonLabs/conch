@@ -92,15 +92,22 @@ html.mobile .m-pj .m-pj-sh {
 html.mobile .m-pj .m-pj-count { font: 600 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); letter-spacing: 0; }
 html.mobile .m-pj .m-pj-list { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
 
+/* A row's own button, and the ✕ that closes its session beside it. */
+html.mobile .m-pj .m-pj-item { position: relative; display: flex; align-items: stretch; }
+html.mobile .m-pj .m-pj-end { flex: none; width: 48px; min-height: 44px; display: grid; place-items: center; color: var(--m-label-2); }
+html.mobile .m-pj .m-pj-end[hidden] { display: none; }
+html.mobile .m-pj .m-pj-end:active { background: var(--m-cell-press); }
+html.mobile .m-pj .m-pj-end svg { width: 15px; height: 15px; }
+
 /* A row: one button. The lead (the state's shape), the body (title; the
    word and the branch; the last line), the time. */
 html.mobile .m-pj .m-pj-row {
-  position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px;
+  position: relative; display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 60px;
   padding: 10px 16px; box-sizing: border-box; text-align: left; color: var(--m-label);
 }
 html.mobile .m-pj .m-pj-row.tall { align-items: flex-start; padding-top: 13px; padding-bottom: 13px; }
 html.mobile .m-pj .m-pj-row:active { background: var(--m-cell-press); }
-html.mobile .m-pj .m-pj-row + .m-pj-row::before {
+html.mobile .m-pj .m-pj-item + .m-pj-item::before {
   content: ""; position: absolute; top: 0; right: 0; left: 60px; height: 0.5px; background: var(--m-sep);
 }
 html.mobile .m-pj .m-pj-lead { flex: none; width: 32px; display: grid; place-items: center; align-self: stretch; }

@@ -402,7 +402,11 @@ pub(crate) fn kill_remote(ssh: &SshManager, conn: &SshConn, sessions: &[String])
     let host = list(ssh, conn, &bin)?;
     let held: Vec<&HolderRecord> = names.iter().filter_map(|n| host.holder(n)).collect();
     if !held.is_empty() {
-        let _ = exec(ssh, conn, &bin, &kill_script(&bin, &held));
+        // Said, not dropped: the shells would run on under a tab that closed.
+        let (_, err, code) = exec(ssh, conn, &bin, &kill_script(&bin, &held))?;
+        if code != 0 {
+            return Err(failed("stopping the shell", &err, code));
+        }
     }
     let legacy: Vec<String> = names.iter().filter(|n| host.in_legacy(n)).map(|n| n.to_string()).collect();
     if !legacy.is_empty() {

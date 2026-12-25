@@ -9,6 +9,7 @@
 // tests.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
+import { bootPhone } from "./mobileFixture.js";
 import { applyOp, emptyLayout, leafIdsOf, panelIdsOf } from "../src/hostLayout.js";
 
 const pw = await playwright();
@@ -410,6 +411,109 @@ describe.skipIf(!ready)("host layout", () => {
     } finally {
       await a.close();
       await b?.close();
+    }
+  }, T);
+
+  /// A close by a client of another daemon on the host: no push reaches the pages.
+  const closeQuietly = (host, leaf) => {
+    const r = applyOp(host.doc, { op: "close", leaf });
+    host.doc = r.doc;
+    host.log.push(r.change);
+  };
+
+  test("a tab another device closed while this one was shut is never started again: from the saved copy, or from saved tabs alone", async () => {
+    for (const copy of [true, false]) {
+      const host = makeHost();
+      let a = await device(host, "aaaa1");
+      try {
+        await until(() => leafIdsOf(host.doc).length === 1);
+        await openTab(a);
+        await until(() => leafIdsOf(host.doc).length === 2);
+        await settle();
+        const [first, second] = leafIdsOf(host.doc);
+        const saved = await storage(a);
+        if (!copy) {
+          const blob = JSON.parse(saved["termhut.ui.v1"]);
+          delete blob.termHostLayouts;
+          saved["termhut.ui.v1"] = JSON.stringify(blob);
+        }
+        host.backends.clear();
+        await a.close();
+        closeQuietly(host, second);
+        a = await device(host, "aaaa1", { init: seed(saved) });
+        await until(async () => (await a.xterms()) === 1);
+        await settle();
+        expect(a.sessions()).toEqual([first]);
+        expect(leafIdsOf(host.doc)).toEqual([first]);
+        expect(a.errors).toEqual([]);
+      } finally {
+        await a.close();
+      }
+    }
+  }, T);
+
+  test("a link that comes back doesn't start a shell another device closed meanwhile", async () => {
+    const host = makeHost();
+    const a = await device(host, "aaaa1");
+    try {
+      await until(() => leafIdsOf(host.doc).length === 1);
+      await openTab(a);
+      await until(() => leafIdsOf(host.doc).length === 2);
+      await settle();
+      const [first, second] = leafIdsOf(host.doc);
+      closeQuietly(host, second);
+      const spawn = a.backend.callsOf("pty_spawn").findLast((s) => s.session === second);
+      a.backend.emit(`pty://exit/${spawn.termId}`, { gen: 99, lost: true });
+      await until(async () => (await a.xterms()) === 1, 15000);
+      await settle();
+      expect(a.sessions().filter((s) => s === second).length).toBe(1);
+      expect(leafIdsOf(host.doc)).toEqual([first]);
+      expect(a.errors).toEqual([]);
+    } finally {
+      await a.close();
+    }
+  }, T);
+
+  test("the phone starts no shell by looking at a project, and closing its last session closes it on every device", async () => {
+    const host = makeHost();
+    let gen = 0;
+    const phone = await bootPhone(pw, {
+      doc: { anchors: [APP], servers: [BOX], activeAnchorId: "a1" },
+      extra: (b) => {
+        b.on("install_id", () => "phone1");
+        b.on("holders_probe_remote", () => ({ available: true }));
+        b.on("pane_list_remote", () => "");
+        b.on("pty_spawn", () => ++gen);
+        host.serve(b);
+      },
+    });
+    let mac = null;
+    try {
+      const p = phone.page;
+      await settle();
+      await settle();
+      expect(phone.ids()).toEqual([]);
+      expect(host.doc.rev).toBe(0);
+      mac = await device(host, "aaaa1");
+      await until(() => leafIdsOf(host.doc).length === 1);
+      const [leaf] = leafIdsOf(host.doc);
+      await p.evaluate(async () => (await import("/src/terminals.js")).linkedPane({ pane: null }));
+      await until(() => p.evaluate(() => document.querySelectorAll(".term-shell .xterm").length === 1));
+      await p.evaluate(async () => {
+        const t = await import("/src/terminals.js");
+        t.closeTabQuietly([...t.tabStates().keys()][0]);
+      });
+      await until(() => leafIdsOf(host.doc).length === 0);
+      expect(phone.backend.callsOf("pane_kill_remote").flatMap((c) => c.sessions)).toContain(leaf);
+      await until(async () => (await mac.xterms()) === 0);
+      await settle();
+      expect(leafIdsOf(host.doc)).toEqual([]);
+      expect(phone.ids().length).toBe(1);
+      expect(phone.errors).toEqual([]);
+      expect(mac.errors).toEqual([]);
+    } finally {
+      await phone.close();
+      await mac?.close();
     }
   }, T);
 

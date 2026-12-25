@@ -566,8 +566,8 @@ function ownShell(tab) {
 /// has to wait for it.
 let restoreRun = null;
 
-/// `${connKey}|${path}` -> { key, conn, path, sync, adopted, closed, dismissed }
-/// (closed: holders of the tabs closed before it was adopted; dismissed: pane
+/// `${connKey}|${path}` -> { key, conn, path, sync, cached, adopted, closed, dismissed }
+/// (cached: a saved copy was there to open from; closed: holders of the tabs closed before it was adopted; dismissed: pane
 /// keys of the shells let go of on this device only; see layoutClose)
 const layouts = new Map();
 
@@ -588,9 +588,10 @@ function layoutFor(a = anchor) {
   let entry = layouts.get(key);
   if (entry) return entry;
   const store = layoutStore(key);
-  if (!store.load() && !hostHolds(a.connection)) return null;
+  const cached = !!store.load()?.doc;
+  if (!cached && !hostHolds(a.connection)) return null;
   const conn = a.connection;
-  entry = { key, conn, path: a.path, adopted: false, closed: new Set(), dismissed: new Set() };
+  entry = { key, conn, path: a.path, cached, adopted: false, closed: new Set(), dismissed: new Set() };
   entry.sync = createLayoutSync({
     project: a.path,
     request: (cmd, args) => invoke(cmd, { conn, ...args }),
@@ -1643,6 +1644,12 @@ export function remoteShells() {
     }
   }
   return out;
+}
+
+/// The persistent shell tab `tid` shows: its host-side name (another
+/// device's, maybe), or null for a plain one.
+export function tabSession(tid) {
+  return paneOf(tabs.find((t) => t.tid === tid))?.persist?.session ?? null;
 }
 
 /// Every persistent pane, parked workspaces included, keyed
@@ -2842,15 +2849,11 @@ function destroyTab(tab, opts) {
 /// pane would have nothing to show — and the workspace stays without shells
 /// until one is asked for (⌘T, or ⌘1 via ensureTab), across a restart too
 /// (restoreTabs). Nothing is left running out of sight to come back later.
-///
-/// On the phone the terminal never hides, so its last tab stays as it is.
 export async function closeTab(tid) {
   const tab = tabs.find((t) => t.tid === tid);
   if (!tab) return;
-  if (tabs.length >= 2 || panelsEnabled()) {
-    const ask = tabClosePrompt(closeFacts(tab), `“${tabTitle(tab)}”`, { confirm: settings().termConfirmClose !== false });
-    if (ask && !(await confirmDialog(ask))) return;
-  }
+  const ask = tabClosePrompt(closeFacts(tab), `“${tabTitle(tab)}”`, { confirm: settings().termConfirmClose !== false });
+  if (ask && !(await confirmDialog(ask))) return;
   closeTabNow(tid);
 }
 
@@ -2876,15 +2879,12 @@ function closeTabNow(tid, { keepSession = false } = {}) {
   if (i < 0) return;
   if (tabs.length < 2) {
     const tab = tabs[i];
-    // The phone never hides its terminal, so there the tab stays.
-    if (panelsEnabled()) {
-      destroyTab(tab, { keepSession });
-      tabs = [];
-      active = null;
-      renderStrip();
-      saveTabs();
-      layoutClose(tab, { keepSession });
-    }
+    destroyTab(tab, { keepSession });
+    tabs = [];
+    active = null;
+    renderStrip();
+    saveTabs();
+    layoutClose(tab, { keepSession });
     window.dispatchEvent(new CustomEvent("hide-panel", { detail: "terminal" }));
     return;
   }
@@ -2976,6 +2976,17 @@ async function restart(tab, pane) {
   }
 }
 
+/// Whether another device closed `pane`'s tab while its link was down.
+/// Spawning it again would start the shell they ended, with no tab for it;
+/// the layout's reconcile takes the tab away (when its workspace is next in
+/// front, for a parked one).
+async function closedElsewhere(pane, at) {
+  const entry = layouts.get(layoutKey(at));
+  if (!entry?.adopted || pane.watch || !pane.tab.hosted) return false;
+  await layoutAnswer(entry);
+  return entry.sync.state === "synced" && !leafIdsOf(entry.sync.view()).includes(holderOf(pane.tab));
+}
+
 /// One reconnect attempt for a pane whose link died: spawn again in the
 /// workspace it belongs to. Unlike restart() the pane's holder is left alone,
 /// so with a persistent shell behind the pane this RE-ATTACHES — the same
@@ -2996,6 +3007,10 @@ async function reattach(pane) {
   // gets its plain shell: waiting wouldn't bring the pane back.)
   const ready = await hostReady(at?.connection ?? null);
   if (ready?.unreachable) throw new Error(ready.error || "the host is unreachable");
+  if (await closedElsewhere(pane, at)) {
+    pane.lostKept = null;
+    return;
+  }
   // Re-attaching the same shell writes no divider: the veil's progress bar
   // already said what was happening, and a rule per reconnect only piles up
   // in the scrollback. The holder's repaint takes over the visible screen,
@@ -3280,7 +3295,14 @@ async function restoreTabs(epoch) {
   // A remote project with a copy of its host layout opens from that copy,
   // offline as well; the host's word follows (layoutFor, above).
   const hosted = layoutFor();
-  if (hosted?.sync.managed()) {
+  // The host first, while it answers: attaching a shell another device has
+  // since closed would start it again, running with no tab on any device.
+  if (hosted) await layoutAnswer(hosted);
+  if (epoch !== anchorEpoch) return;
+  let stored = storedTabs();
+  if (hosted && !hosted.adopted && !hosted.cached) stored = await stillWanted(hosted, stored);
+  if (epoch !== anchorEpoch) return;
+  if (hosted?.sync.managed() && (hosted.cached || (hosted.sync.view().rev && !stored.length))) {
     hosted.adopted = true;
     const view = docView(hosted.sync.view());
     for (const [n, v] of view.tabs.entries()) {
@@ -3295,19 +3317,19 @@ async function restoreTabs(epoch) {
     if (tabs.length) {
       activate(tabs[0]);
       applyHostTree(view.tree, { exact: view.exact });
-    } else if (!panelsEnabled() || !hosted.sync.view().rev) {
-      // The phone always has a tab, and a project never laid out gets its
-      // first. One whose shells were all closed opens without, as it was left.
+    } else if (panelsEnabled() && !hosted.sync.view().rev) {
+      // A project never laid out gets its first. One whose shells were all
+      // closed opens without, as it was left.
       await newTab();
     }
     hosted.sync.sync();
     return;
   }
-  const stored = storedTabs();
   // Every shell of this workspace was closed (an empty saved list, not a
-  // missing one): it opens without one, as it was left. The phone always has
-  // a tab.
-  if (!stored.length && panelsEnabled() && Array.isArray(getUiState().termSplits?.[treeKey()])) {
+  // missing one): it opens without one, as it was left. The phone never
+  // starts one by itself: looking at a project there would leave a shell
+  // running on its server, and a new tab on every other device.
+  if (!stored.length && (!panelsEnabled() || Array.isArray(getUiState().termSplits?.[treeKey()]))) {
     if (hosted) adoptLayout(hosted, epoch, { atOpen: true });
     return;
   }
@@ -3321,9 +3343,36 @@ async function restoreTabs(epoch) {
   }
   restoreSeen.clear();
   if (epoch !== anchorEpoch) return;
-  if (!tabs.length) await newTab();
-  else activate(tabs[0]);
+  if (tabs.length) activate(tabs[0]);
+  else if (panelsEnabled()) await newTab();
   if (hosted) adoptLayout(hosted, epoch, { atOpen: true });
+}
+
+/// How long opening a workspace waits for its host's layout before it opens
+/// from the saved copy.
+const LAYOUT_WAIT_MS = 4000;
+
+/// The host's word on `entry`'s layout, or LAYOUT_WAIT_MS without one.
+async function layoutAnswer(entry) {
+  let timer;
+  await Promise.race([entry.sync.sync(), new Promise((r) => (timer = setTimeout(r, LAYOUT_WAIT_MS)))]);
+  clearTimeout(timer);
+}
+
+/// The saved tabs to open in a workspace about to take up its host's layout:
+/// not one the host doesn't list and whose shell has ended, since another
+/// device closed it, and opening it here would put it back on every device.
+/// All of them for a project never laid out, or a host that can't say.
+async function stillWanted(entry, stored) {
+  if (!stored.length || entry.sync.state !== "synced" || !entry.sync.view()?.rev) return stored;
+  const listed = new Set(docView(entry.sync.view()).tabs.map((t) => t.key));
+  let live;
+  try {
+    live = new Set(parseWindows(await invoke("pane_list_remote", { conn: entry.conn })).map((w) => w.name));
+  } catch {
+    return stored;
+  }
+  return stored.filter(({ key }) => listed.has(key) || live.has(sessionName(key, myInstallId())));
 }
 
 // Pane keys a restore has used: one Set for the whole workspace, since the

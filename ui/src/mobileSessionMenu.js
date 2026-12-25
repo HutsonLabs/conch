@@ -14,8 +14,8 @@
 //   Close tab         another device's session attached here: its tab closes
 //                     on this phone (detached, terminals.js closeTabQuietly
 //                     keeping its session) and the screen pops; it runs on
-//   Close session     last and red; this phone's own session only, behind one
-//                     confirmation: its holder ends through
+//   Close session     last and red; whichever device started it, behind one
+//                     confirmation (mobileEndSession.js): its holder ends through
 //                     shellPersist.stopSessions, as the desktop's Sessions
 //                     view ends one (Q8), the tab closes without asking
 //                     again (terminals.js closeTabQuietly), and the screen pops
@@ -33,14 +33,16 @@ import { anchorsSnapshot, connKey } from "./anchors.js";
 import { agentCards } from "./agentStore.js";
 import { reviewTarget } from "./agentModel.js";
 import { getSetting, setSettings } from "./settings.js";
-import { activeTerm, activeTermId, tabStates, persistentPanes, scheduleFit, claimFront, closeTabQuietly } from "./terminals.js";
-import { sessionFor, stopSessions } from "./shellPersist.js";
+import { activeTerm, activeTermId, tabStates, tabSession, scheduleFit, claimFront, closeTabQuietly } from "./terminals.js";
+import { myInstallId } from "./shellPersist.js";
+import { parseHolder } from "./hostLayout.js";
+import { endSessions } from "./mobileEndSession.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
 import { dpadOn, setDpadOn } from "./mobileDpad.js";
 import { copyText } from "./clipboard.js";
-import { toast, confirmDialog, promptDialog } from "./toast.js";
+import { toast, promptDialog } from "./toast.js";
 import {
-  fontSize, stepFont, sessionKind, cardFor, closeEntry, closePrompt, menuEntries, visibleText, canDetach,
+  fontSize, stepFont, sessionKind, cardFor, closeEntry, menuEntries, visibleText, canDetach,
 } from "./sessionMenuModel.js";
 
 // The terminal's strip as last rendered: the tab's stable key (renames),
@@ -67,17 +69,17 @@ function facts(session) {
   const anchor = s ? anchorsSnapshot().anchors.find((a) => a.id === s.project) ?? null : null;
   const conn = anchor?.connection ?? null;
   const hostKey = s?.conn ?? (conn ? connKey(conn) : "");
-  // This phone's own holder for the tab: named by its pane key, and live in a tab here.
-  const name = item?.key && !item.watch ? sessionFor(item.key, { conn }) : null;
-  const own = name && persistentPanes().has(`${conn ? connKey(conn) : ""}|${name}`) ? name : null;
+  // The shell's holder on its server: this phone's, or another device's.
+  const name = item ? tabSession(item.id) : null;
+  const mine = !!name && parseHolder(name)?.install === myInstallId();
   const card = cardFor(agentCards(), { paneId: activeTermId(), key: item?.key ?? null, hostKey });
   const st = item ? tabStates().get(item.id) ?? null : null;
   const agent = session?.agent ?? card?.agent ?? st?.agent ?? null;
-  const kind = sessionKind({ watch: item?.watch ?? null, own, card });
-  const close = closeEntry({ kind, agent, tabCount: term.list.length, busy: !!(st?.running || st?.agent) });
+  const kind = sessionKind({ watch: item?.watch ?? null, own: mine ? name : null, foreign: !!name && !mine, card });
+  const close = closeEntry({ kind, agent, holder: !!name });
   const detach = canDetach({ kind, watch: item?.watch ?? null });
   return {
-    item, anchor, conn, own, card, agent, kind, close, detach,
+    item, anchor, conn, name, card, agent, kind, close, detach,
     title: session?.title ?? item?.title ?? "Session",
     project: anchor ? baseName(anchor.path) : "",
     review: card && reviewTarget(card) ? card.id : null,
@@ -169,33 +171,13 @@ async function selectText() {
   if (t) (await import("./selectText.js")).openSelectText(t);
 }
 
-/// Close session: one question, then the holder ends through stopSessions
-/// (this phone's own), the screen goes back, and the tab closes.
-async function closeSession(f) {
-  const c = f.close;
-  if (c.disabled || !f.item) return;
-  const tid = f.item.id;
-  const strip = term.strip;
-  if (c.confirm === "menu") {
-    const ask = closePrompt({ title: f.title, agent: f.agent, project: f.project, status: f.card?.status ?? null });
-    if (!(await confirmDialog({ ...ask, danger: true }))) return;
-  }
-  if (c.stop) {
-    try {
-      await stopSessions([f.own], f.conn);
-    } catch (e) {
-      toast(`Couldn't close the session — ${e}`, "err");
-      return;
-    }
-    ctx?.pop();
-    // Asked once already: the tab goes without its own busy question.
-    closeTabQuietly(tid);
-    return;
-  }
-  // A plain shell: closing its tab ends it (terminals.js closeTab, which
-  // asks itself when the shell is busy — then that is the one question).
-  await strip?.onClose?.(tid);
-  if (!term.list.some((t) => t.id === tid)) ctx?.pop();
+/// Close session: one question, then its shell ends, the screen goes back,
+/// and the tab closes (mobileEndSession.js).
+function closeSession(f) {
+  if (f.close.disabled || !f.item) return;
+  return endSessions([{
+    session: f.name, tid: f.item.id, title: f.title, agent: f.agent, status: f.card?.status ?? null, other: f.kind === "other",
+  }], { conn: f.conn, project: f.project, onEnded: () => ctx?.pop() });
 }
 
 /// Close tab: another device's session, detached here. Its tab closes on

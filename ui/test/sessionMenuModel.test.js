@@ -2,12 +2,12 @@
 // session.html C, L; SES2): the terminal's own text size inline (A− · 13 pt ·
 // A+, Q18), Rename, Copy screen, Select text, Customize keys, the D-pad as a
 // checkable item, Review changes for an agent, and Close session last, red,
-// saying what it ends — only for a session this phone may end, and behind
+// saying what it ends, whichever device started it, and behind
 // one confirmation (Q8: shellPersist.stopSessions, as the desktop's Sessions
 // view). Nothing here approves, stops or deletes an agent.
 import { test, expect } from "bun:test";
 import {
-  FONT, fontSize, stepFont, sessionKind, cardFor, closeEntry, closePrompt, menuEntries, visibleText, canDetach,
+  FONT, fontSize, stepFont, sessionKind, cardFor, closeEntry, closePrompt, closeAllPrompt, menuEntries, visibleText, canDetach,
 } from "../src/sessionMenuModel.js";
 
 test("the text size: 13pt to start (Q18), the settings' 8–32 bounds, what the palette and VoiceOver say", () => {
@@ -29,6 +29,7 @@ test("what kind of session it is: this phone's holder, this phone's plain shell,
   // A watched shell is its owner's (terminals.js watchShell).
   expect(sessionKind({ watch: "rw" })).toBe("other");
   expect(sessionKind({ watch: "ro" })).toBe("other");
+  expect(sessionKind({ foreign: true })).toBe("other"); // a tab of the host's layout, on another device's holder
   // A card for another device's holder, shown in a tab here.
   expect(sessionKind({ card: { session: "hut_sh_x", holder: { mine: false } } })).toBe("other");
   expect(sessionKind({ own: "hut_ph01_sh_abc", card: { session: "hut_ph01_sh_abc", holder: { mine: true } } })).toBe("own");
@@ -48,24 +49,27 @@ test("the agent card behind the session: by its tab's pane, else by its holder's
   expect(cardFor(cards, { paneId: null, key: null, hostKey: "s" })).toBeNull();
 });
 
-test("Close session ends only what this phone may end, and asks exactly once", () => {
-  // This phone's holder: stopSessions, after our confirmation.
-  expect(closeEntry({ kind: "own", agent: "claude", tabCount: 1, busy: true }))
-    .toEqual({ disabled: false, sub: "Ends the shell claude runs in", confirm: "menu", stop: true });
-  expect(closeEntry({ kind: "own", agent: null, tabCount: 3, busy: false }))
-    .toEqual({ disabled: false, sub: "Ends this shell", confirm: "menu", stop: true });
-  // A plain shell (no holder): closing its tab ends it. When the tab's own
-  // close asks (busy, with another tab to show), that is the one question.
-  expect(closeEntry({ kind: "plain", agent: "claude", tabCount: 3, busy: true }))
-    .toEqual({ disabled: false, sub: "Ends the shell claude runs in", confirm: "tab", stop: false });
-  expect(closeEntry({ kind: "plain", agent: null, tabCount: 3, busy: false }))
-    .toEqual({ disabled: false, sub: "Ends this shell", confirm: "menu", stop: false });
-  // The phone never closes its last terminal tab (terminals.js closeTab).
-  expect(closeEntry({ kind: "plain", agent: null, tabCount: 1, busy: false }))
-    .toEqual({ disabled: true, sub: "The only terminal here", confirm: null, stop: false });
-  // Another device's: never this phone's to end.
-  expect(closeEntry({ kind: "other", agent: "claude", tabCount: 3, busy: true }))
-    .toEqual({ disabled: true, sub: "Started on another device", confirm: null, stop: false });
+test("Close session ends any session with a shell behind it here, the last one and another device's too", () => {
+  expect(closeEntry({ kind: "own", agent: "claude", holder: true })).toEqual({ disabled: false, sub: "Ends the shell claude runs in" });
+  expect(closeEntry({ kind: "own", holder: true })).toEqual({ disabled: false, sub: "Ends this shell" });
+  // A plain shell (no holder): closing its tab ends it.
+  expect(closeEntry({ kind: "plain" })).toEqual({ disabled: false, sub: "Ends this shell" });
+  expect(closeEntry({ kind: "other", agent: "claude", holder: true }))
+    .toEqual({ disabled: false, sub: "Ends the shell claude runs in, on every device" });
+  // No shell of it here to name: nothing to end.
+  expect(closeEntry({ kind: "other", agent: "claude" })).toEqual({ disabled: true, sub: "Started on another device" });
+});
+
+test("Close all sessions says how many go, and which agents are in the middle of something", () => {
+  const shell = { title: "zsh", agent: null, status: null };
+  const agent = (status) => ({ title: "claude", agent: "claude", status });
+  expect(closeAllPrompt([shell, agent("done")], "conch")).toEqual({
+    title: "Close 2 sessions?",
+    body: "This ends every shell in conch, and the agents in them, on every device.",
+    confirmLabel: "Close all",
+  });
+  expect(closeAllPrompt([shell, agent("working")], "conch").body).toContain("1 agent is still working or waiting on you.");
+  expect(closeAllPrompt([agent("waiting"), agent("working")]).body).toContain("2 agents are still");
 });
 
 test("the confirmation says what goes: the shell, the agent in it, and what it's in the middle of", () => {
@@ -76,6 +80,8 @@ test("the confirmation says what goes: the shell, the agent in it, and what it's
   });
   expect(closePrompt({ title: "claude", agent: "claude", project: "term.hut", status: "working" }).body)
     .toBe("This ends the shell claude runs in, in term.hut, and closes its tab. claude is working.");
+  expect(closePrompt({ title: "claude", agent: "claude", project: "conch", status: "waiting", other: true }).body)
+    .toBe("This ends the shell claude runs in, in conch, and closes its tab. It was started on another device, and ends there too. claude is waiting on you.");
   expect(closePrompt({ title: "zsh", agent: null, project: "term.hut", status: null })).toEqual({
     title: "Close “zsh”?",
     body: "This ends the shell in term.hut and closes its tab.",
@@ -88,7 +94,7 @@ const ids = (entries) => entries.map((e) => (e === "-" ? "-" : e.id));
 test("the menu, an agent's: session C's rows in order, the D-pad beside Customize keys (L), Review, Close last and red", () => {
   const entries = menuEntries({
     font: fontSize(13), dpad: false, agent: "claude", review: true,
-    close: closeEntry({ kind: "own", agent: "claude", tabCount: 3, busy: true }),
+    close: closeEntry({ kind: "own", agent: "claude" }),
   });
   expect(ids(entries)).toEqual(["font", "-", "rename", "copy", "select", "-", "keys", "dpad", "-", "review", "-", "close"]);
   const by = Object.fromEntries(entries.filter((e) => e !== "-").map((e) => [e.id, e]));
@@ -113,7 +119,7 @@ test("the menu, an agent's: session C's rows in order, the D-pad beside Customiz
 test("the menu, a shell's: no Review; the D-pad's check follows the setting; the bounds disable A− or A+", () => {
   const entries = menuEntries({
     font: fontSize(32), dpad: true, agent: null, review: false,
-    close: closeEntry({ kind: "plain", agent: null, tabCount: 2, busy: false }),
+    close: closeEntry({ kind: "plain", agent: null }),
   });
   expect(ids(entries)).toEqual(["font", "-", "rename", "copy", "select", "-", "keys", "dpad", "-", "close"]);
   const by = Object.fromEntries(entries.filter((e) => e !== "-").map((e) => [e.id, e]));
@@ -124,7 +130,7 @@ test("the menu, a shell's: no Review; the D-pad's check follows the setting; the
   // Another device's: Close is there, greyed, and says why.
   const other = menuEntries({
     font: fontSize(13), dpad: false, agent: "claude", review: true,
-    close: closeEntry({ kind: "other", agent: "claude", tabCount: 2, busy: true }),
+    close: closeEntry({ kind: "other", agent: "claude" }),
   });
   expect(other.at(-1)).toMatchObject({ id: "close", disabled: true, sub: "Started on another device", role: "destructive" });
 });
@@ -159,7 +165,7 @@ test("Close tab: another device's session attached here closes its tab on this p
   expect(canDetach({ kind: "plain", watch: null })).toBe(false);
   const entries = menuEntries({
     font: fontSize(13), dpad: false, review: true, detach: true,
-    close: closeEntry({ kind: "other", agent: "claude", tabCount: 2, busy: true }),
+    close: closeEntry({ kind: "other", agent: "claude" }),
   });
   expect(ids(entries)).toEqual(["font", "-", "rename", "copy", "select", "-", "keys", "dpad", "-", "review", "-", "detach", "close"]);
   const by = Object.fromEntries(entries.filter((e) => e !== "-").map((e) => [e.id, e]));

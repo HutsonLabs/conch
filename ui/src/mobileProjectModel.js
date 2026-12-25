@@ -158,7 +158,7 @@ function tabAgentState(t) {
   return stateOf({ status: dot === "wait" ? "waiting" : dot === "run" ? "working" : "done" });
 }
 
-function agentRow({ ref, name, card, state, nowMs, branch, here = false }) {
+function agentRow({ ref, name, card, state, nowMs, branch, here = false, end }) {
   const st = state ?? stateOf(card);
   const at = cardMs(card);
   // An agent in a tab here with nothing saying otherwise works on the
@@ -173,6 +173,7 @@ function agentRow({ ref, name, card, state, nowMs, branch, here = false }) {
     quote: st.kind === "waiting",
     branch: own,
     worktree: !!(own && branch && own !== branch),
+    end,
     time: ago(at, nowMs),
     spoken: spokenAgo(at, nowMs),
   };
@@ -188,6 +189,8 @@ const RUNNING = { ...stateOf({ status: "working" }), word: "Running", label: "ru
 ///            this tab shows, when it's known)
 ///   cards    the project's agent cards no tab here shows
 ///   session  ref → its full session ref (mobileRouter.js sessionRef)
+///   end      (a tab's, a card's) what its ✕ ends, passed through
+///            (mobileEndSession.js); none, no ✕
 ///   branch   the project's branch: an agent on another is in a worktree
 ///
 /// → `{ agents, shells, waiting }`.
@@ -200,7 +203,7 @@ export function sessionRows({ tabs = [], cards = [], nowMs = Date.now(), branch 
     if (agent) {
       agents.push(agentRow({
         ref, name: agentName(t.title, agent), card: t.card ?? null,
-        state: t.card ? stateOf(t.card) : tabAgentState(t), nowMs, branch, here: true,
+        state: t.card ? stateOf(t.card) : tabAgentState(t), nowMs, branch, here: true, end: t.end,
       }));
       continue;
     }
@@ -212,6 +215,7 @@ export function sessionRows({ tabs = [], cards = [], nowMs = Date.now(), branch 
     shells.push({
       kind: "shell",
       ref,
+      end: t.end,
       name: title && !(cmd && title === cmd) ? title : "Shell",
       cwd: t.cwd ?? null,
       running,
@@ -223,7 +227,7 @@ export function sessionRows({ tabs = [], cards = [], nowMs = Date.now(), branch 
     .map((c) => ({ c, st: stateOf(c) }))
     .sort((a, b) => (STATUS_RANK[a.st.kind] ?? 9) - (STATUS_RANK[b.st.kind] ?? 9) || (cardMs(b.c) ?? 0) - (cardMs(a.c) ?? 0));
   for (const { c, st } of loose) {
-    agents.push(agentRow({ ref: c.ref ?? null, name: c.agent || c.name || "agent", card: c, state: st, nowMs, branch }));
+    agents.push(agentRow({ ref: c.ref ?? null, name: c.agent || c.name || "agent", card: c, state: st, nowMs, branch, end: c.end }));
   }
   return { agents, shells, waiting: agents.filter((r) => r.state.kind === "waiting").length };
 }

@@ -229,7 +229,7 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
     }
   }, T);
 
-  test("an agent another device runs: Review changes opens its review; Close session is there, greyed, and says why", async () => {
+  test("an agent another device runs: Review changes opens its review; Close session ends it on every device, after asking", async () => {
     const ui = await bootPhone(pw, { world: "iphone" });
     try {
       const p = ui.page;
@@ -247,11 +247,35 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
         "Smaller text", "Larger text", "Rename", "Copy screen", "Select text", "Customize keys", "D-pad", "Review changes", "Close tab", "Close session",
       ]);
       const close = row(p, "Close session");
-      expect(await close.isDisabled()).toBe(true);
-      expect(await close.getAttribute("aria-disabled")).toBe("true");
-      expect(await close.locator("small").textContent()).toBe("Started on another device");
-      await close.click({ force: true });
-      expect(await p.isVisible(".m-menu")).toBe(true); // a greyed row does nothing
+      expect(await close.isDisabled()).toBe(false);
+      expect(await close.locator("small").textContent()).toBe("Ends the shell claude runs in, on every device");
+      await close.click();
+      await p.waitForSelector(".confirm-modal");
+      expect(await p.textContent(".confirm-modal .confirm-body")).toContain("It was started on another device, and ends there too.");
+      await p.click(".confirm-modal .modal-btn:not(.primary)");
+      await p.waitForFunction(() => !document.querySelector(".confirm-modal"));
+      expect(ui.backend.callsOf("pane_kill_remote")).toEqual([]);
+      await openMenu(ui);
+      await row(p, "Close session").click();
+      await p.click(".confirm-modal .modal-btn.primary");
+      await p.waitForFunction(() => document.body.dataset.mview !== "session");
+      expect(ui.backend.callsOf("pane_kill_remote").map((c) => c.sessions)).toEqual([["hut_sh_termhutwait"]]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Review changes on another device's agent opens its review and ends nothing", async () => {
+    const ui = await bootPhone(pw, { world: "iphone" });
+    try {
+      const p = ui.page;
+      await phoneInsets(p);
+      await p.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 4, null, { timeout: 15000 });
+      await p.click('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1)');
+      await p.waitForFunction(() => document.body.dataset.mview === "session");
+      await p.waitForSelector(".m-ses-title");
+      await openMenu(ui);
       await row(p, "Review changes").click();
       await p.waitForFunction(() => JSON.parse(localStorage.getItem("hut.mobile.nav")).route?.view === "review");
       expect((await navNow(ui)).route).toEqual({ view: "review", target: `${STUDIO_KEY}|hut_sh_termhutwait` });
@@ -348,15 +372,10 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
     }
   }, T);
 
-  test("a plain shell (no holder): Close session asks, then closes its tab; the only terminal here can't be closed", async () => {
+  test("a plain shell (no holder): Close session asks, then closes its tab; the last one closes like any other", async () => {
     const ui = await openSession();
     try {
       const p = ui.page;
-      // The lone tab: the phone keeps its last terminal.
-      await openMenu(ui);
-      expect(await row(p, "Close session").isDisabled()).toBe(true);
-      expect(await row(p, "Close session").locator("small").textContent()).toBe("The only terminal here");
-      await closeMenu(ui);
       await threeSessions(ui);
       // The zsh in the middle, at its prompt.
       await p.getByRole("slider", { name: "Sessions" }).focus();
@@ -373,6 +392,15 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       await p.waitForFunction(() => document.body.dataset.mview !== "session");
       expect((await navNow(ui)).route.view).toBe("project");
       expect(await p.locator(".confirm-modal").count()).toBe(0); // asked once
+      // A row's ✕ closes one from the project; the last leaves none, and none
+      // comes back.
+      for (const left of [1, 0]) {
+        await p.locator('.m-pj-item:has([aria-label^="Close"]) .m-pj-end').last().click();
+        await p.click(".confirm-modal .modal-btn.primary");
+        await p.waitForFunction((n) => document.querySelectorAll(".term-shell .xterm").length === n, left);
+      }
+      await sleep(500);
+      expect(await p.locator(".term-shell .xterm").count()).toBe(0);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

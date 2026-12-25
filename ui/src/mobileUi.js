@@ -579,7 +579,7 @@ function openSession(ref) {
   if (!route) return toast("That session is gone", "info");
   const target = tabTarget(s.tab);
   if (target?.kind === "holder") return openHolder(s, a, target.id);
-  if (target?.kind === "agent") return openAgent(s, a);
+  if (target?.kind === "agent") return openAgent(s, a, ref);
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
   if (nav.tab === "search") setNav(openFromSearch(nav, route));
   else setNav(goTo(nav, route, { view: "project", id: a.id, seg: "sessions" }));
@@ -616,12 +616,17 @@ async function openHolder(s, a, name) {
 /// An agent no pane shows (a background Claude session, a `conch agent run`
 /// agent): a new shell in its project on its server, running the agent
 /// CLI's own agents view (`mobile.agentsCommand`; blank: just the shell).
-async function openAgent(s, a) {
+const agentShells = new Map(); // an agent's ref -> the tab opened for it
+async function openAgent(s, a, ref) {
   await workspaceUp(a);
+  // Opened before, and still here: that shell again, not one more.
+  const had = agentShells.get(ref);
+  if (had != null && strips.term.list.some((t) => t.id === had)) return openSession(sessionRef(s.conn, a.id, `term:${had}`));
   const command = String(getSetting("mobile.agentsCommand") ?? "").trim();
   const ok = command ? await runInNewTab(command) : !!(await newTab());
   const tid = strips.term.active;
   if (!ok || tid == null) return;
+  agentShells.set(ref, tid);
   openSession(sessionRef(s.conn, a.id, `term:${tid}`));
 }
 

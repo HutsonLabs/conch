@@ -41,7 +41,10 @@ import { showMenu } from "./menu.js";
 import { copyText } from "./clipboard.js";
 import { anchorsSnapshot, activeAnchor, setActiveAnchor, gitReadout, connKey } from "./anchors.js";
 import { remoteStatus, hostName } from "./remoteUi.js";
-import { tabStates, newTab } from "./terminals.js";
+import { tabStates, tabSession, newTab } from "./terminals.js";
+import { myInstallId } from "./shellPersist.js";
+import { parseHolder } from "./hostLayout.js";
+import { endSessions } from "./mobileEndSession.js";
 import { watchStrips } from "./tabstrip.js";
 import { tabLook } from "./panels.js";
 import { mergeTabs, refOf } from "./mobileTabs.js";
@@ -135,6 +138,9 @@ const look = (owner, it) =>
 
 const anchorFor = (id) => anchorsSnapshot().anchors.find((a) => a.id === id) ?? null;
 
+/// What a row's ✕ ends (mobileEndSession.js).
+const target = (t) => ({ ...t, other: !!t.session && parseHolder(t.session)?.install !== myInstallId() });
+
 /// The project's sessions: its tabs here (with the agent card each shows),
 /// and its agent cards no tab here shows.
 function rowsFor(a, branch) {
@@ -154,9 +160,14 @@ function rowsFor(a, branch) {
     // A pane's card names it by the pane's key (terminals.js persistentPanes).
     const card = it?.key != null ? mine.find((c) => c.tab?.termId === it.key) ?? null : null;
     if (card) taken.add(card);
-    return { ref: t.ref, title: t.title, agent: t.agent, state: states.get(t.id) ?? null, card };
+    const state = states.get(t.id) ?? null;
+    const end = target({ session: tabSession(t.id), tid: t.id, title: t.title, agent: t.agent ?? state?.agent ?? card?.agent ?? null, status: card?.status ?? null });
+    return { ref: t.ref, title: t.title, agent: t.agent, state, card, end };
   });
-  const loose = mine.filter((c) => !taken.has(c) && !(here && c.tab?.live));
+  // A background agent has no shell to end: no ✕.
+  const loose = mine.filter((c) => !taken.has(c) && !(here && c.tab?.live)).map((c) => (c.session && !c.background
+    ? { ...c, end: target({ session: c.session, tid: null, title: c.agent || c.name || "agent", agent: c.agent ?? null, status: c.status ?? null }) }
+    : c));
   return sessionRows({
     tabs, cards: loose, nowMs: Date.now(), branch,
     session: (ref) => (conn ? sessionRef(key, a.id, ref) : ref),
@@ -197,9 +208,13 @@ export function projectTitle(route) {
 function moreButton(a, ctx) {
   const more = glassBtn("ellipsis", "More", (e) => {
     const conn = a.connection ?? null;
+    const { agents, shells } = rowsFor(a, null);
+    const ends = [...agents, ...shells].map((r) => r.end).filter(Boolean);
+    const closeAll = () => endSessions(ends, { conn, project: baseName(a.path) });
     const entries = [
       { label: "Copy path", run: async () => (await copyText(a.path)) && toast("Path copied", "ok") },
       ...(conn ? [{ label: `Server: ${hostName(conn)}`, run: () => ctx.setNav(goTo(ctx.nav, { view: "settingsServer", key: connKey(conn) })) }] : []),
+      ...(ends.length ? ["-", { label: "Close all sessions", role: "destructive", danger: true, onSelect: closeAll, run: closeAll }] : []),
     ];
     try {
       ctx.menu(e.currentTarget, entries);
@@ -376,8 +391,8 @@ export function renderProject(screen, route, ctx) {
       paintHead(h, segs);
     }
     if (lists) {
-      lists.agents.paint(rows.agents, ctx);
-      lists.shells.paint(rows.shells, ctx);
+      lists.agents.paint(rows.agents, ctx, a);
+      lists.shells.paint(rows.shells, ctx, a);
       body.classList.toggle("empty", !rows.agents.length && !rows.shells.length);
     }
   };
@@ -426,7 +441,7 @@ function section(name) {
   const have = new Map();
   return {
     el: s,
-    paint(rows, ctx) {
+    paint(rows, ctx, a) {
       s.hidden = !rows.length;
       n.textContent = String(rows.length);
       const want = [];
@@ -434,11 +449,13 @@ function section(name) {
         const key = `${r.ref ?? `#${i}`}`;
         let b = have.get(key);
         if (!b) {
-          b = mkBtn("", "m-pj-row", () => open(ctx, b._row));
+          b = rowItem(ctx, a);
           have.set(key, b);
         }
         b._row = r;
-        paintRow(b, r);
+        paintRow(b.firstChild, r);
+        b.lastChild.hidden = !r.end;
+        b.lastChild.setAttribute("aria-label", `Close ${r.name}`);
         want.push(b);
       });
       const keep = new Set(want);
@@ -451,6 +468,15 @@ function section(name) {
       });
     },
   };
+}
+
+/// A row and its ✕ (Close session, after one question).
+function rowItem(ctx, a) {
+  const item = el("div", "m-pj-item");
+  const end = mkBtn("", "m-pj-end", () => item._row?.end && endSessions([item._row.end], { conn: a.connection ?? null, project: baseName(a.path) }));
+  end.innerHTML = KIT_ICONS.xmark;
+  item.append(mkBtn("", "m-pj-row", () => open(ctx, item._row)), end);
+  return item;
 }
 
 /// One row: the lead (the state's shape, or a shell's glyph), the body
