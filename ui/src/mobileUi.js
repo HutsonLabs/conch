@@ -36,7 +36,7 @@ import { chipModel, retryIfDown } from "./remoteStatus.js";
 import { serverGroups } from "./servers.js";
 import {
   newTab, runInNewTab, scheduleFit, claimFront, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
-  linkedPane, watchShell,
+  linkedPane, watchShell, tabsRestoring,
 } from "./terminals.js";
 import {
   current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
@@ -550,6 +550,8 @@ function accessoryCard() {
   const here = activeAnchor()?.id === a.id;
   const model = here ? mergeTabs({ term: strips.term, editor: strips.editor, order: orders.get(a.id) ?? [], names: tabNames(), look }) : null;
   const t = model?.tabs.find((x) => x.ref === s.tab) ?? null;
+  // Closed, here or on another device: nothing to go back to.
+  if (here && !t && !tabsRestoring()) return null;
   const dot = t ? tabDot(t, tabStates().get(t.id)) : "";
   const st = stateOf(a.connection);
   const n = countOf(a.id);

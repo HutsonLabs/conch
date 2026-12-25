@@ -254,6 +254,32 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
     }
   }, T);
 
+  test("⋯ › Close all sessions asks once, then ends every session of the project, other devices' too; Cancel ends nothing", async () => {
+    const ui = await openProject();
+    try {
+      const p = ui.page;
+      await p.waitForFunction(() => document.querySelectorAll(".m-pj-end:not([hidden])").length > 1);
+      const pick = async () => {
+        await p.click(".m-pj-more");
+        await p.locator(".m-menu .m-menu-row", { hasText: "Close all sessions" }).click();
+        await p.waitForSelector(".confirm-modal");
+      };
+      await pick();
+      expect(await p.textContent(".confirm-modal .modal-title")).toMatch(/^Close \d+ sessions\?$/);
+      await p.click(".confirm-modal .modal-btn:not(.primary)");
+      await p.waitForFunction(() => !document.querySelector(".confirm-modal"));
+      expect(ui.backend.callsOf("pane_kill_remote")).toEqual([]);
+      await pick();
+      await p.click(".confirm-modal .modal-btn.primary");
+      await p.waitForFunction(() => !document.querySelector(".term-shell .xterm"));
+      expect(ui.backend.callsOf("pane_kill_remote").flatMap((c) => c.sessions)).toContain("hut_sh_termhutwait");
+      expect(ptys(ui).length).toBe(1); // none started in their place
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("a segment is remembered per project on this device; Files and Changes are their own segments", async () => {
     const ui = await openProject();
     try {
@@ -328,7 +354,7 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
       for (const s of [".m-pj", ".m-pj-actions", ".m-pj-more"]) await assertNames(p.locator(s));
       await assertContrast(p, [
         ".m-pj-title", ".m-pj-bname", ".m-pj-ab", ".m-pj-sname", ".m-pj-segt", ".m-pj-n", ".m-pj-sh", ".m-pj-count",
-        ".m-pj-rt", ".m-pj-meta .m-state", ".m-pj-bn", ".m-pj-line", ".m-pj-trail time", ".m-pj-act[data-act=shell]",
+        ".m-pj-rt", ".m-pj-meta .m-state", ".m-pj-bn", ".m-pj-line", ".m-pj-trail time", ".m-pj-end", ".m-pj-act[data-act=shell]",
       ]);
       // The primary is the tint: a11yChecks.js's light source sets no accent
       // (themes.js makeTheme leaves --accent "undefined"), so it's measured

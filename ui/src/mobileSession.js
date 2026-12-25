@@ -34,9 +34,10 @@
 // keyboard button. Nothing here answers, stops or removes an agent.
 import { el, mkBtn } from "./dom.js";
 import { showMenu } from "./menu.js";
-import { anchorsSnapshot, gitReadout, connKey } from "./anchors.js";
+import { anchorsSnapshot, activeAnchor, gitReadout, connKey } from "./anchors.js";
 import { remoteStatus, hostName } from "./remoteUi.js";
-import { tabStates, scheduleFit, claimFront, newTab, runInNewTab, activeTermId, persistentPanes } from "./terminals.js";
+import { tabStates, scheduleFit, claimFront, newTab, runInNewTab, activeTermId, persistentPanes, tabsRestoring } from "./terminals.js";
+import { toast } from "./toast.js";
 import { showKeyboard, keepFocus } from "./mobileTyping.js";
 import { watchStrips } from "./tabstrip.js";
 import { tabLook } from "./panels.js";
@@ -54,6 +55,8 @@ const PAINT_MS = 1_200;
 // A session whose tab hasn't shown this long after the screen opened is
 // gone: the screen follows the terminal in front.
 const NEVER_MS = 4_000;
+// How long a project may stand without a tab before its session screen goes back.
+const EMPTY_MS = 1_000;
 
 // The terminal's strip as last rendered (tabstrip.js watchStrips): heard
 // from import, so the list is there when the screen first draws.
@@ -294,7 +297,9 @@ export function renderSession(screen, route, ctx) {
   // Keep the route's tab in front. Follow the terminal instead when a tab
   // born after it comes to the front (⋯ New terminal), when the route's tab
   // closes, or when it never shows (a session gone while the app was away).
+  // With no tab left to follow, go back to the project.
   const mounted = performance.now();
+  let emptyAt = null; // since when the project has had no tab at all
   const born = new Map(term.list.map((t) => [refOf("term", t.id), 0]));
   const follow = () => {
     const s = sessionOf(route.ref);
@@ -307,6 +312,13 @@ export function renderSession(screen, route, ctx) {
     const gone = born.has(s.tab) ? !here : performance.now() - mounted > NEVER_MS;
     if (active && active !== s.tab && refs.length && (fresh || gone)) {
       go(active);
+      return;
+    }
+    if (refs.length || !gone || tabsRestoring() || activeAnchor()?.id !== s.project) emptyAt = null;
+    else if (emptyAt == null) emptyAt = performance.now();
+    else if (performance.now() - emptyAt > EMPTY_MS) {
+      toast("That session is gone", "info");
+      ctx.pop();
       return;
     }
     if (here && active !== s.tab) {
@@ -323,7 +335,7 @@ export function renderSession(screen, route, ctx) {
   };
   stripSubs.add(follow);
   const offCards = onAgentCards(() => paint());
-  const timer = setInterval(() => (born.has(sessionOf(route.ref)?.tab) ? paint() : follow()), PAINT_MS);
+  const timer = setInterval(() => (term.list.some((t) => refOf("term", t.id) === sessionOf(route.ref)?.tab) ? paint() : follow()), PAINT_MS);
 
   // The swipe, on the bar only. A touch that starts on the left edge is
   // Back's (mobileNav.js edgeStart), never the bar's.

@@ -565,6 +565,11 @@ function ownShell(tab) {
 /// The front workspace's restore (setAnchor's restoreTabs), for a link that
 /// has to wait for it.
 let restoreRun = null;
+let restoringEpoch = null;
+
+/// Whether the front workspace's tabs are still coming back (restoreTabs),
+/// so that no tabs yet doesn't mean it has none.
+export const tabsRestoring = () => restoringEpoch !== null;
 
 /// `${connKey}|${path}` -> { key, conn, path, sync, cached, adopted, closed, dismissed }
 /// (cached: a saved copy was there to open from; closed: holders of the tabs closed before it was adopted; dismissed: pane
@@ -3486,8 +3491,13 @@ export async function setAnchor(next) {
   if (!restoredTab) {
     // Nothing parked for this anchor (or the restore failed): rebuild from
     // the persisted tabs.
+    restoringEpoch = epoch;
     restoreRun = restoreTabs(epoch);
-    await restoreRun;
+    try {
+      await restoreRun;
+    } finally {
+      if (restoringEpoch === epoch) restoringEpoch = null;
+    }
     if (epoch !== anchorEpoch) return; // superseded mid-restore
   }
   // The single terminal always took focus on a workspace switch. Only when

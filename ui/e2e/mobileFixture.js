@@ -7,7 +7,7 @@
 // iPhone mockups' world instead (iphoneWorld.js: studio, box and pi down, their
 // projects and agents in every state), the world the redesign's suites pin.
 import { openUi } from "./harness.js";
-import { installWorld } from "./iphoneWorld.js";
+import { installWorld, PROJECTS } from "./iphoneWorld.js";
 
 export const IPHONE = {
   viewport: { width: 390, height: 844 },
@@ -52,14 +52,31 @@ const TREE = {
 const enc = (s) => [...new TextEncoder().encode(s)];
 export const OSC = (s) => `\x1b]133;${s}\x07`;
 
+const script = (fn, arg) => `(${fn})(${JSON.stringify(arg)});\n`;
+
+/// In the page, before its scripts: one saved shell per project path, unless
+/// an earlier launch (or the test's own `init`) saved its tabs.
+function savedShells(paths) {
+  if (window !== window.top) return;
+  const key = "termhut.ui.v1";
+  const blob = JSON.parse(localStorage.getItem(key) || "{}");
+  if (blob.termSplits) return;
+  blob.termSplits = Object.fromEntries(paths.map((p, i) => [p, [`sh_saved0${i}`]]));
+  localStorage.setItem(key, JSON.stringify(blob));
+}
+
 /// Boot the phone page. `doc` overrides the anchors doc; `extra(b)` scripts
 /// more of the backend; `init` seeds the page before its scripts run.
 /// `world: "iphone"` answers from iphoneWorld.js instead of the fixture's own
 /// servers (`worldOpts` goes to iphoneWorld(), e.g. `{ states: { pi:
 /// "connected" } }`); the result then carries the built world as `world`.
-export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale = 1, world = null, worldOpts = {} } = {}) {
+/// Every project opens with one saved shell (`term:tab1` for the first one
+/// opened), as a phone used before has: the phone starts none by itself.
+/// `shells: false` boots without.
+export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale = 1, world = null, worldOpts = {}, shells = true } = {}) {
   if (world && world !== "iphone") throw new Error(`bootPhone: unknown world ${world}`);
   let built = null;
+  const paths = [...ANCHORS, ...PROJECTS].map((a) => a.path);
   const ui = await openUi(
     pw,
     (b) => {
@@ -103,7 +120,7 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
       b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
       extra?.(b);
     },
-    init,
+    shells ? [{ content: `${init ? script(...init) : ""}${script(savedShells, paths)}` }] : init,
     { device: { ...IPHONE, deviceScaleFactor: scale }, query: "?mobile=1" },
   );
   ui.page.setDefaultTimeout(8000);

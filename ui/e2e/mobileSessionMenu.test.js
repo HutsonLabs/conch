@@ -394,8 +394,9 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       expect(await p.locator(".confirm-modal").count()).toBe(0); // asked once
       // A row's ✕ closes one from the project; the last leaves none, and none
       // comes back.
+      // (This phone's tabs come before the agents other devices run.)
       for (const left of [1, 0]) {
-        await p.locator('.m-pj-item:has([aria-label^="Close"]) .m-pj-end').last().click();
+        await p.locator(".m-pj-end:visible").first().click();
         await p.click(".confirm-modal .modal-btn.primary");
         await p.waitForFunction((n) => document.querySelectorAll(".term-shell .xterm").length === n, left);
       }

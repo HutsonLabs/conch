@@ -206,13 +206,16 @@ per tab and the place the app reopens on.
   a `conch agent run` agent) opens a new shell in its project on its server
   running the `mobile.agentsCommand` setting (default
   `claude agents --dangerously-skip-permissions`; blank, just the shell).
-- **Close session** (⋯, last and red) ends only a session this phone may
-  end, and always asks first: "Close “<name>”?", saying it ends the shell
-  (and the agent running in it, and whether that agent is waiting or
-  working) and closes its tab. It ends this phone's own holder as the
-  desktop's Sessions view does, or a plain shell by closing its tab. Another
-  device's session can't be closed from here, and the only terminal in a
-  project is kept.
+- **Close session** (⋯, last and red; the ✕ on a project's Sessions row)
+  ends any session with a shell, whichever device started it, and always
+  asks first: "Close “<name>”?", saying it ends the shell (and the agent
+  running in it, whether that agent is waiting or working, and that another
+  device started it) and closes its tab, on every device. It ends the holder
+  as the desktop's Sessions view does, or a plain shell by closing its tab.
+  A project's ⋯ › Close all sessions ends them all behind one question. The
+  last one closes like any other: a project can stand without a terminal,
+  and the phone starts one only when you ask (New shell, New agent, or
+  opening an agent no pane shows).
 - **States,** in plain words with the one next step: first run (no servers
   yet: what the app does, a worked example, and Add server); a session's server connecting, in
   stages ("Step 2 of 3"); a dropped link (a banner says what's safe, the

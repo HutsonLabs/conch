@@ -228,6 +228,43 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
     }
   }, T);
 
+  test("the only session closed on another device: the screen goes back to its project, and no new shell starts", async () => {
+    const ui = await openSession();
+    try {
+      const p = ui.page;
+      const spawns = ptys(ui).length;
+      await p.evaluate(async () => {
+        const t = await import("/src/terminals.js");
+        t.closeTabQuietly([...t.tabStates().keys()][0]);
+      });
+      await p.waitForFunction(() => document.body.dataset.mview === "project");
+      await p.waitForSelector(".m-pj-body");
+      await sleep(500);
+      expect(ptys(ui).length).toBe(spawns);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the app reopening on a session that is gone, in a project without shells, goes back, offers no way to it, and starts none", async () => {
+    const route = { view: "session", id: "termhut/term:tab1", ref: REF("tab1") };
+    const ui = await bootPhone(pw, {
+      world: "iphone",
+      shells: false,
+      init: [(nav) => localStorage.setItem("hut.mobile.nav", JSON.stringify(nav)), { v: 2, tab: "projects", route, last: route }],
+    });
+    try {
+      const p = ui.page;
+      await p.waitForFunction(() => document.body.dataset.mview === "projects", null, { timeout: 15_000 });
+      await p.waitForFunction(() => !document.body.hasAttribute("data-macc"));
+      expect(ptys(ui)).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("gestures keep to their owners: the left edge is Back even on the bar; a drag on the terminal never switches sessions", async () => {
     const ui = await openSession();
     try {

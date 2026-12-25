@@ -39,20 +39,20 @@ test("the chip's × and the phone's Remove project ask first, and no confirm say
   for (const f of ["anchors.js", "mobileUi.js"]) expect(code(f)).not.toContain("Nothing on the server is deleted");
 });
 
-test("closing any tab, the last one too in the panels, asks when a command or an agent is running", () => {
+test("closing any tab, the last one too, asks when a command or an agent is running", () => {
   const b = body(terms, "closeTab");
-  expect(b).toContain("tabs.length >= 2 || panelsEnabled()");
   expect(b).toContain("tabClosePrompt(closeFacts(tab)");
   expect(b).toContain("confirm: settings().termConfirmClose !== false");
   expect(b).toContain("await confirmDialog(ask)");
-  // and then it ends, rather than hiding to come back later
-  expect(body(terms, "closeTabNow")).toMatch(/if \(panelsEnabled\(\)\) \{\s*destroyTab\(tab/);
+  // and then it ends, rather than hiding to come back later, on the phone too
+  expect(body(terms, "closeTabNow")).toMatch(/if \(tabs\.length < 2\) \{\s*const tab = tabs\[i\];\s*destroyTab\(tab/);
+  for (const f of ["closeTab", "closeTabNow"]) expect(body(terms, f)).not.toContain("panelsEnabled()");
   expect(terms).not.toContain("termCloseLastTab");
 });
 
-test("a workspace whose shells were all closed reopens without one", () => {
+test("a workspace whose shells were all closed reopens without one, and the phone never starts one by itself", () => {
   const b = body(terms, "restoreTabs");
-  expect(b).toContain("!stored.length && panelsEnabled() && Array.isArray(getUiState().termSplits?.[treeKey()])");
+  expect(b).toContain("!stored.length && (!panelsEnabled() || Array.isArray(getUiState().termSplits?.[treeKey()]))");
 });
 
 test("a lost WebGL context is disposed and retried, as the quick terminal does", () => {
