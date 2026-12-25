@@ -1213,6 +1213,44 @@ test("Claude mods manages the active project's server, and the host picker switc
   }
 });
 
+test("Claude mods with no server to ask says to connect to one, asks nothing, and fills in when one connects", async () => {
+  const { setModHostSource } = await import("../src/claudeMods.js");
+  const box = { host: "box", user: "me", port: null };
+  let up = false;
+  const heard = new Set();
+  setModHostSource(() => ({ anchors: [{ connection: box }], connected: () => up, local: false }), (fn) => (heard.add(fn), () => heard.delete(fn)));
+  const lists = [];
+  replies.claude_mods_list = (a) => (lists.push(a ?? {}), modsState());
+  try {
+    await withModalAsync("claudeMods", async () => {
+      await settle();
+      expect(openPane().textContent).toContain("Connect to a server");
+      expect(lists).toEqual([]);
+      up = true;
+      for (const fn of heard) fn();
+      await settle();
+      expect(lists).toEqual([{ conn: box }]);
+      expect(openPane().textContent).toContain("Status bridge");
+      up = false;
+      for (const fn of heard) fn();
+      await settle();
+      expect(openPane().textContent).toContain("Connect to a server");
+      expect(openPane().textContent).not.toContain("Status bridge");
+      expect(lists.length).toBe(1);
+    });
+    expect(heard.size).toBe(0);
+  } finally {
+    setModHostSource(null);
+  }
+});
+
+test("on a phone Claude mods speaks of the server, not this machine", () => {
+  const s = mod.forPhone(mod.SECTIONS).find((x) => x.id === "claudeMods");
+  expect(s.blurb).toContain("the server's own");
+  expect(s.blurb).not.toContain("this machine");
+  expect(mod.SECTIONS.find((x) => x.id === "claudeMods").blurb).toContain("this machine");
+});
+
 test("Claude mods shows no host picker with only this machine", async () => {
   replies.claude_mods_list = () => modsState();
   await withModalAsync("claudeMods", async () => {
@@ -1238,7 +1276,7 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
   expect(ids).not.toContain("cli");
   expect(ids).not.toContain("updates");
   expect(ids).not.toContain("experiments"); // empty, so not shown
-  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "git", "notifications"]); // General keeps the server directory
+  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "git", "claudeMods", "notifications"]); // General keeps the server directory
   // A group the phone emptied goes with its rows.
   const general = phone.find((s) => s.id === "general");
   expect(general.groups.map((g) => g.title)).toEqual(["Remote"]);
@@ -1257,7 +1295,7 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
 
 test("the iPad's schema is the phone's plus Key Bindings, for a hardware keyboard", () => {
   const ids = mod.forPhone(mod.SECTIONS, { ipad: true }).map((s) => s.id);
-  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "git", "notifications", "keys"]);
+  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "git", "claudeMods", "notifications", "keys"]);
   const keys = mod.forPhone(mod.SECTIONS, { ipad: true }).flatMap((s) => s.fields.map((f) => f.key));
   expect(keys).not.toContain("quickTerminal");
 });

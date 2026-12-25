@@ -75,6 +75,7 @@ export const MORE_ROWS = Object.freeze([
   { id: "terminal", title: "Terminal", icon: "terminal", tile: "green", pane: "terminal" },
   { id: "editor", title: "Editor", icon: "doc", tile: "peach", pane: "editor" },
   { id: "git", title: "Git", icon: "branch", tile: "red", pane: "git" },
+  { id: "claudeMods", title: "Claude mods", icon: "sparkle", tile: "mauve", pane: "claudeMods" },
   { id: "notifications", title: "Notifications", icon: "bubble", tile: "pink", pane: "notifications" },
   { id: "about", title: "About", icon: "info", tile: "grey", pane: null },
 ]);

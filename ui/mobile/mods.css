@@ -14,13 +14,22 @@ html.mobile .m-ses .m-ses-mods[data-tone="blocked"] .claude-tone { background: v
 html.mobile .m-ses .m-ses-mods[data-tone="working"] .claude-tone { border-color: var(--ctp-peach); animation: mods-pulse 1.2s ease-in-out infinite; }
 
 /* The sheet: Chat / Terminal, then the Mac's cards at a phone's sizes. The
-   sheet scrolls, not the list; no grip, ✕, jump or settings here. */
+   sheet scrolls, not the list; no grip, ✕, jump or the
+   Mac's settings button here: Mods settings is the sheet's own row. */
 html.mobile .m-mods { display: flex; flex-direction: column; gap: 14px; padding-bottom: 12px; color: var(--m-label); }
 html.mobile .m-mods-view { display: flex; gap: 2px; padding: 3px; border-radius: 25px; background: var(--m-soft); }
 html.mobile .m-mods-view button {
   flex: 1; height: 44px; border: 0; border-radius: 22px; background: transparent; color: var(--m-label-2); font: 600 15px var(--font-ui);
 }
 html.mobile .m-mods-view button[aria-pressed="true"] { background: var(--bg); color: var(--m-label); }
+html.mobile .m-mods-settings {
+  flex: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 14px; border: 0; border-radius: 22px;
+  background: var(--m-soft); color: var(--m-label); font: 600 15px var(--font-ui); text-align: left;
+}
+html.mobile .m-mods-settings .mi { width: 18px; height: 18px; flex: none; color: var(--m-label-2); }
+html.mobile .m-mods-settings .mi:last-child { width: 14px; height: 14px; margin-left: auto; }
+html.mobile .m-mods .mods-none { padding: 18px 16px; border-radius: 18px; line-height: 1.45; }
+html.mobile .m-mods .mods-none b { font-size: 15px; color: var(--m-label); }
 html.mobile .m-mods .mods-scroll { overflow: visible; gap: 10px; }
 html.mobile .m-mods .mods-card { border-radius: 18px; box-shadow: inset 0 0 0 1px var(--glass-edge); }
 html.mobile .m-mods .mods-card.urgent { box-shadow: inset 0 0 0 1.5px var(--yellow); }
@@ -53,3 +62,9 @@ html.mobile body:has(#terminal-pane .term-tab.active > .cchat) .m-ses .m-ses-lay
 html.mobile body[data-mview="session"][data-mkb]:not([data-mtyping]) .m-ses .m-ses-bar { display: none; }
 html.mobile body[data-mview="session"][data-mkb]:not([data-mtyping]) #main { bottom: var(--m-kb); }
 html.mobile body[data-mview="session"][data-mkb]:not([data-mtyping]) #terminal-stack { margin-bottom: 8px; }
+
+/* Settings › Claude mods: the switch beside its mod's words, not under them,
+   and 44pt to hit. */
+html.mobile .settings-mods-list > .settings-row { min-height: 60px; flex-wrap: nowrap; }
+html.mobile .settings-mods-list .settings-switch::before { content: ""; position: absolute; inset: -8px 0; }
+html.mobile .settings-mods-host .settings-input { height: 44px; }

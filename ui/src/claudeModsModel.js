@@ -539,7 +539,7 @@ export function shownMods(state, reports) {
 export function agentsView({ state, view, host = "This Mac" } = {}) {
   if (!view || state?.claude?.installed !== true || !enabledOf(state)?.size) return null;
   const note = view.list
-    ? { title: "Open an agent to see its cards.", text: "This tab shows Claude's list of agents, and each agent has cards of its own." }
+    ? { title: "Open an agent to see its cards.", text: "Claude's list of agents is on screen now. Each agent has cards of its own: its turn, usage, files and edits that wait on you." }
     : { title: "Reading this agent's cards…", text: "They show once its mods report." };
   return { tone: "on", label: `Claude agents on ${host}`, allOff: false, needs: 0, urgentIds: [], closed: [], cards: [], note };
 }

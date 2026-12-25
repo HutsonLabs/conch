@@ -913,13 +913,20 @@ async function act(b) {
 }
 
 /// What every layout hears: the reports, the tab in front, the switches and
-/// the card prefs other windows share.
-function follows() {
+/// the card prefs other windows share. `shows(termId)` is what it draws there.
+function follows(shows) {
   const ui = getUiState();
   folded = new Set(Array.isArray(ui[FOLD_KEY]) ? ui[FOLD_KEY] : []);
   loadPrefs();
   window.addEventListener("claude-mod-reports", render);
   window.addEventListener("active-terminal-changed", render);
+  // A switch in Settings › Claude mods.
+  window.addEventListener("claude-mods-state", (e) => {
+    const { conn, state } = e.detail ?? {};
+    if (state) hosts.set(hostKey(conn ?? null), { state, at: Date.now(), loading: false });
+    render();
+    sayShown(shows);
+  });
   onSharedChange((keys) => {
     if (keys.some((k) => Object.values(CARD_KEYS).includes(k))) {
       loadPrefs();
@@ -933,14 +940,14 @@ const hostState = (conn) => hosts.get(hostKey(conn))?.state ?? null;
 /// every change, `front()` the pane its session screen has in front, or null.
 /// Only that pane's cards stand in for the terminal, and only while it is.
 /// Returns what it draws with: `view(at)` that pane's cards, every one of them
-/// (there is no Settings here to bring a hidden one back), `list(v)` them as
+/// (nothing here hides one, and its Settings has no Show), `list(v)` them as
 /// elements, `act(button)` a press on one, `focusKey(el)` what finds a control
 /// again after a redraw, and `say()` to tell the mods anew.
 export function initModCards({ draw: fn, front }) {
   draw = fn;
-  follows();
-  hidden = new Set();
   const shows = (termId) => (front() === termId ? shownOf(termId) : null);
+  follows(shows);
+  hidden = new Set();
   initClaudeChat({ hostState, caret: false });
   keepSaying(shows);
   return {
@@ -958,7 +965,7 @@ export function initModCards({ draw: fn, front }) {
 export function initClaudeModsBar() {
   // An iPad starts with the cards closed: they take a third of its width.
   open = getUiState()[OPEN_KEY] ?? !document.documentElement.classList.contains("ipad");
-  follows();
+  follows(shownOf);
   $("claude-btn")?.addEventListener("click", capClick);
   const aside = $("mods-sidebar");
   aside?.addEventListener("click", (e) => {
@@ -1017,12 +1024,6 @@ export function initClaudeModsBar() {
       saveUiState({ [OPEN_KEY]: open });
     }
     flipRender();
-  });
-  window.addEventListener("claude-mods-state", (e) => {
-    const { conn, state } = e.detail ?? {};
-    if (state) hosts.set(hostKey(conn ?? null), { state, at: Date.now(), loading: false });
-    render();
-    sayShown(shownOf);
   });
   render();
 }

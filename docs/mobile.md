@@ -181,7 +181,9 @@ per tab and the place the app reopens on.
   the app icon, the terminal text with a preview, and the fonts. Settings
   leave out what only works on a desktop (`desktop: true` in
   settingsModal.js), and the UI scale is hidden: the phone's text follows
-  Dynamic Type.
+  Dynamic Type. Claude mods are a connected server's: a switch per mod, with a
+  host picker when more than one is connected. The Claude button's sheet on a
+  session has Mods settings, which opens it on that session's server.
 - **Settings › Keyboard:** everything about sending keys: the key row (its
   editor is the same sheet as ⋯ › Customize keys) and the D-pad — a
   preview, the switch, the hand, the size, and the fade and repeat, each

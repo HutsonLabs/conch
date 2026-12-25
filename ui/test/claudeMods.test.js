@@ -2,7 +2,7 @@
 // note, from the state claude_mods_list / claude_mods_set answer
 // (src-tauri/src/claude_mods.rs, and the demo backend's design/app/demo.ts).
 import { describe, expect, test } from "bun:test";
-import { agentViewRow, RELOAD_NOTE, claudeLine, footer, forHost, modHosts, modRows } from "../src/claudeMods.js";
+import { agentViewRow, RELOAD_NOTE, claudeLine, footer, forHost, modHosts, modHostsNow, modRows, onModHosts, setModHostSource } from "../src/claudeMods.js";
 
 const mods = [
   { name: "conch-status-bridge", title: "Status bridge", description: "Claude's turn drives the tab",
@@ -107,6 +107,28 @@ describe("modHosts", () => {
   });
   test("with nothing to go on it is this machine alone", () => {
     expect(modHosts()).toEqual({ hosts: [{ key: "local", conn: null, label: "This Mac" }], selected: "local" });
+  });
+  test("with no Claude Code of its own (a phone), the servers alone: the active project's, else the first, else none", () => {
+    const at = (activeConn, up = connected) => modHosts({ anchors, connected: up, activeConn, local: false });
+    expect(at(null).hosts.map((h) => h.key)).toEqual(["hutson@studio:0", "dev@box:2222"]);
+    expect(at(null).selected).toBe("hutson@studio:0");
+    expect(at(box).selected).toBe("dev@box:2222");
+    expect(at(pi).selected).toBe("hutson@studio:0");
+    expect(at(box, () => false)).toEqual({ hosts: [], selected: null });
+  });
+  test("the source's watch is heard until it's let go; without one nothing is", () => {
+    const heard = new Set();
+    setModHostSource(() => ({ local: false }), (fn) => (heard.add(fn), () => heard.delete(fn)));
+    try {
+      expect(modHostsNow().hosts).toEqual([]);
+      const end = onModHosts(() => {});
+      expect(heard.size).toBe(1);
+      end();
+      expect(heard.size).toBe(0);
+    } finally {
+      setModHostSource(null);
+    }
+    onModHosts(() => {})();
   });
   test("a host's args carry its conn; this machine's none", () => {
     expect(forHost({ name: "x" }, null)).toEqual({ name: "x" });

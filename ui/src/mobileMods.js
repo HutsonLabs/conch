@@ -1,7 +1,8 @@
 // Claude Code's mods on the phone: a Claude button on the session screen,
 // under ⋯, with status bridge's state as its dot, and behind it a sheet: Chat
 // or Terminal for this session (claudeChat.js, where the conch-chat mod is
-// on) and the Mac's cards (claudeModsBar.js initModCards).
+// on), the Mac's cards (claudeModsBar.js initModCards) and Mods settings,
+// which opens Settings › Claude mods on this session's server.
 //
 // The cards stand in for what the mods draw in the terminal, as on the Mac,
 // but only for the session in front: away from its screen the phone says
@@ -17,6 +18,8 @@ import { activeShellHost } from "./terminals.js";
 import { CLAUDE_SVG, initModCards } from "./claudeModsBar.js";
 import { chatShown, hasChat, openChat, openTerminal, syncChat } from "./claudeChat.js";
 import { modReportsOf } from "./claudeModsModel.js";
+import { openSettings } from "./settingsModal.js";
+import { kitIcon } from "./mobileIcons.js";
 
 /// An edit held on its card, by what it is, or null.
 export function heldEdit(reports) {
@@ -66,6 +69,7 @@ export function initMobileMods() {
     box.addEventListener("click", (e) => {
       const view = e.target.closest("[data-view]")?.dataset.view;
       if (view) return pick(view);
+      if (e.target.closest("[data-settings]")) return settings();
       const b = e.target.closest("[data-act]");
       if (b && !b.disabled) cards.act(b);
     });
@@ -93,12 +97,21 @@ export function initMobileMods() {
     else if (chatShown(id)) openTerminal(id);
   }
 
+  async function settings() {
+    const { handle } = open;
+    const modHost = activeShellHost()?.conn ?? null;
+    handle.close();
+    // The sheet gives the focus back as it goes; then Settings takes it.
+    await handle.closed;
+    openSettings("claudeMods", { modHost });
+  }
+
   function fill(v) {
     if (!open || pressing) return;
     const { box } = open;
     const on = document.activeElement;
-    const had = box.contains(on) ? (on.dataset.view ? `[data-view="${on.dataset.view}"]` : cards.focusKey(on)) : null;
-    const parts = [cards.list(v)];
+    const had = box.contains(on) ? (on.dataset.view ? `[data-view="${on.dataset.view}"]` : "settings" in on.dataset ? "[data-settings]" : cards.focusKey(on)) : null;
+    const parts = [settingsRow(), cards.list(v)];
     if (hasChat(v.termId)) parts.unshift(viewSwitch(chatShown(v.termId)));
     box.replaceChildren(...parts);
     if (had) box.querySelector(had)?.focus();
@@ -133,6 +146,16 @@ export function initMobileMods() {
     };
   };
   attachSession(attach);
+}
+
+function settingsRow() {
+  const b = el("button", "m-mods-settings");
+  b.type = "button";
+  b.dataset.settings = "";
+  b.innerHTML = kitIcon("sliders");
+  b.append(el("span", null, "Mods settings"));
+  b.insertAdjacentHTML("beforeend", kitIcon("chevron-right"));
+  return b;
 }
 
 function viewSwitch(chat) {

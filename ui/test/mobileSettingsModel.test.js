@@ -84,13 +84,13 @@ test("the root's groups in order: Servers (with Add server), This iPhone, Displa
   expect(display[1]).toMatchObject({ title: "Terminal text", value: "13 pt" });
   // Q29: the row is named Keyboard, and pushes settingsKeyboard.
   expect(display[2]).toMatchObject({ title: "Keyboard", value: "15 keys", route: { view: "settingsKeyboard" } });
-  expect(m.sections[3].rows.map((r) => r.title)).toEqual(["Terminal", "Editor", "Git", "Notifications", "About"]);
+  expect(m.sections[3].rows.map((r) => r.title)).toEqual(["Terminal", "Editor", "Git", "Claude mods", "Notifications", "About"]);
   expect(m.sections[3].rows.at(-1).value).toBe("26.12.15");
 });
 
 test("the more rows open today's settings sections; About shows the version", () => {
   expect(MORE_ROWS.map((r) => [r.id, r.pane])).toEqual([
-    ["terminal", "terminal"], ["editor", "editor"], ["git", "git"], ["notifications", "notifications"], ["about", null],
+    ["terminal", "terminal"], ["editor", "editor"], ["git", "git"], ["claudeMods", "claudeMods"], ["notifications", "notifications"], ["about", null],
   ]);
   for (const r of MORE_ROWS) expect(typeof r.icon).toBe("string");
   expect(aboutValue(null)).toBe("");

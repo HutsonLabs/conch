@@ -29,6 +29,11 @@ const held = { path: "ui/src/main.js", by: "bear", session: "s2", tool: "Edit", 
 function mods(term) {
   let ui = null, pending = null;
   const typed = [];
+  const off = new Set();
+  const list = () => ({
+    claude: { installed: true, version: "2.1.358" }, dir: "", bundled: true, reload: false, error: null,
+    mods: NAMES.map((name) => ({ name, title: name, description: "What it does.", defaultEnabled: true, enabled: !off.has(name), installed: true })),
+  });
   const emit = () => ui && term() && ui.backend.emit(`pty://mods/${term()}`, {
     gen: 1, now: Date.now(), mods: [
       { id: "conch-status-bridge", state: "working", tool: "Bash", detail: "bun test", title: "Fix the minimap", since: Date.now() - 9000, turns: 3, inTurn: true, turnAt: Date.now() - 9000, marks: [{ at: Date.now() - 5000, state: "working", label: "Bash bun test" }], model: "claude-opus-5-6", version: "2.1.358" },
@@ -50,10 +55,11 @@ function mods(term) {
       emit();
     },
     extra(b) {
-      b.on("claude_mods_list", () => ({
-        claude: { installed: true, version: "2.1.358" }, dir: "", bundled: true, reload: false, error: null,
-        mods: NAMES.map((name) => ({ name, title: name, description: "", defaultEnabled: true, enabled: true, installed: true })),
-      }));
+      b.on("claude_mods_list", list);
+      b.on("claude_mods_set", ({ name, enabled }) => {
+        enabled ? off.delete(name) : off.add(name);
+        return list();
+      });
       b.on("pty_write", ({ data }) => {
         typed.push(data);
         chat.typed(data);
@@ -154,6 +160,57 @@ describe.skipIf(!ready)("the mods on a phone", () => {
       expect(await p.getAttribute('.m-mods [data-view="chat"]', "aria-pressed")).toBe("true");
       await p.click('.m-mods [data-view="terminal"]');
       await p.waitForSelector(".cchat", { state: "detached" });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Mods settings switches the session's server's mods, and a card goes with its mod", async () => {
+    const ui = await phone();
+    try {
+      const p = ui.page;
+      ui.m.on(ui);
+      await p.click(".m-ses-mods");
+      await p.waitForSelector(".m-mods .mods-card[data-card=usage]");
+      expect((await p.locator("[data-settings]").boundingBox()).height).toBeGreaterThanOrEqual(44);
+      await p.click("[data-settings]");
+      await p.waitForSelector(".m-mods", { state: "detached" });
+      const sw = "#set-claudeMods-conch-cache-keeper";
+      await p.waitForSelector(sw);
+      expect(await p.textContent(".settings-head .modal-title")).toBe("Claude mods");
+      expect(await p.textContent(".settings-pane")).not.toContain("Hidden cards");
+      expect(await p.textContent(".settings-pane")).not.toContain("this machine");
+      await p.waitForTimeout(300);
+      await shot(p, "phone-settings");
+      await p.click(sw);
+      await p.waitForFunction((s) => document.querySelector(s)?.checked === false && !document.querySelector(s).disabled, sw);
+      const [set] = ui.backend.callsOf("claude_mods_set");
+      expect(set).toMatchObject({ name: "conch-cache-keeper", enabled: false, conn: { host: "studio", user: "hutson" } });
+      expect(ui.backend.callsOf("claude_mods_list").every((a) => a?.conn)).toBe(true);
+      expect(shows(ui)).not.toContain("conch-cache-keeper");
+      await p.click(".settings-done");
+      await p.click(".m-ses-mods");
+      await p.waitForSelector(".m-mods .mods-card[data-card=touched]");
+      expect(await p.locator(".m-mods .mods-card[data-card=usage]").count()).toBe(0);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("on Claude's list of agents the sheet says to open one, and has Mods settings", async () => {
+    const ui = await phone();
+    try {
+      const p = ui.page;
+      ui.out(ui.ids()[0], "\x1b]0;claude agents\x07");
+      await p.waitForSelector(".m-ses-mods:not([hidden])");
+      await p.click(".m-ses-mods");
+      await p.waitForSelector(".m-mods .mods-none >> text=Open an agent to see its cards.");
+      expect(await p.isVisible("[data-settings]")).toBe(true);
+      await p.waitForTimeout(500);
+      await assertTargets(p, ".m-sheet");
+      await shot(p, "phone-list");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

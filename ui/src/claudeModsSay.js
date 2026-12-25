@@ -3,8 +3,7 @@
 // in the terminal unless every page on its pane that says anything has a card
 // for it, so the answer must be true: the list of cards the sidebar can show
 // (claudeModsModel.js shownMods), nothing at all while that isn't known, and
-// an empty list from a page with no sidebar (a phone, an iPad), whose person
-// has only the terminal.
+// an empty list from a page that can show none (its host has no Claude Code).
 import { invoke, listen } from "./tauri.js";
 import { reportingPanes } from "./claudeModsModel.js";
 

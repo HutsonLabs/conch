@@ -50,7 +50,8 @@ where the connection ends and within 15 seconds where it just goes quiet.
 
 On an iPad the button and the sidebar are the Mac's, closed until asked for. On
 a phone the Claude button is on the session screen, under ⋯, and opens a sheet
-with Chat / Terminal and the cards (ui/src/mobileMods.js); they stand in for the
+with Chat / Terminal, Mods settings and the cards (ui/src/mobileMods.js); Settings ›
+Claude mods there switches a connected server's mods. The cards stand in for the
 terminal only while that screen is up, and an edit collision-guard holds opens
 the sheet by itself.
 

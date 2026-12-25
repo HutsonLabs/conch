@@ -13,7 +13,8 @@
 // Each host has its own: a Claude session in a pane runs on the pane's host,
 // with that host's Claude Code and its mods. Both commands take a `conn`,
 // and the pane picks the host ([modHosts]): this machine, or a connected
-// server, opening on the active project's.
+// server, opening on the active project's. An iPhone or iPad runs no Claude
+// Code, so there it is the servers alone.
 
 import { remoteKey } from "./remoteStatus.js";
 
@@ -24,9 +25,11 @@ import { remoteKey } from "./remoteStatus.js";
 /// server is called here. Answers `{ hosts: [{ key, conn, label }], selected }`:
 /// this machine first (key "local", conn null), then each connected server
 /// once, in project order; `selected` the active project's host when it's
-/// listed, else this machine.
-export function modHosts({ anchors = [], activeConn = null, connected = () => false, label = (c) => c.host, localLabel = "This Mac" } = {}) {
-  const hosts = [{ key: "local", conn: null, label: localLabel }];
+/// listed, else the first. `local` false (an iPhone, an iPad): this machine
+/// has no Claude Code to manage and isn't listed, so `hosts` can be empty and
+/// `selected` null.
+export function modHosts({ anchors = [], activeConn = null, connected = () => false, label = (c) => c.host, localLabel = "This Mac", local = true } = {}) {
+  const hosts = local ? [{ key: "local", conn: null, label: localLabel }] : [];
   const seen = new Set(["local"]);
   for (const a of anchors) {
     const conn = a?.connection;
@@ -37,17 +40,23 @@ export function modHosts({ anchors = [], activeConn = null, connected = () => fa
     hosts.push({ key, conn, label: label(conn) });
   }
   const want = activeConn ? remoteKey(activeConn) : "local";
-  return { hosts, selected: seen.has(want) ? want : "local" };
+  return { hosts, selected: (hosts.find((h) => h.key === want) ?? hosts[0])?.key ?? null };
 }
 
 let hostSource = null;
+let hostWatch = null;
 
 /// Where the pane reads its hosts' inputs from (main.js: the anchors and
 /// the remote status store), a function answering [modHosts]' argument.
-/// Without one the pane manages this machine alone.
-export function setModHostSource(fn) {
+/// Without one the pane manages this machine alone. `watch(fn)` calls `fn`
+/// when a server connects or goes, and answers what ends that.
+export function setModHostSource(fn, watch = null) {
   hostSource = fn;
+  hostWatch = watch;
 }
+
+/// Hear of changes to [modHostsNow]; returns what stops it.
+export const onModHosts = (fn) => hostWatch?.(fn) ?? (() => {});
 
 /// [modHosts] for the app as it is now.
 export function modHostsNow() {
@@ -60,6 +69,9 @@ export const forHost = (args, conn) => (conn ? { ...args, conn } : args);
 /// Under the list, always: a switch changes Claude Code's settings, which a
 /// session already running reads again only when asked.
 export const RELOAD_NOTE = "Running Claude sessions pick this up after /reload-plugins or a restart.";
+
+/// In place of the status line where there is no host to ask.
+export const NO_HOST = "Connect to a server to see its Claude mods and turn them on or off.";
 
 /// The status line above the mods: Claude Code's version and where the mods
 /// live, or why there is nothing to switch. `tone` "warn" when it's a problem.

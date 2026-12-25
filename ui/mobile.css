@@ -725,6 +725,7 @@ html.mobile .settings-tab-ic { width: 29px; height: 29px; border-radius: 7px; ju
 html.mobile .settings-tab-ic[data-pane="appearance"] { background: var(--ctp-pink); }
 html.mobile .settings-tab-ic[data-pane="terminal"] { background: var(--ctp-green); }
 html.mobile .settings-tab-ic[data-pane="editor"] { background: var(--ctp-blue); }
+html.mobile .settings-tab-ic[data-pane="claudeMods"] { background: var(--ctp-mauve); }
 html.mobile .settings-tab-ic svg { width: 17px; height: 17px; }
 html.mobile .settings-panes { flex: 1; min-height: 0; padding: 0 0 24px; }
 html.mobile .settings-pane-title { display: none; }

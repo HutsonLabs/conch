@@ -2,7 +2,7 @@ import { invoke, listen, forThisWindow, inApp, ownLabel } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
-import { activeConn, allAnchors, initAnchors, localLabel, onAnchorChange, placeLabel } from "./anchors.js";
+import { activeConn, allAnchors, anchorsSnapshot, initAnchors, localLabel, onAnchorChange, placeLabel } from "./anchors.js";
 import {
   initTerminals,
   setAnchor as setTerminalAnchor,
@@ -96,6 +96,7 @@ import { syncShellIntegration } from "./shellIntegration.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initClaudeSkin } from "./claudeSkin.js";
 import { setModHostSource } from "./claudeMods.js";
+import { serverGroups } from "./servers.js";
 import { initAppIcon } from "./appIconSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
 import { initOmarchyTheme } from "./omarchyTheme.js";
@@ -503,6 +504,12 @@ function endWelcome() {
 /// Whether the file sidebar opens at launch: pinned (Settings ▸ Appearance ▸
 /// Layout, which ⌘B keeps), or always on a phone or iPad, whose sidebar is a
 /// pane of its own with no edge to peek from.
+/// Every server this device knows, saved or a project's, as anchors are.
+const savedServers = () => {
+  const { servers, anchors } = anchorsSnapshot();
+  return serverGroups(servers, anchors).map((g) => ({ connection: g.conn }));
+};
+
 const sidebarStartsOpen = () => isMobile || !!getSetting("sidebarPinned");
 
 /// Restore the persisted panel layout. The file explorer is exempt: it opens
@@ -673,16 +680,18 @@ async function bootstrap() {
     if (!inApp || ownLabel === "main" || ownLabel == null) {
       initClaudeSkin({ invoke, listen }, { settings, onSettingsChange });
     }
-    // Settings › Claude mods manages this machine or a connected server,
-    // opening on the active project's host (claudeMods.js modHosts).
-    setModHostSource(() => ({
-      anchors: allAnchors(),
-      activeConn: activeConn(),
-      connected: (conn) => remoteStatus.get(conn)?.state === "connected",
-      label: placeLabel,
-      localLabel: localLabel(),
-    }));
   }
+  // Settings › Claude mods manages this machine or a connected server,
+  // opening on the active project's host (claudeMods.js modHosts). A phone or
+  // an iPad has the servers alone, one saved without a project too.
+  setModHostSource(() => ({
+    anchors: hasLocalMachine ? allAnchors() : savedServers(),
+    activeConn: activeConn(),
+    connected: (conn) => remoteStatus.get(conn)?.state === "connected",
+    label: placeLabel,
+    localLabel: localLabel(),
+    local: hasLocalMachine,
+  }), (fn) => remoteStatus.subscribe(fn));
   initAppIcon(); // the chosen Dock or home-screen icon (appIconSync.js); the macOS and iOS apps only
   initTree(); // registers its onAnchorChange listener synchronously
   // Agents coming to wait on you or finishing, said to a screen reader; and

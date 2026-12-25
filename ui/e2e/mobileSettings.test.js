@@ -70,7 +70,7 @@ describe.skipIf(!ready)("the iPhone's Settings tab", () => {
       expect(await ui.page.textContent('[data-row="keyboard"] .m-sval')).toMatch(/^\d+ keys$/);
       expect(await ui.page.textContent(".m-step-val")).toBe("13 pt");
       // The rest, one push away.
-      expect(await texts(ui, `${GROUP("more")} .m-srow-title`)).toEqual(["Terminal", "Editor", "Git", "Notifications", "About"]);
+      expect(await texts(ui, `${GROUP("more")} .m-srow-title`)).toEqual(["Terminal", "Editor", "Git", "Claude mods", "Notifications", "About"]);
       // Today's three rows are gone.
       expect(await ui.page.locator(".m-screen .m-cell").count()).toBe(0);
       // Nothing here answers, stops or removes an agent.
@@ -226,7 +226,7 @@ describe.skipIf(!ready)("the iPhone's Settings tab", () => {
   test("the rest open today's settings sections; UI scale isn't among them on the phone (Q21); About opens About", async () => {
     const ui = await openSettingsTab();
     try {
-      for (const [row, title] of [["terminal", "Terminal"], ["editor", "Editor"], ["git", "Git"], ["notifications", "Notifications"]]) {
+      for (const [row, title] of [["terminal", "Terminal"], ["editor", "Editor"], ["git", "Git"], ["claudeMods", "Claude mods"], ["notifications", "Notifications"]]) {
         await ui.page.click(`[data-row="${row}"]`);
         await ui.page.waitForSelector(".settings-modal");
         await ui.page.waitForFunction((t) => document.querySelector(".settings-head .modal-title")?.textContent === t, title);

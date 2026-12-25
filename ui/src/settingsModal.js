@@ -54,8 +54,9 @@ import { appIconStyle } from "./appIconSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
 import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
-import { agentViewRow, claudeLine, footer as modsFooter, forHost, modHostsNow, modRows } from "./claudeMods.js";
+import { agentViewRow, claudeLine, footer as modsFooter, forHost, modHostsNow, modRows, NO_HOST, onModHosts } from "./claudeMods.js";
 import { CARD_KEYS, hiddenCards } from "./claudeModsModel.js";
+import { remoteKey } from "./remoteStatus.js";
 
 /// Why matching Claude Code does nothing on this machine, or null.
 function claudeSkinProblem() {
@@ -520,18 +521,24 @@ export const SECTIONS = [
     // Conch's Claude Code mods (claude-mods/, src-tauri/src/claude_mods.rs):
     // a plugin marketplace the app ships and registers with Claude Code at
     // launch; each switch installs, enables or disables one through
-    // `claude plugin`. Desktop only: it acts on this machine's Claude Code.
+    // `claude plugin`. On an iPhone or iPad, a connected server's: they have
+    // no Claude Code of their own.
     id: "claudeMods",
     title: "Claude mods",
     icon: ICONS.claudeMods,
-    desktop: true,
     blurb:
       "Plugins for Claude Code that Conch ships: they let a Claude session drive its tab, " +
       "see other panes, run processes in a dock, and guard what it touches. Each is a " +
       "Claude Code plugin from the conch marketplace, on for every session on this machine.",
+    phone: {
+      blurb:
+        "Plugins for Claude Code that Conch ships: they put a session's turn, usage and " +
+        "waiting edits on its cards, show it as a chat, and guard what it touches. Each " +
+        "switch is the server's own, for every Claude session there.",
+    },
     groups: [
       { title: "Mods", fields: [
-        { key: "claudeMods", type: "claudeMods", label: "Claude Code", desktop: true,
+        { key: "claudeMods", type: "claudeMods", label: "Claude Code",
           hint: "Conch's Claude Code plugins: status bridge, @pane mentions, process dock, collision " +
             "guard, cache keeper, touch map, secret shield, /detach and kit's guard." },
       ] },
@@ -615,6 +622,8 @@ const shown = (sections) => sections.filter((s) => s.fields.length || s.render);
 /// A field marked `notIphone` goes on the iPhone only: UI scale, whose
 /// place Dynamic Type takes there (Q21).
 ///
+/// A section's `phone` replaces what of it reads differently there.
+///
 /// `ipad`: the iPad's schema — the same, but a pane marked `ipad` (Key
 /// Bindings) stays, and so do the `notIphone` fields.
 export function forPhone(sections, { ipad = false } = {}) {
@@ -625,7 +634,7 @@ export function forPhone(sections, { ipad = false } = {}) {
       const groups = s.groups
         .map((g) => ({ ...g, fields: g.fields.filter((f) => !f.desktop && !(f.notIphone && !ipad)) }))
         .filter((g) => g.fields.length);
-      return { ...s, groups, fields: groups.flatMap((g) => g.fields) };
+      return { ...s, ...s.phone, groups, fields: groups.flatMap((g) => g.fields) };
     }),
   );
 }
@@ -689,13 +698,14 @@ window.addEventListener?.("quick-hotkey-status", () => openModal?.refreshWarning
 /// the MOVED ids, which opens its new pane on the row it meant. Without one the
 /// modal reopens on the pane it was last left on — on a phone, on the list of
 /// panes, the way iOS Settings always opens at its root.
-export function openSettings(pane) {
+/// `modHost`: the server (its conn) Claude mods opens on.
+export function openSettings(pane, { modHost = null } = {}) {
   if (openModal) {
     if (pane && openModal.query) openModal.clearSearch();
     if (pane) openModal.showPane(pane);
     return openModal.panel.focus();
   }
-  openModal = new SettingsModal(pane);
+  openModal = new SettingsModal(pane, modHost);
   openModal.open();
 }
 
@@ -704,14 +714,16 @@ export function isSettingsOpen() {
 }
 
 class SettingsModal {
-  constructor(pane) {
+  constructor(pane, modHost = null) {
     this.want = pane;
+    this.modHost = modHost;
     this.panes = new Map(); // section id -> { el, section, rows, painters }
     this.tabs = new Map(); // section id -> rail button
     this.active = null;
     this.query = "";
     this.results = null; // the search-results pane while a query is up
     this.endPreviews = []; // the theme grids' hover previews, put back on close
+    this.endModHosts = []; // the Claude mods rows' watches of the servers
   }
 
   open() {
@@ -1465,12 +1477,13 @@ class SettingsModal {
 
   /// Settings › Claude mods (claudeMods.js, the states; hut_core's
   /// claude_mods runs them, on this machine or a server): the host picker
-  /// when there is more than this machine, Claude Code's line, then a switch
+  /// when there is more than one, Claude Code's line, then a switch
   /// per mod, then the reload note. Each switch goes through the host's
   /// `claude plugin`, and what it shows is what that Claude Code answers
   /// back, not a stored setting. Under them, the cards hidden with their ✕
   /// in the Claude sidebar (claudeModsBar.js), each with a Show: hiding a
-  /// card isn't turning its mod off.
+  /// card isn't turning its mod off. The iPhone shows every card, so it has
+  /// no such row.
   claudeModsRow(f) {
     const box = div("settings-mods");
     const { row: head, hint: headHint } = this.frame(f);
@@ -1478,32 +1491,39 @@ class SettingsModal {
     box.appendChild(head);
     // The host: this machine, or a connected server (claudeMods.js
     // modHosts), opening on the active project's.
-    const { hosts, selected } = modHostsNow();
+    let hosts = [];
     const hostRow = div("settings-row settings-mods-host");
-    hostRow.hidden = hosts.length < 2;
     const hostText = div("settings-text");
     const hostLabel = el("label", "settings-label", "Host");
     hostLabel.htmlFor = "set-claudeMods-host";
     hostText.append(hostLabel, div("settings-hint", "The machine whose Claude Code these switches change: a Claude session gets the mods of the host its pane runs on."));
     const hostSel = el("select", "settings-input");
     hostSel.id = "set-claudeMods-host";
-    for (const h of hosts) {
-      const o = el("option", null, h.label);
-      o.value = h.key;
-      hostSel.appendChild(o);
-    }
-    hostSel.value = selected;
     hostRow.append(hostText, hostSel);
     box.appendChild(hostRow);
     const list = div("settings-mods-list");
     const note = div("settings-row settings-mods-note");
     const noteText = div("settings-hint");
     note.appendChild(noteText);
-    box.append(list, note, this.claudeCardsRow());
-    const st = { state: null, busy: null, host: hosts.find((h) => h.key === selected) ?? hosts[0] };
-    const serverLabel = () => (st.host.conn ? st.host.label : null);
+    box.append(list, note);
+    if (!isMobile || isIpad) box.append(this.claudeCardsRow());
+    const st = { state: null, busy: null, host: null };
+    const serverLabel = () => (st.host?.conn ? st.host.label : null);
+    // The hosts as they are now: the one shown stays while it is there.
+    const readHosts = (want) => {
+      const now = modHostsNow();
+      hosts = now.hosts;
+      hostSel.replaceChildren(...hosts.map((h) => {
+        const o = el("option", null, h.label);
+        o.value = h.key;
+        return o;
+      }));
+      st.host = hosts.find((h) => h.key === want) ?? hosts.find((h) => h.key === now.selected) ?? null;
+      hostSel.value = st.host?.key ?? "";
+      hostRow.hidden = hosts.length < 2;
+    };
     const paint = () => {
-      const line = claudeLine(st.state, serverLabel());
+      const line = !st.host ? { text: NO_HOST, tone: null } : claudeLine(st.state, serverLabel());
       headHint.textContent = st.state?.error ? `${line.text} — ${st.state.error}` : line.text;
       headHint.className = "settings-hint" + (line.tone || st.state?.error ? " settings-warn" : "");
       head.title = st.state?.claude?.path ?? "";
@@ -1563,6 +1583,7 @@ class SettingsModal {
       const host = st.host;
       st.state = null;
       paint();
+      if (!host) return;
       const args = forHost({}, host.conn);
       (host.conn ? invoke("claude_mods_list", args) : invoke("claude_mods_list"))
         .then((s) => { if (st.host === host) st.state = s; })
@@ -1576,7 +1597,18 @@ class SettingsModal {
       st.busy = null;
       load();
     });
+    readHosts(this.modHost && remoteKey(this.modHost));
     load();
+    // A server that connects or goes while the pane is up.
+    const keys = (list) => list.map((h) => h.key).join("\n");
+    this.endModHosts.push(onModHosts(() => {
+      if (keys(modHostsNow().hosts) === keys(hosts)) return;
+      const was = st.host?.key;
+      readHosts(was);
+      if (st.host?.key === was) return;
+      st.busy = null;
+      load();
+    }));
     return box;
   }
 
@@ -2174,6 +2206,7 @@ class SettingsModal {
 
   close() {
     for (const end of this.endPreviews) end();
+    for (const end of this.endModHosts) end();
     document.removeEventListener("keydown", this.onKey, true);
     this.unsubscribe?.();
     this.releaseDialog?.();
