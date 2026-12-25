@@ -49,8 +49,10 @@ should carry, from the platform's App Store versions (next_marketing, ported
 from Tesser's scripts/asc.py): the open (unapproved) App Store version's
 number if there is one; else the later of the month after the last approved
 one and the month after its review was submitted; else next month's. With no
-App Store version yet, every December 2026 build is 27.1. It fails rather
-than guess (a state it doesn't know, App Store Connect unreachable).
+App Store version yet, every December 2026 build is 27.1. It never goes back:
+a yy.m TestFlight already has on the platform is the least it answers, so an
+App Store version left open at an older number (26.12 after 27.1 shipped)
+doesn't pull builds back to it. It fails rather than guess (a state it doesn't know, App Store Connect unreachable).
 `--selftest` checks next_marketing offline.
 
 Idempotent: re-running on a build already in the group / already submitted makes
@@ -323,6 +325,21 @@ def submissions(client, app_id, platform):
     return out
 
 
+def tested(client, app_id, platform):
+    """The highest yy.m TestFlight has on the platform as (yy, m), or None. The
+    old yy.m.N versions (26.12.15) aren't the scheme's and don't count."""
+    got = client.request("GET", "/v1/preReleaseVersions", {
+        "filter[app]": app_id, "filter[platform]": PLATFORMS[platform],
+        "sort": "-version", "limit": 200})
+    out = []
+    for x in got["data"]:
+        try:
+            out.append(ym(x["attributes"]["version"]))
+        except ValueError:
+            pass
+    return max(out, default=None)
+
+
 def marketing(client, *, bundle_id, platform, now=None, log=print):
     """Read-only: the marketing version the next build on `platform` carries."""
     app_id = app_id_for(client, bundle_id)
@@ -334,6 +351,10 @@ def marketing(client, *, bundle_id, platform, now=None, log=print):
         v, why = next_marketing(rows, dates, now or datetime.datetime.now(datetime.timezone.utc))
     except ValueError as e:
         raise BetaError(f"{PLATFORMS[platform]}: {e}") from None
+    floor = tested(client, app_id, platform)
+    if floor and floor > ym(v):
+        why = f"TestFlight already has {yym(floor)}, not going back to {v} ({why})"
+        v = yym(floor)
     log(f"asc_beta: {PLATFORMS[platform]} marketing {v}: {why}")
     return v
 

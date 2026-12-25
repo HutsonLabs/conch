@@ -55,7 +55,8 @@
 #   have, yy.m, asked of App Store Connect (asc_beta.py --next-marketing,
 #   read-only; even for a dry run): the open App Store version's, else the
 #   month after the last approved one, else next month's — with nothing on
-#   the App Store yet, every December 2026 build is 27.1. --marketing V (or
+#   the App Store yet, every December 2026 build is 27.1 — and never lower
+#   than a yy.m TestFlight already has. --marketing V (or
 #   $MARKETING) overrides it; if App Store Connect can't answer, this stops,
 #   never guessing. It is not given to tauri (the app keeps the ID as its
 #   version): after the archive it is written into the archived app's

@@ -296,7 +296,8 @@ check("--dry-run makes no POST or PATCH", not paths(fake, "POST") and not paths(
 check("next_marketing selftest", asc_beta.selftest(out=lambda *_: None) == 0)
 import datetime  # noqa: E402
 DEC = datetime.datetime(2026, 12, 16, tzinfo=datetime.timezone.utc)
-fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/apps/APP1/appStoreVersions"): [{"data": []}]})
+fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/apps/APP1/appStoreVersions"): [{"data": []}],
+             ("GET", "/v1/preReleaseVersions"): [{"data": []}]})
 v = asc_beta.marketing(fake, bundle_id="x", platform="ios", now=DEC, log=lambda *_: None)
 check("no App Store version yet: December 2026 is 27.1", v == "27.1", v)
 q = next(p for m, path, p, _ in fake.calls if path == "/v1/apps/APP1/appStoreVersions")
@@ -305,6 +306,7 @@ check("doesn't ask for review submissions with nothing approved",
       "/v1/reviewSubmissions" not in paths(fake, "GET"))
 fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/apps/APP1/appStoreVersions"): [{"data": [
     {"id": "V1", "attributes": {"versionString": "27.1", "appVersionState": "READY_FOR_DISTRIBUTION"}}]}],
+    ("GET", "/v1/preReleaseVersions"): [{"data": [{"attributes": {"version": "27.1"}}]}],
     ("GET", "/v1/reviewSubmissions"): [{"data": [{"id": "R1", "attributes": {"submittedDate": "2027-03-03T10:00:00Z"},
                                                    "relationships": {"appStoreVersionForReview": {"data": {"id": "V1"}}}}]}]})
 v = asc_beta.marketing(fake, bundle_id="x", platform="ios", now=datetime.datetime(2027, 3, 20, tzinfo=datetime.timezone.utc),
@@ -317,6 +319,12 @@ try:
     check("an unknown state fails, not guessed", False, "no error raised")
 except asc_beta.BetaError as e:
     check("an unknown state fails, not guessed", "NOT_APPLICABLE" in str(e), str(e))
+for tf, want in ((["27.1", "26.12.15", "26.12"], "27.1"), (["26.12.15", "26.11.14"], "26.12")):
+    fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/apps/APP1/appStoreVersions"): [{"data": [
+        {"id": "V1", "attributes": {"versionString": "26.12", "appVersionState": "PREPARE_FOR_SUBMISSION"}}]}],
+        ("GET", "/v1/preReleaseVersions"): [{"data": [{"attributes": {"version": x}} for x in tf]}]})
+    v = asc_beta.marketing(fake, bundle_id="x", platform="ios", now=DEC, log=lambda *_: None)
+    check(f"26.12 left open, TestFlight has {tf[0]}: {want}", v == want, v)
 
 print(f"\n{PASS}/{PASS + FAIL} passed")
 sys.exit(1 if FAIL else 0)
