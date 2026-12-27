@@ -176,7 +176,17 @@ fn a_flush_naming_another_session_is_refused_and_applies_nothing() {
     for resend in s.replay.flush() {
         third.link.send(&resend);
     }
-    let got = third.link.drain(Duration::from_millis(700));
+    // Wait for every reply (a loaded machine is slow to send the first), then a
+    // quiet spell: anything sent twice shows up among the stragglers.
+    let wanted = [unread.id, resent.id, 60];
+    let mut got = Vec::new();
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline
+        && !wanted.iter().all(|w| got.iter().any(|e: &hut_proto::Envelope| e.responding_to == Some(*w)))
+    {
+        got.extend(third.link.recv(Duration::from_millis(50)));
+    }
+    got.extend(third.link.drain(Duration::from_millis(500)));
     let replies: Vec<_> = got.iter().map(|e| e.responding_to).collect();
     assert!(replies.contains(&Some(unread.id)), "the refused flush trimmed nothing: {replies:?}");
     assert_eq!(
