@@ -196,12 +196,17 @@ pub fn ws_target(root: &Path, w: &Worktree, default: &str) -> (String, Option<St
 
 /// A jj workspace's changes not in `target` (from its last snapshot).
 pub fn jj_pending(root: &Path, w: &Worktree, target: &str) -> Vec<jj::Change> {
+    try_jj_pending(root, w, target).unwrap_or_default()
+}
+
+/// [`jj_pending`], Err when jj can't say.
+fn try_jj_pending(root: &Path, w: &Worktree, target: &str) -> Result<Vec<jj::Change>, String> {
     let at = match (&w.jj_commit, &w.jj) {
         (Some(c), _) => c.clone(),
         (None, Some(name)) => format!("{}@", jj::sym(name)),
         (None, None) => "@".into(),
     };
-    jj::pending(root, target, &at)
+    jj::try_pending(root, target, &at)
 }
 
 /// Why a jj workspace still holds work: empty when everything in it is in its target
@@ -215,9 +220,10 @@ pub fn jj_unlanded(root: &Path, w: &Worktree, target: &str, resolved: Option<(St
     if is_dirty(&w.path) {
         why.push("uncommitted changes".into());
     }
-    let n = jj_pending(root, w, &target).len();
-    if n > 0 {
-        why.push(format!("{n} change(s) not in {target}"));
+    match try_jj_pending(root, w, &target) {
+        Ok(work) if work.is_empty() => {}
+        Ok(work) => why.push(format!("{} change(s) not in {target}", work.len())),
+        Err(e) => why.push(format!("changes jj can't compare with {target} ({})", e.lines().next().unwrap_or(""))),
     }
     why
 }

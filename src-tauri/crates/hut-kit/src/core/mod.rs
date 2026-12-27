@@ -11,7 +11,7 @@
 //! | [`worktree`] | worktrees and jj workspaces, `integrated`, land targets, removal | `worktrees`, `integrated`, `ws_target`, `jj_unlanded`, `remove_worktree` |
 //! | [`state`] | activity markers, session files, ~/.config/devkit, ~/.local/state/devkit | `activity`, `set_activity`, `session_file`, `user_config` |
 //! | [`run`] | git and shell runners with kit's semantics | `git`, `run_git` |
-//! | [`jj`] | jj: the binary (`KIT_JJ`), workspaces, changes, `advance`, kit's land tools | bin/jjvcs.py |
+//! | [`jj`] | jj: the binary (`KIT_JJ`), workspaces, changes, kit's land tools | bin/jjvcs.py |
 //! | [`jobs`] | what kit is doing now (landings, releases, runs), for `kit jobs` | new here |
 //! | [`hosts`] | hosts.toml's named machines and resolving NAME to a reachable user@addr | bin/hosts.py |
 //! | [`http`] | HTTP through curl (the token in a config on its stdin), urllib's error words, URL encodings | `urllib.request`, `urllib.parse` |

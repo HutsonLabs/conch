@@ -15,10 +15,14 @@
 //   work landed), the target file written first, the workspace's stack
 //   rebased onto the target, a conflict reported with the bookmark left
 //   where it was, the stack squashed when `.devkit.toml` says
-//   `squash = true` (the default), `jj bookmark set` (forward only), and the
-//   main checkout carried along when it sat on the target. A missing
+//   `squash = true` (the default), the bookmark moved only if it is still the
+//   commit the stack was rebased onto (else the stack is rebased again), and
+//   the main checkout carried along when it sat on the target. A missing
 //   bookmark is refused before anything is written: neither side ever
 //   creates one. The workspace stays (the user keeps it).
+// - Both hold the repo's landing lock ([`lock_repo`], `<common git dir>/
+//   devkit/landing.lock`) from the rebase until the target has moved, so
+//   landings from different worktrees take turns.
 //
 // When kit's Claude hooks are installed (kit's install record,
 // `~/.config/devkit/installed.json`, lists the "generic" or "ops" profile;
@@ -27,6 +31,7 @@
 // reports what kit did ([`hooks_report`]).
 
 use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -48,6 +53,16 @@ pub const LAND_LOCK: &str = "land.lock";
 
 /// How long a second lander waits for the first (kit's LAND_LOCK_WAIT).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// The lock one landing in the whole repo holds, in `<common git dir>/devkit/`.
+pub const REPO_LOCK: &str = "landing.lock";
+
+/// What `kit merge` says when a lock stayed held ([`kit_outcome`] reads it).
+pub const BUSY: &str = "rerun when it is done";
+
+/// How many times a landing starts over because its target moved under it. The lock keeps other
+/// landings out, so only a commit made by hand, or a kit from before the lock, does that.
+pub const TRIES: usize = 6;
 
 /// How often a waiting lander retries the lock.
 pub const LOCK_POLL: Duration = Duration::from_millis(200);
@@ -361,7 +376,7 @@ pub fn kit_outcome(code: Option<i32>, stdout: &str, stderr: &str) -> Result<(Out
             let changes = parse_kit_conflicts(stderr);
             if !changes.is_empty() || stderr.contains("left conflicts") {
                 Ok((Outcome::Conflict, None, changes))
-            } else if stderr.contains("rerun when it is done") || stderr.contains("another kit merge") {
+            } else if stderr.contains(BUSY) || stderr.contains("another kit merge") {
                 Ok((Outcome::Busy, None, Vec::new()))
             } else {
                 Err(words())
@@ -504,6 +519,52 @@ pub fn lock_landing(ws: &Path, wait: Duration, waiting: &mut dyn FnMut()) -> Res
     }
 }
 
+/// One landing in the repo at a time, whatever worktree it is from: the exclusive lock on
+/// `<common git dir>/devkit/landing.lock`, waiting up to `wait` and calling `waiting` once, with the
+/// holder's own words, when it has to. `Ok(Err(holder))` when it stayed held. The lock is the
+/// kernel's, on an open file: a landing that crashes or is killed lets go of it, and the children it
+/// started never had it.
+pub fn lock_repo(
+    repo: &Path,
+    who: &str,
+    wait: Duration,
+    waiting: &mut dyn FnMut(&str),
+) -> Result<Result<Lock, String>, CoreError> {
+    let o = crate::git::run(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    if !o.success {
+        return Err(CoreError::Git(format!("{} is not a git checkout", repo.display())));
+    }
+    let dir = Path::new(o.stdout.trim()).join("devkit");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(REPO_LOCK);
+    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+    let deadline = Instant::now() + wait;
+    let mut said = false;
+    loop {
+        if try_flock(&f) {
+            // Who holds it, for whoever waits; the lock doesn't depend on it.
+            let _ = f.set_len(0).and_then(|()| f.write_all(format!("{who}, pid {}\n", std::process::id()).as_bytes()));
+            return Ok(Ok(Lock(f)));
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+            return Err(CoreError::Io(format!("{}: {e}", path.display())));
+        }
+        let holder = || {
+            let t = std::fs::read_to_string(&path).unwrap_or_default();
+            t.lines().next().filter(|l| !l.is_empty()).unwrap_or("another landing").to_string()
+        };
+        if Instant::now() >= deadline {
+            return Ok(Err(holder()));
+        }
+        if !said {
+            waiting(&holder());
+            said = true;
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+}
+
 /// The repo's squash setting: `squash = false` at the top of the main
 /// checkout's `.devkit.toml` keeps every change; anything else squashes.
 pub fn manifest_squash(toml: &str) -> bool {
@@ -550,12 +611,20 @@ pub fn land_native(ws: &Workspace, target: &str, squash: Option<bool>) -> Result
         return Ok(report(Outcome::Nothing));
     }
     write_target(&ws.root, target)?;
+    let _repo = match lock_repo(&ws.repo, &ws.name, LOCK_WAIT, &mut |_| {})? {
+        Ok(l) => l,
+        Err(holder) => {
+            let mut r = report(Outcome::Busy);
+            r.detail = Some(format!("{holder} has been landing in this repo for over {}s", LOCK_WAIT.as_secs()));
+            return Ok(r);
+        }
+    };
     land_locked(ws, target, squash.unwrap_or_else(|| squash_setting(&ws.repo)))
 }
 
 fn land_locked(ws: &Workspace, target: &str, squash: bool) -> Result<LandReport, CoreError> {
     let report = |o| LandReport::new(ws, target, Via::Native, o);
-    let opts = StackOptions { message: None, squash };
+    let opts = StackOptions { message: None, squash, parked: false };
     match land_stack(&Native, &ws.root, &ws.name, target, &opts, &mut NoHooks).map_err(CoreError::Git)? {
         Stacked::Nothing | Stacked::AlreadyIn => Ok(report(Outcome::Nothing)),
         Stacked::Conflict(left) => {
@@ -563,6 +632,7 @@ fn land_locked(ws: &Workspace, target: &str, squash: bool) -> Result<LandReport,
             r.changes = left;
             Ok(r)
         }
+        Stacked::Held(why) | Stacked::Refused(why) => Err(CoreError::Git(why)),
         Stacked::Landed(new) => {
             let mut r = report(Outcome::Landed);
             r.commit = Some(new);
@@ -609,6 +679,8 @@ pub struct StackOptions<'a> {
     pub message: Option<&'a str>,
     /// Squash the stack into one change (`squash = true`, the default).
     pub squash: bool,
+    /// Land other workspaces' bookmarked changes in the stack too ([`held`]).
+    pub parked: bool,
 }
 
 /// What kit adds around the steps. The defaults are term.hut's native land.
@@ -622,6 +694,11 @@ pub trait StackHooks {
     /// true when it ran something (what changed is in `@`, folded into `@-`).
     fn regenerate(&mut self, _ws_root: &Path) -> bool {
         false
+    }
+    /// Last, before the target moves from `old` to `new`, whose tree `ws_root` holds: Err (why) keeps
+    /// the target where it is.
+    fn check(&mut self, _ws_root: &Path, _old: &str, _new: &str) -> Result<(), String> {
+        Ok(())
     }
     /// A note for the user (the main checkout's update failed or conflicts).
     fn note(&mut self, _line: &str) {}
@@ -648,6 +725,11 @@ pub enum Stacked {
     AlreadyIn,
     /// The rebase left these conflicted; the target didn't move.
     Conflict(Vec<ConflictChange>),
+    /// The stack holds changes that aren't this workspace's to land ([`held`]): why, and what to do.
+    /// Nothing was rewritten.
+    Held(String),
+    /// [`StackHooks::check`] said no: why. The target didn't move.
+    Refused(String),
     /// The target moved to this commit.
     Landed(String),
 }
@@ -661,15 +743,114 @@ pub fn conflicted(tools: &dyn Tools, ws_root: &Path, target: &str) -> Vec<Confli
         .collect()
 }
 
+/// The one commit the local bookmark `target` is at. Err when there is none, or jj holds it
+/// conflicted (two writers moved it at once): then nothing measured against it means anything.
+pub fn tip_with(tools: &dyn Tools, path: &Path, target: &str) -> Result<String, String> {
+    let at = try_changes(tools, path, &format!("bookmarks(exact:{})", quote(target)))?;
+    match at.as_slice() {
+        [one] => Ok(one.commit.clone()),
+        [] => Err(format!("{target} is not a local bookmark")),
+        many => {
+            let ids: Vec<&str> = many.iter().map(|c| &c.commit[..c.commit.len().min(12)]).collect();
+            Err(format!(
+                "{target} is conflicted in jj: two writers moved it at once, to {}. Someone has to say which it is, \
+                 in the main checkout: `jj bookmark set --allow-backwards {target} -r <commit>`, then rebase the \
+                 other's changes onto it and move {target} up to them, or {target} is left without them",
+                ids.join(" and ")
+            ))
+        }
+    }
+}
+
+/// Why the stack `target..@` of the workspace `name` is not all its own to land, or None.
+///
+/// - Bookmarked changes this workspace isn't known to have made. Changes another workspace made and put
+///   a local bookmark on are parked there, for a review or for a workspace of their own. Landing over them would squash them into the target and strand the
+///   bookmarks. Who made a change is in jj's operation log: the workspace whose operation first gave
+///   it content. A bookmark on a change this workspace made holds nothing. Where the log doesn't say who
+///   made one, it may be this workspace's own: the words then don't call it someone else's, and never
+///   say how to leave it behind, since a workspace moved off its work looks empty and is removed.
+/// - The integration branch's own commits, when the target is a feature bookmark behind it.
+pub fn held(tools: &dyn Tools, ws_root: &Path, name: &str, target: &str) -> Result<Option<String>, String> {
+    let t = quote(target);
+    let range = format!("({t}..@) & bookmarks()");
+    let row = r#"commit_id ++ "\t" ++ local_bookmarks.map(|b| b.name()).join("\t") ++ "\n""#;
+    let out = try_read(tools, ws_root, &["log", "--no-graph", "--reversed", "-r", &range, "-T", row])?;
+    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let main = vcs::integration_branch(ws_root);
+    if main != target && rows.iter().any(|r| r[1..].contains(&main.as_str())) {
+        return Ok(Some(format!(
+            "{target} is behind {main}, and {name} starts from {main}: landing it would bring {main}'s own commits \
+             into {target}. Bring {target} up to {main} first, or land only {name}'s changes: \
+             `jj rebase -s 'roots({}..@)' -o {t}`",
+            quote(&main)
+        )));
+    }
+    let own = format!("pr/{name}");
+    let (mut names, mut ids): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    for r in &rows {
+        let theirs: Vec<&str> = r[1..].iter().copied().filter(|b| *b != target && *b != own).collect();
+        if !theirs.is_empty() && maker(tools, ws_root, r[0]).as_deref() != Some(name) {
+            names.extend(theirs);
+            ids.push(r[0]);
+        }
+    }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    names.sort_unstable();
+    let (names, ids) = (names.join(", "), ids.join("|"));
+    // All that moving off them would leave behind, with a bookmark of its own or not.
+    let under = try_changes(tools, ws_root, &format!("({ids}) | (({t}..({ids})) ~ empty())"))?;
+    if under.iter().any(|c| maker(tools, ws_root, &c.commit).is_none_or(|w| w == name)) {
+        return Ok(Some(format!(
+            "it holds bookmarked changes ({names}) that may be parked for someone else, and kit can't tell that none of \
+             {name}'s own work is among them or under them. Leave them where they are. If they are {name}'s to \
+             land, or the user wants them all in {target}: `kit merge --parked {name}`. If you can't tell, ask the user"
+        )));
+    }
+    let rest = format!("({t}..@) ~ ::({ids}) ~ empty()");
+    let mine = match try_changes(tools, ws_root, &rest)?.first() {
+        Some(c) => format!("To land only {name}'s own: `jj rebase -s {} -o {t}`", &c.change[..c.change.len().min(12)]),
+        None => format!("{name} has no changes of its own on top of them, so there is nothing else to land"),
+    };
+    Ok(Some(format!(
+        "it sits on changes made in another workspace and bookmarked there ({names}), which are parked, not \
+         {name}'s to land. {mine}. If the user wants the parked ones in {target} too: `kit merge --parked {name}`"
+    )))
+}
+
+/// The workspace that made the change at `commit`: where the operation ran that first gave it a file or
+/// a description. (jj makes a workspace's first, empty change from the checkout that added the
+/// workspace.) None when nothing says: the change came with a fetch or from git, or jj has dropped that
+/// operation (`jj op abandon`).
+fn maker(tools: &dyn Tools, ws_root: &Path, commit: &str) -> Option<String> {
+    let row = r#"commit.change_id() ++ "\t" ++ if(commit.empty() && !commit.description(), "0", "1") ++ "\t" ++ if(operation, operation.workspace_name() ++ "\t" ++ operation.description().first_line(), "\t") ++ "\n""#;
+    let Ok(log) = try_read(tools, ws_root, &["evolog", "--no-graph", "-r", commit, "-T", row]) else { return None };
+    let rows: Vec<Vec<&str>> = log.lines().map(|l| l.splitn(4, '\t').collect()).filter(|r: &Vec<&str>| r.len() == 4).collect();
+    // Newest first. Other changes squashed into this one have histories of their own.
+    let change = rows.first()?[0];
+    let r = rows.iter().rev().find(|r| r[0] == change && r[1] == "1")?;
+    let from_git = r[3].starts_with("import git") || r[3].starts_with("fetch from git");
+    let at = r[2].trim_end_matches('@').trim_matches('"');
+    (!from_git && !at.is_empty()).then(|| at.to_string())
+}
+
 /// Land the jj workspace at `ws_root` (named `name`) on `target`, with the
-/// lock held: snapshot; nothing pending → Nothing. Else the working copy
+/// locks held: snapshot; nothing pending → Nothing; changes that aren't its own
+/// ([`held`]) → Held, with nothing rewritten. Else the working copy
 /// joins the stack (described `<name>: uncommitted work`, or the message,
 /// when undescribed; then `jj new`), undescribed changes become
 /// `<name>: work`, the stack is rebased onto the target unless it's already
 /// on it, conflicts stop it ([`StackHooks::resolve`]), the stack is squashed
 /// into one change (`squash`, more than one change: the first subject, then
 /// each as a bullet, unless a message is given), regenerated files are folded
-/// in, and the target advances ([`advance_with`]). An error is the failed
+/// in, [`StackHooks::check`] may still refuse, and the target advances ([`advance_with`]),
+/// provided it is still the commit the stack was rebased onto and checked over;
+/// when it isn't, the stack is rebased and checked again, up to [`TRIES`] times. An error is the failed
 /// step and jj's words (`jj squash: …`).
 pub fn land_stack(
     tools: &dyn Tools,
@@ -679,8 +860,33 @@ pub fn land_stack(
     opts: &StackOptions,
     hooks: &mut dyn StackHooks,
 ) -> Result<Stacked, String> {
-    let w = ws_root;
-    let t = quote(target);
+    let mut before: Option<String> = None;
+    for _ in 0..TRIES {
+        let _ = tools.jj(ws_root, &["status"]); // snapshot the working copy, import git's refs
+        let old = tip_with(tools, ws_root, target)?;
+        if let Some(done) = land_on(tools, ws_root, name, target, &old, before.as_deref(), opts, hooks)? {
+            return Ok(done);
+        }
+        hooks.note(&format!("kit merge: {target} moved while {name} was landing; starting over on its new tip"));
+        before = Some(old);
+    }
+    Err(format!("{target} moved {TRIES} times while {name} was landing; {name}'s work is kept, rerun kit merge"))
+}
+
+/// One try of [`land_stack`] on `old`, the target's tip: None when the target left it meanwhile.
+/// `before`: the tip an earlier try rebased onto (its commits aren't this stack's, even if the target
+/// has since dropped them).
+#[allow(clippy::too_many_arguments)]
+fn land_on(
+    tools: &dyn Tools,
+    w: &Path,
+    name: &str,
+    target: &str,
+    old: &str,
+    before: Option<&str>,
+    opts: &StackOptions,
+    hooks: &mut dyn StackHooks,
+) -> Result<Option<Stacked>, String> {
     let step = |args: &[&str], what: &str| -> Result<(), String> {
         let o = tools.jj(w, args).map_err(|e| format!("{what}: {e}"))?;
         if o.success {
@@ -689,9 +895,15 @@ pub fn land_stack(
         let words = if o.stderr.is_empty() { &o.stdout } else { &o.stderr };
         Err(format!("{what}: {}", words.trim()))
     };
-    let _ = tools.jj(w, &["status"]); // snapshot the working copy
-    if pending_with(tools, w, target, "@").is_empty() {
-        return Ok(Stacked::Nothing);
+    // The stack is `base..@`.
+    let base = before.map_or_else(|| old.to_string(), |b| format!("({old}|{b})"));
+    if try_changes(tools, w, &format!("{base}..@ ~ empty()"))?.is_empty() {
+        return Ok(Some(if before.is_none() { Stacked::Nothing } else { Stacked::AlreadyIn }));
+    }
+    if !opts.parked {
+        if let Some(why) = held(tools, w, name, target)? {
+            return Ok(Some(Stacked::Held(why)));
+        }
     }
     if let Some(at) = changes_with(tools, w, "@").into_iter().next().filter(|c| !c.empty) {
         // Land the working copy too, then sit on an empty @ (as after `jj commit`).
@@ -701,24 +913,26 @@ pub fn land_stack(
         }
         step(&["new"], "jj new")?;
     }
-    for c in pending_with(tools, w, target, "@-") {
+    for c in try_changes(tools, w, &format!("{base}..@- ~ empty()"))? {
         if c.subject.is_empty() {
             step(&["describe", "-r", &c.change, "-m", &format!("{name}: work")], "jj describe")?;
         }
     }
-    if commit_with(tools, w, &format!("{t} & ::@-")).is_none() {
+    let on_it = commit_with(tools, w, &format!("{old} & ::@-")).is_some();
+    let dropped = before.is_some_and(|b| commit_with(tools, w, &format!("{b} & ::{old}")).is_none());
+    if !on_it || dropped {
         step(
-            &["rebase", "-s", &format!("roots({t}..@)"), "-o", &t, "--skip-emptied"],
+            &["rebase", "-s", &format!("roots({base}..@)"), "-o", old, "--skip-emptied"],
             &format!("jj rebase onto {target}"),
         )?;
     }
-    let left = hooks.resolve(tools, w, target);
+    let left = hooks.resolve(tools, w, old);
     if !left.is_empty() {
-        return Ok(Stacked::Conflict(left));
+        return Ok(Some(Stacked::Conflict(left)));
     }
-    let work = pending_with(tools, w, target, "@-");
+    let work = try_changes(tools, w, &format!("{old}..@- ~ empty()"))?;
     if work.is_empty() {
-        return Ok(Stacked::AlreadyIn);
+        return Ok(Some(Stacked::AlreadyIn));
     }
     let subjects: Vec<&str> = work.iter().map(|c| c.subject.as_str()).filter(|s| !s.is_empty()).collect();
     let full = read_with(tools, w, &["log", "--no-graph", "-r", "@-", "-T", "description"]);
@@ -731,7 +945,13 @@ pub fn land_stack(
                 format!("{first}\n\n{}", bullets.join("\n"))
             }
         };
-        step(&["squash", "--from", &format!("{t}..@- ~ @-"), "--into", "@-", "-m", &msg], "jj squash")?;
+        let end = commit_with(tools, w, "@-");
+        step(&["squash", "--from", &format!("{old}..@- ~ @-"), "--into", "@-", "-m", &msg], "jj squash")?;
+        // The squash replays the older changes' diffs onto the newest, so a file one of them added and a
+        // later one deleted comes back. What lands is the tree the stack ended in.
+        if let Some(end) = end {
+            step(&["restore", "--from", &end, "--into", "@-"], "jj restore (the stack's own tree)")?;
+        }
     } else if let Some(m) = opts.message.filter(|m| opts.squash && !m.is_empty() && m.trim() != full.trim()) {
         step(&["describe", "-r", "@-", "-m", m], "jj describe")?;
     }
@@ -739,48 +959,55 @@ pub fn land_stack(
         step(&["squash", "--from", "@", "--into", "@-", "-u"], "jj squash (regenerated files)")?;
     }
     let new = commit_with(tools, w, "@-").ok_or_else(|| "jj: no @- to land".to_string())?;
+    if let Err(why) = hooks.check(w, old, &new) {
+        return Ok(Some(Stacked::Refused(why)));
+    }
     let repo = vcs::main_checkout(w).unwrap_or_else(|| w.to_path_buf());
-    advance_with(tools, &repo, target, &new, &mut |l| hooks.note(l)).map_err(|why| {
-        let short = &new[..new.len().min(8)];
-        format!("moving {target} to {short}: {why}; if {target} moved meanwhile, rerun kit merge")
-    })?;
-    Ok(Stacked::Landed(new))
+    let moved = advance_with(tools, &repo, target, old, &new, &mut |l| hooks.note(l))
+        .map_err(|why| format!("moving {target} to {}: {why}", &new[..new.len().min(8)]))?;
+    Ok(moved.then_some(Stacked::Landed(new)))
 }
 
-/// Move `target` to `new` (forward only: `jj bookmark set` refuses to go
-/// backwards or sideways) and carry the main checkout along when it sat on
-/// the old tip: `default@` rebased onto `new`, and a git HEAD that named the
+/// Move `target` from `old` to `new`, a descendant of it, and carry the main checkout along when it
+/// sat on the old tip: `default@` rebased onto `new`, and a git HEAD that named the
 /// target (or nothing) reattached to it. A target the main checkout isn't
 /// on moves alone. kit's `jjvcs.advance`.
-pub fn advance(repo: &Path, target: &str, new: &str) -> Result<(), CoreError> {
-    advance_with(&Native, repo, target, new, &mut |_| {}).map_err(CoreError::Git)
-}
-
-/// [`advance`] with the runners given, its notes (the main checkout's update
-/// failed, or left a conflict) to `note`. A commit no ref names (git's
-/// merge-commit path) is given a temporary branch so jj can see it. The error
+///
+/// `Ok(false)`: `target` is not at `old` any more, and nothing moved; whoever moved it keeps their
+/// commits, and the caller starts over from the new tip. jj 0.48's `bookmark set` only warns when it moves a
+/// bookmark sideways, which drops commits, so the move names both ends (`bookmark move --from old
+/// --to new`, which takes in what git did to the branch first) and is read back afterwards: two jj
+/// processes that start from one operation both succeed, and jj then holds the bookmark conflicted.
+/// That is settled for the other writer.
+///
+/// A commit no ref names (git's merge-commit path) is given a temporary branch so jj can see it. The error
 /// is jj's words.
 pub fn advance_with(
     tools: &dyn Tools,
     repo: &Path,
     target: &str,
+    old: &str,
     new: &str,
     note: &mut dyn FnMut(&str),
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let git_out = |args: &[&str]| {
         tools.git(repo, args).ok().filter(|o| o.success).map(|o| o.stdout.trim().to_string())
     };
-    let old = commit_with(tools, repo, &format!("bookmarks(exact:{})", quote(target)));
+    let is_in = |a: &str, b: &str| tools.git(repo, &["merge-base", "--is-ancestor", a, b]).is_ok_and(|o| o.success);
+    if !is_in(old, new) {
+        return Err(format!("it is not on top of {}, so commits would be lost", &old[..old.len().min(8)]));
+    }
     let head = git_out(&["symbolic-ref", "-q", "HEAD"]).filter(|h| !h.is_empty());
     let branch_ref = format!("refs/heads/{target}");
-    let on_target = old.is_some()
-        && commit_with(tools, repo, "default@-") == old
+    let on_target = commit_with(tools, repo, "default@-").as_deref() == Some(old)
         && head.as_deref().is_none_or(|h| h == branch_ref);
     let temp = commit_with(tools, repo, new).is_none().then(|| format!("refs/heads/devkit-landing-{}", std::process::id()));
     if let Some(t) = &temp {
         git_out(&["update-ref", t, new]);
+        let _ = tools.jj(repo, &["status"]); // jj takes the commit in
     }
-    let set = tools.jj(repo, &["bookmark", "set", target, "-r", new]);
+    let exact = format!("exact:{}", quote(target));
+    let set = tools.jj(repo, &["bookmark", "move", &exact, "--from", old, "--to", new]);
     if let Some(t) = &temp {
         git_out(&["update-ref", "-d", t]);
     }
@@ -788,6 +1015,24 @@ pub fn advance_with(
         Ok(o) if o.success => {}
         Ok(o) => return Err(if o.stderr.is_empty() { o.stdout } else { o.stderr }.trim().to_string()),
         Err(e) => return Err(e.to_string()),
+    }
+    let _ = tools.jj(repo, &["status"]); // merges a jj operation, and imports a git move, made meanwhile
+    let at: Vec<String> = try_changes(tools, repo, &format!("bookmarks(exact:{})", quote(target)))?
+        .into_iter()
+        .map(|c| c.commit)
+        .collect();
+    let others: Vec<&String> = at.iter().filter(|c| !is_in(new, c)).collect();
+    match (at.len(), others.as_slice()) {
+        (1, []) => {}
+        (1, _) => return Ok(false),
+        (_, [other]) => {
+            let o = tools.jj(repo, &["bookmark", "set", "--allow-backwards", target, "-r", other]).map_err(|e| e.to_string())?;
+            if !o.success {
+                return Err(o.stderr.trim().to_string());
+            }
+            return Ok(false);
+        }
+        _ => return tip_with(tools, repo, target).map(|_| false),
     }
     if on_target {
         // A failure here leaves the main checkout where it was; the land stands.
@@ -811,7 +1056,7 @@ pub fn advance_with(
             git_out(&["symbolic-ref", "HEAD", &branch_ref]);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 // --- jj reads and writes ---------------------------------------------------------------
@@ -853,6 +1098,24 @@ fn read_with(tools: &dyn Tools, path: &Path, args: &[&str]) -> String {
     let mut all = vec!["--ignore-working-copy"];
     all.extend_from_slice(args);
     tools.jj(path, &all).ok().filter(|o| o.success).map(|o| o.stdout).unwrap_or_default()
+}
+
+/// A read with no snapshot; Err (jj's words) on failure, for an answer that decides whether work is
+/// landed, kept or removed.
+fn try_read(tools: &dyn Tools, path: &Path, args: &[&str]) -> Result<String, String> {
+    let mut all = vec!["--ignore-working-copy"];
+    all.extend_from_slice(args);
+    let o = tools.jj(path, &all).map_err(|e| format!("jj {}: {e}", args[0]))?;
+    if o.success {
+        Ok(o.stdout)
+    } else {
+        Err(format!("jj {}: {}", args[0], o.stderr.trim()))
+    }
+}
+
+/// [`changes_with`], Err when jj can't say.
+pub fn try_changes(tools: &dyn Tools, path: &Path, revset: &str) -> Result<Vec<Change>, String> {
+    try_read(tools, path, &["log", "--no-graph", "--reversed", "-r", revset, "-T", TEMPLATE]).map(|o| parse_changes(&o))
 }
 
 /// `revset`'s changes, oldest first.
@@ -1423,6 +1686,114 @@ mod tests {
         got.sort_by_key(|o| format!("{o:?}"));
         assert_eq!(got, vec![Outcome::Landed, Outcome::Nothing]);
         assert_eq!(count(&r, &old, "main"), 1, "squashed once, not twice");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn different_workspaces_landing_at_once_all_land() {
+        let Some(r) = repo("land-many") else { return };
+        let old = id(&r, "main");
+        let all: Vec<Workspace> = (0..4).map(|i| workspace(&r, &format!("w{i}"))).collect();
+        for w in &all {
+            change(&w.root, &format!("{}.txt", w.name), "x\n", &format!("add {}", w.name));
+        }
+        let ts: Vec<_> = all
+            .iter()
+            .cloned()
+            .map(|w| std::thread::spawn(move || land_native(&w, "main", Some(true)).unwrap().outcome))
+            .collect();
+        for t in ts {
+            assert_eq!(t.join().unwrap(), Outcome::Landed);
+        }
+        assert_eq!(count(&r, &old, "main"), 4);
+        for w in &all {
+            git_in(&r, &["cat-file", "-e", &format!("refs/heads/main:{}.txt", w.name)]);
+        }
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_target_that_moved_is_never_moved_sideways() {
+        let Some(r) = repo("land-moved") else { return };
+        let old = id(&r, "main");
+        let (a, b) = (workspace(&r, "a"), workspace(&r, "b"));
+        change(&a.root, "a.txt", "a\n", "a");
+        change(&b.root, "b.txt", "b\n", "b");
+        let (na, nb) = (id(&a.root, "@-"), id(&b.root, "@-"));
+        let go = |old: &str, new: &str| advance_with(&Native, &r, "main", old, new, &mut |_| {});
+        assert_eq!(go(&old, &na), Ok(true));
+        assert_eq!(go(&old, &nb), Ok(false), "main left `old`");
+        assert_eq!(id(&r, "main"), na);
+        assert!(go(&na, &nb).unwrap_err().contains("commits would be lost"));
+        assert_eq!(id(&r, "main"), na);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_target_jj_cannot_name_is_an_error_not_nothing_to_land() {
+        let Some(r) = repo("land-tip") else { return };
+        let ws = workspace(&r, "w");
+        change(&ws.root, "b.txt", "b\n", "feat: b");
+        assert_eq!(tip_with(&Native, &ws.root, "main").as_deref(), Ok(id(&r, "main").as_str()));
+        assert!(tip_with(&Native, &ws.root, "nope").unwrap_err().contains("not a local bookmark"));
+        assert!(land_stack(&Native, &ws.root, "w", "nope", &StackOptions::default(), &mut NoHooks).is_err());
+        assert!(try_changes(&Native, &ws.root, "nope..@").is_err());
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn only_other_workspaces_bookmarked_changes_hold_a_stack() {
+        let Some(r) = repo("land-held") else { return };
+        let (a, b) = (workspace(&r, "a"), workspace(&r, "b"));
+        change(&a.root, "a.txt", "a\n", "a");
+        jj_in(&a.root, &["bookmark", "create", "review", "-r", "@-"]);
+        assert_eq!(held(&Native, &a.root, "a", "main"), Ok(None), "its own");
+        jj_in(&b.root, &["new", "review"]);
+        change(&b.root, "b.txt", "b\n", "b");
+        jj_in(&b.root, &["describe", "-r", "review", "-m", "reworded in b"]);
+        let why = held(&Native, &b.root, "b", "main").unwrap().expect("a's");
+        assert!(why.contains("(review)") && why.contains("jj rebase -s"), "{why}");
+        jj_in(&b.root, &["bookmark", "delete", "review"]);
+        assert_eq!(held(&Native, &b.root, "b", "main"), Ok(None), "no bookmark, not parked");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_change_of_unknown_origin_is_never_advised_away() {
+        let Some(r) = repo("land-origin") else { return };
+        let (a, b) = (workspace(&r, "a"), workspace(&r, "b"));
+        change(&a.root, "a.txt", "a\n", "a");
+        jj_in(&a.root, &["bookmark", "create", "mine", "-r", "@-"]);
+        let unsure = |when: &str| {
+            let why = held(&Native, &a.root, "a", "main").unwrap().expect(when);
+            assert!(why.contains("(mine)") && why.contains("`kit merge --parked a`"), "{when}: {why}");
+            assert!(!why.contains("another workspace") && !why.contains("jj new") && !why.contains("jj rebase"), "{when}: {why}");
+        };
+        // The commit and the snapshot before it, not the operations the other checkouts are at.
+        jj_in(&a.root, &["op", "abandon", "@---..@-"]);
+        unsure("its origin dropped");
+        // Whoever rewords it since didn't make it.
+        jj_in(&b.root, &["describe", "-r", "mine", "-m", "reworded in b"]);
+        jj_in(&a.root, &["workspace", "update-stale"]);
+        unsure("reworded elsewhere since");
+        change(&a.root, "a2.txt", "a\n", "a2");
+        unsure("with more on top");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn the_repo_lock_names_its_holder_and_goes_with_it() {
+        let Some(r) = repo("land-repo-lock") else { return };
+        let ws = workspace(&r, "w");
+        let one = lock_repo(&r, "one", Duration::ZERO, &mut |_| {}).unwrap().expect("free");
+        let mut told = Vec::new();
+        // From a workspace: the same lock.
+        let busy = lock_repo(&ws.root, "two", Duration::from_millis(300), &mut |w| told.push(w.to_string())).unwrap();
+        let holder = format!("one, pid {}", std::process::id());
+        assert_eq!(busy.err().as_deref(), Some(holder.as_str()));
+        assert_eq!(told, [holder]);
+        drop(one);
+        assert!(lock_repo(&ws.root, "two", Duration::ZERO, &mut |_| {}).unwrap().is_ok());
         let _ = std::fs::remove_dir_all(&r);
     }
 

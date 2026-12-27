@@ -100,10 +100,24 @@ fn holder_of(root: &Path, branch: &str) -> Option<PathBuf> {
     })
 }
 
+/// The repo's landing lock (`hut_core::land::lock_repo`), for a step that moves `target` or reads its checkout.
+pub(crate) fn landing_lock(root: &Path, target: &str) -> Result<hut_core::land::Lock, String> {
+    let wait = hut_core::land::LOCK_WAIT;
+    let got = hut_core::land::lock_repo(root, target, wait, &mut |who| eprintln!("kit: {who} is landing; waiting"));
+    match got.map_err(|e| format!("the landing lock: {e}"))? {
+        Ok(l) => Ok(l),
+        Err(who) => Err(format!("{who} has been landing for over {}s; {}", wait.as_secs(), hut_core::land::BUSY)),
+    }
+}
+
 /// Move local `target` to `to` (a fast-forward). Err: why not.
 fn fast_forward(root: &Path, target: &str, to: &str, dry_run: bool) -> Result<(), String> {
     let new = rev(root, to).unwrap_or_default();
+    let _lock = if dry_run { None } else { Some(landing_lock(root, target)?) };
     let old = rev(root, &format!("refs/heads/{target}")).unwrap_or_default();
+    if !is_ancestor(root, &old, &new) {
+        return Err(format!("{target} moved meanwhile, and {} is no fast-forward of it now; rerun", short(Some(&new))));
+    }
     if let Some(h) = holder_of(root, target) {
         let p = &h;
         if git(p, &["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty()) {
@@ -114,7 +128,11 @@ fn fast_forward(root: &Path, target: &str, to: &str, dry_run: bool) -> Result<()
             ));
         }
         if !dry_run && p == root && jj::is_adopted(root) && jj::binary().is_some() {
-            jj::advance(root, target, &new).map_err(|why| format!("moving {target} to {} failed: {why}", short(Some(&new))))?;
+            match hut_core::land::advance_with(&jj::Tools, root, target, &old, &new, &mut |l| eprintln!("{l}")) {
+                Ok(true) => {}
+                Ok(false) => return Err(format!("{target} moved meanwhile; rerun")),
+                Err(why) => return Err(format!("moving {target} to {} failed: {why}", short(Some(&new)))),
+            }
         } else if !dry_run {
             let r = run_git_env(p, &["merge", "--ff-only", "-q", &new], &QUIET);
             if !r.ok() {
@@ -172,12 +190,13 @@ fn open_pr(root: &Path) -> String {
 /// Bring local `target` and `remote/target` together from the last fetch: fast-forward local, or
 /// push, never force. (state, line): same, behind, pushed, stuck, diverged or error.
 /// `no_push`: target reaches remote only by pull request (the epic flow's main), so being ahead is
-/// stuck. `gate`: the epic's commit rule, checked before any push.
+/// stuck. `gate`: the epic's commit rule, checked before any push. What is pushed is the commit `target`
+/// was at when this began, the one judged here; a landing meanwhile goes out with the next push.
 fn sync_main(root: &Path, target: &str, remote: &str, dry_run: bool, no_push: bool, gate: Option<&EpicGate>) -> (&'static str, String) {
     let local = format!("refs/heads/{target}");
     let theirs = format!("refs/remotes/{remote}/{target}");
     let Some(sha) = rev(root, &local) else { return ("error", format!("no local branch {target}")) };
-    let rel = relation(root, &local, &theirs);
+    let rel = relation(root, &sha, &theirs);
     match rel {
         "same" => ("same", format!("{remote} already at {}", short(Some(&sha)))),
         "behind" => {
@@ -201,7 +220,10 @@ fn sync_main(root: &Path, target: &str, remote: &str, dry_run: bool, no_push: bo
             if dry_run {
                 return ("pushed", format!("would push {target} {} → {remote}", short(Some(&sha))));
             }
-            let r = net(root, &["push", "--quiet", remote, &format!("{local}:{local}")]);
+            if let Err(why) = crate::ws::land_check::push_check(root, target, &sha, &theirs) {
+                return ("stuck", format!("{target} not pushed: {why}"));
+            }
+            let r = net(root, &["push", "--quiet", remote, &format!("{sha}:{local}")]);
             if !r.ok() {
                 return ("error", format!("push of {target} to {remote} failed: {}", last_line(&r)));
             }
@@ -218,6 +240,7 @@ fn sync_main(root: &Path, target: &str, remote: &str, dry_run: bool, no_push: bo
     }
 }
 
+/// Push the tags on what `remote/target` holds now (dry run: on local `target`, which would be pushed).
 fn push_tags(root: &Path, target: &str, remote: &str, dry_run: bool) -> (bool, String) {
     let r = net(root, &["ls-remote", "--tags", "--refs", remote]);
     if !r.ok() {
@@ -228,7 +251,8 @@ fn push_tags(root: &Path, target: &str, remote: &str, dry_run: bool) -> (bool, S
         .lines()
         .filter_map(|l| l.split_once('\t').map(|(_, n)| n.strip_prefix("refs/tags/").unwrap_or(n).to_string()))
         .collect();
-    let mine = git(root, &["tag", "--merged", &format!("refs/heads/{target}")]).unwrap_or_default();
+    let tip = if dry_run { format!("refs/heads/{target}") } else { format!("refs/remotes/{remote}/{target}") };
+    let mine = git(root, &["tag", "--merged", &tip]).unwrap_or_default();
     let mut missing: Vec<String> = mine.split_whitespace().filter(|t| !theirs.iter().any(|x| x == t)).map(str::to_string).collect();
     missing.sort();
     missing.dedup();

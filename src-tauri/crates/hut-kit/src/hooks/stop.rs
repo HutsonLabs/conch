@@ -16,11 +16,11 @@
 //! the sessions that own them in one `git config` read.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::common::{cwd, emit, flag, run_hook, s, s_or_empty, splitlines, strip, toml_truthy, R};
-use super::land::{land_here, last_reply, root};
+use super::land::{land_here, last_reply, root, running_agents};
 use crate::core::integration::integration;
 use crate::core::pyjson::Py;
 use crate::core::repo::{common_dir, is_agent_worktree, is_dirty, py_str, resolve, toplevel};
@@ -54,17 +54,6 @@ fn owners(root: &Path) -> HashMap<(String, String), String> {
         out.insert((section.to_string(), sub.to_string()), val.to_string());
     }
     out
-}
-
-/// The ids of the subagents still running, from Claude Code's `background_tasks`. An agent with
-/// worktree isolation runs in `.worktrees/agent-<id>`.
-fn running_agents(data: &Py) -> HashSet<String> {
-    let Some(Py::List(tasks)) = data.get("background_tasks") else { return HashSet::new() };
-    tasks
-        .iter()
-        .filter(|t| s(t, "type").as_deref() == Some("subagent") && s(t, "status").as_deref() == Some("running"))
-        .filter_map(|t| s(t, "id"))
-        .collect()
 }
 
 /// What a worktree's unlanded work looks like now, to tell whether it changed since.

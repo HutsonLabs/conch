@@ -105,9 +105,8 @@ pub fn run_quiet(args: &[&str], cwd: &Path) -> i32 {
     Cmd::new(exe()).args(args).cwd(cwd).output().code
 }
 
-/// `kit verify ROOT`, detached and niced, with the tool dirs a login shell has on PATH (hooks
-/// inherit a thin one). A newer verify supersedes a running one itself.
-pub fn spawn_verify(root: &Path) -> bool {
+/// PATH with the tool dirs a login shell has (hooks inherit a thin one), for a repo's own commands.
+pub fn tool_path() -> String {
     let h = home();
     let extra = [
         PathBuf::from("/opt/homebrew/bin"),
@@ -120,12 +119,17 @@ pub fn spawn_verify(root: &Path) -> bool {
     ];
     let mut path: Vec<String> = extra.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     path.push(std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()));
+    path.join(":")
+}
+
+/// `kit verify ROOT`, detached and niced. A newer verify supersedes a running one itself.
+pub fn spawn_verify(root: &Path) -> bool {
     Cmd::new("nice")
         .args(["-n", "15"])
         .arg(exe())
         .arg("verify")
         .arg(root)
-        .env("PATH", path.join(":"))
+        .env("PATH", tool_path())
         .spawn_detached(None)
 }
 

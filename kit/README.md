@@ -100,7 +100,7 @@ Every hook is a `kit hook <name>` subcommand of the binary (`src-tauri/crates/hu
 | WorktreeRemove | stop processes left running in it, remove it, and its branch once merged; a dirty worktree is kept | < 1 s |
 | Stop | merge gate: a session running in an agent worktree has it landed (`kit merge`, worktree kept); worktrees its subagents left unlanded block once, and again only when their work changes (one whose agent is still running doesn't); then the [reply cap](#replies-scratch-files-and-background-commands); marks the worktree idle | git only, < 1 s; a merge when there's work to land |
 | SubagentStart | kit's rules in short, for a subagent that doesn't get them from CLAUDE.md (`hooks/rules.rs`) | one file |
-| SubagentStop | a subagent in an agent worktree: uncommitted work blocks once for a commit, then kit lands it in main (`kit merge`) and removes the worktree; a failed merge blocks up to 3 times | a merge when there's work |
+| SubagentStop | a subagent in an agent worktree: uncommitted work blocks once for a commit, then kit lands it in main (`kit merge`) and removes the worktree; a failed merge blocks up to 3 times; an agent that is still working, or that ends in a worktree made for someone else, lands nothing (below) | a merge when there's work |
 | PostToolUse (edits, Bash) | `kit sync` the edited checkout; if main moved, rebuild main's derived files and start `kit verify` | async, never blocks |
 | SessionStart | kit's rules in short when CLAUDE.md doesn't give them (the generic profile, or `CLAUDE_CODE_DISABLE_CLAUDE_MDS`); then a few lines, only those that apply: main is red; other live sessions in the repo, their worktree, branch and changed files ("don't edit these"); machines from `hosts.toml`; secret names from `secrets.toml`; the repo's `[release]`; its trace URL | local files and git, ~100 ms |
 | UserPromptSubmit | red main; other sessions again only if they changed; the same prompt sent to another session in the last 3 min; a one-line hint at the kit command for a release, cleanup, push or device install; marks the worktree's agent working | local files and git |
@@ -199,6 +199,8 @@ gate = "scripts/gate --affected --fix"   # run before and after the merge; a fai
 enqueue = "cargo xtask campaign enqueue" # gets each machine deferral as one JSON line on stdin
 ledger = "plan/deferred.toml"            # after-engine, agent and human deferrals (default deferred.toml)
 skip_labels = ["deferred:human"]         # kit issues land leaves these out (needs a person)
+check = "scripts/land-check"             # must pass before main moves (string or list; below)
+check_timeout = 60                       # seconds for all of `check` together (default 60)
 pr = true                                # kit merge opens a draft PR into main instead of landing (below)
 ```
 
@@ -219,11 +221,13 @@ pr = true                                # kit merge opens a draft PR into main 
     kit merge [-m MSG]  land this worktree's branch: commit, squash (backup in
                         refs/devkit-backup/<branch>), rebase onto local main, fast-forward main,
                         remove the worktree unless you're in it (--keep, --no-squash, or name a
-                        BRANCH from elsewhere). No checks first: main is verified after it lands.
+                        BRANCH from elsewhere). No checks first (but `[land] check`): main is
+                        verified after it lands. Landings in a repo take turns.
                         Unsquashed (--no-squash, or `squash = false` in .devkit.toml), a branch whose
                         commits are already on a remote, or that has merges, lands as a merge commit:
                         rebasing would rewrite pushed SHAs and drop the merges. A jj workspace lands
-                        on its land-target bookmark instead (--onto BOOKMARK sets it; see jj below)
+                        on its land-target bookmark instead (--onto BOOKMARK sets it; see jj below);
+                        --parked lands changes another workspace bookmarked under it too
     kit main [BRANCH]   show the integration branch and where it comes from; BRANCH pins it for
                         this clone (over .devkit.toml), --unset drops the pin
     kit prune           remove agent worktrees that are merged, clean, idle and a day old
@@ -397,6 +401,30 @@ as it does when that probe fails (the release itself has already succeeded). So 
 step runs `kit brew sync hl-bear --expect "$VERSION" --push --if-tapped`, a no-op until the GitHub
 repo goes public.
 
+### Checks that must pass before main moves: `[land] check`
+
+`[[check]]` runs on main after a landing, so it can only report. `check` under `[land]` refuses:
+`kit merge`, the Stop and SubagentStop hooks and `kit land` run it in the worktree after the rebase,
+squash and regeneration, on the exact commit that would land, and main moves only if every command
+exits 0. A failure, a missing command or a timeout leaves main where it is and the worktree with its
+work; `kit merge` exits 3 and says why (whole output in a log of its own, which it names, under
+`<git-common-dir>/devkit/land-check/`). If main moves while the check runs, the landing is rebased and
+checked again. It isn't run for a jj land target other than the integration branch. Unset, nothing changes.
+
+- The setting is read from main's commit, so a landing can't drop or loosen it; checks a landing adds
+  run too, and one that leaves `.devkit.toml` unparsable is refused.
+- A `.devkit.toml` on main that doesn't parse isn't an unset check: nothing lands but a repair of it, judged
+  by the check as it last parsed. (A broken manifest that never set a check changes nothing.)
+- Commands run under `sh -c` with `KIT_LAND_TREE` (the tree being judged, also the working directory)
+  and `KIT_LAND_ROOT` (the main checkout). A landing can edit a script the check runs; call main's copy
+  (`"$KIT_LAND_ROOT"/scripts/land-check`) and have it look at `$KIT_LAND_TREE`.
+- Keep it to seconds: the hooks have 120 s in all, and what `check_timeout` takes of that is not there to wait
+  for other landings. Keep it read-only: a check that changes tracked files is refused.
+- `kit push` (and tidy's push) publishes only a commit that passed, and exactly that one. A main that moved another way
+  (Conch's own Land, by hand) is checked first, in a main checkout that is clean and on that commit.
+- Without a jj workspace, a `--no-squash` landing that needs a merge commit is refused: no checkout holds
+  that tree.
+
 ### The PR flow: worktree work lands as a draft PR
 
 `pr = true` under `[land]` in the main checkout's `.devkit.toml` changes what `kit merge` (and the
@@ -461,8 +489,8 @@ reverts any step. Design and landing details: [`docs/jj.md`](docs/jj.md).
   line; missing or empty: the integration branch). `kit merge --onto BOOKMARK [NAME]` lands there
   and writes the file; a bookmark that doesn't exist is exit 2, never created. main doesn't move
   (no derive/verify); Stop, tidy, prune, list and the status line measure the workspace against
-  its target. One `kit merge` per workspace at a time (a lock; the second waits up to 60 s, then
-  exits 0 with "nothing to merge" if the first landed it). Details: [`docs/jj.md`](docs/jj.md#land-target-a-workspace-that-lands-on-another-bookmark).
+  its target. One landing per repo at a time, git worktrees' too (a lock; the next waits up to 60 s, then
+  exits 1 and says to rerun), and of one workspace the second finds "nothing to merge" (exit 0). Details: [`docs/jj.md`](docs/jj.md#land-target-a-workspace-that-lands-on-another-bookmark).
 - **Mixed mode.** Worktrees made before adoption stay git branches (no `.jj` inside) and keep the
   git rules until they land; landing one still moves main through jj.
 - **Submodules.** Repos with submodules are adopted; gitlinks survive, but a workspace starts with
@@ -628,10 +656,24 @@ places are allowed: `/dev`, `~/.claude`,
 `<checkout>/.scratch/`, which the guard creates with a `.gitignore` of `*`. Outside a git repo,
 nothing is restricted.
 
+**Only finished work lands.** A stop event isn't proof that the agent is done: Claude Code also fires
+one when it writes a compaction summary beside an agent that is still working. So the hooks read the
+agent's transcript, and leave the worktree alone (with a note that names the `kit merge` that lands it)
+unless it ends in a reply that calls no tool, in an accepted `StructuredOutput` answer or in another call that
+ended the turn (`SubagentHandback`), or while a background task that agent started is running. A session whose own
+command still runs (a dev server) is blocked once, to be told which task it is and that stopping it lands the work. One cut off by a usage limit or an API error isn't done either. An event that names no transcript is taken at its word.
+
+**Only its owner lands a worktree.** A helper subagent without a worktree ends in its parent's, so where an
+agent ends says nothing. A worktree is an agent's own when it is `agent-<its id>`, or when the
+`agent-<id>.meta.json` Claude Code writes beside its transcript names it as `worktreePath`. A session's named
+worktree (`claude --worktree channels`) lands at that session's own Stop. A `claude` started inside an
+agent's worktree doesn't land it. When nothing says whose it is, it is kept, with the command that lands it.
+
 **Worktrees always land.** When a worktree subagent finishes, SubagentStop lands its branch in the
 integration branch with `kit merge` and removes the worktree. If there are uncommitted changes, it
 first blocks once and asks for a commit with a real message. If the merge conflicts, it blocks (at
-most 3 times) and asks the agent to resolve it. A session that runs in a worktree has it landed at
+most 3 times) and asks the agent to resolve it. If other landings hold it up, it blocks (at most 10 times)
+and asks the agent only to finish again; after that the note says where the work is and how to land it. A session that runs in a worktree has it landed at
 each Stop and keeps it, since the session still needs it. `kit prune`/`kit reap` remove it once
 it's idle.
 

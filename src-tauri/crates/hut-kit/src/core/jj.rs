@@ -1,7 +1,7 @@
 //! jj (Jujutsu) as kit runs it: the binary, workspaces, changes, and the shared land.
 //!
 //! Python: kit/bin/jjvcs.py (`binary`, `run`, `out`, `sym`, `workspaces`, `workspace_name`,
-//! `changes`, `pending`, `conflicts`, `commit_of`, `tool_config`, `advance`).
+//! `changes`, `pending`, `conflicts`, `commit_of`, `tool_config`).
 //!
 //! jj is found the way kit finds it, not the way term.hut does: `$KIT_JJ` ("" = none), else `jj`
 //! on PATH, else where installers put it (hooks get a thin PATH). Every call passes `--no-pager
@@ -147,6 +147,11 @@ pub fn pending(cwd: &Path, target: &str, at: &str) -> Vec<Change> {
     changes(cwd, &format!("{}..{at} ~ empty()", sym(target)), false)
 }
 
+/// [`pending`], Err when jj can't say: for a caller that would take "none" as landed.
+pub fn try_pending(cwd: &Path, target: &str, at: &str) -> Result<Vec<Change>, String> {
+    hut_core::land::try_changes(&Tools, cwd, &format!("{}..{at} ~ empty()", sym(target)))
+}
+
 /// Pending changes holding a conflict, each with its paths.
 pub fn conflicts(cwd: &Path, target: &str) -> Vec<Change> {
     changes(cwd, &format!("conflicts() & ({}..@)", sym(target)), false)
@@ -198,13 +203,6 @@ impl LandTools for Tools {
     fn git(&self, dir: &Path, args: &[&str]) -> Result<Output, CoreError> {
         Ok(output(run_git(dir, args)))
     }
-}
-
-/// Move `target` to `new` and carry the main checkout along when it sat on the old tip
-/// (`jjvcs.advance`; the shared `hut_core::land::advance_with`). Notes go to stderr.
-/// Err is jj's words.
-pub fn advance(root: &Path, target: &str, new: &str) -> Result<(), String> {
-    hut_core::land::advance_with(&Tools, root, target, new, &mut |l| eprintln!("{l}"))
 }
 
 #[cfg(test)]

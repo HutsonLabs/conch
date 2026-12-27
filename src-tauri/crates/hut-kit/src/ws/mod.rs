@@ -6,6 +6,7 @@
 crate::group! {
     merge => ["merge"],
     land => ["land"],
+    land_check => [],
     tidy => ["tidy", "push"],
     list => ["list"],
     prune => ["prune"],

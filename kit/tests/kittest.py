@@ -137,6 +137,23 @@ class KitCase(unittest.TestCase):
         self.git(root, "worktree", "add", "-q", "-b", f"worktree-{name}", str(path), base)
         return path
 
+    # ---- a subagent, as Claude Code records it ----
+    def agent(self, worktree=None, agent="a1", entries=(), inherited=None):
+        """The files Claude Code keeps for a subagent (its transcript and the `.meta.json` beside it) and the
+        fields its SubagentStop names them by. `worktree`: the one made for it; None: it works in its
+        parent's (`inherited`: a parent that is itself a subagent in a worktree)."""
+        t = self.tmp / "session" / "subagents" / f"agent-{agent}.jsonl"
+        entries = entries or [{"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}],
+                                                                "stop_reason": "end_turn"}}]
+        self.write(t, "".join(json.dumps(e) + "\n" for e in entries))
+        meta = {"agentType": "general-purpose"}
+        if worktree:
+            meta.update(worktreePath=str(worktree), spawnedWithWorktree=True)
+        if inherited:
+            meta.update(inheritedWorktreePath=str(inherited), spawnedWithWorktree=True)
+        self.write(t.with_name(f"agent-{agent}.meta.json"), json.dumps(meta))
+        return {"agent_id": agent, "agent_transcript_path": str(t), "transcript_path": str(self.tmp / "session.jsonl")}
+
     # ---- fakes ----
     def fake_launchctl(self, gui=True, gui_bootstrap=True):
         """A launchctl on PATH that logs its calls to $HOME/launchctl.log and keeps loaded labels in

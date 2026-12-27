@@ -364,7 +364,7 @@ class HookTest(JjCase):
         self.a = self.ws("a")
 
     def stop(self, **extra):
-        data = {"cwd": str(self.a), "session_id": "s1", "agent_id": "ag1", "last_assistant_message": "done", **extra}
+        data = {"cwd": str(self.a), "session_id": "s1", **self.agent(self.a), "last_assistant_message": "done", **extra}
         r = self.kit("hook", "subagent-stop", input=data, cwd=self.a)
         return json.loads(r.stdout) if r.stdout.strip() else {}
 
@@ -450,7 +450,7 @@ class LandTargetTest(JjCase):
     def test_subagent_stop_lands_on_the_file_target(self):
         self.pin(self.a, "feat")
         self.change(self.a, "x", "1\n", "add x")
-        data = {"cwd": str(self.a), "session_id": "s1", "agent_id": "ag1", "last_assistant_message": "done"}
+        data = {"cwd": str(self.a), "session_id": "s1", **self.agent(self.a), "last_assistant_message": "done"}
         r = self.kit("hook", "subagent-stop", input=data, cwd=self.a)
         out = json.loads(r.stdout)
         self.assertIn("landed a@ in feat", out.get("systemMessage", ""))

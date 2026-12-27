@@ -38,6 +38,16 @@ same `@`. `jj undo` refuses operations from another workspace, so an agent's und
 
 ## Landing (`kit merge` in a jj workspace)
 
+Changes that another workspace made and put a local bookmark on are parked (for a review, or for a
+workspace of their own). If any is in the stack (`<target>..@`), nothing is rewritten: `kit merge` exits 3,
+names the bookmarks and gives the `jj rebase` that moves your own changes off them; the stop hooks block once
+with that, then leave the workspace with a note. `kit merge --parked` lands it all, for when the user wants
+that. Who made a change is in jj's operation log: the workspace whose operation first gave it content. When
+the log doesn't say (a change from a fetch, or an operation dropped by `jj op abandon`), or the workspace's own
+changes lie under parked ones, the stack is held too, but no command to move off them is given, since that
+could leave the workspace's own work behind. Bookmarks on changes the
+workspace made itself, and its own `pr/<workspace>`, hold nothing.
+
 1. **Name the work.** A non-empty `@` is landed too: it gets `-m` (or `<name>: uncommitted work`)
    if undescribed, then `jj new` leaves an empty `@` on top. Other undescribed changes in
    `trunk()..@-` become `<name>: work`.
@@ -56,8 +66,11 @@ same `@`. `jj undo` refuses operations from another workspace, so an agent's und
    stays (or `-m` replaces it); with several, the first subject plus a `- subject` line for each.
    On an epic, the Jira child key is checked or prefixed as for git. Then the commands
    `kit-regen` recorded run, and the files they change are squashed in (`jj squash -u`).
-6. **Advance** (`advance()` in hut-kit's core/jj.rs): `jj bookmark set <target> -r @-` (forward only),
-   exported to git as the branch. If the main checkout's `default@` sat on the target's old tip
+6. **Advance** (`advance_with` in hut-core's land.rs): `jj bookmark move <target> --from OLD --to @-`,
+   exported to git as the branch. OLD is the commit the stack was rebased onto and checked over; if the
+   target has left it (someone outside the lock moved it), nothing moves and the landing starts again
+   from step 2, at most 6 times. (`jj bookmark set` only warns when it moves a bookmark sideways, which
+   drops commits.) If the main checkout's `default@` sat on the target's old tip
    (and its git HEAD names the target, or no branch), it (with any edits there) is rebased onto the
    new one; a conflict there is kept and reported. jj detaches the main checkout's git HEAD when it
    moves the bookmark HEAD named, so kit reattaches it with `git symbolic-ref HEAD
@@ -82,6 +95,12 @@ the work already landed (or the workspace was removed with it) gives `kit merge:
 from <name>` and exit 0. Still locked after 60 s: exit 0 with the same line if nothing is pending
 any more, else exit 1. Two landers never squash the same changes into divergent commits.
 
+Landings from different worktrees, git's too, take turns as well: one holds `<common git
+dir>/devkit/landing.lock` from the rebase until the target has moved. The next prints `kit merge: another
+landing is under way (<name>, pid N); waiting` and waits up to 60 s, then exits 1 (`rerun when it is
+done`). The kernel drops both locks when their holder dies, so a crash leaves nothing to clean up; a holder
+that hangs is named by its pid. `kit push`'s check and tidy's fast-forward take the same lock.
+
 ## Land target (a workspace that lands on another bookmark)
 
 A jj workspace can land on a local bookmark other than the integration branch (a feature branch
@@ -99,7 +118,7 @@ picked in Conch, which shares this layout). The contract, which Conch relies on:
   (`kit merge: <name>'s land target X is not a local bookmark in <repo> (kit never creates one)`);
   nothing is written or moved. kit never creates bookmarks.
 - **Landing** is the same steps against the target: rebase onto it, kit-* tool resolution, squash
-  per the repo's setting, `jj bookmark set <target>` (forward only); stdout says
+  per the repo's setting, the bookmark moved from the commit it was rebased onto; stdout says
   `merged <name> into <target> @ <sha>`. main doesn't move, so `after_main_moved` (derive, verify)
   is skipped, and the main checkout stays where it is. The epic flow's Jira prefixing applies only
   when the target is the integration (epic) branch.

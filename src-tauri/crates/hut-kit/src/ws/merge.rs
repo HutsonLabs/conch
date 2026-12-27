@@ -12,11 +12,16 @@
 //! issue of the epic first (ops/epic.rs's `merge_rule`: kit files one when it doesn't).
 //! With `[land] pr = true` nothing lands: the branch (or a `pr/<workspace>` bookmark) is pushed to
 //! origin and a draft PR opens into the integration branch (`land_pr_git`, `land_pr_jj`).
+//!
+//! Landings take turns: each holds the repo's landing lock from before it reads the branch until the
+//! integration branch has moved. The branch moves only from the commit the work was rebased onto and
+//! checked over; when someone outside the lock moved it meanwhile, the landing starts over on the new tip.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use hut_core::land::{land_stack, lock_landing, ConflictChange, StackHooks, StackOptions, Stacked};
+use hut_core::land::{land_stack, lock_landing, lock_repo, ConflictChange, Lock, StackHooks, StackOptions, Stacked, BUSY, TRIES};
 
 use crate::core::config::load_or_default;
 use crate::core::drivers::{attr_driver, finish_regen, finish_regen_jj};
@@ -29,6 +34,7 @@ use crate::core::repo::{self, current_branch, is_agent_worktree, is_dirty, resol
 use crate::core::run::{git, git_check, run_git, run_git_env};
 use crate::core::worktree::{ahead_count, land_target, land_target_file, remove_worktree, worktrees};
 use crate::ops::epic::{draft_pr, push_branch};
+use crate::ws::land_check::Checker;
 use crate::Outcome;
 
 /// What `kit merge` was asked to do (its flags, and what callers in-process pass).
@@ -44,8 +50,12 @@ pub struct MergeOpts {
     pub keep: bool,
     /// `--onto BOOKMARK` (jj workspaces).
     pub onto: Option<String>,
+    /// `--parked`: land other workspaces' bookmarked changes in the stack too (jj workspaces).
+    pub parked: bool,
     /// The caller's directory (a worktree the caller is in is kept); None: this process's.
     pub cwd: Option<PathBuf>,
+    /// When the caller has to be done (a hook's time runs out): waiting and `[land] check` stop before.
+    pub until: Option<Instant>,
 }
 
 /// jj's undo, named after every jj failure.
@@ -53,6 +63,10 @@ pub const JJ_UNDO: &str = "Every step is in jj's op log: `jj op log` shows them,
 
 /// How long a second lander of the same workspace waits for the first.
 pub const LAND_LOCK_WAIT: std::time::Duration = hut_core::land::LOCK_WAIT;
+
+/// The exit code when `[land] check` refuses, or the work isn't this workspace's to land (1 is a landing that
+/// broke off, which `kit land` retries).
+pub const REFUSED: i32 = 3;
 
 const QUIET: [(&str, &str); 2] = [("GIT_EDITOR", "true"), ("GIT_MERGE_AUTOEDIT", "no")];
 
@@ -90,6 +104,8 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
             opts.squash = Some(true);
         } else if a == "--keep" {
             opts.keep = true;
+        } else if a == "--parked" {
+            opts.parked = true;
         } else {
             args.push(a.to_string());
         }
@@ -105,7 +121,7 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
 }
 
 /// `kit merge`'s usage.
-pub const USAGE: &str = "usage: kit merge [BRANCH|WORKSPACE] [-m MESSAGE] [--squash|--no-squash] [--keep] [--onto BOOKMARK]";
+pub const USAGE: &str = "usage: kit merge [BRANCH|WORKSPACE] [-m MESSAGE] [--squash|--no-squash] [--keep] [--parked] [--onto BOOKMARK]";
 
 /// Land per `opts` from the checkout `top`; what Python printed to stdout goes to `out`, stderr
 /// to `err`. The exit code.
@@ -140,6 +156,37 @@ fn epic_for(root: &Path, land_on: &str, target: &str, err: &mut dyn Write) -> Re
                 repo::name_of(root)
             );
             Err(2)
+        }
+    }
+}
+
+/// How long a landing waits for its turn: [`LAND_LOCK_WAIT`] (`$KIT_LAND_WAIT` seconds), less when `until`
+/// leaves less once `check` has had its time.
+fn lock_wait(until: Option<Instant>, check: Duration) -> Duration {
+    let wait = std::env::var("KIT_LAND_WAIT").ok().and_then(|v| v.trim().parse().ok()).map_or(LAND_LOCK_WAIT, Duration::from_secs);
+    until.map_or(wait, |u| wait.min(u.saturating_duration_since(Instant::now()).saturating_sub(check)))
+}
+
+/// The repo's landing lock for `name`, or the exit code, the reason written.
+fn take_turn(root: &Path, target: &str, name: &str, wt: &Path, until: Option<Instant>, err: &mut dyn Write) -> Result<Lock, i32> {
+    let wait = lock_wait(until, crate::ws::land_check::may_take(root, target));
+    let got = lock_repo(root, name, wait, &mut |who| {
+        let _ = writeln!(err, "kit merge: another landing is under way ({who}); waiting");
+    });
+    match got {
+        Ok(Ok(lock)) => Ok(lock),
+        Ok(Err(who)) => {
+            let _ = writeln!(
+                err,
+                "kit merge: another landing ({who}) has been under way for over {}s; {BUSY}. {name}'s work is kept in {}",
+                wait.as_secs(),
+                wt.display()
+            );
+            Err(1)
+        }
+        Err(e) => {
+            let _ = writeln!(err, "kit merge: the landing lock: {e}");
+            Err(1)
         }
     }
 }
@@ -317,6 +364,20 @@ fn merge_git(
         return Ok(2);
     };
     let wt = w.path.clone();
+    let lock = match take_turn(root, target, branch, &wt, opts.until, err) {
+        Ok(l) => l,
+        Err(code) => return Ok(code),
+    };
+    if !wt.is_dir() {
+        // Another landing of the same branch had the turn before.
+        let _ = writeln!(out, "kit merge: nothing to merge from {branch}");
+        return Ok(0);
+    }
+    let main = format!("refs/heads/{target}");
+    let Some(old) = rev(root, &main) else {
+        let _ = writeln!(err, "kit merge: no local branch {target} to land on");
+        return Ok(1);
+    };
     let mut message = opts.message.clone().filter(|m| !m.is_empty());
     if is_dirty(&wt) {
         git_check(&wt, &["add", "-A"])?;
@@ -324,7 +385,7 @@ fn merge_git(
             git_check(&wt, &["commit", "-q", "-m", message.as_deref().unwrap_or("WIP")])?;
         }
     }
-    let base = git(root, &["merge-base", target, branch]).filter(|b| !b.is_empty()).or_else(|| rev(root, target)).unwrap_or_default();
+    let base = git(&wt, &["merge-base", &old, "HEAD"]).filter(|b| !b.is_empty()).unwrap_or(old);
     let count = |args: &[&str]| -> Result<i64, String> {
         git_check(&wt, args)?.parse::<i64>().map_err(|e| e.to_string())
     };
@@ -340,7 +401,11 @@ fn merge_git(
         return Ok(0);
     }
     let mut job = Job::start(root, "merge", branch, &format!("getting ready for {target}"));
-    let code = land_git(root, target, branch, opts, squash, epic, &wt, &wts, (&base, &range, n, staged), message.take(), &mut job, out, err);
+    let code = land_git(root, target, branch, opts, squash, epic, &wt, (&base, &range, n, staged), message.take(), &mut job, out, err);
+    drop(lock);
+    if matches!(code, Ok(0)) {
+        after_main_moved(root);
+    }
     match &code {
         Ok(0) => job.finish(true, &format!("landed on {target}")),
         _ => job.finish(false, &format!("did not land on {target}")),
@@ -358,7 +423,6 @@ fn land_git(
     squash: bool,
     epic: Option<&str>,
     wt: &Path,
-    wts: &[crate::core::worktree::Worktree],
     (base, range, n, staged): (&str, &str, i64, bool),
     mut message: Option<String>,
     job: &mut Job,
@@ -367,9 +431,6 @@ fn land_git(
 ) -> Result<i32, String> {
     let wt = wt.to_path_buf();
     let inside = here(opts).starts_with(&wt);
-    let count = |args: &[&str]| -> Result<i64, String> {
-        git_check(&wt, args)?.parse::<i64>().map_err(|e| e.to_string())
-    };
     if let Some(epic) = epic {
         // Every commit on an epic names its Jira child issue first; kit files one if it doesn't.
         let subjects: Vec<String> = git_check(&wt, &["log", "--reverse", "--format=%s", range])?.lines().map(str::to_string).collect();
@@ -404,32 +465,99 @@ fn land_git(
         git_check(&wt, &["reset", "-q", "--soft", base])?;
         git_check(&wt, &["commit", "-q", "-m", &msg])?;
     }
+    let mut checker = Checker::new(root, branch, opts.until);
+    let mut before: Option<String> = None;
+    let mut landed: Option<String> = None;
+    for _ in 0..TRIES {
+        let old = rev(root, &format!("refs/heads/{target}")).unwrap_or_default();
+        let new = match ready_git(root, target, &old, before.as_deref(), branch, squash, message.as_deref(), &wt, job, &mut checker, err)? {
+            Ok(new) => new,
+            Err(code) => return Ok(code),
+        };
+        job.step(&format!("moving {target}"));
+        match move_target(root, target, &old, &new, err) {
+            Ok(true) => {
+                landed = Some(new);
+                break;
+            }
+            Ok(false) => {
+                let _ = writeln!(err, "kit merge: {target} moved while {branch} was landing; starting over on its new tip");
+                before = Some(old);
+            }
+            Err(why) => {
+                let _ = writeln!(err, "kit merge: {why}");
+                return Ok(1);
+            }
+        }
+    }
+    let Some(new) = landed else {
+        let _ = writeln!(err, "kit merge: {target} moved {TRIES} times while {branch} was landing; its work is kept in {}, rerun kit merge", wt.display());
+        return Ok(1);
+    };
+    let short = &new[..new.len().min(8)];
+    let _ = writeln!(out, "merged {branch} into {target} @ {short}");
+    if opts.keep {
+        let _ = writeln!(out, "kept {} (--keep)", wt.display());
+    } else if inside {
+        let _ = writeln!(out, "kept {}: you're in it. It goes when the session ends (or `kit prune`).", wt.display());
+    } else if !run_git(root, &["merge-base", "--is-ancestor", &rev(&wt, "HEAD").unwrap_or_default(), &new]).ok() {
+        let _ = writeln!(err, "kit: {} has commits made while it landed, not in {target}; kept", wt.display());
+    } else {
+        remove_worktree(root, &wt, err);
+    }
+    Ok(0)
+}
+
+/// `branch` made ready to become `target`, which is at `old`: rebased onto it (or merged with it, when its
+/// commits are published), regenerated and checked. The commit to land, or the exit code, the reason
+/// written. `before`: what an earlier try rebased it onto; only the commits past that are the branch's.
+#[allow(clippy::too_many_arguments)]
+fn ready_git(
+    root: &Path,
+    target: &str,
+    old: &str,
+    before: Option<&str>,
+    branch: &str,
+    squash: bool,
+    message: Option<&str>,
+    wt: &Path,
+    job: &mut Job,
+    checker: &mut Checker,
+    err: &mut dyn Write,
+) -> Result<Result<String, i32>, String> {
+    let behind = !run_git(wt, &["merge-base", "--is-ancestor", old, "HEAD"]).ok();
+    let dropped = before.is_some_and(|b| !run_git(root, &["merge-base", "--is-ancestor", b, old]).ok());
     let mut merged: Option<String> = None;
-    let behind = !run_git(&wt, &["merge-base", "--is-ancestor", target, "HEAD"]).ok();
     let published_or_merges = || -> Result<bool, String> {
-        let unpushed = count(&["rev-list", "--count", range, "--not", "--remotes"])?;
-        Ok(unpushed < n || !git_check(&wt, &["rev-list", "--merges", "-n", "1", range])?.is_empty())
+        let base = git(wt, &["merge-base", old, "HEAD"]).unwrap_or_default();
+        let range = format!("{base}..HEAD");
+        let count = |args: &[&str]| -> Result<i64, String> { git_check(wt, args)?.parse::<i64>().map_err(|e| e.to_string()) };
+        let unpushed = count(&["rev-list", "--count", &range, "--not", "--remotes"])?;
+        Ok(unpushed < count(&["rev-list", "--count", &range])? || !git_check(wt, &["rev-list", "--merges", "-n", "1", &range])?.is_empty())
     };
     if behind && !squash && published_or_merges()? {
         // Published commits or merges: a rebase would rewrite pushed SHAs and drop the merges, so
         // land a merge commit instead (built without touching any working tree).
-        let r = run_git(root, &["merge-tree", "--write-tree", "--messages", target, branch]);
+        let head = rev(wt, "HEAD").unwrap_or_default();
+        let r = run_git(root, &["merge-tree", "--write-tree", "--messages", old, &head]);
         if !r.ok() {
             let _ = writeln!(
                 err,
                 "kit merge: merging {branch} into {target} conflicts; merge it by hand in the {target} checkout (`git merge --no-ff {branch}`).\n{}",
                 r.stdout
             );
-            return Ok(1);
+            return Ok(Err(1));
         }
         let tree = r.stdout.split_whitespace().next().unwrap_or("").to_string();
-        let msg = message.clone().unwrap_or_else(|| format!("Merge {branch} into {target}"));
-        let p1 = rev(root, target).unwrap_or_default();
-        let p2 = rev(&wt, "HEAD").unwrap_or_default();
-        merged = Some(git_check(root, &["commit-tree", &tree, "-p", &p1, "-p", &p2, "-m", &msg])?);
-    } else if behind {
+        let msg = message.map_or_else(|| format!("Merge {branch} into {target}"), str::to_string);
+        merged = Some(git_check(root, &["commit-tree", &tree, "-p", old, "-p", &head, "-m", &msg])?);
+    } else if behind || dropped {
         job.step(&format!("rebasing onto {target}"));
-        let r = run_git_env(&wt, &["rebase", "-q", target], &QUIET);
+        let args = match before {
+            Some(b) => vec!["rebase", "-q", "--onto", old, b],
+            None => vec!["rebase", "-q", old],
+        };
+        let r = run_git_env(wt, &args, &QUIET);
         if !r.ok() {
             let _ = writeln!(
                 err,
@@ -438,45 +566,76 @@ fn land_git(
                 r.stdout,
                 r.stderr
             );
-            return Ok(1);
+            return Ok(Err(1));
         }
     }
     if merged.is_none() {
         // Files kit-regen kept as on main during the rebase are regenerated and amended in.
-        finish_regen(&wt, err);
+        finish_regen(wt, err);
     }
-    job.step(&format!("moving {target}"));
-    let new = merged.clone().or_else(|| rev(&wt, "HEAD")).unwrap_or_default();
-    let old = rev(root, target).unwrap_or_default();
-    let holder = wts.iter().find(|x| x.branch.as_deref() == Some(target) && x.path.is_dir());
+    let new = merged.clone().or_else(|| rev(wt, "HEAD")).unwrap_or_default();
+    let checked = checker.run(wt, old, &new, || {
+        job.step("running [land] check");
+        if merged.is_some() {
+            return Err(format!("`[land] check` can't run on a merge commit, whose tree no checkout holds; land {branch} with --squash"));
+        }
+        if is_dirty(wt) {
+            return Err(format!("{} changed while it was landing", wt.display()));
+        }
+        Ok(())
+    });
+    Ok(match checked {
+        Ok(()) => Ok(new),
+        Err(why) => Err(refused(&why, target, branch, wt, err)),
+    })
+}
+
+/// Move `target` from `old` to `new`, whatever has it checked out. Ok(false): it isn't at `old` any more.
+fn move_target(root: &Path, target: &str, old: &str, new: &str, err: &mut dyn Write) -> Result<bool, String> {
+    let branch = format!("refs/heads/{target}");
+    let moved = || rev(root, &branch).as_deref() != Some(old);
     let short = &new[..new.len().min(8)];
-    if jj::is_adopted(root) && jj::binary().is_some() && holder.is_none_or(|h| h.path == root) {
+    let holder = worktrees(root).into_iter().find(|x| x.branch.as_deref() == Some(target) && x.path.is_dir());
+    if jj::is_adopted(root) && jj::binary().is_some() && holder.as_ref().is_none_or(|h| h.path == root) {
         // jj owns the main checkout: move the bookmark and carry its working-copy commit along.
-        if let Err(why) = hut_core::land::advance_with(&Tools, root, target, &new, &mut |l| {
+        return hut_core::land::advance_with(&Tools, root, target, old, new, &mut |l| {
             let _ = writeln!(err, "{l}");
-        }) {
-            let _ = writeln!(err, "kit merge: moving {target} to {short} failed: {why}");
-            return Ok(1);
-        }
-    } else if let Some(h) = holder {
-        let r = run_git_env(&h.path, &["merge", "--ff-only", "-q", &new], &QUIET);
+        })
+        .map_err(|why| format!("moving {target} to {short} failed: {why}"));
+    }
+    if moved() {
+        return Ok(false);
+    }
+    if let Some(h) = holder {
+        // git moves the branch and the files; it refuses when the branch has moved off `new`'s history.
+        let r = run_git_env(&h.path, &["merge", "--ff-only", "-q", new], &QUIET);
         if !r.ok() {
-            let _ = writeln!(err, "kit merge: fast-forwarding {target} in {} failed:\n{}", h.path.display(), r.stderr);
-            return Ok(1);
+            if moved() {
+                return Ok(false);
+            }
+            return Err(format!("fast-forwarding {target} in {} failed:\n{}", h.path.display(), r.stderr));
         }
-    } else {
-        git_check(root, &["update-ref", &format!("refs/heads/{target}"), &new, &old])?;
+        return Ok(true);
     }
-    let _ = writeln!(out, "merged {branch} into {target} @ {short}");
-    if opts.keep {
-        let _ = writeln!(out, "kept {} (--keep)", wt.display());
-    } else if inside {
-        let _ = writeln!(out, "kept {}: you're in it. It goes when the session ends (or `kit prune`).", wt.display());
-    } else {
-        remove_worktree(root, &wt, err);
+    let r = run_git(root, &["update-ref", &branch, new, old]);
+    if r.ok() {
+        return Ok(true);
     }
-    after_main_moved(root);
-    Ok(0)
+    if moved() {
+        return Ok(false);
+    }
+    Err(format!("moving {target} to {short} failed: {}", r.stderr.trim()))
+}
+
+/// `[land] check` refused: say so, and where the work still is. The exit code.
+fn refused(why: &str, target: &str, name: &str, wt: &Path, err: &mut dyn Write) -> i32 {
+    let _ = writeln!(
+        err,
+        "kit merge: {}\n{target} has not moved; {name}'s work is kept in {}. Fix it there, then rerun kit merge.",
+        why.trim_end(),
+        wt.display()
+    );
+    REFUSED
 }
 
 /// The epic rule for a jj workspace's stack, worked out before `land_stack` from what it will
@@ -520,6 +679,8 @@ fn epic_message_jj(wt: &Path, name: &str, target: &str, epic: &str, squash: bool
 /// kit's additions to the shared land: its merge drivers settle what they own, kit-regen's
 /// commands run after the squash, and notes go to `err`.
 struct KitHooks<'a> {
+    /// `[land] check`, when the integration branch is what moves.
+    guard: Option<Checker>,
     err: &'a mut dyn Write,
     job: &'a mut Job,
 }
@@ -560,6 +721,18 @@ impl StackHooks for KitHooks<'_> {
         !finish_regen_jj(wt, self.err).is_empty()
     }
 
+    fn check(&mut self, wt: &Path, old: &str, new: &str) -> Result<(), String> {
+        let Some(checker) = &mut self.guard else { return Ok(()) };
+        checker.run(wt, old, new, || {
+            self.job.step("running [land] check");
+            jj::snapshot(wt);
+            if jj::changes(wt, "@ ~ empty()", false).is_empty() {
+                return Ok(());
+            }
+            Err(format!("{} changed while it was landing", wt.display()))
+        })
+    }
+
     fn note(&mut self, line: &str) {
         let _ = writeln!(self.err, "{line}");
     }
@@ -584,7 +757,7 @@ fn merge_jj(
         let mut waiting = || {
             let _ = writeln!(err, "kit merge: another kit merge is landing {name}; waiting");
         };
-        lock_landing(wt, LAND_LOCK_WAIT, &mut waiting)
+        lock_landing(wt, lock_wait(opts.until, crate::ws::land_check::may_take(root, target)), &mut waiting)
     };
     let _lock = match lock {
         Err(_) => {
@@ -595,8 +768,7 @@ fn merge_jj(
             if wt.is_dir() && !jj::pending(wt, target, "@").is_empty() {
                 let _ = writeln!(
                     err,
-                    "kit merge: another kit merge has been landing {name} for over {}s; rerun when it is done",
-                    LAND_LOCK_WAIT.as_secs()
+                    "kit merge: another kit merge is still landing {name}; {BUSY}"
                 );
                 return 1;
             }
@@ -620,9 +792,14 @@ fn merge_jj(
             }
         }
     }
-    let stack = StackOptions { message: message.as_deref(), squash };
+    let turn = match take_turn(root, target, name, wt, opts.until, err) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+    let stack = StackOptions { message: message.as_deref(), squash, parked: opts.parked };
     let mut job = Job::start(root, "merge", name, &format!("rebasing onto {target}"));
-    let landed = land_stack(&Tools, wt, name, target, &stack, &mut KitHooks { err: &mut *err, job: &mut job });
+    let guard = main.then(|| Checker::new(root, name, opts.until));
+    let landed = land_stack(&Tools, wt, name, target, &stack, &mut KitHooks { guard, err: &mut *err, job: &mut job });
     match &landed {
         Ok(Stacked::Nothing | Stacked::AlreadyIn) => drop(job),
         Ok(Stacked::Landed(new)) => job.finish(true, &format!("landed on {target} @ {}", &new[..new.len().min(8)])),
@@ -630,6 +807,8 @@ fn merge_jj(
             let n = left.len();
             job.finish(false, &format!("conflicts in {n} change{}", if n == 1 { "" } else { "s" }));
         }
+        Ok(Stacked::Held(_)) => job.finish(false, "held: it sits on bookmarked changes that may not be its own"),
+        Ok(Stacked::Refused(_)) => job.finish(false, "[land] check refused it"),
         Err(_) => job.finish(false, "failed; kit merge says why"),
     }
     let cleanup = |out: &mut dyn Write, err: &mut dyn Write| {
@@ -670,9 +849,15 @@ fn merge_jj(
             );
             1
         }
+        Ok(Stacked::Held(why)) => {
+            let _ = writeln!(err, "kit merge: {name} not landed: {why}. Nothing was changed; the work is in {}.", wt.display());
+            REFUSED
+        }
+        Ok(Stacked::Refused(why)) => refused(&why, target, name, wt, err),
         Ok(Stacked::Landed(new)) => {
             let _ = writeln!(out, "merged {name} into {target} @ {}", &new[..new.len().min(8)]);
             cleanup(out, err);
+            drop(turn);
             if main {
                 after_main_moved(root);
             }
@@ -726,8 +911,10 @@ mod tests {
         (bin, log)
     }
 
-    /// `f` with the fake gh first on PATH.
+    /// `f` with the fake gh first on PATH, one test at a time: PATH is the whole process's.
     fn with_path<T>(bin: &Path, f: impl FnOnce() -> T) -> T {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let old = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{old}", bin.display()));
         let r = f();

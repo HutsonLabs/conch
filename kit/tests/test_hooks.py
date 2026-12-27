@@ -216,7 +216,7 @@ class StopTest(KitCase):
 
 class SubagentStopTest(KitCase):
     def stop(self, cwd, active=False, **extra):
-        r = self.kit("hook", "subagent-stop", input={"session_id": "s1", "agent_id": "a1", "cwd": str(cwd),
+        r = self.kit("hook", "subagent-stop", input={"session_id": "s1", **self.agent(cwd), "cwd": str(cwd),
                                                      "stop_hook_active": active, **extra})
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else None

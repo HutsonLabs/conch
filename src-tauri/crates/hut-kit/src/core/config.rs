@@ -157,6 +157,11 @@ pub struct Land {
     pub gate: Option<String>,
     pub enqueue: Option<String>,
     pub ledger: Option<String>,
+    /// Commands that must pass on the exact tree about to land before `kit merge`, the stop hooks or
+    /// `kit push` let the integration branch move (ws/land_check.rs). Off by default.
+    pub check: OneOrMany,
+    /// Seconds all of `check` may take together (default 60).
+    pub check_timeout: Option<u64>,
     /// `pr = true`: `kit merge` and the stop hooks push a worktree's branch to origin and open a
     /// draft PR into the integration branch, instead of landing it there (core/integration.rs
     /// `lands_by_pr`). Off by default.
