@@ -931,6 +931,8 @@ mod tests {
 
     #[test]
     fn pr_flow_pushes_a_git_branch_and_opens_a_draft_pr() {
+        // Guard tests swap git's global config for a file they delete; a push that reads it then fails.
+        let _env = crate::hooks::guard::tests::env_lock();
         let (t, root) = testrepo::repo("kit-pr-git");
         let origin = bare_origin(&t.0, &root);
         std::fs::write(root.join(".devkit.toml"), "[land]\npr = true\n").unwrap();
@@ -959,6 +961,8 @@ mod tests {
         if crate::core::jj::binary().is_none() {
             return; // jj isn't installed: the jj half can't run here
         }
+        // Guard tests swap git's global config for a file they delete; a push that reads it then fails.
+        let _env = crate::hooks::guard::tests::env_lock();
         let (t, root) = testrepo::repo("kit-pr-jj");
         let origin = bare_origin(&t.0, &root);
         // jj reads its identity from this config (kit's own jj calls inherit the environment).
