@@ -1377,14 +1377,16 @@ impl ReleaseFixture {
             format!(
                 "#!/bin/sh\necho \"cargo $*\" >> '{log}'\n\
                  [ \"$1\" = tauri ] && exit 1\n\
+                 out=release/conch-server\n\
                  while [ $# -gt 0 ]; do\n\
                  \x20 if [ \"$1 $2\" = '--profile kit' ]; then\n\
+                 \x20   out=kit/kit\n\
                  \x20   mkdir -p \"$CARGO_TARGET_DIR/kit\" && printf 'placeholder kit\\n' > \"$CARGO_TARGET_DIR/kit/kit\"\n\
                  \x20 fi\n\
                  \x20 if [ \"$1\" = --target ]; then\n\
-                 \x20   mkdir -p \"$CARGO_TARGET_DIR/$2/release\"\n\
-                 \x20   printf 'placeholder %s\\n' \"$2\" > \"$CARGO_TARGET_DIR/$2/release/conch-server\"\n\
-                 \x20   chmod +x \"$CARGO_TARGET_DIR/$2/release/conch-server\"\n\
+                 \x20   mkdir -p \"$CARGO_TARGET_DIR/$2/${{out%/*}}\"\n\
+                 \x20   printf 'placeholder %s\\n' \"$2\" > \"$CARGO_TARGET_DIR/$2/$out\"\n\
+                 \x20   chmod +x \"$CARGO_TARGET_DIR/$2/$out\"\n\
                  \x20 fi\n\
                  \x20 shift\n\
                  done\nexit 0\n",
