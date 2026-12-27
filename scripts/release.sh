@@ -195,7 +195,8 @@ step_sign() {
   codesign --force --sign "$SIGNING_IDENTITY" --identifier "$HOLD_ID" \
     --options runtime --timestamp --entitlements "$ROOT/src-tauri/entitlements.plist" "$HOLD"
   codesign --verify --strict "$HOLD"
-  codesign -d -r- "$HOLD" 2>&1 | grep -qF "identifier \"$HOLD_ID\" and anchor apple generic" \
+  # Not `grep -q`: it quits at the match, and codesign's next write then fails the pipe (pipefail).
+  codesign -d -r- "$HOLD" 2>&1 | grep -F "identifier \"$HOLD_ID\" and anchor apple generic" >/dev/null \
     || { echo "hold helper's designated requirement is not by identifier + Developer ID:" >&2; codesign -d -r- "$HOLD" >&2; exit 1; }
   echo "==> signed the hold helper as $HOLD_ID"
   sign_kit
