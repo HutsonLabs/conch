@@ -1,7 +1,7 @@
 {
   "name": "conch-process-dock",
   "version": "0.1.0",
-  "description": "Turns a backgrounded dev server (`cmd &`, run_in_background) into a managed process: its live log in a pane, ready detection, Restart / Stop, and dock_* tools for the model",
+  "description": "Turns a backgrounded dev server (`cmd &`, run_in_background) into a managed process: ready detection, Restart / Stop in Conch's sidebar, and dock_* tools for the model",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

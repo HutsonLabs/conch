@@ -7,52 +7,48 @@ the Conch parts stay quiet and the rest still works.
 
 | Mod | What it does |
 | --- | --- |
-| `conch-status-bridge` | Tells Conch what this pane's Claude is doing (`conch status working\|blocked\|done\|error`, with `--kind permission\|question`; blocked too while another mod's pane waits on the person, collision-guard's Allow / Deny), a tinted status band (state · current tool · elapsed), a `conch ● working` status line, and a Turn timeline pane (`/timeline`) that opens as a turn starts. |
-| `conch-pane-mentions` | `@pane:<name>` attaches another Conch pane's screen (`conch read`) to the prompt: each pane has a unique name (its title, then its folder, then its id's tail), autocomplete from `conch panes --json`, a chip as the mention is typed and after it is sent, and a live preview pane that opens on send (`/pane-preview` lists the panes, `/pane-preview <name>` shows one). |
-| `conch-process-dock` | A backgrounded dev server (`npm run dev &`, `run_in_background`) runs as a managed process instead, named for what it runs (`dev`, `http.server :8765`): its log pane opens as it is taken over, ready detection, a chip row with Restart / Stop, pid and uptime, a status line entry, and `dock_start` / `dock_wait` / `dock_log` / `dock_stop` tools (`/dock`). A reload of the mod ends the processes it held (Claude Code's rule for `$.process.open`); the new load starts again what was up. |
-| `conch-collision-guard` | Journals every edit to `~/.conch/mods/edits.jsonl` under the session's title; an edit to a file another session changed in the last 30 minutes waits for Allow / Deny on an amber band, with the other session's change in a pane (or, where none fits, the engine's question and the diff a line to a row); the band then says what was decided. A background session no one watches pauses the edit once and says so. |
-| `conch-cache-keeper` | A meter band: context used, the 5-hour and weekly limits (a window the engine doesn't report is left out), the prompt cache's countdown (seconds under ten minutes; a 1-hour cache too), and a toast before it goes cold; `/cache-keeper` (`/meters`) opens a Usage pane. |
-| `conch-touch-map` | Every file the session read, edited or created (Bash's plain reads and writes too: `cat f`, `> f`, `>> f`, `tee f`, `sed -i … f`), each with its last action, in a pane that opens at the first file (`/touched`), and `R n · E n · C n` above the prompt. |
-| `conch-secret-shield` | Denies shell commands that would print a secret into the transcript (`kit secret get X` uncaptured, `cat .env`, `printenv`), masks credentials in tool output; a red band on a deny, a toast on a mask, a status line count, `/shield` log. |
-| `conch-detach` | `/detach` hands the conversation to a detached Conch agent that resumes it (`conch agent run --resume <session>`; a handoff brief via `--prompt-file` where conch is older) and opens a pane that follows its output; Open shows it in a new Conch pane, Follow here. |
-| `conch-kit-guard` | What kit's guard says about git and jj in a jj repo, shown: a git write (or a jj command that would open an editor) is denied with kit's own reason, the deny row offering the jj command to Use (into the prompt), Copy or Dismiss, and the guard's pane opening on a deny. The rules are kit's alone: the mod asks `kit hook guard --explain` about a command that names git or jj, and lists `--rules` in `/kit-guard`; where kit is too old to say, or in a subagent (whose folder a mod isn't told), kit's own hook decides as ever. Also a session banner of kit machines, secret names and the repo's jj change that folds to a line after a moment or at the first prompt. A no-op where kit is not installed. |
-| `conch-kit-desk` | Off until turned on. kit beside the chat: a new `kit trace` pin is announced with Work on this, which puts it in the prompt to read and send; landings (`kit merge`, the stop hooks' too), `kit release`, `kit verify` and `kit run` show a row while they go and for half a minute after (`kit jobs`); `/kit-desk` opens a pane of pins, jobs and what the session has to work with (release, trace, and the machines and secret names unless `conch-kit-guard` shows them). A reply over kit's length cap is folded where it stands, with Show all, and Claude is not asked to write it again; kit still saves it to `.responses/`. A no-op where kit is not installed, and in `claude -p`. |
-| `conch-handoff` | Off until turned on. Hands a long conversation to a fresh chat with nobody asked: from 300k tokens (or 60% of the window, if that is first) no new subagent starts and the turn may end; a turn still running at 75% is ended between two steps. Claude then writes a handoff, the mod checks it, adds what it counted (messages, files touched, skills, links, tools, running subagents), saves it to `~/.conch/mods/handoff/<project>/` (kept 14 days), starts a fresh chat in the same pane and sends it there. Running subagents move along and report to the new chat. It repeats until `/handoff off`; `/handoff` says where it stands, `/handoff now` does one at once. The numbers are the plugin's options (`start_tokens`, `start_percent`, `latest_percent`, `keep_days`). Only in a terminal session. |
-| `conch-chat` | Off until turned on. The session as a chat in Conch's window: a Chat / Terminal switch in the top bar, the conversation (Markdown, tool calls with their diffs), a prompt box with `/command` and `@file` completion, Stop, and Claude's questions. Permissions are answered in the terminal. In `claude agents` too, for the session a tab has open. The terminal keeps running underneath. Draws nothing in the terminal itself. |
+| `conch-status-bridge` | Tells Conch what this pane's Claude is doing (`conch status working\|blocked\|done\|error`, with `--kind permission\|question`; blocked too while an edit collision-guard holds waits on the person), and the turn's timeline for the Turn card. |
+| `conch-pane-mentions` | `@pane:<name>` attaches another Conch pane's screen (`conch read`) to the prompt: each pane has a unique name (its title, then its folder, then its id's tail), with autocomplete from `conch panes --json`. A pane that can't be read is said on the card, and to Claude in the prompt's context. |
+| `conch-process-dock` | A backgrounded dev server (`npm run dev &`, `run_in_background`) runs as a managed process instead, named for what it runs (`dev`, `http.server :8765`): ready detection, Restart / Stop, pid and uptime on its line of the Activity card, and `dock_start` / `dock_wait` / `dock_log` / `dock_stop` tools for Claude (ask it for a log). A reload of the mod ends the processes it held (Claude Code's rule for `$.process.open`); the new load starts again what was up. |
+| `conch-collision-guard` | Journals every edit to `~/.conch/mods/edits.jsonl` under the session's title; an edit to a file another session changed in the last 30 minutes waits for Allow / Deny on its card, or, where no window shows one, in Claude Code's own dialog (Show diff puts the other session's change in the transcript). A background session no one watches pauses the edit once and says so. |
+| `conch-cache-keeper` | The Usage card's rings: context used, the 5-hour and weekly limits (a window the engine doesn't report is left out), and the prompt cache's countdown (a 1-hour cache too). |
+| `conch-touch-map` | Every file the session read, edited or created (Bash's plain reads and writes too: `cat f`, `> f`, `>> f`, `tee f`, `sed -i … f`), each with its last action. |
+| `conch-secret-shield` | Denies shell commands that would print a secret into the transcript (`kit secret get X` uncaptured, `cat .env`, `printenv`) and masks credentials in tool output; its card counts both and lists them. |
+| `conch-detach` | `/detach` hands the conversation to a detached Conch agent that resumes it (`conch agent run --resume <session>`; a handoff brief via `--prompt-file` where conch is older). Its card says how the agent is doing. |
+| `conch-kit-guard` | What kit's guard says about git and jj in a jj repo: a git write (or a jj command that would open an editor) is denied with kit's own reason, and the Activity card offers the jj command to Use (into the prompt), Copy or Dismiss. The rules are kit's alone: the mod asks `kit hook guard --explain` about a command that names git or jj; where kit is too old to say, or in a subagent (whose folder a mod isn't told), kit's own hook decides as ever. A no-op where kit is not installed. |
+| `conch-kit-desk` | Off until turned on. kit beside the chat: Merge, Push and Release on the Quick Actions card each ask this session's Claude to run `kit merge`, `kit push` or `kit release` (Release asks twice, and shows only in a repo whose `.devkit.toml` says how), so a conflict or a failed check is dealt with in the chat; landings, `kit release`, `kit verify` and `kit run` show there while they go and for half a minute after (`kit jobs`). A new `kit trace` pin is on the Activity card with Work on this, which puts it in the prompt to read and send. A no-op where kit is not installed, and in `claude -p`. |
+| `conch-handoff` | Off until turned on. Hands a long conversation to a fresh chat with nobody asked: from 300k tokens (or 60% of the window, if that is first) no new subagent starts and the turn may end; a turn still running at 75% is ended between two steps. Claude then writes a handoff, the mod checks it, adds what it counted (messages, files touched, skills, links, tools, running subagents), saves it to `~/.conch/mods/handoff/<project>/` (kept 14 days), starts a fresh chat in the same pane and sends it there. Running subagents move along and report to the new chat. It repeats until `/handoff off`; `/handoff` says where it stands, `/handoff now` (Handoff on the Quick Actions card) does one at once. The numbers are the plugin's options (`start_tokens`, `start_percent`, `latest_percent`, `keep_days`). Only in a terminal session. |
+| `conch-chat` | Off until turned on. The session as a chat in Conch's window: a Chat / Terminal switch in the top bar, the conversation (Markdown, tool calls with their diffs), a prompt box with `/command` and `@file` completion, Stop, and Claude's questions. Permissions are answered in the terminal. In `claude agents` too, for the session a tab has open. The terminal keeps running underneath. |
 
-Panes a mod opens by itself (the timeline on a turn, the dock on a takeover,
-the touch map on its first file, the guard on a deny) are opened unasked:
-Claude Code places them from 144 columns (110 once the person has opened that
-pane), and narrower they wait undrawn while the band carries the news. One
-the person closed stays closed for the session; its command opens it again,
-asked, at any width, and brings it to the front (`focus`). Panes the person
-asks for (the preview on a prompt with `@pane:`, the follow pane after
-`/detach`) open at any width.
+The mods draw nothing in the terminal: no rows above the prompt, no panes, no
+toasts and no status line entry (but a background session's name, below). What
+Claude Code itself shows of them stays: a deny and its reason, `@pane:` in its
+suggestion list, the answers of `/detach` and `/handoff`, and collision-guard's
+question where no card can ask it.
 
 ## In Conch's sidebar
 
-While a Conch window that has the card sidebar shows the session's pane, each
-mod's card there (ui/src/claudeModsBar.js) stands in for what it draws in the
-terminal: its rows above the prompt, its status line entry and the panes it
-opens by itself are left out. Only the drawing moves; denies, masking, the
-journal, handoffs and tools work the same, and a command typed for a pane
-(`/timeline`, `/touched`, `/dock`…) still opens it.
+A Conch window that shows the session's pane has the mods' cards beside it
+(ui/src/claudeModsBar.js). Status bridge, secret shield, cache keeper (Usage),
+detach and collision guard have one each. Two are shared: **Quick Actions**
+(Handoff from `conch-handoff`; Merge, Push and Release from `conch-kit-desk`)
+and **Activity**, a line each for kit guard's last deny, kit desk's pins, the
+process dock, the touch map and `@pane:`, there only while it has something to
+say, and opening to its detail.
 
 Each mod holds `conch mod link <mod>` open for its session
-(`shared/sidebar.ts`): reports go in as JSON lines, and out come whether a card
-stands in for it (`shown`) and the card's buttons (`act`). The host's
+(`shared/sidebar.ts`): reports go in as JSON lines, and out come whether a window
+shows its card (`shown`, which collision-guard asks by) and the card's buttons (`act`). The host's
 conch-server, or the app for its own machine's panes, connects to those links
 (src-tauri/crates/conch-server/src/mods.rs; the messages and the rule are
 hut-proto's `mods.rs`), so it works for local panes, over SSH and in `conch
-web`. The terminal has the mod back whenever no window shows its card: outside
-Conch, with an older Conch at either end, and when the window or its connection goes, at once
-where the connection ends and within 15 seconds where it just goes quiet.
+web`.
 
 On an iPad the button and the sidebar are the Mac's, closed until asked for. On
 a phone the Claude button is on the session screen, under ⋯, and opens a sheet
 with Chat / Terminal, Mods settings and the cards (ui/src/mobileMods.js); Settings ›
-Claude mods there switches a connected server's mods. The cards stand in for the
-terminal only while that screen is up, and an edit collision-guard holds opens
+Claude mods there switches a connected server's mods. The cards count as
+shown only while that screen is up, and an edit collision-guard holds opens
 the sheet by itself.
 
 A session in `claude agents` runs under Claude Code's own daemon, in no pane.
@@ -65,15 +61,14 @@ no card there: the session is detached already. Settings › Claude mods can als
 turn the agent view off on a host (Claude Code's `disableAgentView`).
 
 An edit collision-guard holds is answered where the person is: on the card
-(which opens the sidebar if it was closed), moving to the terminal's pane if the
-window goes and back when it returns. After 15 minutes on a card the terminal
-asks as well, since the engine lets a tool call's hook wait on anything else for
-only 20. A narrow terminal's question is Claude Code's own dialog, which only
-the terminal can answer; the card then says so.
+(which opens the sidebar if it was closed), or in Claude Code's own dialog when
+the window goes. After 15 minutes on a card the dialog asks instead, since the
+engine lets a tool call's hook wait on anything else for only 20. Only the
+terminal can answer that dialog; the card then says so.
 
 A report carries no secret's value: every text in it goes through
 `$.session.redact` first, a screen attached with `@pane:` is counted and never
-sent, and kit's secrets are a number.
+sent.
 
 ## The chat view
 
@@ -153,9 +148,8 @@ binary when nothing working is there. The newest version on the host keeps the
 link: an older client's server may take it, and the newer one takes it back. A
 mod that finds a `conch` without `mod link` asks again every 30 seconds.
 
-They stay separate plugins rather than one: Claude Code gives each plugin one row
-above the prompt, one status line and one on/off switch, and each mod draws its
-own row and has its own switch in Settings › Claude mods.
+They stay separate plugins rather than one: Claude Code gives each plugin one
+on/off switch, and each mod has its own in Settings › Claude mods.
 
 By hand, from a checkout: `claude --plugin-dir claude-mods/plugins/<mod>`
 (repeat the flag for several), or the two commands above with this folder.

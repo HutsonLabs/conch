@@ -11,27 +11,23 @@
 // box and pi (pi unreachable), so /view/phone shows what the mockups draw and
 // the tests pin. Every call that names a server (`conn`) is answered from it.
 // The shell is scripted (a handful of read-only commands), not a real one:
-// the page may be open on another device on the LAN. Its `claude mod <n>`
-// plays a Claude Code mod's scene (mods.ts): all of it drawn inside Claude
-// Code's TUI in this one pane, only what Claude Code 2.1.353's mod API can
-// draw (where a mod's own pane sits follows the terminal's width: mods.ts
-// seat()), with the light touches a mod gives the app's
-// chrome (the tab's title, progress and marks, program status) and a
-// detached agent in the agents list; the scene shows in the Sessions view.
-// Settings › Claude mods turns the mods on and off here (claude_mods_list /
-// claude_mods_set, in memory, the shape src-tauri's answers), and the
-// shell's `claude mods` and `claude mod <n>` go by the same switches. Its
-// host picker lists This Mac and the connected servers (studio, box), each
-// with mods of its own. `claude mods live` plays one session with every mod
-// that's on running together (1–9 and 0 turn them on and off as it plays), in
+// the page may be open on another device on the LAN. Its `claude mods
+// live` plays a Claude Code session with every mod that's on at work
+// (mods.ts): the mods report to their cards in the app's sidebar, and give
+// its chrome the light touches a mod does (the tab's title, progress and
+// marks, program status, a detached agent in the agents list); the session
+// shows in the Sessions view. 1–9 and 0 turn mods on and off as it plays, in
 // this Mac's Claude Code look (deviceLook: ~/.claude's theme, status line,
-// mode, output style).
+// mode, output style). Settings › Claude mods turns them on and off here too
+// (claude_mods_list / claude_mods_set, in memory, the shape src-tauri's
+// answers), and the shell's `claude mods` list follows. Its host picker lists
+// This Mac and the connected servers (studio, box), each with mods of its own.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
 import { homedir } from "node:os";
-import { idleReports, isLiveCommand, type Look, type ModReport, MODS, modOff, modsMenu, parseModCommand, playLive, playMods, type Player, SNAPSHOT } from "./mods.ts";
+import { idleReports, isLiveCommand, type Look, type ModReport, MODS, modsMenu, playLive, type Player, SNAPSHOT } from "./mods.ts";
 import { DemoChat } from "./chat.ts";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
@@ -224,11 +220,10 @@ function runCommand(line: string, cwd: string, off: Set<string> = new Set()): st
     }
     case "claude":
       if (args[0] === "mods") return modsMenu(off);
-      if (args[0] === "mod") return `usage: claude mod <1-${MODS.length}> | claude mod all (claude mods lists them)\r\n`;
       return CLAUDE;
     case "help":
       return "A demo shell. Try: ls, cat <file>, git status|log|branch|diff, claude, pwd, clear.\r\n" +
-        "Claude Code mods for Conch: claude mods lists them, claude mod <n> plays one, claude mod all plays every one that's on, claude mods live runs them together.\r\n";
+        "Claude Code mods for Conch: claude mods lists them, claude mods live runs them together in one session.\r\n";
     default:
       return `${cmd}: not in this demo shell (type help)\r\n`;
   }
@@ -462,11 +457,8 @@ export function backend(ctx: Ctx) {
       report(sh, idleReports(on).map((r) => had.get(r.id) ?? r));
     }
   };
-  function play(sh: Shell, from: number, auto: boolean | "live") {
+  function play(sh: Shell) {
     const on = onIn(sh);
-    // A single scene's mods say their at-rest state; status bridge follows
-    // the scene's own 7501 records. The live session reports for itself.
-    if (auto !== "live") report(sh, idleReports(on));
     const io = {
       cols: () => sh.cols,
       rows: () => sh.rows,
@@ -474,9 +466,6 @@ export function backend(ctx: Ctx) {
       delay,
       status: (records: unknown[]) => {
         ctx.emit(`pty://status/${sh.id}`, { gen: sh.gen, records });
-        const rec = (records as { state: string; title: string | null; msg: string | null }[])[0];
-        if (auto === "live" || !rec || !sh.reports) return;
-        report(sh, sh.reports.map((r) => (r.id === "conch-status-bridge" ? { ...r, state: rec.state, title: rec.title, detail: rec.msg, since: Date.now() } : r)));
       },
       mods: (mods: ModReport[], now: number) => report(sh, mods, now),
       detach: (row: unknown) => detached.push(row),
@@ -485,9 +474,7 @@ export function backend(ctx: Ctx) {
       },
     };
     const isOnHere = (n: number) => on(MODS[n - 1]?.id ?? "");
-    const player = auto === "live"
-      ? playLive(io, ctx.look ?? deviceLook(), isOnHere, (n) => void H.claude_mods_set({ name: MODS[n - 1].id, enabled: !isOnHere(n), conn: sh.conn ?? undefined }), (id) => !!sh.cards?.includes(id))
-      : playMods(io, from, auto, isOnHere);
+    const player = playLive(io, ctx.look ?? deviceLook(), isOnHere, (n) => void H.claude_mods_set({ name: MODS[n - 1].id, enabled: !isOnHere(n), conn: sh.conn ?? undefined }), (id) => !!sh.cards?.includes(id));
     sh.player = player;
     player.done
       .catch((e) => console.error("demo: mods scene failed", e))
@@ -583,11 +570,12 @@ export function backend(ctx: Ctx) {
       } else if (mod === "conch-kit-guard") change((r) => ({ ...r, deny: null }));
       else if (mod === "conch-kit-desk") change((r) => ({ ...r, pins: r.pins.map((p: any) => (p.id === target ? { ...p, isNew: false } : p)) }));
       else if (mod === "conch-handoff" && (action === "on" || action === "off")) change((r) => ({ ...r, isOff: action === "off" }));
+      else if (mod === "conch-handoff" && action === "now") change((r) => ({ ...r, count: r.count + 1, file: "20261222-120000-7d2f0c1e.md" }));
       else return false;
       return true;
     },
-    // The mods the page draws cards for: the live session leaves those out
-    // of its terminal, as the mods themselves do.
+    // The mods the page draws cards for: the live session's collision guard
+    // asks on its card then, else in Claude Code's own dialog.
     claude_mods_shown: ({ termId, mods }) => {
       const sh = shells.get(termId);
       const was = JSON.stringify(sh?.cards ?? null);
@@ -710,35 +698,13 @@ export function backend(ctx: Ctx) {
           sh.line = "";
           if (isLiveCommand(line)) {
             out(sh, `\r\n${OSC("C")}`);
-            play(sh, 1, "live");
+            play(sh);
             continue;
           }
-          const mod = parseModCommand(line);
-          const off = offIn(sh);
-          const isOn = (n: number) => onIn(sh)(MODS[n - 1]?.id ?? "");
-          // An off mod isn't played: it says where to turn it on. `all`
-          // passes over the off ones, and says which.
-          const refusal =
-            mod && mod !== "usage" && !mod.auto && !isOn(mod.from) ? modOff(mod.from)
-            : mod && mod !== "usage" && mod.auto && off.size === MODS.length ? "Every mod is off. Turn some on in Settings → Claude mods.\r\n"
-            : null;
-          if (mod && mod !== "usage" && !refusal) {
-            const skipped = mod.auto ? MODS.filter((m) => off.has(m.id)).map((m) => m.name) : [];
-            if (skipped.length) {
-              out(sh, `\r\n\x1b[2mSkipping what's off: ${skipped.join(", ")} (Settings → Claude mods)\x1b[0m`);
-              // A moment to read it before the alternate screen covers it.
-              const at = sh;
-              setTimeout(() => { out(at, `\r\n${OSC("C")}`); play(at, mod.from, mod.auto); }, 1200 * (ctx.speed ?? 1));
-              continue;
-            }
-            out(sh, `\r\n${OSC("C")}`);
-            play(sh, mod.from, mod.auto);
-            continue;
-          }
-          out(sh, `\r\n${OSC("C")}${refusal ?? runCommand(line, sh.cwd, off)}${OSC("D;0")}${PROMPT(sh.cwd)}`);
+          out(sh, `\r\n${OSC("C")}${runCommand(line, sh.cwd, offIn(sh))}${OSC("D;0")}${PROMPT(sh.cwd)}`);
           // `claude mods`: the host's Claude Code and its mods, at rest, in
           // Conch's chrome (the Claude button, the card sidebar).
-          if (!refusal && /^claude mods$/.test(line.trim().replace(/\s+/g, " "))) report(sh, idleReports(onIn(sh)));
+          if (/^claude mods$/.test(line.trim().replace(/\s+/g, " "))) report(sh, idleReports(onIn(sh)));
         } else if (ch === "\x7f") {
           if (sh.line) {
             sh.line = sh.line.slice(0, -1);

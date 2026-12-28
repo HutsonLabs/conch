@@ -17,13 +17,6 @@ const SITE = {
   },
 } as const
 
-const PANE = {
-  plugin: 'conch-touch-map',
-  component: 'Pane',
-  requestId: 'touch-map',
-  props: { title: 'Touched', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
-} as const
-
 function machine(on: On, opened: { id: string; focus?: true }[] = []) {
   const clock = mock.clock(on, { now: 1_000_000 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -47,10 +40,14 @@ function machine(on: On, opened: { id: string; focus?: true }[] = []) {
   return clock
 }
 
-const texts = async (site: { findAll: (q: { type: 'Text' }) => Promise<{ text: string }[]> }) => (await site.findAll({ type: 'Text' })).map(t => t.text)
+type Row = { path: string; kinds: string[]; note: string; count: number }
+// What the card was last told of each file.
+const filesOf = (link: { reports: Record<string, unknown>[] }): Row[] =>
+  ((link.reports.at(-1)?.files ?? []) as Row[]).map(({ path, kinds, note, count }) => ({ path, kinds, note, count }))
 
 test('reads, edits and creations are counted with a note each, failures are not', async ($, on) => {
-  machine(on)
+  const link = mockLink(on)
+  const clock = machine(on)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' })
   await $.tool.call({ tool: 'Read', file_path: '/w/missing.ts' })
@@ -58,47 +55,28 @@ test('reads, edits and creations are counted with a note each, failures are not'
   await $.tool.call({ tool: 'Write', file_path: '/w/new.ts', content: 'z\nz\nz' })
   await $.tool.call({ tool: 'Write', file_path: '/w/old.ts', content: 'z' })
   await $.tool.call({ tool: 'Bash', command: 'ls' })
-
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const band = await $.ui.mount({ ...SITE, component: 'AbovePrompt', surface })
-    const line = (await band.find({ type: 'Text' }))?.text ?? ''
-    expect(line).toBe('  R 1 · E 2 · C 1 · /touched Review 3')
-    expect(line).not.toContain('⌘')
-    await band.unmount()
-
-    const pane = await $.ui.mount({ ...PANE, surface })
-    const rows = await texts(pane)
-    expect(rows[0]).toBe('3 files · R 1 · E 2 · C 1')
-    expect(rows).toContain('✎ old.ts')
-    expect(rows).toContain('  rewritten · 1 lines')
-    expect(rows).toContain('✚ new.ts')
-    expect(rows).toContain('  new · 3 lines')
-    expect(rows).toContain('✎ a.ts')
-    expect(rows).toContain('  +2 −1 · 2×')
-    await pane.unmount()
-  }
+  await settle(clock)
+  const files = filesOf(link)
+  expect(files.length).toBe(3)
+  expect(files).toContainEqual({ path: 'old.ts', kinds: ['edited'], note: 'rewritten · 1 lines', count: 1 })
+  expect(files).toContainEqual({ path: 'new.ts', kinds: ['created'], note: 'new · 3 lines', count: 1 })
+  expect(files).toContainEqual({ path: 'a.ts', kinds: ['read', 'edited'], note: '+2 −1', count: 2 })
 })
 
 test('Bash reads and writes are counted where the command says them plainly', async ($, on) => {
-  machine(on)
+  const link = mockLink(on)
+  const clock = machine(on)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Bash', command: 'cat README.md | head -n 5 && echo done >> log.txt' })
   await $.tool.call({ tool: 'Bash', command: "sed -i '' 's/a$/b/' src/x.ts; echo hi > out/new.txt 2>&1" })
 
-  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const rows = await texts(pane)
-  expect(rows).toContain('◎ README.md')
-  expect(rows).toContain('  bash cat')
-  expect(rows).toContain('✎ log.txt')
-  expect(rows).toContain('  bash >>')
-  expect(rows).toContain('✎ src/x.ts')
-  expect(rows).toContain('  bash sed -i')
-  expect(rows).toContain('✚ out/new.txt')
-  await pane.unmount()
-
-  const band = await $.ui.mount({ ...SITE, component: 'AbovePrompt', surface: 'terminal' })
-  expect((await band.find({ type: 'Text' }))?.text).toContain('· 4 by Bash')
-  await band.unmount()
+  await settle(clock)
+  expect(filesOf(link).map(f => [f.path, f.kinds[0], f.note]).sort()).toEqual([
+    ['README.md', 'read', 'bash cat'],
+    ['log.txt', 'edited', 'bash >>'],
+    ['out/new.txt', 'created', expect.stringContaining('bash >')],
+    ['src/x.ts', 'edited', 'bash sed -i'],
+  ])
 })
 
 test('what Bash parsing leaves out: expansions, devices, fds, options', () => {
@@ -114,85 +92,24 @@ test('what Bash parsing leaves out: expansions, devices, fds, options', () => {
   expect(bashTouches('sed -i -e s/x/y/ one.txt two.txt', '/w', there).map(t => t.path)).toEqual(['/w/one.txt', '/w/two.txt'])
 })
 
-test('the first touched file opens the map by itself, once', async ($, on) => {
-  const opened: { id: string; focus?: true }[] = []
-  machine(on, opened)
-  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' })
-  await $.tool.call({ tool: 'Read', file_path: '/w/b.ts' })
-  expect(opened).toEqual([{ id: 'touch-map' }])
-})
-
-test('nothing touched draws no band', async ($, on) => {
-  machine(on)
-  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  const band = await $.ui.mount({ ...SITE, component: 'AbovePrompt', surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: /R \d/ })).toBeUndefined()
-  await band.unmount()
-})
-
-test('/touched opens the pane, asked, at the front', async ($, on) => {
-  const opened: { id: string; focus?: true }[] = []
-  machine(on, opened)
-  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  const ran = await $.command.run({ command: 'touch-map', args: '' } as never)
-  expect(ran.text).toBe('Touch map opened: 0 read, 0 edited, 0 created.')
-  expect(opened).toEqual([{ id: 'touch-map', focus: true }])
-})
-
-test('in Conch\'s sidebar: the card hears of every file, and the terminal draws no row and opens no pane', async ($, on) => {
+test('in Conch\'s sidebar: the card hears of every file, and the terminal of none', async ($, on) => {
   const link = mockLink(on)
   const opened: { id: string; focus?: true }[] = []
-  const closed: string[] = []
-  on('ui.close', (_, e) => {
-    closed.push(e.id)
-
-    return { value: undefined }
-  })
   const clock = machine(on, opened)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await settle(clock)
   expect(link.opened).toEqual([['conch', 'mod', 'link', 'conch-touch-map']])
   expect(link.reports.at(-1)).toEqual({ total: 0, files: [] })
 
-  // No card yet: the terminal has it all.
   await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' })
   await settle(clock)
-  expect(opened).toEqual([{ id: 'touch-map' }])
   expect(link.reports.at(-1)).toMatchObject({ total: 1, files: [{ path: 'a.ts', kinds: ['read'], count: 1 }] })
-  const row = async () => {
-    const band = await $.ui.mount({ ...SITE, component: 'AbovePrompt', surface: 'terminal' })
-    const found = await band.find({ type: 'Text', text: /R \d/ })
-    await band.unmount()
-
-    return found
-  }
-  expect(await row()).toBeDefined()
-
-  // A card stands in: the row goes, and the pane the mod opened itself.
-  link.shown(true)
-  await settle(clock)
-  expect(await row()).toBeUndefined()
-  expect(closed).toEqual(['touch-map'])
   await $.tool.call({ tool: 'Read', file_path: '/w/b-sk-abc123.ts' })
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ total: 2 })
   // Nothing that reads as a credential leaves in a report.
   expect(JSON.stringify(link.reports)).not.toContain('sk-abc123')
-
-  // The person's own ask still opens it.
-  await $.command.run({ command: 'touch-map', args: '' } as never)
-  expect(opened.at(-1)).toEqual({ id: 'touch-map', focus: true })
-
-  // The window goes, or the link does: back in the terminal.
-  link.shown(false)
-  await settle(clock)
-  expect(await row()).toBeDefined()
-  link.shown(true)
-  await settle(clock)
-  link.end()
-  await settle(clock)
-  expect(await row()).toBeDefined()
+  expect(opened).toEqual([])
 })
 
 test('under a conch without `mod link`, or in no pane of its own, nothing is linked', async ($, on) => {

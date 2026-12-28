@@ -1,7 +1,7 @@
 {
   "name": "conch-touch-map",
   "version": "0.1.0",
-  "description": "A live pane of every file this session read, edited or created, and an R · E · C count above the prompt",
+  "description": "Every file this session read, edited or created, in Conch's sidebar",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

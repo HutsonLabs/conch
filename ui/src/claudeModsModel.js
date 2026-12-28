@@ -12,7 +12,7 @@
 // (terminals.js wire → setModReports; `now` is the host's clock). The design
 // site's demo backend sends the same from its scenes (design/app/demo.ts,
 // design/app/mods.ts). Back go the mods this page draws ([shownMods],
-// claudeModsSay.js: a mod with a card leaves the terminal) and a card's
+// claudeModsSay.js) and a card's
 // button (claude_mod_action). Everything in a report is a pane's program's
 // word: it is drawn as text and never as markup.
 //
@@ -32,10 +32,8 @@
 //                           inTurn, turnAt, marks: [{ at, state, label }], model, version }
 //   conch-kit-guard       { state, repo, path, change, deny: { command, jj, at } | null,
 //                           decisions: [{ command, jj, at }], machines, secrets }
-//   conch-kit-desk        { repo, release, trace, machines?, secrets?, pins: [{ id, page, target, text, at, isNew }],
-//                           hasJobs, jobs: [{ kind, name, state, note, startedAt, finishedAt }],
-//                           replies: [{ over, path }] } (machines and secrets, counts, only where
-//                         kit guard's banner isn't there to have them)
+//   conch-kit-desk        { repo, actions: [merge|push|release], pins: [{ id, page, target, text, at, isNew }],
+//                           jobs: [{ kind, name, state, note, startedAt, finishedAt }] }
 //   conch-secret-shield   { blocked, masked, alert, events: [{ kind, text, tool, at }] }
 //   conch-collision-guard { pending: { path, by, session, tool, mins, stat, diff: [line], inTerminal } | null,
 //                           last: { verdict, path, by, at } | null }
@@ -49,7 +47,7 @@
 //   conch-pane-mentions   { draft, attached: [{ pane, desc, lines }], problem }
 //   conch-detach          { agent: { id, label, status, last } | null }
 //   conch-handoff         { phase, isOff, blocked, usedK, windowK, startK, latestK, count, held,
-//                           file, keepDays } (phase: its types' Phase, watching / draining /
+//                           putOff, file, keepDays } (phase: its types' Phase, watching / draining /
 //                         stopping / writing / swapping)
 
 /* ---- the store: each pane's latest reports ---- */
@@ -160,7 +158,8 @@ export function switchesStale(state, reports) {
   return !!on && !!reports?.mods?.some((r) => !on.has(r.id));
 }
 
-const card = (id, mod, title, extra) => ({ id, mod, title, count: null, sum: "", urgent: false, lifted: false, ...extra });
+/// `mods`: the plugins a card speaks for (its own, or several with `mod` null).
+const card = (id, mod, title, extra) => ({ id, mod, mods: mod ? [mod] : [], title, count: null, sum: "", urgent: false, lifted: false, ...extra });
 
 function claudeCard(b, ctx) {
   if (!b) {
@@ -212,51 +211,39 @@ function collisionCard(r, ctx) {
   });
 }
 
-function kitCard(r, ctx) {
-  const decisions = Array.isArray(r.decisions) ? r.decisions : [];
-  const last = r.deny ?? decisions[decisions.length - 1] ?? null;
-  const state = r.deny ? "deny" : r.state === "idle" ? "idle" : "on";
-  const what = last?.command?.startsWith?.("jj ") ? "a jj command" : "a git write";
-  return card("kit", MOD.kit, "kit guard", {
-    urgent: !!r.deny,
-    count: r.deny ? { n: 1, tone: "r" } : null,
-    sum: { on: "on", idle: "idle · no .jj", deny: `denied ${what}` }[state],
-    data: {
-      state, repo: r.repo ?? "", path: r.path ?? "", change: r.change ?? "",
-      fresh: !!r.deny, what, last: last ? { ...last, ago: ago(last.at, ctx.now) } : null,
-      machines: r.machines ?? null, secrets: r.secrets ?? null,
-    },
-  });
+/// kit guard's row: only a deny since the last prompt. That it is on, and what
+/// it denied before, is nothing to look at.
+function guardRow(r, ctx) {
+  const d = r?.deny ?? null;
+  if (!d) return null;
+  const what = d.command?.startsWith?.("jj ") ? "a jj command" : "a git write";
+  return { id: "guard", mod: MOD.kit, label: "kit guard", text: `denied ${what}`, tone: "r", short: `denied ${what}`, data: { ...d, what, ago: ago(d.at, ctx.now) } };
 }
 
+const listOf = (v) => (Array.isArray(v) ? v : []);
 const JOB_WORD = { merge: "Landing", release: "Release", verify: "Verify", run: "Run" };
 const JOB_STATE = { running: "working", ok: "done", failed: "error", lost: "error" };
 
-/// kit desk: the pins left on the repo's pages (the new ones counted), what
-/// kit is doing (landings, releases, verifies, runs) and just did, and what
-/// the session has to work with.
-function deskCard(r, ctx) {
-  const list = (v) => (Array.isArray(v) ? v : []);
-  const pins = list(r.pins).map((p) => ({
+/// The pins left on the repo's pages (kit desk), the new ones counted.
+function pinsRow(r, ctx) {
+  const pins = listOf(r?.pins).map((p) => ({
     id: p.id, where: p.target ? `${p.page} · ${p.target}` : p.page, text: p.text || "(no text)", ago: ago(p.at, ctx.now), isNew: !!p.isNew,
   })).reverse();
-  const jobs = list(r.jobs).map((j) => ({
-    state: JOB_STATE[j.state] ?? "idle", label: `${JOB_WORD[j.kind] ?? j.kind} ${j.name}`,
-    note: j.state === "lost" ? "stopped without a word" : j.note ?? "",
-    took: elapsed((j.finishedAt ?? ctx.now) - j.startedAt),
-  }));
+  if (!pins.length) return null;
   const fresh = pins.filter((p) => p.isNew).length;
-  const live = jobs.filter((j) => j.state === "working");
-  return card("desk", MOD.desk, "kit desk", {
-    count: fresh ? { n: fresh, tone: "y" } : null,
-    sum: live.length ? live[0].label : pins.length ? `${pins.length} open pin${pins.length === 1 ? "" : "s"}` : "quiet",
-    data: {
-      pins: pins.slice(0, 5), more: Math.max(0, pins.length - 5), jobs: jobs.slice(0, 5), hasJobs: r.hasJobs !== false,
-      release: r.release ?? "", trace: r.trace ?? "", machines: r.machines ?? null, secrets: r.secrets ?? null,
-      replies: list(r.replies).map((x) => ({ over: x.over, path: x.path })).reverse(),
-    },
-  });
+  const text = `${pins.length} open${fresh ? ` · ${fresh} new` : ""}`;
+  return {
+    id: "pins", mod: MOD.desk, label: "Pins", text, tone: fresh ? "y" : null, short: fresh ? `${fresh} new pin${fresh === 1 ? "" : "s"}` : "",
+    data: { pins: pins.slice(0, 5), more: Math.max(0, pins.length - 5) },
+  };
 }
+
+/// What kit is doing (landings, releases, verifies, runs) and just did.
+const kitJobs = (r, ctx) => listOf(r?.jobs).map((j) => ({
+  state: JOB_STATE[j.state] ?? "idle", label: `${JOB_WORD[j.kind] ?? j.kind} ${j.name}`,
+  note: j.state === "lost" ? "stopped without a word" : j.note ?? "",
+  took: elapsed((j.finishedAt ?? ctx.now) - j.startedAt),
+}));
 
 function shieldCard(r, ctx) {
   const blocked = r.blocked ?? 0, masked = r.masked ?? 0;
@@ -286,11 +273,11 @@ const windowOf = (l) =>
     : l.kind === "seven_day" || (!l.kind && /week|^wk\b|^7\s*-?\s*d/i.test(l.label ?? "")) ? "wk"
       : null;
 
-/// Usage: a ring each for the prompt cache, the context and the 5-hour
-/// limit, then the weekly limit (and any other window) as a bar, each meter
-/// with its ARIA values (now / max / text). A window the engine didn't
-/// report is left out, never shown as zero; a reset with no `at` says only
-/// what `resets` says.
+/// Usage: a ring each for the prompt cache, the context, the 5-hour and the
+/// weekly limit, then any other window as a bar, each meter with its ARIA
+/// values (now / max / text). The header says when the week resets (else the
+/// 5 hours). A window the engine didn't report is left out, never shown as
+/// zero; a reset with no `at` says only what `resets` says.
 function usageCard(r, ctx) {
   const used = r.ctx?.usedK ?? 0, win = r.ctx?.windowK || 200;
   const pct = Math.min(100, Math.round((used / win) * 100));
@@ -320,34 +307,33 @@ function usageCard(r, ctx) {
     const reset = h5.in ? `resets in ${h5.in}` : h5.resets ? `resets ${h5.resets}` : "";
     rings.push({ m: "h5", cap: "5-hour", val: `${h5.pct}%`, sub: reset, now: h5.pct, max: 100, pct: h5.pct, text: `${h5.pct}% used${reset ? ` · ${reset}` : ""}` });
   }
-  const bars = limits.filter((l) => l !== h5).map((l) => {
-    const reset = l.resets ? `resets ${l.resets}${l.in ? `, in ${l.in}` : ""}` : l.in ? `resets in ${l.in}` : "";
-    return { m: l.w ?? "other", label: l.label, pct: l.pct, resets: l.resets, in: l.in, text: `${l.pct}% used${reset ? ` · ${reset}` : ""}` };
-  });
+  const resetOf = (l) => (l.resets ? `resets ${l.resets}${l.in ? `, in ${l.in}` : ""}` : l.in ? `resets in ${l.in}` : "");
+  const textOf = (l) => `${l.pct}% used${resetOf(l) ? ` · ${resetOf(l)}` : ""}`;
   const wk = limits.find((l) => l.w === "wk");
-  const sum = [h5 && `5h ${h5.pct}%`, wk && `week ${wk.pct}%`].filter(Boolean).join(" · ") || `${pct}% context`;
+  if (wk) rings.push({ m: "wk", cap: "Weekly", val: `${wk.pct}%`, sub: wk.in ? `${wk.in} left` : "", now: wk.pct, max: 100, pct: wk.pct, text: textOf(wk) });
+  const bars = limits.filter((l) => l !== h5 && l !== wk)
+    .map((l) => ({ m: l.w ?? "other", label: l.label, pct: l.pct, resets: l.resets, in: l.in, text: textOf(l) }));
+  const next = [wk, h5].find((l) => l && (l.resets || l.in));
+  const sum = next ? (next.resets ? `resets ${next.resets}` : `resets in ${next.in}`) : `${pct}% context`;
   return card("usage", MOD.cache, "Usage", { sum, data: { rings, bars } });
 }
 
 const PROC_WORD = { starting: "starting…", ready: "running", stopped: "stopped", exited: "exited" };
-function procsCard(r, ctx) {
-  const procs = (Array.isArray(r.procs) ? r.procs : []).map((p) => ({
+function procsRow(r, ctx) {
+  const procs = listOf(r?.procs).map((p) => ({
     id: p.id, cmd: p.cmd, port: p.port ? `:${p.port}` : "", pid: p.pid ?? null,
     status: PROC_WORD[p.status] ? p.status : "ready",
     word: PROC_WORD[p.status] ?? "running",
     up: p.status === "ready" && p.since ? `up ${ago(p.since, ctx.now)}` : "",
   }));
+  if (!procs.length) return null;
   const live = procs.filter((p) => p.status === "ready" || p.status === "starting").length;
-  return card("procs", MOD.dock, "Processes", {
-    count: procs.length ? { n: live, tone: null } : null,
-    sum: procs.length ? "process dock" : "none docked",
-    data: { procs },
-  });
+  const text = live ? `${live} running` : "none running";
+  return { id: "procs", mod: MOD.dock, label: "Processes", text, tone: null, short: live ? text : "", data: { procs } };
 }
 
-const KIND_LETTER = { read: "R", edited: "E", created: "C" };
-function touchedCard(r, ctx) {
-  const files = (Array.isArray(r.files) ? r.files : []).map((f) => {
+function filesRow(r, ctx) {
+  const files = listOf(r?.files).map((f) => {
     const kinds = new Set(f.kinds ?? []);
     const kind = kinds.has("created") ? "C" : kinds.has("edited") ? "E" : "R";
     const cut = f.path.lastIndexOf("/") + 1;
@@ -355,26 +341,43 @@ function touchedCard(r, ctx) {
   }).sort((a, b) => b.at - a.at);
   const n = (k) => files.filter((f) => f.kind === k).length;
   // A long session's report lists the latest and says how many there are.
-  const total = Math.max(files.length, Number.isFinite(r.total) ? r.total : 0);
+  const total = Math.max(files.length, Number.isFinite(r?.total) ? r.total : 0);
+  if (!total) return null;
   const filter = ["R", "E", "C"].includes(ctx.touchFilter) ? ctx.touchFilter : "all";
-  return card("touched", MOD.touch, "Touched", {
-    count: total ? { n: total, tone: null } : null,
-    sum: total ? `${n("E")} edited · ${n("C")} created` : "nothing yet",
+  const changed = [n("E") && `${n("E")} edited`, n("C") && `${n("C")} created`].filter(Boolean).join(" · ");
+  return {
+    id: "files", mod: MOD.touch, label: "Files", text: changed || `${total} read`, tone: null, short: changed,
     data: {
       filter,
       chips: [["all", "All"], ["R", `Read ${n("R")}`], ["E", `Edited ${n("E")}`], ["C", `Created ${n("C")}`]],
       files: files.filter((f) => filter === "all" || f.kind === filter),
       total,
     },
-  });
+  };
 }
 
-function mentionsCard(r) {
-  const attached = Array.isArray(r.attached) ? r.attached : [];
-  return card("mentions", MOD.mentions, "Pane mentions", {
-    count: attached.length ? { n: attached.length, tone: null } : null,
-    sum: r.draft ? `@pane:${r.draft} in the prompt` : r.problem ? "not attached" : attached.length ? "attached" : "none",
-    data: { draft: r.draft ?? null, attached, problem: r.problem ?? null },
+/// The panes whose screens went along with the last prompt (or are about to).
+function panesRow(r) {
+  const attached = listOf(r?.attached);
+  const [draft, problem] = [r?.draft ?? null, r?.problem ?? null];
+  if (!draft && !problem && !attached.length) return null;
+  const text = draft ? `@pane:${draft} in the prompt` : problem ? "not attached" : `${attached.length} attached`;
+  return { id: "panes", mod: MOD.mentions, label: "Panes", text, tone: problem && !draft ? "y" : null, short: "", data: { draft, attached, problem } };
+}
+
+/// Activity: one card for the mods that only have something to say now and
+/// then (kit guard, kit desk's pins, the process dock, the touch map, @pane).
+/// A line each, only while it says something, that opens to its detail
+/// (`ctx.activity`, a Set of the open lines).
+function activityCard(by, ctx) {
+  const mods = [MOD.kit, MOD.desk, MOD.dock, MOD.touch, MOD.mentions].filter((id) => by.has(id));
+  if (!mods.length) return null;
+  const rows = [
+    guardRow(by.get(MOD.kit), ctx), pinsRow(by.get(MOD.desk), ctx), procsRow(by.get(MOD.dock), ctx),
+    filesRow(by.get(MOD.touch), ctx), panesRow(by.get(MOD.mentions)),
+  ].filter(Boolean).map((r) => ({ ...r, open: ctx.activity.has(r.id) }));
+  return card("activity", null, "Activity", {
+    mods, sum: rows.map((r) => r.short).filter(Boolean).slice(0, 2).join(" · ") || "quiet", data: { rows },
   });
 }
 
@@ -386,10 +389,9 @@ function detachCard(r) {
   });
 }
 
-/// Handoff (design/claude-mods-chrome.html): how full the chat is against
-/// the range it hands off in, what it is doing, and the last file. It rises
-/// under Claude's card from the moment a handoff is due until it is done.
-function handoffCard(r) {
+/// Quick Actions' handoff: how full the chat is against the range it hands
+/// off in, what it is doing, and the last file.
+function handoffOf(r) {
   const used = r.usedK ?? 0, win = r.windowK || 0;
   const phase = r.isOff ? "off" : r.blocked ? "blocked" : r.phase ?? "watching";
   const busy = ["draining", "stopping", "writing", "swapping"].includes(phase);
@@ -398,7 +400,7 @@ function handoffCard(r) {
   const [head, sum, line] = {
     watching: ["Watching", count ? `${count} so far` : from ? `at ${from}` : "on",
       from ? `Hands off between ${from} and ${by}, when a turn ends.` : "Hands off to a fresh chat when this one fills up."],
-    draining: ["Waiting for the turn to end", "when this turn ends", `No new subagents start. At ${by} the turn is ended between two steps.`],
+    draining: ["Waiting for the turn to end", "when this turn ends", r.putOff ? `Put off: ${r.putOff}. It tries again when the next turn ends.` : `No new subagents start. At ${by} the turn is ended between two steps.`],
     stopping: ["Ending the turn", "ending the turn", "The turn is being ended between two steps."],
     writing: ["Handing off", "writing", "Claude writes it, the mod checks and saves it."],
     swapping: ["Handing off", "starting the fresh chat", "The file is saved and a fresh chat starts in this pane."],
@@ -407,20 +409,39 @@ function handoffCard(r) {
   }[phase] ?? ["Watching", "on", ""];
   const pct = (k) => (win ? Math.min(100, Math.max(0, Math.round((k / win) * 100))) : 0);
   const at = phase === "writing" ? 0 : phase === "swapping" ? 1 : -1;
-  return card("handoff", MOD.handoff, "Handoff", {
-    lifted: busy,
-    count: count ? { n: count, tone: null } : null,
-    sum,
-    data: {
-      phase, head, line, used: win ? `${used}k / ${win}k` : "", pct: pct(used),
-      band: from ? { left: pct(r.startK), width: Math.max(1, pct(r.latestK) - pct(r.startK)) } : null,
-      held: busy && r.held ? `${r.held} new subagent${r.held === 1 ? "" : "s"} held for the fresh chat.` : "",
-      steps: at < 0 ? [] : ["Write the handoff", "Save it, start the fresh chat"]
-        .map((label, i) => ({ label, state: i < at ? "done" : i === at ? "working" : "wait" })),
-      file: r.file ?? null, keepDays: r.keepDays ?? null,
-      acts: phase === "writing" || phase === "swapping" || phase === "stopping" ? []
-        : phase === "off" || phase === "blocked" ? ["on"] : ["now", "off"],
-    },
+  return {
+    phase, busy, head, sum, line, count, used: win ? `${used}k / ${win}k` : "", pct: pct(used),
+    band: from ? { left: pct(r.startK), width: Math.max(1, pct(r.latestK) - pct(r.startK)) } : null,
+    held: busy && r.held ? `${r.held} new subagent${r.held === 1 ? "" : "s"} held for the fresh chat.` : "",
+    steps: at < 0 ? [] : ["Write the handoff", "Save it, start the fresh chat"]
+      .map((label, i) => ({ label, state: i < at ? "done" : i === at ? "working" : "wait" })),
+    file: r.file ?? null, keepDays: r.keepDays ?? null,
+    // Its automatic handoff's switch; none while one is being made.
+    auto: ["writing", "swapping", "stopping"].includes(phase) ? null : phase === "off" || phase === "blocked" ? "on" : "off",
+  };
+}
+
+const KIT_ACTIONS = [["merge", "Merge"], ["push", "Push"], ["release", "Release"]];
+
+/// Quick Actions: Handoff (conch-handoff) and kit's Merge, Push and Release
+/// (conch-kit-desk, those its report offers), what kit is doing about them,
+/// and where the automatic handoff stands. It rises under Claude's card from
+/// the moment a handoff is due until it is done.
+function actionsCard(by, ctx) {
+  const h = by.has(MOD.handoff) ? handoffOf(by.get(MOD.handoff)) : null;
+  const desk = by.get(MOD.desk);
+  const offered = listOf(desk?.actions);
+  const jobs = kitJobs(desk, ctx);
+  const acts = [
+    ...(h ? [{ mod: MOD.handoff, op: "now", label: "Handoff", disabled: h.auto === null }] : []),
+    ...KIT_ACTIONS.filter(([op]) => offered.includes(op)).map(([op, label]) => ({ mod: MOD.desk, op, label, disabled: false })),
+  ];
+  if (!acts.length && !jobs.length) return null;
+  const live = jobs.find((j) => j.state === "working");
+  return card("actions", null, "Quick Actions", {
+    mods: [MOD.handoff, MOD.desk].filter((id) => by.has(id)), lifted: !!h?.busy,
+    sum: h?.busy ? h.sum : live ? live.label : "",
+    data: { acts, jobs: jobs.slice(0, 3), handoff: h },
   });
 }
 
@@ -431,16 +452,16 @@ function handoffCard(r) {
 /// whether the first hide's "Settings › Claude mods brings it back" was said.
 export const CARD_KEYS = { order: "claudeModsOrder", hidden: "claudeModsHidden", hint: "claudeModsHideHint" };
 
-/// Every card, in its default place: Claude first, then the turn, kit
-/// guard, kit desk, the shield, Usage, Handoff, Processes, Touched, mentions, detach, and the
-/// collision guard last (it rises when it waits on you).
-export const CARD_IDS = ["claude", "turn", "kit", "desk", "shield", "usage", "handoff", "procs", "touched", "mentions", "detach", "collision"];
+/// Every card, in its default place: Claude first, then the turn, the shield,
+/// Usage, Quick Actions, Activity, detach, and the collision guard last (it
+/// rises when it waits on you).
+export const CARD_IDS = ["claude", "turn", "shield", "usage", "actions", "activity", "detach", "collision"];
 
 /// What a card is called wherever it is named (its ✕, Settings' Show, the
 /// announcements): Claude's header may carry the session's title instead.
 export const CARD_NAME = {
-  claude: "Claude Code", turn: "Turn", kit: "kit guard", desk: "kit desk", shield: "Secret shield", usage: "Usage", handoff: "Handoff", procs: "Processes",
-  touched: "Touched", mentions: "Pane mentions", detach: "Detach", collision: "Collision guard",
+  claude: "Claude Code", turn: "Turn", shield: "Secret shield", usage: "Usage", actions: "Quick Actions", activity: "Activity",
+  detach: "Detach", collision: "Collision guard",
 };
 
 /// The person's kept order (uistate claudeModsOrder) made whole: unknown
@@ -518,11 +539,11 @@ export const editWaits = (reports) =>
   !!reports?.mods?.some((r) => r.id === MOD.collision && r.pending && !r.pending.inTerminal);
 
 /// The mods this page draws a card for in a pane, for the mods themselves
-/// (claudeModsSay.js): those with a card here that are on on its host. null
-/// while the host's switches aren't known; none where the sidebar can't show.
-/// A card the person closed with its ✕ still counts (it was closed, not
-/// moved to the terminal), and the collision guard counts while an edit waits
-/// whatever its switch says, since its card shows then.
+/// (claudeModsSay.js; the collision guard asks here instead of in the
+/// terminal): those with a card here that are on on its host. null while the
+/// host's switches aren't known; none where the sidebar can't show. A card the
+/// person closed with its ✕ still counts, and the collision guard counts while
+/// an edit waits whatever its switch says, since its card shows then.
 export function shownMods(state, reports) {
   if (!state || !reports?.mods?.length) return null;
   if (state.claude?.installed !== true) return [];
@@ -548,7 +569,7 @@ export function agentsView({ state, view, host = "This Mac" } = {}) {
 /// when they don't exist ([modsPresent]). `state` is its host's
 /// claude_mods_list answer, `reports` its modReportsOf, `host` the host's
 /// name as the app says it; `ui` the sidebar's own: `folded` (a Set of card
-/// ids), `touchFilter`, the person's `order` ([baseOrder]), the cards they
+/// ids), `activity` (a Set of Activity's open lines), `touchFilter`, the person's `order` ([baseOrder]), the cards they
 /// `hidden` (a Set) and the waiting ones they `placed` ([placedNow]).
 ///
 /// Answers `{ tone, label, allOff, needs, urgentIds, closed, cards }`: the
@@ -557,27 +578,21 @@ export function agentsView({ state, view, host = "This Mac" } = {}) {
 /// the hidden cards that would show (in order), and the cards on screen in
 /// the person's order — a card that waits on you shows even if hidden, and
 /// rises under Claude's unless placed by hand since. Each card is
-/// `{ id, mod, name, title, count, sum, urgent, closable, folded, data }`;
+/// `{ id, mod, mods, name, title, count, sum, urgent, closable, folded, data }`;
 /// one that waits on you can't be closed until it's answered.
 export function modsView({ state, reports, now = Date.now(), host = "This Mac", ui = {} } = {}) {
   if (!modsPresent(state, reports)) return null;
   const on = enabledOf(state) ?? new Set();
   const waits = editWaits(reports);
   const by = new Map(reports.mods.filter((r) => on.has(r.id) || (waits && r.id === MOD.collision)).map((r) => [r.id, r]));
-  const ctx = { now, host, touchFilter: ui.touchFilter ?? "all" };
+  const ctx = { now, host, touchFilter: ui.touchFilter ?? "all", activity: ui.activity ?? new Set() };
   const b = by.get(MOD.bridge) ?? null;
   const claude = claudeCard(b, ctx);
   const all = new Map([["claude", claude]]);
   if (b) all.set("turn", turnCard(b, ctx));
-  const BUILD = [
-    [MOD.kit, kitCard], [MOD.desk, deskCard], [MOD.shield, shieldCard], [MOD.cache, usageCard], [MOD.handoff, handoffCard], [MOD.dock, procsCard],
-    [MOD.touch, touchedCard], [MOD.mentions, mentionsCard], [MOD.detach, detachCard], [MOD.collision, collisionCard],
-  ];
-  for (const [id, make] of BUILD) {
-    if (!by.has(id)) continue;
-    const c = make(by.get(id), ctx);
-    all.set(c.id, c);
-  }
+  const BUILD = [[MOD.shield, shieldCard], [MOD.cache, usageCard], [MOD.detach, detachCard], [MOD.collision, collisionCard]];
+  const made = [...BUILD.filter(([id]) => by.has(id)).map(([id, make]) => make(by.get(id), ctx)), actionsCard(by, ctx), activityCard(by, ctx)];
+  for (const c of made) if (c) all.set(c.id, c);
   const hidden = ui.hidden ?? new Set();
   const placed = ui.placed ?? new Set();
   const present = baseOrder(ui.order).filter((id) => all.has(id));

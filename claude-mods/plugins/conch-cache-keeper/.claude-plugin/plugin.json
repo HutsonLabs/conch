@@ -1,7 +1,7 @@
 {
   "name": "conch-cache-keeper",
   "version": "0.1.0",
-  "description": "A meter band above the prompt: context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, with a toast before it goes cold",
+  "description": "Context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, on Conch's Usage card",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

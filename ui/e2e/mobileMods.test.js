@@ -92,7 +92,7 @@ async function phone() {
 }
 
 describe.skipIf(!ready)("the mods on a phone", () => {
-  test("a button under ⋯ opens the cards; there is none without mods, and the terminal has them back when the screen goes", async () => {
+  test("a button under ⋯ opens the cards; there is none without mods, and none count as shown when the screen goes", async () => {
     const ui = await phone();
     try {
       const p = ui.page;
@@ -191,7 +191,7 @@ describe.skipIf(!ready)("the mods on a phone", () => {
       expect(shows(ui)).not.toContain("conch-cache-keeper");
       await p.click(".settings-done");
       await p.click(".m-ses-mods");
-      await p.waitForSelector(".m-mods .mods-card[data-card=touched]");
+      await p.waitForSelector(".m-mods .mods-card[data-card=activity]");
       expect(await p.locator(".m-mods .mods-card[data-card=usage]").count()).toBe(0);
       expect(ui.errors).toEqual([]);
     } finally {

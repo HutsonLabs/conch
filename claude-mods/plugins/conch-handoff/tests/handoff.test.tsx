@@ -5,12 +5,6 @@ import type { On, SessionMessage } from 'claude-code'
 import { SECTIONS, WRITE_MARK, bestOf, compose, factsOf, fileName, isHandoffFile, linksOf, missingSections, projectSlug, withoutRequest } from '../hooks/brief'
 import { limitsOf, rangeOf } from '../hooks/register'
 
-const BAND = {
-  plugin: 'conch-handoff',
-  component: 'AbovePrompt',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 120, scroll: { offset: 0, bodyRows: 4 }, view: {} },
-} as const
-
 const T0 = Date.UTC(2026, 11, 21, 17, 23, 9)
 const DAY = 86_400_000
 const WHOLE = SECTIONS.map(section => `${section}\nsomething`).join('\n')
@@ -47,8 +41,6 @@ function machine(on: On, world: World) {
     writes: [] as { path: string; text: string }[],
     removed: [] as string[],
     fills: [] as string[],
-    toasts: [] as string[],
-    status: undefined as string | undefined,
     order: [] as string[],
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -119,16 +111,6 @@ function machine(on: On, world: World) {
 
     return { value: undefined } as never
   })
-  on('ui.toast', (_, e) => {
-    seen.toasts.push(String(e.text))
-
-    return { value: undefined }
-  })
-  on('ui.status', (_, e) => {
-    seen.status = e.text
-
-    return { value: undefined }
-  })
   on('turn.start', (_, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('tool.call', () => ({ result: {} }))
@@ -157,14 +139,6 @@ async function step($: Engine, turnId: string, index: number, says = 'ok') {
 const start = ($: Engine, turnId: string) => $.turn.start({ turnId, text: 'go' } as never)
 const end = ($: Engine, turnId: string, reason = 'answer') =>
   $.turn.complete({ turnId, reason, answer: 'ok', durationMs: 1, isAborted: reason === 'aborted' } as never)
-
-async function band($: Engine) {
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const text = (await ui.find({ type: 'Text' }))?.text ?? ''
-  await ui.unmount()
-
-  return text
-}
 
 // A person's turn that ends in the range, up to the request for the handoff.
 async function toWriting($: Engine, clock: { advance: (ms: number) => Promise<unknown> }) {
@@ -235,8 +209,6 @@ test('under the range nothing happens', async ($, on) => {
   await toWriting($, clock)
   expect(seen.submits).toEqual([])
   expect((await $.agent.spawn({ prompt: 'x' } as never)).deny).toBeUndefined()
-  expect(seen.status).toBe('⇄ handoff 299k of 300k')
-  expect(await band($)).not.toContain('handoff')
 })
 
 test('in the range the turn goes on without new subagents, and at its end the whole handoff runs by itself', async ($, on) => {
@@ -245,9 +217,7 @@ test('in the range the turn goes on without new subagents, and at its end the wh
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await start($, 't1')
   await step($, 't1', 0)
-  expect(seen.toasts[0]).toContain('Handoff at 312k tokens')
   expect((await $.agent.spawn({ prompt: 'x' } as never)).deny).toContain('no new subagent starts now')
-  expect(await band($)).toBe(' ⇄ handoff a fresh chat takes over when this turn ends · 312k of 1000k · 1 new subagent held · /handoff off')
   await step($, 't1', 1)
   expect(seen.aborts).toEqual([])
   await clock.advance(5000)
@@ -337,7 +307,6 @@ test('where the chat cannot be swapped the work goes on in this one, and it does
   await end($, 't4')
   await clock.advance(400)
   expect(seen.submits).toHaveLength(2)
-  expect(seen.status).toBe('⇄ handoff unavailable · /handoff')
 })
 
 test('a session with no terminal is left alone', async ($, on) => {
@@ -389,7 +358,6 @@ test('/handoff off stops it until /handoff on, or a session the person starts', 
   await end($, 't1')
   await clock.advance(400)
   expect(seen.submits).toEqual([])
-  expect(seen.status).toBe('⇄ handoff off · /handoff on')
   expect((await $.command.run({ command: 'handoff', args: '' } as never)).text).toContain('is off')
   expect((await $.command.run({ command: 'handoff', args: 'on' } as never)).text).toContain('on, from 300k')
   await start($, 't2')

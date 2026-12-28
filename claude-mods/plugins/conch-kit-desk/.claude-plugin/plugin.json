@@ -1,7 +1,7 @@
 {
   "name": "conch-kit-desk",
   "version": "0.1.0",
-  "description": "kit beside the chat: new kit trace pins with Work on this, landings, releases, verifies and kit runs as they go, what the session has to work with, and long replies folded instead of asked for again",
+  "description": "kit beside the chat: Merge, Push and Release on the Quick Actions card, new kit trace pins with Work on this, and landings, releases, verifies and kit runs as they go. Needs kit",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

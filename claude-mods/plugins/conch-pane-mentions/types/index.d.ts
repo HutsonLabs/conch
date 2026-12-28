@@ -6,7 +6,7 @@ export type MentionedPane = {
   title: string
   command: string
   cwd: string
-  // The screen text attached (or last previewed).
+  // The screen text attached.
   screen: string
   at: number
 }
@@ -17,16 +17,12 @@ export type DraftMention = { name: string; id?: string; detail: string }
 declare module 'claude-code' {
   interface PluginState {
     'conch-pane-mentions': {
-      // The panes the last prompt attached: the band's chips.
+      // The panes the last prompt attached.
       attached: MentionedPane[]
-      // The mentions in the prompt box now: chips that say what goes on send.
+      // The mentions in the prompt box now.
       draft: DraftMention[]
       // Why the last prompt's mentions attached nothing, when they didn't.
       problem: string | null
-      // The pane the preview shows.
-      preview: MentionedPane | null
-      // A card in Conch's sidebar stands in for the mod's rows and status line.
-      inSidebar: boolean
     }
   }
 }

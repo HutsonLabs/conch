@@ -80,51 +80,30 @@ to = "claude-mods/plugins/conch-pane-mentions/hooks/conch.ts"
 from = "claude-mods/shared/conch.ts"
 to = "claude-mods/plugins/conch-detach/hooks/conch.ts"
 
-# The mods' terminal look (the design's colors as hex, the tinted band rows'
-# backgrounds, the band's text helpers): one source, a copy in every mod.
+# The mods' small text helpers: one source, a copy in each mod that uses them.
 [[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-status-bridge/hooks/look.ts"
+from = "claude-mods/shared/text.ts"
+to = "claude-mods/plugins/conch-pane-mentions/hooks/text.ts"
 
 [[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-pane-mentions/hooks/look.ts"
+from = "claude-mods/shared/text.ts"
+to = "claude-mods/plugins/conch-process-dock/hooks/text.ts"
 
 [[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-process-dock/hooks/look.ts"
+from = "claude-mods/shared/text.ts"
+to = "claude-mods/plugins/conch-collision-guard/hooks/text.ts"
 
 [[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-collision-guard/hooks/look.ts"
+from = "claude-mods/shared/text.ts"
+to = "claude-mods/plugins/conch-kit-guard/hooks/text.ts"
 
 [[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-cache-keeper/hooks/look.ts"
+from = "claude-mods/shared/text.ts"
+to = "claude-mods/plugins/conch-handoff/hooks/text.ts"
 
 [[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-touch-map/hooks/look.ts"
-
-[[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-secret-shield/hooks/look.ts"
-
-[[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-detach/hooks/look.ts"
-
-[[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-kit-guard/hooks/look.ts"
-
-[[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-handoff/hooks/look.ts"
-
-[[copy]]
-from = "claude-mods/shared/look.ts"
-to = "claude-mods/plugins/conch-kit-desk/hooks/look.ts"
+from = "claude-mods/shared/text.ts"
+to = "claude-mods/plugins/conch-kit-desk/hooks/text.ts"
 
 # The mods' line to Conch's own chrome (`conch mod link`): one source, a copy in
 # every mod.

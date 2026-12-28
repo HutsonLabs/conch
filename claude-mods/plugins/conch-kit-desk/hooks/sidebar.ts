@@ -1,12 +1,11 @@
-// A mod's line to Conch's own chrome: the card that stands in for its bands,
-// panes and status line while a Conch window with the sidebar shows the pane
-// this session runs in.
+// A mod's line to Conch's own chrome: its card in the sidebar of a Conch
+// window that shows the pane this session runs in. The card is all there is to
+// see of a mod: none draws in the terminal.
 //
 // `conch mod link <mod>` is held open for the session. Reports go in, a JSON
-// line each; out come whether a card stands in for the mod now (`shown`) and
-// the card's buttons (`act`). The mod draws in the terminal whenever it isn't
-// shown: outside Conch, under a Conch without `mod link`, while no window
-// shows the pane, while a phone does, and from the moment the link ends.
+// line each; out come whether a card shows the mod now (`shown`: the collision
+// guard asks there, else in Claude Code's own dialog) and the card's buttons
+// (`act`).
 //
 // A background session (`claude agents`) runs under Claude Code's daemon, in no
 // pane. Its links go by its job (`--job`), and one of its mods, whichever the
@@ -16,7 +15,7 @@
 // The source of truth is claude-mods/shared/sidebar.ts; kit copies it
 // verbatim into each plugin's hooks/sidebar.ts (.devkit.toml [[copy]]), since
 // a plugin may import only its own files.
-import type { Child, EngineInterface, On, PaneOpenArgs, Timer } from 'claude-code'
+import type { Child, EngineInterface, On, Timer } from 'claude-code'
 
 type Engine = EngineInterface
 
@@ -31,9 +30,8 @@ export type SidebarOptions = {
   report: () => Promise<Report>
   // A card's button.
   act?: (action: string, target: string | undefined) => Promise<void>
-  // A card started or stopped standing in for the mod: it keeps this in its
-  // own state, so its bands draw again.
-  onShown: (isShown: boolean) => Promise<void>
+  // A window started or stopped showing the mod's card.
+  onShown?: (isShown: boolean) => Promise<void>
   // No card in a background session: there is nothing for it to do there.
   isForegroundOnly?: boolean
 }
@@ -117,12 +115,9 @@ let timer: Timer | undefined
 // Arms the next report, by the session's own `$`: a timer made in a hook goes
 // with that hook's dispatch.
 let arm: (() => Timer) | undefined
-let statusText: string | undefined
-// The panes this mod opened by itself, closed when a card takes over.
-const unasked = new Set<string>()
 const masked = new Map<string, string>()
 
-// Whether a card stands in for the mod now.
+// Whether a window shows the mod's card now.
 export function isInSidebar(): boolean {
   return shown
 }
@@ -135,25 +130,10 @@ export function startSidebar($: Engine, mine: SidebarOptions): void {
   }
 }
 
-// /clear, /resume and the like start the mod's state over in the same process,
-// with no session.start. The link goes on and says `shown` only when it
-// changes, so the mod is told again here that its card still stands in.
-export function keepShown(on: On): void {
-  on('classic.SessionStart', async ($, e, next) => {
-    const done = await next(e)
-
-    if (shown) {
-      await options?.onShown(true).catch(() => undefined)
-    }
-
-    return done
-  }).catch(($, e, next) => next(e))
-}
-
 // The session's job at the start of its status line, from this mod when the
 // links picked it: dim text, since Claude Code draws no link where a session's
-// environment names no terminal, and a daemon's names none. Stays while cards
-// stand in, for the next pane that opens the session.
+// environment names no terminal, and a daemon's names none. It is the one thing the mods
+// write there: without it no window could tell whose cards to show.
 export function drawBeacon(on: On): void {
   on('ui.render', { component: 'StatusLine' }, ($, e, next) => {
     if (!hasBeacon || job === undefined) {
@@ -267,18 +247,7 @@ async function show($: Engine, mine: SidebarOptions, isShown: boolean): Promise<
     return
   }
   shown = isShown
-
-  if (statusText !== undefined) {
-    $.ui.status(isShown ? undefined : statusText)
-  }
-
-  if (isShown) {
-    for (const id of unasked) {
-      await $.ui.close({ id }).catch(() => undefined)
-    }
-    unasked.clear()
-  }
-  await mine.onShown(isShown)
+  await mine.onShown?.(isShown)
 }
 
 // Something the card shows changed.
@@ -348,25 +317,3 @@ async function mask($: Engine, value: unknown): Promise<unknown> {
   return value
 }
 
-// The mod's status line, pinned only while no card says it.
-export function pinStatus($: Engine, text: string | undefined): void {
-  statusText = text
-
-  if (!shown) {
-    $.ui.status(text)
-  }
-}
-
-// A pane the mod opens by itself: not while a card stands in for it.
-export async function openByItself($: Engine, pane: PaneOpenArgs): Promise<void> {
-  if (shown) {
-    return
-  }
-  unasked.add(pane.id)
-  await $.ui.open(pane)
-}
-
-// The person asked for the pane: it is theirs, and stays.
-export function paneAsked(id: string): void {
-  unasked.delete(id)
-}

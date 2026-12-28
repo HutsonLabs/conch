@@ -44,6 +44,8 @@ html.mobile .m-mods .mods-guard code { font-size: 12px; overflow-wrap: anywhere;
 html.mobile .m-mods .mods-pill { height: 26px; }
 html.mobile :is(.m-mods, .cchat) .mods-btn { min-height: 44px; padding: 0 16px; border-radius: 22px; font-size: 15px; }
 
+html.mobile .m-mods .mods-quick .mods-btn { height: 60px; padding: 0 4px; border-radius: 16px; font-size: 13px; }
+html.mobile .m-mods .mods-line { height: 44px; font-size: 15px; }
 html.mobile .m-mods .mods-chip { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 22px; font-size: 13px; }
 
 /* The chat over the terminal's place, at a phone's sizes: 16px in its fields,

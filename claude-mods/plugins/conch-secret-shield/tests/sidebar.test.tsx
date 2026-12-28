@@ -3,13 +3,6 @@ import { mockLink, settle } from './link'
 import type { On } from 'claude-code'
 
 const start = { cwd: '/Users/me/code/conch', surface: 'terminal', isInteractive: true } as const
-const BAND = {
-  plugin: 'conch-secret-shield',
-  component: 'AbovePrompt',
-  surface: 'terminal',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 120, scroll: { offset: 0, bodyRows: 4 }, view: {} },
-} as const
-
 function machine(on: On) {
   const link = mockLink(on)
   const status: (string | undefined)[] = []
@@ -32,32 +25,26 @@ function machine(on: On) {
   })
   on('ui.close', () => ({ value: undefined }))
   on('tool.call', () => ({ result: {} }))
-
+  on('prompt.submit', (_, e) => ({ text: e.text }))
 
   return { link, clock, status, opened }
 }
 
 test('in the sidebar: a blocked command is on the card, with no band and no status line', async ($, on) => {
-  const { link, clock, status } = machine(on)
+  const { link, clock, status, opened } = machine(on)
   await $.session.start(start)
   await settle(clock)
   expect(link.reports.at(-1)).toEqual({ blocked: 0, masked: 0, alert: null, events: [] })
   link.shown(true)
   await settle(clock)
   const ran = await $.tool.call({ tool: 'Bash', command: 'printenv' })
-  // Still denied: only the drawing moved.
   expect(ran.deny).toContain('conch-secret-shield')
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ blocked: 1, masked: 0, events: [{ kind: 'blocked', tool: 'Bash' }] })
-  expect(status.filter(s => s !== undefined)).toEqual([])
-  const band = await $.ui.mount(BAND)
-  expect(await band.find({ type: 'Text', text: /secret-shield blocked/ })).toBeUndefined()
-  await band.unmount()
-  // Out of the sidebar again: both are back.
-  link.shown(false)
+  expect(link.reports.at(-1)?.alert).toBeTruthy()
+  // The next prompt: no longer news.
+  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never)
   await settle(clock)
-  expect(status.at(-1)).toBe('◈ shield · 1 blocked · 0 masked')
-  const again = await $.ui.mount(BAND)
-  expect(await again.find({ type: 'Text', text: /secret-shield blocked/ })).toBeDefined()
-  await again.unmount()
+  expect(link.reports.at(-1)).toMatchObject({ blocked: 1, alert: null })
+  expect([opened, status]).toEqual([[], []])
 })

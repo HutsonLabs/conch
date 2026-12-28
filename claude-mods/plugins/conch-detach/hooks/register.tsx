@@ -2,15 +2,10 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { AgentLine, DetachedAgent } from '../types'
-import { conch, conchPane, conchTry, oneLine } from './conch'
-import { INK, clip } from './look'
-import { drawBeacon, keepShown, pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { conchTry, oneLine } from './conch'
+import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 
-const PANE = 'detach'
 const agent = atom({ plugin: 'conch-detach', key: 'agent' } as const, null)
-
-// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
-const inSidebar = atom({ plugin: 'conch-detach', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -171,37 +166,11 @@ async function poll($: Engine): Promise<void> {
   )
   // Said here too: a write from a timer raises no state.set of the mod's own.
   sidebarChanged()
-
-  if (last?.kind === 'done' || last?.kind === 'error') {
-    $.ui.toast(`Conch agent ${a.id} ${last.kind === 'done' ? 'finished' : 'stopped on an error'}`)
-  }
 }
 
 function follow($: Engine, isOn: boolean): void {
   poller?.cancel()
   poller = isOn ? $.clock.every(2000, () => void poll($)) : undefined
-}
-
-async function openInConch($: Engine, a: DetachedAgent): Promise<boolean> {
-  if ((await conchPane($)) === undefined) {
-    return false
-  }
-  // The agent's replies as they come (its raw stream where jq is missing).
-  const out = `${a.dir}/out.ndjson`
-  const show =
-    `command -v jq >/dev/null && tail -n +1 -f "$0" | jq -r --unbuffered 'select(.type=="assistant") | .message.content[]? | ` +
-    `if .type=="text" then .text elif .type=="tool_use" then "→ " + .name else empty end' || tail -n +1 -f "$0"`
-
-  return (await conch($, ['split', '--', 'sh', '-c', show, out])) !== undefined
-}
-
-async function openPane($: Engine, a: DetachedAgent): Promise<void> {
-  await update($, agent, was => (was === null ? was : { ...was, isFollowing: true }))
-  follow($, true)
-  await poll($)
-  // Only ever the person's (their /detach, their Follow): placed at any
-  // width, and `focus` brings its tab to the front when it is already open.
-  await $.ui.open({ id: PANE, title: `${a.id} · following`, focus: true })
 }
 
 async function card($: Engine): Promise<Record<string, unknown>> {
@@ -212,7 +181,6 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 export const register: Register = on => {
   drawBeacon(on)
-  keepShown(on)
   on('state.set', { plugin: 'conch-detach', key: 'agent' }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()
@@ -229,7 +197,7 @@ export const register: Register = on => {
     })
     const a = await read($, agent)
 
-    if (a?.isFollowing === true) {
+    if (a?.status === 'working') {
       follow($, true)
     }
 
@@ -239,9 +207,6 @@ export const register: Register = on => {
         // A background session is detached already.
         isForegroundOnly: true,
         report: () => card($),
-        onShown: async isShown => {
-          await update($, inSidebar, () => isShown)
-        },
       })
     }
 
@@ -317,99 +282,21 @@ export const register: Register = on => {
       dir: agentDirOf(stdout, agentId, h),
       ...(briefPath === undefined ? {} : { briefPath }),
       startedAt: t,
-      isFollowing: false,
       status: 'working',
       lines: [],
     }
     offset = 0
     carry = ''
     await update($, agent, () => a)
-    $.ui.toast(`Moved to Conch agent ${agentId}: it keeps working after you quit`)
-    pinStatus($, `⇱ detached · ${agentId}`)
-    // The person's /detach: the follow pane opens at any width.
-    await openPane($, a).catch(() => undefined)
+    follow($, true)
 
     return {
       text: [
         `Detached to Conch agent ${agentId} ("${label}"). ${how}`,
         `Quit this session so the two don't both work on it. Its output: ${a.dir}/out.ndjson.`,
-        'Open shows it in a Conch pane, Follow here; Conch lists it under Sessions.',
+        'Conch lists it under Sessions.',
       ].join('\n'),
     }
   })
 
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const a = await read($, agent)
-
-    if (a === null || e.props.hasSurvey || (await read($, inSidebar))) {
-      return next(e)
-    }
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const mark = a.status === 'done' ? '✓' : a.status === 'error' ? '✗' : '⇱'
-    const room = e.props.bodyColumns
-
-    return (
-      <Box gap={1}>
-        <Text color={a.status === 'error' ? INK.red : INK.green}>{` ${mark} ${a.id}`}</Text>
-        <Button
-          key="open"
-          label="Open"
-          variant="primary"
-          hotkey="o"
-          onPress={async () => {
-            // The person's press: a Conch pane may open for it (`conch split`);
-            // outside Conch, the follow pane instead.
-            if (!(await openInConch($, a))) {
-              await openPane($, a)
-            }
-          }}
-        />
-        <Button key="follow" label={a.isFollowing ? 'Following' : 'Follow'} hotkey="f" onPress={() => openPane($, a)} />
-        {room > 60 && (
-          <Text dimColor>
-            {a.status !== 'working' ? a.status : a.isFollowing ? `following ${a.id} in the pane` : 'open it in Conch · follow it here'}
-          </Text>
-        )}
-        <Button
-          key="dismiss"
-          label="✕"
-          role="dismiss"
-          onPress={async () => {
-            follow($, false)
-            pinStatus($, undefined)
-            await update($, agent, () => null)
-          }}
-        />
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const a = await read($, agent)
-
-    if (a === null) {
-      return <Text dimColor>No detached agent. /detach hands this conversation to one.</Text>
-    }
-    const rows = Math.max(3, (e.viewport?.rows ?? 24) - 5)
-    const room = Math.max(16, e.props.bodyColumns - 2)
-
-    return (
-      <Box flexDirection="column">
-        <Text>
-          <Text color={a.status === 'error' ? INK.red : a.status === 'done' ? INK.green : INK.yellow}>● </Text>
-          {a.status}
-          <Text dimColor>{` · ${a.lines.filter(l => l.kind === 'tool').length} tool calls`}</Text>
-        </Text>
-        <Text dimColor>{clip(a.label, room)}</Text>
-        {a.lines.length === 0 && <Text dimColor>Waiting for its first words…</Text>}
-        {a.lines.slice(-rows).map(line => (
-          <Text color={line.kind === 'error' ? INK.red : line.kind === 'done' ? INK.green : undefined} dimColor={line.kind === 'tool'} wrap="truncate">
-            {line.kind === 'tool' ? `→ ${line.text}` : line.text}
-          </Text>
-        ))}
-        <Text dimColor>{clip(`${a.dir.replace(/^\/(?:Users|home)\/[^/]+/, '~')}/out.ndjson`, room)}</Text>
-      </Box>
-    )
-  })
 }

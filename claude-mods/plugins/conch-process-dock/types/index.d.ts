@@ -31,13 +31,6 @@ declare module 'claude-code' {
       procs: Shaped<DockProc[]>
       // Each process's last lines, by name.
       logs: Record<string, string[]>
-      selected: string | null
-      // The clock the chips' uptime reads, ticking while a process runs.
-      now: number
-      // The person closed the dock's pane: a takeover no longer opens it.
-      isPaneClosed: boolean
-      // A card in Conch's sidebar stands in for the mod's rows and status line.
-      inSidebar: boolean
     }
   }
 }

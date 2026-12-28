@@ -4,20 +4,6 @@ import type { On } from 'claude-code'
 import { agentIdOf, progressOf, resumePrompt } from '../hooks/register'
 import { mockLink, settle } from './link'
 
-const BAND = {
-  plugin: 'conch-detach',
-  component: 'AbovePrompt',
-  props: {
-    hasSurvey: false,
-    isCollapsed: false,
-    isWorking: false,
-    maxRows: 4,
-    bodyColumns: 100,
-    scroll: { offset: 0, bodyRows: 4 },
-    view: {},
-  },
-} as const
-
 const BRIEF = '## Goal\nBisect the minimap flake\n## Next steps\n1. run 1161'
 
 function machine(on: On, options: { isConch: boolean; isForked: boolean; hasResume?: boolean; pane?: string; failing?: string }) {
@@ -106,7 +92,7 @@ test('/detach resumes this conversation in a Conch agent', async ($, on) => {
 })
 
 test('where conch cannot resume, /detach writes a brief and starts an agent with it', async ($, on) => {
-  const { runs, writes } = machine(on, { isConch: true, isForked: true })
+  const { runs, writes, opened, status } = machine(on, { isConch: true, isForked: true })
   const ran = await $.command.run({ command: 'detach', args: 'stop at the first flaky run' } as never)
 
   expect(ran.text).toContain('Detached to Conch agent ag-7f3 ("Bisect the minimap flake")')
@@ -119,13 +105,7 @@ test('where conch cannot resume, /detach writes a brief and starts an agent with
     'conch', 'agent', 'run', '--cwd', '/w', '--prompt-file', '/h/.conch/mods/detach/sess-1-1000000.md', '--label', 'Bisect the minimap flake',
   ])
 
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ ...BAND, surface })
-    expect(await ui.find({ type: 'Button', key: 'open' })).toBeDefined()
-    expect(await ui.find({ type: 'Button', key: 'follow' })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /ag-7f3/ }))?.text).toBe(' ⇱ ag-7f3')
-    await ui.unmount()
-  }
+  expect([opened, status]).toEqual([[], []])
 })
 
 test('without a summary the brief carries the transcript\'s tail', async ($, on) => {
@@ -139,39 +119,12 @@ test('without Conch the session stays and says why', async ($, on) => {
   const ran = await $.command.run({ command: 'detach', args: '' } as never)
 
   expect(ran.text).toContain('Conch could not start an agent')
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await ui.find({ type: 'Button', key: 'open' })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('a successful /detach opens the follow pane and pins the status line', async ($, on) => {
-  const { opened, status } = machine(on, { isConch: true, isForked: true, hasResume: true })
-  await $.command.run({ command: 'detach', args: '' } as never)
-
-  // The person's /detach: asked, so placed at any width, and at the front.
-  expect(opened).toEqual([{ id: 'detach', title: 'ag-7f3 · following', focus: true }])
-  expect(status.at(-1)).toBe('⇱ detached · ag-7f3')
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect((await ui.find({ type: 'Button', key: 'follow' }))?.props.label).toBe('Following')
-  await ui.unmount()
 })
 
 test('conch failing says why, apart from conch missing', async ($, on) => {
   machine(on, { isConch: true, isForked: true, hasResume: true, failing: 'hut: --cwd /w: No such file or directory (os error 2)' })
   const ran = await $.command.run({ command: 'detach', args: '' } as never)
   expect(ran.text).toContain('Conch could not start an agent: --cwd /w: No such file or directory (os error 2).')
-})
-
-test('Open, pressed in a Conch pane, opens the agent in a new Conch pane', async ($, on) => {
-  const { runs } = machine(on, { isConch: true, isForked: true, hasResume: true, pane: 'sh_p1' })
-  await $.command.run({ command: 'detach', args: '' } as never)
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await ui.press({ key: 'open' })
-  await ui.unmount()
-
-  const split = runs.find(r => r[1] === 'split')
-  expect(split?.slice(0, 5)).toEqual(['conch', 'split', '--', 'sh', '-c'])
-  expect(split?.at(-1)).toBe('/h/.conch/agents/ag-7f3/out.ndjson')
 })
 
 test('a background session gets no detach card: it is detached already', async ($, on) => {

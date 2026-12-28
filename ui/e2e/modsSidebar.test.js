@@ -107,6 +107,8 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
       // The pane's own set, late: not this agent's.
       mods(null, 9);
       mods("d7fe4c93", 1);
+      // Activity's Files line, opened, stays open from session to session.
+      await ui.page.click('#mods-sidebar .mods-card[data-card=activity] [data-act="line"]');
       await until("its cards", async () => (await text())?.includes("d7fe4c93.rs"));
       expect(await text()).not.toContain("own.rs");
 
@@ -130,35 +132,59 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
     }
   }, T);
 
-  test("kit desk's card: a new pin's buttons reach the mod, and nothing runs out of the card", async () => {
-    const name = "conch-kit-desk";
-    const long = "scripts/spaces-dispatch.sh release.yml dry_run=false marketing=$MARKETING --wait";
+  test("Quick Actions, Activity and Usage: their buttons reach the mods, Release asks twice, and nothing runs out of a card", async () => {
+    const MODS = ["conch-handoff", "conch-kit-desk", "conch-kit-guard", "conch-process-dock", "conch-touch-map", "conch-pane-mentions", "conch-cache-keeper"];
     const ui = await boot((b) => {
       b.on("claude_mods_list", () => ({ claude: { installed: true, version: "2.1.355" }, dir: "/m", bundled: true, reload: false, error: null,
-        agentView: { off: false, elsewhere: null }, mods: [{ name, title: "kit desk", description: "", defaultEnabled: false, enabled: true, installed: true }] }));
+        agentView: { off: false, elsewhere: null }, mods: MODS.map((name) => ({ name, title: name, description: "", defaultEnabled: true, enabled: true, installed: true })) }));
       b.on("claude_mod_action", () => true);
     });
     try {
       await until("the shell", () => ui.backend.callsOf("pty_spawn").length === 1);
       const id = ui.backend.callsOf("pty_spawn")[0].termId;
-      const now = Date.now();
-      ui.backend.emit(`pty://mods/${id}`, { gen: 1, now, job: null, mods: [{ id: name, repo: "conch", release: long, trace: "http://100.89.2.17:4747/", hasJobs: true,
-        machines: 5, secrets: 15,
-        pins: [{ id: "old111", page: "/", target: "", text: "an older one", at: now - 7200_000, isNew: false },
-          { id: "fa258b", page: "/app/", target: "Toggle sidebar", text: "<b>make</b> this icon blue", at: now - 60_000, isNew: true }],
-        jobs: [{ kind: "merge", name: "agent-ab1e7b12ce4b0d60e", state: "running", note: "rebasing onto main", startedAt: now - 12_000, finishedAt: null },
-          { kind: "run", name: "cargo-test-workspace", state: "failed", note: "exited · exit 101", startedAt: now - 400_000, finishedAt: now - 300_000 }],
-        replies: [{ over: "62 lines (limit 40)", path: "/Users/me/code/conch/.responses/20261222-043048-aa615cb9.md" }] }] });
-      const card = ui.page.locator('.mods-card[data-card="desk"]');
-      await card.waitFor();
+      const now = Date.now(), H = 3_600_000;
+      ui.backend.emit(`pty://mods/${id}`, { gen: 1, now, job: null, mods: [
+        { id: "conch-handoff", phase: "watching", isOff: false, blocked: null, usedK: 88, windowK: 200, startK: 120, latestK: 150, count: 0, held: 0, putOff: null, file: null, keepDays: 14 },
+        { id: "conch-kit-desk", repo: "conch", actions: ["merge", "push", "release"],
+          pins: [{ id: "fa258b", page: "/app/", target: "Toggle sidebar", text: "<b>make</b> this icon blue", at: now - 60_000, isNew: true }],
+          jobs: [{ kind: "merge", name: "agent-ab1e7b12ce4b0d60e", state: "running", note: "rebasing onto main", startedAt: now - 12_000, finishedAt: null }] },
+        { id: "conch-kit-guard", deny: { at: now, command: 'git commit -am "fix(minimap): await the first frame"', instead: "use jj", jj: 'jj commit -m "fix(minimap): await the first frame"' }, decisions: [] },
+        { id: "conch-process-dock", procs: [{ id: "dev", cmd: "bun run dev", port: 5173, pid: 4, status: "ready", since: now - 754_000 }] },
+        { id: "conch-touch-map", total: 1, files: [{ path: "ui/src/minimap.js", kinds: ["edited"], at: now, count: 1, note: "+1 −1" }] },
+        { id: "conch-pane-mentions", draft: null, attached: [{ pane: "tests", desc: "bun", lines: 14 }], problem: null },
+        { id: "conch-cache-keeper", ctx: { usedK: 124, windowK: 200 }, cache: { coldAt: now + 252_000, ttl: 300 }, limits: [
+          { kind: "five_hour", label: "5-hour", pct: 41, at: now + 2 * H }, { kind: "seven_day", label: "Weekly", pct: 27, resets: "Fri 9:00", at: now + 86 * H }] },
+      ] });
+      const card = (name) => ui.page.locator(`.mods-card[data-card="${name}"]`);
+      const inside = (c) => c.evaluate((el) => [...el.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > el.getBoundingClientRect().right + 1).length);
+      const calls = () => ui.backend.callsOf("claude_mod_action").map((c) => [c.mod, c.action, c.target ?? null]);
+      await card("actions").waitFor();
+      expect(await ui.page.locator("#mods-sidebar .mods-card").evaluateAll((l) => l.map((c) => c.dataset.card))).toEqual(["claude", "usage", "actions", "activity"]);
+
+      if (process.env.SHOT) await ui.page.locator("#mods-sidebar").screenshot({ path: process.env.SHOT });
+      const quick = card("actions");
+      for (const name of ["Handoff", "Merge", "Push"]) await quick.getByRole("button", { name, exact: true }).click();
+      await quick.getByRole("button", { name: "Release", exact: true }).click();
+      expect(calls().map((c) => c[1])).toEqual(["now", "merge", "push"]);
+      await quick.getByRole("button", { name: /Confirm/ }).click();
+      await until("the release", () => calls().length === 4);
+      expect(calls().map((c) => c.slice(0, 2))).toEqual([["conch-handoff", "now"], ["conch-kit-desk", "merge"], ["conch-kit-desk", "push"], ["conch-kit-desk", "release"]]);
+
+      // Activity: a line each, that opens to its detail.
+      const act = card("activity");
+      const lines = act.locator('[data-act="line"]');
+      expect(await lines.count()).toBe(5);
+      for (let i = 0; i < 5; i++) await lines.nth(i).click();
       // A pin is a stranger's text: drawn as text.
-      expect(await card.textContent()).toContain("<b>make</b> this icon blue");
-      expect(await card.evaluate((c) => [...c.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > c.getBoundingClientRect().right + 1).length)).toBe(0);
-      if (process.env.SHOT) await card.screenshot({ path: process.env.SHOT });
-      await card.getByRole("button", { name: "Work on this" }).first().click();
-      await card.getByRole("button", { name: "Dismiss" }).click();
-      await until("both told", () => ui.backend.callsOf("claude_mod_action").length === 2);
-      expect(ui.backend.callsOf("claude_mod_action").map((c) => [c.mod, c.action, c.target])).toEqual([[name, "work", "fa258b"], [name, "dismiss", "fa258b"]]);
+      expect(await act.textContent()).toContain("<b>make</b> this icon blue");
+      await act.getByRole("button", { name: "Work on this" }).click();
+      await until("the pin", () => calls().length === 5);
+      expect(calls().at(-1)).toEqual(["conch-kit-desk", "work", "fa258b"]);
+
+      const usage = card("usage");
+      expect(await usage.locator(".mods-ring").count()).toBe(4);
+      expect(await usage.textContent()).toContain("resets Fri 9:00");
+      for (const c of [quick, act, usage]) expect(await inside(c)).toBe(0);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

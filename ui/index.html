@@ -938,6 +938,23 @@
       .mods-btn:disabled { opacity: 0.5; cursor: default; }
       .mods-btn.primary { background: var(--accent); color: var(--bg); font-weight: 600; }
       .mods-btn .mods-ic { width: 0.75rem; height: 0.75rem; }
+      /* Quick Actions: one row of equal buttons, the automatic handoff under them. */
+      .mods-quick { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.375rem; }
+      .mods-quick .mods-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.1875rem; height: 2.75rem; padding: 0 0.25rem; }
+      .mods-quick .mods-btn .mods-ic { width: 0.9375rem; height: 0.9375rem; }
+      .mods-quick + *, .mods-tl + .mods-handoff { margin-top: 0.625rem; }
+      .mods-handoff .mods-meter-row { align-items: center; }
+      /* Activity: a line per thing with something to say; it opens to its detail. */
+      .mods-line { width: 100%; height: 1.625rem; display: flex; align-items: center; gap: 0.375rem; padding: 0 0.25rem; border: 0;
+        border-radius: var(--r-control); background: none; color: var(--text); font: 400 0.71875rem var(--font-ui); text-align: left; cursor: pointer; }
+      .mods-line:hover { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
+      .mods-line:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+      .mods-line .chev { flex: none; width: 0.75rem; height: 0.75rem; color: var(--ctp-overlay1); transition: rotate 0.15s; }
+      .mods-line[aria-expanded="true"] .chev { rotate: 90deg; }
+      .mods-line b { flex: none; font-weight: 600; }
+      .mods-line .v { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ctp-overlay1); }
+      .mods-line .v.y { color: var(--yellow); } .mods-line .v.r { color: var(--red); }
+      .mods-line-b { padding: 0.25rem 0.25rem 0.5rem 1.375rem; }
       .mods-kv { display: grid; grid-template-columns: 5rem 1fr; gap: 0.3125rem 0.625rem; margin: 0.375rem 0 0; font-size: 0.71875rem; }
       .mods-kv dt { color: var(--ctp-overlay1); }
       .mods-kv dd { margin: 0; color: var(--text-alt); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -993,9 +1010,9 @@
         border-radius: 99px; background: var(--accent); }
       .mods-ev.blk::before { background: var(--red); }
       .mods-ev .meta { font-size: 0.625rem; color: var(--ctp-overlay1); }
-      /* Usage (design/claude-mods-chrome.html): three thin rings — prompt
-         cache, context, 5-hour limit, a window not reported left out — then
-         the weekly limit (and any other) as a bar. One hue per meter from the
+      /* Usage (design/claude-mods-chrome.html): thin rings — prompt
+         cache, context, 5-hour and weekly limits, a window not reported left
+         out — then any other limit as a bar. One hue per meter from the
          theme's palette, never a status colour at a threshold: cache
          --ctp-teal, context --ctp-mauve, 5-hour --ctp-peach, weekly
          --ctp-rosewater; every meter is named in text, so colour is never its
@@ -1011,6 +1028,7 @@
       .mods-ring[data-m="cache"] .arc { stroke: var(--ctp-teal); transition: stroke-dasharray 1s linear; }
       .mods-ring[data-m="ctx"] .arc { stroke: var(--ctp-mauve); }
       .mods-ring[data-m="h5"] .arc { stroke: var(--ctp-peach); }
+      .mods-ring[data-m="wk"] .arc { stroke: var(--ctp-rosewater); }
       .mods-ring .val { position: absolute; inset: 0; display: grid; place-items: center; font: 500 0.6875rem var(--font-mono);
         color: var(--text); font-variant-numeric: tabular-nums; }
       .mods-ring .cap { margin-top: 0.25rem; font-size: 0.6875rem; font-weight: 600; color: var(--text); }
@@ -1018,7 +1036,6 @@
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .mods-rings + .mods-meter { margin-top: 0.625rem; }
       .mods-meter[data-m] .mods-bar i { background: var(--ctp-overlay2); }
-      .mods-meter[data-m="wk"] .mods-bar i { background: var(--ctp-rosewater); }
       .mods-meter .mods-note b { font-weight: 500; color: var(--text-alt); }
       @media (prefers-reduced-motion: reduce) {
         .mods-ring .arc, .mods-ring[data-m="cache"] .arc, .mods-meter .mods-bar i { transition: none; }

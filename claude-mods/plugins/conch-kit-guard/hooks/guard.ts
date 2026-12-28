@@ -68,10 +68,3 @@ export function parseDenied(stdout: string): Denied | undefined {
     ...(word(v.jj) === '' ? {} : { jj: word(v.jj) }),
   }
 }
-
-// The folder and each one above it, nearest first.
-export function upTheTree(dir: string): string[] {
-  const parts = dir.split('/').filter(part => part !== '')
-
-  return [...parts.map((_, i) => `/${parts.slice(0, parts.length - i).join('/')}`), '/']
-}

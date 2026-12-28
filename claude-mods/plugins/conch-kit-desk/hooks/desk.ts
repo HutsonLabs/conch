@@ -1,6 +1,6 @@
 // What kit's commands print, read, and the words the desk makes of it. No `$`
 // here, so this reads (and tests) alone.
-import type { Job, LongReply, Pin } from '../types'
+import type { Job, Pin } from '../types'
 
 type Row = Record<string, unknown>
 
@@ -14,10 +14,6 @@ export function parse(stdout: string): unknown {
 
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.filter((r): r is Row => typeof r === 'object' && r !== null) : [])
 const line = (v: unknown, max = 300) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
-
-export function names(v: unknown): string[] {
-  return rows(v).flatMap(r => (typeof r.name === 'string' ? [r.name] : []))
-}
 
 // kit's own claim lasts this long (ops/trace.rs CLAIM_TTL).
 const CLAIM_MS = 2 * 3600_000
@@ -86,74 +82,19 @@ export function parseJobs(stdout: string): { now: number; list: Job[] } | undefi
   }
 }
 
-// How long an ended job stays in the band, in seconds.
+// How long an ended job is still looked at closely, in seconds.
 export const LINGER = 30
 
-// The jobs worth a row above the prompt: under way, or just ended.
+// The jobs worth asking about often: under way, or just ended.
 export function current(jobs: { now: number; list: Job[] } | null): Job[] {
   return (jobs?.list ?? []).filter(j => j.state === 'running' || (j.finished !== undefined && (jobs?.now ?? 0) - j.finished < LINGER))
 }
 
-export function took(job: Job, now: number): string {
-  const s = Math.max(0, Math.floor((job.finished ?? now) - job.started))
-
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
-}
-
-const TITLE: Record<string, string> = { merge: 'landing', release: 'release', verify: 'verify', run: 'run' }
-
-// `landing agent-a1 · rebasing onto main · 12s`
-export function jobLine(job: Job, now: number): string {
-  const what = job.state === 'running' ? job.step : [job.state, job.note].filter(t => t !== '').join(': ')
-
-  return [`${TITLE[job.kind] ?? job.kind} ${job.name}`, what, took(job, now)].filter(t => t !== '').join(' · ')
-}
-
-// ---- long replies ----
-
-const HEAD = 120
-const SHOW_LINES = 12
-const SHOW_CHARS = 1200
-
-const headOf = (text: string) => text.trim().slice(0, HEAD)
-
-// The reply kit's Stop hook asks for again, from the block that asks it: over
-// the cap, and saved whole. Any other block (a landing that failed) is not
-// this, nor is one with more in it.
-export function longReply(block: string | undefined, reply: string | undefined): LongReply | undefined {
-  const m = /^kit: your reply was (.+?); it's saved in full at (\/.+\.md)\. Reply again in at most \d+ lines: [^\n]*Don't repeat the content\.$/.exec(block?.trim() ?? '')
-
-  return m === null || reply === undefined || reply.trim() === ''
-    ? undefined
-    : { head: headOf(reply), path: m[2] ?? '', over: m[1] ?? '', isOpen: false }
-}
-
-export function replyOf(replies: readonly LongReply[], text: string): LongReply | undefined {
-  const head = headOf(text)
-
-  return head === '' ? undefined : replies.findLast(r => r.head === head)
-}
-
-// The start of a long text, cut between lines (a paragraph as long as a page,
-// between words), a code block left open by the cut closed. The whole text
-// where the cut would save nothing worth a click.
-export function folded(text: string): string {
-  const lines = text.trim().split('\n')
-  let out = lines.slice(0, SHOW_LINES).join('\n')
-
-  if (out.length > SHOW_CHARS) {
-    const cut = out.slice(0, SHOW_CHARS)
-    out = cut.slice(0, Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf(' '), SHOW_CHARS / 2))
-  }
-
-  if (lines.length <= SHOW_LINES + 3 && out.length > text.trim().length * 0.8) {
-    return text
-  }
-  const fence = out.split('\n').reduce<string | undefined>((open, l) => {
-    const mark = /^\s*(`{3,}|~{3,})/.exec(l)?.[1]
-
-    return mark === undefined ? open : open === undefined ? mark : mark.startsWith(open) ? undefined : open
-  }, undefined)
-
-  return fence === undefined ? `${out.trimEnd()}\n\n…` : `${out.trimEnd()}\n${fence}\n\n…`
+// Quick Actions' kit buttons, as what Claude is asked. The person pressed one,
+// so it is theirs to have asked for.
+export const ACTIONS: Readonly<Record<string, string>> = {
+  merge: "Land this session's work in main with `kit merge`. If it isn't finished, or the landing stops on something you can't settle, don't force it: say what is in the way.",
+  push: 'Push main to origin with `kit push`, and say what went out.',
+  release:
+    "Cut a release with `kit release`, from the repo's main checkout. It pushes main first and waits for the release to finish. Say which version came out, or what failed.",
 }

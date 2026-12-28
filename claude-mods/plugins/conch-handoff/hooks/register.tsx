@@ -16,11 +16,8 @@ import {
   tailOf,
   withoutRequest,
 } from './brief'
-import { INK, clip } from './look'
-import { drawBeacon, keepShown, pinStatus, sidebarChanged, startSidebar } from './sidebar'
-
-// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
-const inSidebar = atom({ plugin: 'conch-handoff', key: 'inSidebar' } as const, false)
+import { clip } from './text'
+import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 
 type Engine = EngineInterface
 
@@ -77,20 +74,6 @@ async function set($: Engine, change: Partial<Handoff>): Promise<void> {
   sidebarChanged()
 }
 
-async function status($: Engine): Promise<void> {
-  const h = await read($, handoff)
-  const text = h.isOff
-    ? 'off · /handoff on'
-    : h.blocked !== undefined
-      ? 'unavailable · /handoff'
-      : h.phase !== 'watching'
-        ? 'handing off'
-        : h.start > 0
-          ? `${k(h.tokens)} of ${k(h.start)}${h.count > 0 ? ` · ${h.count} so far` : ''}`
-          : undefined
-  pinStatus($, text === undefined ? undefined : `⇄ handoff ${text}`)
-}
-
 // Reads the context's fill and starts waiting for the turn's end once it is
 // in the range.
 async function look($: Engine): Promise<Handoff> {
@@ -114,20 +97,13 @@ async function look($: Engine): Promise<Handoff> {
   const phase = was.phase === 'watching' && isIn ? 'draining' : was.phase === 'draining' && !isIn ? 'watching' : was.phase
   await set($, { ...range, ...(floor === undefined ? {} : { floor }), tokens, window: context.window, phase, ...(phase === 'draining' && was.phase === 'watching' ? { held: 0 } : {}) })
 
-  if (phase === 'draining' && was.phase === 'watching') {
-    $.ui.toast(`Handoff at ${k(tokens)} tokens: a fresh chat takes over when this turn ends`)
-  }
-  await status($)
-
   return read($, handoff)
 }
 
 // Goes back to waiting for a turn's end: the next one tries again.
 async function retryLater($: Engine, why: string): Promise<void> {
   writingTurn = ''
-  await set($, { phase: 'draining' })
-  await status($)
-  $.ui.toast(`Handoff put off: ${why}. It tries again when the next turn ends`)
+  await set($, { phase: 'draining', putOff: why })
 }
 
 async function ask($: Engine, text: string): Promise<void> {
@@ -150,14 +126,12 @@ async function begin($: Engine, isForced = false): Promise<void> {
 
   if (!(await $.session.surfaces()).includes('terminal')) {
     await set($, { phase: 'watching', blocked: 'a chat can only be swapped in a terminal session' })
-    await status($)
 
     return
   }
   attempt = 1
   replies = []
-  await set($, { phase: 'writing' })
-  await status($)
+  await set($, { phase: 'writing', putOff: undefined })
   await ask($, WRITE_PROMPT)
 }
 
@@ -278,7 +252,6 @@ async function finish($: Engine, reply: string, isWhole: boolean): Promise<void>
   if (!swapped.isDone) {
     // The work goes on where it is; the engine's own compaction takes over.
     await set($, { phase: 'watching', blocked: swapped.why })
-    await status($)
     await $.prompt.submit({
       text: `The handoff to a fresh chat could not be made (${swapped.why}). Carry on here from your "Next steps". If nothing is left to do, or the next step needs the person's answer, say so and stop.`,
     })
@@ -293,13 +266,11 @@ async function finish($: Engine, reply: string, isWhole: boolean): Promise<void>
     trail: path === undefined ? h.trail : [...h.trail, path].slice(-50),
   }))
   sidebarChanged()
-  await status($)
 
   // What the person had typed stays theirs to send.
   if (draft.text !== '' && (await $.prompt.read()).text === '') {
     await $.prompt.fill({ text: draft.text }).catch(() => undefined)
   }
-  $.ui.toast(`Handoff ${h.count + 1}: this is a fresh chat${path === undefined ? '; the file could not be saved' : ''}`)
   await $.prompt.submit({ text: continuePrompt(text, path) })
   await prune($)
 }
@@ -337,6 +308,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
     latestK: Math.round(now.latest / 1000),
     count: now.count,
     held: now.held,
+    putOff: now.putOff ?? null,
     file: file === undefined ? null : (file.split('/').pop() ?? file),
     keepDays: limits.keepDays,
   }
@@ -346,7 +318,6 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 async function turnOff($: Engine): Promise<void> {
   await set($, { isOff: true, phase: 'watching' })
   writingTurn = ''
-  await status($)
 }
 
 async function turnOn($: Engine): Promise<Handoff> {
@@ -379,7 +350,6 @@ async function onCard($: Engine, action: string): Promise<void> {
 
 export const register: Register = (on, options) => {
   drawBeacon(on)
-  keepShown(on)
   limits = limitsOf(options)
 
   on('state.set', { plugin: 'conch-handoff', key: 'handoff' }, async ($, e, next) => {
@@ -398,15 +368,11 @@ export const register: Register = (on, options) => {
     })
     // A reload in the middle of one: its timers are gone, so it starts over.
     await update($, handoff, was => ({ ...was, phase: 'watching' as const }))
-    await status($)
     if (e.isInteractive) {
       startSidebar($, {
         mod: 'conch-handoff',
         report: () => card($),
         act: action => onCard($, action),
-        onShown: async isShown => {
-          await update($, inSidebar, () => isShown)
-        },
       })
     }
 
@@ -420,7 +386,6 @@ export const register: Register = (on, options) => {
     if (!isOwnSwap && (e.reason === 'clear' || e.reason === 'resume')) {
       writingTurn = ''
       await update($, handoff, () => FRESH)
-      await status($)
     }
 
     return next(e)
@@ -547,30 +512,4 @@ export const register: Register = (on, options) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    // Not `h`: that is what the JSX below compiles to.
-    const now = await read($, handoff)
-
-    if (now.phase === 'watching' || e.props.hasSurvey || (await read($, inSidebar))) {
-      return next(e)
-    }
-    const { Box, Text } = $.ui.resolve(e)
-    const doing = {
-      draining: 'a fresh chat takes over when this turn ends',
-      stopping: 'ending this turn between steps',
-      writing: 'writing the handoff',
-      swapping: 'starting the fresh chat',
-    }[now.phase]
-    const held = now.held === 0 ? '' : ` · ${now.held} new subagent${now.held === 1 ? '' : 's'} held`
-
-    return (
-      <Box>
-        <Text wrap="truncate">
-          <Text color={INK.violet}> ⇄ handoff</Text>
-          {` ${doing}`}
-          <Text dimColor>{` · ${k(now.tokens)} of ${k(now.window)}${held} · /handoff off`}</Text>
-        </Text>
-      </Box>
-    )
-  })
 }

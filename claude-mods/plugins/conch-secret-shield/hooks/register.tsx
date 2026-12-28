@@ -2,16 +2,11 @@ import { atom, read, update } from 'claude-code'
 import type { ApiContentBlock, EngineInterface, Register } from 'claude-code'
 
 import type { ShieldEntry } from '../types'
-import { BAND, INK, clip } from './look'
-import { drawBeacon, keepShown, pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 import { denyText, leakOf, redactKnown, unmaskHarmless } from './shield'
 
-const PANE = 'secret-shield'
 const log = atom({ plugin: 'conch-secret-shield', key: 'log' } as const, [], { shape: 'log-1' })
 const alert = atom({ plugin: 'conch-secret-shield', key: 'alert' } as const, null)
-
-// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
-const inSidebar = atom({ plugin: 'conch-secret-shield', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -71,20 +66,8 @@ async function maskResult($: Engine, block: ApiContentBlock, kinds: string[]): P
   return isChanged ? { ...block, content: parts } : undefined
 }
 
-// The way the band suggests instead: the value used, never printed.
-const HINT = 'cmd --token "$(kit secret get NAME)" · kit secret run NAME=VAR -- cmd'
-
-// The pinned status line: how much the shield caught this session.
-export function statusText(list: readonly ShieldEntry[]): string | undefined {
-  const blocked = list.filter(x => x.kind === 'deny').length
-  const masked = list.filter(x => x.kind === 'redact').length
-
-  return blocked + masked === 0 ? undefined : `◈ shield · ${blocked} blocked · ${masked} masked`
-}
-
 async function note($: Engine, entry: ShieldEntry): Promise<void> {
-  const list = await update($, log, all => [...all, entry].slice(-100))
-  pinStatus($, statusText(list))
+  await update($, log, all => [...all, entry].slice(-100))
 }
 
 // Reasons and kinds only, as the log keeps them: never a value.
@@ -102,7 +85,6 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 export const register: Register = on => {
   drawBeacon(on)
-  keepShown(on)
   on('state.set', { plugin: 'conch-secret-shield', key: ['log', 'alert'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()
@@ -112,21 +94,10 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({
-      name: 'secret-shield',
-      aliases: ['shield'],
-      description: 'Open the secret shield log: denied commands and masked tool output',
-    })
-    // A reload or a resume keeps the log: the status line says it again.
-    pinStatus($, statusText(await read($, log)))
-
     if (e.isInteractive) {
       startSidebar($, {
         mod: 'conch-secret-shield',
         report: () => card($),
-        onShown: async isShown => {
-          await update($, inSidebar, () => isShown)
-        },
       })
     }
 
@@ -180,71 +151,8 @@ export const register: Register = on => {
     const tool = e.origin.kind === 'tool' ? String((e.origin as { tool?: unknown }).tool ?? 'a tool') : 'a tool'
     const unique = [...new Set(kinds)]
     await note($, { at: await $.clock.now(), kind: 'redact', detail: `${kinds.length} masked (${unique.join(', ')})`, tool })
-    $.ui.toast(`secret shield: masked ${kinds.length} secret${kinds.length === 1 ? '' : 's'} in ${tool} output`)
 
     return next({ ...e, message: { ...e.message, content } })
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'secret-shield' }, async $ => {
-    // Asked: placed at any width; `focus` brings its tab to the front.
-    const opened = await $.ui.open({ id: PANE, title: 'Shield log', focus: true })
-    const list = await read($, log)
-
-    return {
-      text: `${opened.isPlaced ? 'Shield log opened' : 'Secret shield'}: ${list.filter(x => x.kind === 'deny').length} denied, ${list.filter(x => x.kind === 'redact').length} masked.`,
-    }
-  })
-
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const entry = await read($, alert)
-
-    if (entry === null || e.props.hasSurvey || (await read($, inSidebar))) {
-      return next(e)
-    }
-    const { Box, Text } = $.ui.resolve(e)
-    const width = e.props.bodyColumns
-    const room = Math.max(20, width - 2)
-    const head = '✗ secret-shield blocked'
-
-    // Two tinted rows, as the design's red band: what was blocked, and the
-    // way that keeps the value out of the transcript.
-    return (
-      <Box flexDirection="column" width={width}>
-        <Box backgroundColor={BAND.red} width={width}>
-          <Text>
-            <Text color={INK.red} bold>{` ${head} `}</Text>
-            <Text color={INK.redText}>{clip(entry.detail, room - head.length - 3)}</Text>
-          </Text>
-        </Box>
-        <Box backgroundColor={BAND.red} width={width}>
-          <Text>
-            <Text color={INK.redDim}>{'   ↳ pass it inline: '}</Text>
-            <Text color={INK.redText}>{clip(HINT, room - 18)}</Text>
-          </Text>
-        </Box>
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const list = await read($, log)
-    const t = await $.clock.now()
-    const room = Math.max(20, e.props.bodyColumns - 2)
-
-    return (
-      <Box flexDirection="column">
-        <Text dimColor>Commands that would print a secret are denied; credentials in tool output are masked.</Text>
-        {list.length === 0 && <Text dimColor>Nothing caught yet.</Text>}
-        {list
-          .slice(-30)
-          .reverse()
-          .map(entry => {
-            const line = `${entry.kind === 'deny' ? '⛔' : '▒'} ${Math.round((t - entry.at) / 60000)}m ${entry.tool ?? ''} ${entry.detail}`
-
-            return <Text color={entry.kind === 'deny' ? 'error' : 'warning'}>{line.length > room ? `${line.slice(0, room - 1)}…` : line}</Text>
-          })}
-      </Box>
-    )
-  })
 }

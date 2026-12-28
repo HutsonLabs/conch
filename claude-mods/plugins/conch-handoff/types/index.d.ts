@@ -21,6 +21,8 @@ export type Handoff = {
   // Handoffs since the person last started a session themselves, and their files.
   count: number
   trail: string[]
+  // Why the last try was put off, until the next one begins.
+  putOff?: string
   // New subagents refused since the range began.
   held: number
 }
@@ -29,8 +31,6 @@ declare module 'claude-code' {
   interface PluginState {
     'conch-handoff': {
       handoff: Shaped<Handoff>
-      // A card in Conch's sidebar stands in for the mod's rows and status line.
-      inSidebar: boolean
     }
   }
 }

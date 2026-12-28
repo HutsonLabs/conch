@@ -4,10 +4,9 @@
 // on), the Mac's cards (claudeModsBar.js initModCards) and Mods settings,
 // which opens Settings › Claude mods on this session's server.
 //
-// The cards stand in for what the mods draw in the terminal, as on the Mac,
-// but only for the session in front: away from its screen the phone says
-// nothing about it (claudeModsSay.js), so the terminal has the mods back, or
-// another device's cards do.
+// The phone says it shows a session's cards (claudeModsSay.js) only while that
+// session's screen is in front: away from it, the collision guard asks on
+// another device's card, or in the terminal.
 //
 // An edit the collision guard holds waits on its card, not in the terminal,
 // so the sheet opens by itself for it, once, and not over the keyboard.

@@ -3,13 +3,6 @@ import { mockLink, settle } from './link'
 import type { On } from 'claude-code'
 
 const start = { cwd: '/Users/me/code/conch', surface: 'terminal', isInteractive: true } as const
-const BAND = {
-  plugin: 'conch-process-dock',
-  component: 'AbovePrompt',
-  surface: 'terminal',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 120, scroll: { offset: 0, bodyRows: 4 }, view: {} },
-} as const
-
 function machine(on: On) {
   const link = mockLink(on)
   const status: (string | undefined)[] = []
@@ -74,11 +67,7 @@ test('in the sidebar: the process is on the card, and its Stop stops it', async 
   await running
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ procs: [{ id: 'dev', cmd: 'npm run dev', port: 5173, pid: 42, status: 'ready' }] })
-  expect(opened).toEqual([])
-  expect(status.filter(s => s !== undefined)).toEqual([])
-  const band = await $.ui.mount(BAND)
-  expect(await band.find({ type: 'Button', key: 'stop-dev' })).toBeUndefined()
-  await band.unmount()
+  expect([opened, status]).toEqual([[], []])
   // Not one the dock has: nothing happens.
   link.act('stop', 'other')
   await settle(clock)

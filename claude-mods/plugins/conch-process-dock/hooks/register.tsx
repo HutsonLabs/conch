@@ -3,82 +3,15 @@ import type { Child, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { DockProc } from '../types'
 import { DEFAULT_READY, feed, portOf, safeRegex, takeover, uniqueName, urlOf, urlPort } from './dock'
-import { BAND, INK, clip, clock } from './look'
-import { drawBeacon, keepShown, openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { clip } from './text'
+import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 
-const PANE = 'process-dock'
 const KEEP_LINES = 400
 
 const procs = atom({ plugin: 'conch-process-dock', key: 'procs' } as const, [], { shape: 'procs-1' })
 const logs = atom({ plugin: 'conch-process-dock', key: 'logs' } as const, {})
-const selected = atom({ plugin: 'conch-process-dock', key: 'selected' } as const, null)
-const now = atom({ plugin: 'conch-process-dock', key: 'now' } as const, 0)
-const isPaneClosed = atom({ plugin: 'conch-process-dock', key: 'isPaneClosed' } as const, false)
-
-// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
-const inSidebar = atom({ plugin: 'conch-process-dock', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
-
-// `dev :5173`: the name, and the port it serves on where known.
-export function label(p: Pick<DockProc, 'name' | 'port'>): string {
-  return p.port === undefined ? p.name : `${p.name} :${p.port}`
-}
-
-// The pinned status line: each live process, newest last.
-export function statusText(list: readonly DockProc[]): string | undefined {
-  const live = list.filter(p => p.status !== 'stopped')
-
-  if (live.length === 0) {
-    return undefined
-  }
-
-  return live
-    .slice(-3)
-    .map(p => (p.status === 'ready' ? `● ${label(p)}` : p.status === 'starting' ? `◌ ${p.name} starting` : `✗ ${p.name} exited`))
-    .join(' · ')
-}
-
-let ticker: Timer | undefined
-
-// Keeps the status line and the uptime clock in step with the processes.
-async function refreshLive($: Engine): Promise<void> {
-  const list = await read($, procs)
-  pinStatus($, statusText(list))
-  const isRunning = list.some(p => p.status === 'starting' || p.status === 'ready')
-
-  if (isRunning && ticker === undefined) {
-    const t = await $.clock.now()
-    await update($, now, () => t)
-    ticker = $.clock.every(1000, () => {
-      void $.clock.now().then(t => update($, now, () => t))
-    })
-  } else if (!isRunning) {
-    ticker?.cancel()
-    ticker = undefined
-  }
-}
-
-// The dock's pane opens by itself when it takes a process over, where the
-// terminal has room (unasked: from 144 columns, 110 once the person opened
-// it; narrower, it waits undrawn and the chip row carries the process).
-// Never again once the person closed it.
-async function openUnasked($: Engine, name: string): Promise<void> {
-  if (await read($, isPaneClosed)) {
-    return
-  }
-  await update($, selected, () => name)
-  await openByItself($, { id: PANE, title: await paneTitle($) })
-}
-
-// `dev · bun run dev`: the pane's tab names the process it shows.
-async function paneTitle($: Engine): Promise<string> {
-  const list = await read($, procs)
-  const name = await read($, selected)
-  const pick = list.find(p => p.name === name) ?? list.at(-1)
-
-  return pick === undefined ? 'Process dock' : clip(`${pick.name} · ${pick.command}`, 60)
-}
 
 // What only this load holds: the open child of each name and its lines.
 // `startedAt` names the run: what an earlier run (or an earlier load) of the
@@ -88,18 +21,12 @@ const running = new Map<string, Running>()
 let flushTimer: Timer | undefined
 
 async function setProc($: Engine, name: string, change: (p: DockProc) => DockProc): Promise<void> {
-  const was = (await read($, procs)).find(p => p.name === name)
-  const list = await update($, procs, all => all.map(p => (p.name === name ? change(p) : p)))
+  await update($, procs, all => all.map(p => (p.name === name ? change(p) : p)))
   // Said here too: a write from a timer raises no state.set of the mod's own.
   sidebarChanged()
-  const is = list.find(p => p.name === name)
-
-  if (was?.status !== is?.status || was?.port !== is?.port) {
-    await refreshLive($)
-  }
 }
 
-// Log lines reach the state (and the pane) at most a few times a second.
+// Log lines reach the state at most a few times a second.
 function scheduleFlush($: Engine): void {
   flushTimer ??= $.clock.after(400, () => {
     flushTimer = undefined
@@ -141,10 +68,6 @@ async function pump($: Engine, name: string, r: Running, ready: RegExp | undefin
       }
       await setProc($, name, p => ({ ...p, status: r.isStopping ? 'stopped' : 'exited', exitCode: code, exitSignal: signal, endedAt, lineCount: r.lines.length }))
       await update($, logs, was => ({ ...was, [name]: r.lines.slice(-KEEP_LINES) }))
-
-      if (!r.isStopping) {
-        $.ui.toast(`dock: ${name} exited${code === null ? '' : ` (${code})`}`)
-      }
 
       return
     }
@@ -198,7 +121,6 @@ async function start($: Engine, spec: StartSpec): Promise<DockProc> {
   await update($, procs, list => [...list.filter(p => p.name !== spec.name), started])
   sidebarChanged()
   await update($, logs, was => ({ ...was, [spec.name]: [] }))
-  await refreshLive($)
   void pump($, spec.name, r, safeRegex(readySource))
 
   return started
@@ -268,10 +190,6 @@ async function revive($: Engine): Promise<void> {
   for (const p of lost) {
     await restart($, p.name)
   }
-
-  if (lost.length > 0) {
-    $.ui.toast(`dock: restarted ${lost.map(p => p.name).join(', ')} (the mod reloaded, which ends the processes it held)`)
-  }
 }
 
 function tail(lines: readonly string[], n: number): string {
@@ -340,7 +258,6 @@ async function onCard($: Engine, action: string, target: string | undefined): Pr
 
 export const register: Register = on => {
   drawBeacon(on)
-  keepShown(on)
   on('state.set', { plugin: 'conch-process-dock', key: 'procs' }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()
@@ -350,7 +267,6 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: 'dock', argumentHint: '[name]', description: 'Open the process dock: managed processes and their logs' })
     const named = { name: { type: 'string', description: 'The process name (as dock_start or the Bash takeover named it)' } }
     await $.tool.register({
       name: 'dock_start',
@@ -401,9 +317,6 @@ export const register: Register = on => {
         mod: 'conch-process-dock',
         report: () => card($),
         act: (action, target) => onCard($, action, target),
-        onShown: async isShown => {
-          await update($, inSidebar, () => isShown)
-        },
       })
     }
 
@@ -426,7 +339,6 @@ export const register: Register = on => {
     const names = (await read($, procs)).filter(p => p.status === 'starting' || p.status === 'ready').map(p => p.name)
     const name = uniqueName(plan.name, names)
     const proc = await start($, { name, command: plan.command })
-    await openUnasked($, name).catch(() => undefined)
     // A moment for the first lines, so the model reads how it started.
     await waitFor($, name, safeRegex(proc.ready) ?? /$^/, 8000)
     const now = (await read($, procs)).find(p => p.name === name) ?? proc
@@ -461,7 +373,6 @@ export const register: Register = on => {
     }
     const cwd = str(input.cwd)
     const proc = await start($, { name: want, command, ...(cwd === undefined ? {} : { cwd }), ...(ready === undefined ? {} : { ready }) })
-    await openUnasked($, want).catch(() => undefined)
     await waitFor($, want, safeRegex(proc.ready) ?? /$^/, 5000)
     const now = (await read($, procs)).find(p => p.name === want) ?? proc
 
@@ -517,129 +428,4 @@ export const register: Register = on => {
     return answer((await stop($, name)) ? `Stopped ${name}.` : `${name} was not running.`)
   })
 
-  on('command.run', { command: 'dock' }, async ($, e) => {
-    const name = e.args.trim()
-    const list = await read($, procs)
-
-    if (name !== '' && list.some(p => p.name === name)) {
-      await update($, selected, () => name)
-    }
-    await update($, isPaneClosed, () => false)
-    paneAsked(PANE)
-    // Asked: placed at any width, and `focus` brings its tab to the front.
-    const opened = await $.ui.open({ id: PANE, title: await paneTitle($), focus: true })
-
-    return { text: opened.isPlaced ? 'Process dock opened.' : `Process dock: ${list.map(describe).join('; ') || 'nothing docked'}.` }
-  })
-
-  on('ui.close', async ($, e, next) => {
-    if (e.id === PANE && e.origin.kind === 'person') {
-      await update($, isPaneClosed, () => true)
-    }
-
-    return next(e)
-  })
-
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const list = (await read($, procs)).filter(p => p.status !== 'stopped')
-
-    if (list.length === 0 || e.props.hasSurvey || (await read($, inSidebar))) {
-      return next(e)
-    }
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const t = await read($, now)
-
-    return (
-      <Box flexDirection="column">
-        {list.slice(-3).map(p => {
-          const chip =
-            p.status === 'ready'
-              ? { text: ` ● ${label(p)} ready `, bg: BAND.green, ink: '#87ff87' }
-              : p.status === 'exited'
-                ? { text: ` ✗ ${p.name} exited${p.exitCode === null || p.exitCode === undefined ? '' : ` ${p.exitCode}`} `, bg: BAND.red, ink: INK.redText }
-                : { text: ` ◌ ${label(p)} starting… `, bg: BAND.amberRow, ink: INK.amberBright }
-          const facts = [p.pid === undefined ? '' : `pid ${p.pid}`, p.status === 'exited' ? '' : `up ${clock(Math.max(0, t - p.startedAt))}`]
-            .filter(x => x !== '')
-            .join(' · ')
-
-          return (
-            <Box gap={1}>
-              <Button
-                key={`open-${p.name}`}
-                plain
-                onPress={async () => {
-                  await update($, selected, () => p.name)
-                  paneAsked(PANE)
-                  await $.ui.open({ id: PANE, title: await paneTitle($), focus: true })
-                }}
-              >
-                <Text backgroundColor={chip.bg} color={chip.ink}>
-                  {chip.text}
-                </Text>
-              </Button>
-              <Button key={`restart-${p.name}`} label="Restart" onPress={() => restart($, p.name)} />
-              {p.status !== 'exited' && <Button key={`stop-${p.name}`} label="Stop" onPress={() => stop($, p.name)} />}
-              <Text dimColor>{facts}</Text>
-            </Box>
-          )
-        })}
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const list = await read($, procs)
-    const all = await read($, logs)
-    const pick = (await read($, selected)) ?? list.at(-1)?.name ?? null
-    const p = list.find(x => x.name === pick)
-    const rows = Math.max(3, (e.viewport?.rows ?? 24) - 5 - list.length)
-    const room = Math.max(16, e.props.bodyColumns - 2)
-
-    if (list.length === 0) {
-      return <Text dimColor>Nothing docked. A backgrounded dev server (`npm run dev &`) or dock_start lands here.</Text>
-    }
-    const foot =
-      p === undefined
-        ? undefined
-        : p.status === 'ready'
-          ? { text: `✓ ready${p.port === undefined ? '' : ` · :${p.port}`}`, ink: INK.green, dim: ` · matched /${clip(p.ready, 24)}/` }
-          : p.status === 'starting'
-            ? { text: '◌ starting', ink: INK.yellow, dim: ` · waiting for /${clip(p.ready, 24)}/` }
-            : p.status === 'exited'
-              ? { text: `✗ exited ${p.exitCode ?? ''}`, ink: INK.red, dim: '' }
-              : { text: '■ stopped', ink: INK.gray, dim: '' }
-
-    return (
-      <Box flexDirection="column">
-        {list.length > 1 &&
-          list.map(x => (
-            <Box gap={1}>
-              <Button key={`pick-${x.name}`} plain onPress={() => update($, selected, () => x.name)}>
-                <Text color={x.status === 'ready' ? INK.green : x.status === 'exited' ? INK.red : x.status === 'stopped' ? INK.gray : INK.yellow}>
-                  {x.name === pick ? '▸' : ' '} {label(x)}
-                </Text>
-                <Text dimColor>{` ${x.status}`}</Text>
-              </Button>
-            </Box>
-          ))}
-        {p !== undefined && <Text dimColor>{clip(`$ ${p.command}`, room)}</Text>}
-        <Box mono flexDirection="column">
-          {(all[pick ?? ''] ?? []).slice(-rows).map(line => (
-            <Text wrap="truncate">{line === '' ? ' ' : line}</Text>
-          ))}
-        </Box>
-        {p !== undefined && foot !== undefined && (
-          <Box gap={1}>
-            <Text>
-              <Text color={foot.ink}>{foot.text}</Text>
-              <Text dimColor>{foot.dim}</Text>
-            </Text>
-            <Button key={`pane-restart-${p.name}`} label="Restart" onPress={() => restart($, p.name)} />
-            {(p.status === 'starting' || p.status === 'ready') && <Button key={`pane-stop-${p.name}`} label="Stop" onPress={() => stop($, p.name)} />}
-          </Box>
-        )}
-      </Box>
-    )
-  })
 }

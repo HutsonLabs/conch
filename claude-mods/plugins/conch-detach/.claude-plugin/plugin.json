@@ -1,7 +1,7 @@
 {
   "name": "conch-detach",
   "version": "0.1.0",
-  "description": "/detach hands this conversation to a detached Conch agent (conch agent run --resume) that keeps working after you quit, with Open / Follow and a pane that follows it",
+  "description": "/detach hands this conversation to a detached Conch agent (conch agent run --resume) that keeps working after you quit",
   "author": {
     "name": "Conch"
   },

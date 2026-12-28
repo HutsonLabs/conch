@@ -3,20 +3,6 @@ import type { On } from 'claude-code'
 
 import { harmless, leakOf, redactKnown, unmaskHarmless } from '../hooks/shield'
 
-const BAND = {
-  plugin: 'conch-secret-shield',
-  component: 'AbovePrompt',
-  props: {
-    hasSurvey: false,
-    isCollapsed: false,
-    isWorking: false,
-    maxRows: 4,
-    bodyColumns: 120,
-    scroll: { offset: 0, bodyRows: 4 },
-    view: {},
-  },
-} as const
-
 // Built at run time so no credential-shaped literal sits in the source.
 const GH = ['ghp', '_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('')
 
@@ -129,7 +115,7 @@ test("the engine's masks on a count or a word after secret…: are put back, rea
 })
 
 test('test output is not masked, a credential in it still is', async ($, on) => {
-  const toasts = machine(on, engineRedact)
+  machine(on, engineRedact)
   const session = mock.session(on)
   const append = (uuid: string, content: string) =>
     $.session.append({
@@ -141,7 +127,6 @@ test('test output is not masked, a credential in it still is', async ($, on) => 
 
   await append('u1', 'conch-secret-shield: 14 pass\nconch-secret-shield: 0 fail')
   expect(JSON.stringify(session.appended().at(-1)?.message.content)).toContain('conch-secret-shield: 0 fail')
-  expect(toasts).toEqual([])
 
   await append('u2', `client_secret: ${LONG}\nconch-secret-shield: 0 fail`)
   const stored = JSON.stringify(session.appended().at(-1)?.message.content)
@@ -149,33 +134,18 @@ test('test output is not masked, a credential in it still is', async ($, on) => 
   expect(stored).toContain('client_secret: [redacted]')
   expect(stored).toContain('conch-secret-shield: 0 fail')
   expect(stored).not.toContain(LONG)
-  expect(toasts).toEqual(['secret shield: masked 1 secret in Bash output'])
 })
 
 // The engine's credential finder is `redact` (default: it masks nothing).
 function machine(on: On, redact: (text: string) => string = text => text) {
   mock.clock(on, { now: 1_000_000 })
-  const toasts: string[] = []
-  on('ui.toast', (_, e) => {
-    toasts.push(String(e.text))
-
-    return { value: undefined }
-  })
   on('ui.log', () => ({ value: undefined }))
   on('session.redact', (_, e) => ({ value: redact(e.text) }))
   on('tool.call', () => ({ result: { stdout: 'ran', stderr: '', interrupted: false } }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
-
-  return toasts
 }
 
-test('a leaking command is denied, and the band turns red until the next prompt', async ($, on) => {
-  const status: (string | undefined)[] = []
-  on('ui.status', (_, e) => {
-    status.push(e.text)
-
-    return { value: undefined }
-  })
+test('a leaking command is denied, and any other runs', async ($, on) => {
   machine(on)
   const denied = await $.tool.call({ tool: 'Bash', command: 'cat .env' })
   expect(denied.deny).toContain('would print a secret')
@@ -184,27 +154,10 @@ test('a leaking command is denied, and the band turns red until the next prompt'
 
   const ran = await $.tool.call({ tool: 'Bash', command: 'ls' })
   expect(ran.deny).toBeUndefined()
-
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ ...BAND, surface })
-    const rows = (await ui.findAll({ type: 'Box' })).filter(b => b.props.backgroundColor !== undefined)
-    // Two red rows, no border.
-    expect(rows.map(b => b.props.backgroundColor)).toEqual(['#5f0000', '#5f0000'])
-    expect((await ui.findAll({ type: 'Box' })).some(b => b.props.borderStyle !== undefined)).toBe(false)
-    expect((await ui.find({ type: 'Text' }))?.text).toBe(' ✗ secret-shield blocked `cat .env` prints a file of credentials')
-    expect((await ui.find({ type: 'Text', text: /pass it inline/ }))?.text).toContain('kit secret run NAME=VAR -- cmd')
-    await ui.unmount()
-  }
-  expect(status.at(-1)).toBe('◈ shield · 1 blocked · 0 masked')
-
-  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never)
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text' })).toBeUndefined()
-  await ui.unmount()
 })
 
-test('a secret in tool output is masked before it is stored, with a toast', async ($, on) => {
-  const toasts = machine(on)
+test('a secret in tool output is masked before it is stored', async ($, on) => {
+  machine(on)
   const session = mock.session(on)
   await $.session.append({
     message: {
@@ -220,5 +173,4 @@ test('a secret in tool output is masked before it is stored, with a toast', asyn
   const rows = session.appended()
   expect(JSON.stringify(rows.at(-1)?.message.content)).toContain('found [redacted:github-token] in the log')
   expect(JSON.stringify(rows.at(-1)?.message.content)).not.toContain(GH)
-  expect(toasts).toEqual(['secret shield: masked 1 secret in Bash output'])
 })

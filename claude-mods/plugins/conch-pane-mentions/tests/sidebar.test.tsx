@@ -3,13 +3,6 @@ import { mockLink, settle } from './link'
 import type { On } from 'claude-code'
 
 const start = { cwd: '/Users/me/code/conch', surface: 'terminal', isInteractive: true } as const
-const BAND = {
-  plugin: 'conch-pane-mentions',
-  component: 'AbovePrompt',
-  surface: 'terminal',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 120, scroll: { offset: 0, bodyRows: 4 }, view: {} },
-} as const
-
 function machine(on: On) {
   const link = mockLink(on, {
     panes: JSON.stringify([
@@ -41,6 +34,7 @@ function machine(on: On) {
     value: { exitCode: 0, stdout: e.argv[1] === 'read' ? 'line one\nTOP SECRET SCREEN\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
   }))
   on('ui.panes', () => ({ value: [] }))
+  on('prompt.edit', (_, e) => ({ text: e.text.slice(0, e.start) + e.inputText + e.text.slice(e.end), cursor: e.start + e.inputText.length }))
   on('prompt.submit', (_, e) => ({ text: e.text, ...(e.context === undefined ? {} : { context: e.context }) }))
 
   return { link, clock, status, opened }
@@ -52,6 +46,10 @@ test('in the sidebar: a mention is on the card by name, its screen only in the p
   await settle(clock)
   link.shown(true)
   await settle(clock)
+  // Named on the card while it is typed.
+  await ($.prompt as unknown as { edit: (e: unknown) => Promise<unknown> }).edit({ origin: { kind: 'composer' }, text: 'see @pane:test', cursor: 14, start: 14, end: 14, inputText: 's' })
+  await settle(clock)
+  expect(link.reports.at(-1)).toMatchObject({ draft: 'tests', attached: [] })
   const sent = (await $.prompt.submit({ text: 'see @pane:tests', wait: false, origin: { kind: 'composer' } } as never)) as unknown as { context?: string[] }
   expect(sent.context?.join('')).toContain('TOP SECRET SCREEN')
   await settle(clock)

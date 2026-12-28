@@ -19,10 +19,6 @@ declare module 'claude-code' {
     'conch-touch-map': {
       files: Shaped<Touch[]>
       cwd: string
-      // The person closed the touch map: the first touch no longer opens it.
-      isPaneClosed: boolean
-      // A card in Conch's sidebar stands in for the row and the pane.
-      inSidebar: boolean
     }
   }
 }

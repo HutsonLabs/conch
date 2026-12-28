@@ -825,6 +825,8 @@ html.ipad #mods-sidebar { top: calc(var(--titlebar-h) + var(--m-sat)); right: ca
 html.ipad #mods-sidebar .mods-card-h { height: 2.75rem; touch-action: pan-y; }
 html.ipad #mods-sidebar .mods-grip { width: 1.75rem; height: 2.75rem; touch-action: none; }
 html.ipad #mods-sidebar .mods-fold { height: 2.75rem; }
+html.ipad #mods-sidebar .mods-line { height: 2.75rem; }
+html.ipad #mods-sidebar .mods-quick .mods-btn { height: 3.25rem; padding: 0 0.25rem; }
 html.ipad #mods-sidebar .mods-x { width: 2.75rem; height: 2.75rem; }
 html.ipad :is(#mods-sidebar, .cchat) .mods-btn { min-height: 2.25rem; padding: 0 0.75rem; }
 html.ipad :is(.cchat-input, .cchat-own) { font-size: 16px; }

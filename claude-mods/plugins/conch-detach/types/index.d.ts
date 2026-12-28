@@ -9,7 +9,6 @@ export type DetachedAgent = {
   // The handoff brief it was started with, where it could not resume.
   briefPath?: string
   startedAt: number
-  isFollowing: boolean
   status: 'working' | 'done' | 'error'
   lines: AgentLine[]
 }
@@ -18,8 +17,6 @@ declare module 'claude-code' {
   interface PluginState {
     'conch-detach': {
       agent: DetachedAgent | null
-      // A card in Conch's sidebar stands in for the mod's rows and status line.
-      inSidebar: boolean
     }
   }
 }

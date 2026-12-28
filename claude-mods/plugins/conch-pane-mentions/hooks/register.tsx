@@ -1,23 +1,18 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, Timer } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { DraftMention, MentionedPane } from '../types'
 import { conchPanesTry, conchReadTry } from './conch'
 import type { ConchPane } from './conch'
-import { BAND, INK, clip } from './look'
-import { drawBeacon, keepShown, openByItself, paneAsked, sidebarChanged, startSidebar } from './sidebar'
+import { clip } from './text'
+import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 
-const PANE = 'pane-preview'
 const SCROLLBACK = 200
 const MENTION = /(?:^|\s)@pane:([A-Za-z0-9_.:-]+)/g
 
 const attached = atom({ plugin: 'conch-pane-mentions', key: 'attached' } as const, [])
 const draft = atom({ plugin: 'conch-pane-mentions', key: 'draft' } as const, [])
 const problem = atom({ plugin: 'conch-pane-mentions', key: 'problem' } as const, null)
-const preview = atom({ plugin: 'conch-pane-mentions', key: 'preview' } as const, null)
-
-// A card in Conch's sidebar stands in for the mod's rows, panes and status line.
-const inSidebar = atom({ plugin: 'conch-pane-mentions', key: 'inSidebar' } as const, false)
 
 type Engine = EngineInterface
 
@@ -62,7 +57,6 @@ function why(reason: 'outside' | 'missing' | 'failed', stderr: string): string {
 
 // Panes, cached for a few seconds: autocomplete and the draft ask on every key.
 let cache: { at: number; panes: ConchPane[] } | undefined
-let refresher: Timer | undefined
 
 async function panes($: Engine): Promise<{ panes: ConchPane[]; failure?: string }> {
   const t = await $.clock.now()
@@ -88,48 +82,7 @@ async function capture($: Engine, pane: ConchPane): Promise<MentionedPane | stri
     : why(read.reason, read.stderr)
 }
 
-// Re-reads the previewed pane while the preview is open.
-async function refresh($: Engine): Promise<void> {
-  const shown = await read($, preview)
-
-  if (shown === null) {
-    return
-  }
-  const open = (await $.ui.panes()).some(p => p.id === PANE)
-
-  if (!open) {
-    refresher?.cancel()
-    refresher = undefined
-
-    return
-  }
-  const got = await conchReadTry($, shown.id, SCROLLBACK)
-
-  if (got.isOk && got.stdout !== shown.screen) {
-    const at = await $.clock.now()
-    await update($, preview, was => (was === null || was.id !== shown.id ? was : { ...was, screen: got.stdout, at }))
-  }
-}
-
-// The preview, asked for (a prompt, a command, a press): placed at any width,
-// and with `focus` brought to the front of the pane tabs.
-async function openPreview($: Engine, p: MentionedPane, isFocused: boolean): Promise<void> {
-  await update($, preview, () => p)
-  const isAttached = (await read($, attached)).some(a => a.id === p.id)
-  const title = `pane:${p.name} · ${isAttached ? 'attached' : 'preview'}`
-
-  if (isFocused) {
-    paneAsked(PANE)
-    await $.ui.open({ id: PANE, title, focus: true })
-  } else {
-    await openByItself($, { id: PANE, title })
-  }
-  refresher ??= $.clock.every(3000, () => {
-    void refresh($)
-  })
-}
-
-// The draft's mentions as chips: what each will attach when the prompt goes.
+// The draft's mentions, for the card: what each will attach when the prompt goes.
 async function noteDraft($: Engine, text: string): Promise<void> {
   const names = text.includes('@pane:') ? mentions(text) : []
   const was = await read($, draft)
@@ -154,7 +107,7 @@ async function noteDraft($: Engine, text: string): Promise<void> {
   const next: DraftMention[] = names.map(name => {
     const pane = resolvePane(list, name)
 
-    return pane === undefined ? { name, detail: failure ?? `no pane named ${name} (/pane-preview lists them)` } : { name: pane.name, id: pane.id, detail: describe(pane) }
+    return pane === undefined ? { name, detail: failure ?? `no pane named ${name}` } : { name: pane.name, id: pane.id, detail: describe(pane) }
   })
 
   if (JSON.stringify(next) !== JSON.stringify(was)) {
@@ -180,7 +133,6 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 export const register: Register = on => {
   drawBeacon(on)
-  keepShown(on)
   on('state.set', { plugin: 'conch-pane-mentions', key: ['attached', 'draft', 'problem'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()
@@ -190,19 +142,10 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({
-      name: 'pane-preview',
-      argumentHint: '[pane]',
-      description: 'Preview a Conch pane; with no name, list the panes @pane: can attach',
-    })
-
     if (e.isInteractive) {
       startSidebar($, {
         mod: 'conch-pane-mentions',
         report: () => card($),
-        onShown: async isShown => {
-          await update($, inSidebar, () => isShown)
-        },
       })
     }
 
@@ -221,7 +164,7 @@ export const register: Register = on => {
     return { suggestions: [...rows, ...beneath.suggestions] }
   })
 
-  // The chip shows as soon as a mention is typed, before the prompt is sent.
+  // The card says it as soon as a mention is typed, before the prompt is sent.
   on('prompt.edit', async ($, e, next) => {
     const box = await next(e)
 
@@ -246,7 +189,7 @@ export const register: Register = on => {
     await update($, draft, () => [])
 
     if (names.length === 0) {
-      // A later prompt with no mention clears the last one's chips.
+      // A later prompt with no mention clears the last one's.
       await update($, attached, () => [])
       await update($, problem, () => null)
 
@@ -269,124 +212,10 @@ export const register: Register = on => {
     await update($, attached, () => found)
     await update($, problem, () => (missed.length === 0 ? null : missed.join(' · ')))
 
-    if (missed.length > 0) {
-      $.ui.toast(`pane-mentions: ${missed.join(' · ')}`)
-    }
+    // No card may be there to say a mention failed, so Claude is told.
+    const context = [...found.map(contextBlock), ...missed.map(m => `<conch-pane-problem>Not attached: ${m}</conch-pane-problem>`)]
 
-    if (found.length === 0) {
-      return next(e)
-    }
-    const first = found[0]
-
-    if (first !== undefined) {
-      // The person sent it: the preview opens at any width.
-      await openPreview($, first, false).catch(() => undefined)
-    }
-
-    return next({ ...e, context: [...(e.context ?? []), ...found.map(contextBlock)] })
+    return next({ ...e, context: [...(e.context ?? []), ...context] })
   })
 
-  on('command.run', { command: 'pane-preview' }, async ($, e) => {
-    const name = e.args.trim().replace(/^@?pane:/, '')
-    const listed = await panes($)
-
-    if (name === '') {
-      if (listed.failure !== undefined) {
-        return { text: `pane-preview: ${listed.failure}.` }
-      }
-      const shown = await read($, preview)
-      const rows = listed.panes.map(p => `@pane:${p.name.padEnd(16)} ${describe(p)}`)
-
-      return {
-        text:
-          rows.length === 0
-            ? 'No other Conch panes.'
-            : [`Panes @pane: can attach (${rows.length}):`, ...rows, ...(shown === null ? [] : [`Previewing pane:${shown.name}.`])].join('\n'),
-      }
-    }
-
-    if (listed.failure !== undefined) {
-      return { text: `pane-preview: ${listed.failure}.` }
-    }
-    const pane = resolvePane(listed.panes, name)
-
-    if (pane === undefined) {
-      return { text: `No Conch pane is named "${name}". /pane-preview lists them: ${listed.panes.map(p => p.name).join(', ') || 'none'}.` }
-    }
-    const got = await capture($, pane)
-
-    if (typeof got === 'string') {
-      return { text: `pane-preview: could not read pane:${pane.name} (${got}).` }
-    }
-    await openPreview($, got, true)
-
-    return { text: `Previewing pane:${got.name}.` }
-  })
-
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const typed = await read($, draft)
-    const list = await read($, attached)
-    const trouble = await read($, problem)
-
-    if ((typed.length === 0 && list.length === 0 && trouble === null) || e.props.hasSurvey || (await read($, inSidebar))) {
-      return next(e)
-    }
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const room = Math.max(20, e.props.bodyColumns - 2)
-
-    if (typed.length > 0) {
-      const isAllKnown = typed.every(d => d.id !== undefined)
-
-      return (
-        <Box gap={1}>
-          {typed.map(d => (
-            <Text backgroundColor={d.id === undefined ? BAND.chip : BAND.blue} color={d.id === undefined ? INK.yellow : '#ffffff'}>
-              {` ⧉ pane:${d.name} `}
-            </Text>
-          ))}
-          <Text dimColor>{clip(isAllKnown ? 'attached on send · ⌫ removes' : typed.find(d => d.id === undefined)?.detail ?? '', room / 2)}</Text>
-        </Box>
-      )
-    }
-
-    return (
-      <Box gap={1}>
-        {list.map(p => (
-          <Button key={`chip-${p.id}`} plain onPress={() => openPreview($, p, true)}>
-            <Text backgroundColor={BAND.green} color="#ffffff">{` ⧉ pane:${p.name} `}</Text>
-            <Text dimColor>{` ${p.screen.replace(/\s+$/, '').split('\n').length} lines`}</Text>
-          </Button>
-        ))}
-        {trouble !== null && <Text color={INK.yellow}>{clip(trouble, room - 24 * list.length)}</Text>}
-        {trouble === null && <Text dimColor>attached · @pane:{list[0]?.name ?? ''} attaches it again</Text>}
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const p = await read($, preview)
-
-    if (p === null) {
-      return <Text dimColor>Mention a pane with @pane:&lt;name&gt; to preview it here.</Text>
-    }
-    const rows = Math.max(3, (e.viewport?.rows ?? 24) - 5)
-    const lines = p.screen.replace(/\s+$/, '').split('\n')
-
-    return (
-      <Box flexDirection="column">
-        <Box gap={1}>
-          <Text dimColor>{describe(p)}</Text>
-          <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
-        </Box>
-        <Box mono flexDirection="column">
-          {lines.slice(-rows).map(line => (
-            <Text wrap="truncate">{line === '' ? ' ' : line}</Text>
-          ))}
-        </Box>
-        <Text dimColor>{`conch read · live · ${lines.length} lines`}</Text>
-      </Box>
-    )
-  })
 }
-

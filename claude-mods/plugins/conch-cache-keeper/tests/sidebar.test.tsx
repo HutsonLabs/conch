@@ -5,13 +5,6 @@ import type { On } from 'claude-code'
 import { cardOf, resetWord } from '../hooks/register'
 
 const start = { cwd: '/Users/me/code/conch', surface: 'terminal', isInteractive: true } as const
-const BAND = {
-  plugin: 'conch-cache-keeper',
-  component: 'AbovePrompt',
-  surface: 'terminal',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 120, scroll: { offset: 0, bodyRows: 4 }, view: {} },
-} as const
-
 function machine(on: On) {
   const link = mockLink(on)
   const status: (string | undefined)[] = []
@@ -60,22 +53,12 @@ test('the card has every figure the engine gave, and none it did not', () => {
   expect(resetWord(at)).toMatch(/^(Thu|Fri|Sat) \d{1,2}:\d\d$/)
 })
 
-test('in the sidebar the meter band is not drawn', async ($, on) => {
-  const { link, clock } = machine(on)
+test('each measurement goes to the card, and nothing to the terminal', async ($, on) => {
+  const { link, clock, status, opened } = machine(on)
   await $.session.start(start)
   await settle(clock)
   await $.session.measure({ context: { tokens: 50_000, window: 200_000, percent: 25 }, rateLimits: [], changed: [] } as never)
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ ctx: { usedK: 50, windowK: 200 } })
-  const drawn = async () => {
-    const band = await $.ui.mount(BAND)
-    const found = await band.find({ type: 'Text', text: /ctx/ })
-    await band.unmount()
-
-    return found !== undefined
-  }
-  expect(await drawn()).toBe(true)
-  link.shown(true)
-  await settle(clock)
-  expect(await drawn()).toBe(false)
+  expect([opened, status]).toEqual([[], []])
 })

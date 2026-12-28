@@ -3,13 +3,6 @@ import { mockLink, settle } from './link'
 import type { On } from 'claude-code'
 
 const start = { cwd: '/Users/me/code/conch', surface: 'terminal', isInteractive: true } as const
-const BAND = {
-  plugin: 'conch-detach',
-  component: 'AbovePrompt',
-  surface: 'terminal',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 120, scroll: { offset: 0, bodyRows: 4 }, view: {} },
-} as const
-
 function machine(on: On) {
   const link = mockLink(on)
   const status: (string | undefined)[] = []
@@ -43,7 +36,7 @@ function machine(on: On) {
   return { link, clock, status, opened }
 }
 
-test('in the sidebar: the agent is on the card; /detach, being asked, still opens its pane', async ($, on) => {
+test('in the sidebar: /detach puts the agent on the card, and nothing in the terminal', async ($, on) => {
   const { link, clock, status, opened } = machine(on)
   await $.session.start(start)
   await settle(clock)
@@ -53,9 +46,5 @@ test('in the sidebar: the agent is on the card; /detach, being asked, still open
   await $.command.run({ command: 'detach', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 180 } } as never)
   await settle(clock)
   expect(link.reports.at(-1)).toEqual({ agent: { id: 'ag-7f3', label: 'bisect the flake', status: 'working', last: null } })
-  expect(opened).toEqual(['detach'])
-  expect(status.filter(s => s !== undefined)).toEqual([])
-  const band = await $.ui.mount(BAND)
-  expect(await band.find({ type: 'Button', key: 'open' })).toBeUndefined()
-  await band.unmount()
+  expect([opened, status]).toEqual([[], []])
 })

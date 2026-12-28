@@ -3,13 +3,6 @@ import { mockLink, settle } from './link'
 import type { On } from 'claude-code'
 
 const start = { cwd: '/Users/me/code/conch', surface: 'terminal', isInteractive: true } as const
-const BAND = {
-  plugin: 'conch-handoff',
-  component: 'AbovePrompt',
-  surface: 'terminal',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 120, scroll: { offset: 0, bodyRows: 4 }, view: {} },
-} as const
-
 function machine(on: On) {
   const link = mockLink(on)
   const status: (string | undefined)[] = []
@@ -36,6 +29,7 @@ function machine(on: On) {
   on('session.surfaces', () => ({ value: ['terminal'] }) as never)
   on('fs.list', () => ({ value: [] }) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   on('prompt.submit', (_, e) => {
     submitted.push(e.text)
 
@@ -49,7 +43,7 @@ let used = 88_000
 const submitted: string[] = []
 
 test('in the sidebar: the range is on the card, and its buttons are /handoff off, on and now', async ($, on) => {
-  const { link, clock, status } = machine(on)
+  const { link, clock, status, opened } = machine(on)
   await $.session.start(start)
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ phase: 'watching', isOff: false, count: 0, file: null, keepDays: 14 })
@@ -62,13 +56,16 @@ test('in the sidebar: the range is on the card, and its buttons are /handoff off
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ isOff: false, usedK: 88, windowK: 200, startK: 120, latestK: 150 })
   used = 90_000
+  // The submit resolves as the handoff's own turn starts.
+  await $.turn.start({ text: 'x', turnId: 't2' })
   link.act('now')
   await settle(clock, 1200)
   await settle(clock)
   expect(submitted.length).toBe(1)
   expect(link.reports.at(-1)).toMatchObject({ phase: 'writing', usedK: 90 })
-  expect(status.at(-1)).toBeUndefined()
-  const band = await $.ui.mount(BAND)
-  expect(await band.find({ type: 'Text', text: /writing the handoff/ })).toBeUndefined()
-  await band.unmount()
+  // The handoff's own turn, stopped by the person: put off, and the card says why.
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't2', reason: 'aborted' })
+  await settle(clock)
+  expect(link.reports.at(-1)).toMatchObject({ phase: 'draining', putOff: 'stopped' })
+  expect([opened, status]).toEqual([[], []])
 })

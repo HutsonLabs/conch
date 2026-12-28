@@ -3,8 +3,9 @@
 // Claude Code's TUI. One button in the top bar (#tb-claude-cap), the Claude
 // mark with status bridge's state as a dot, opens and closes a column of
 // opaque cards right of the panels (#mods-sidebar, also ⌥⌘I): Claude Code's
-// session, whatever waits on you, the turn, kit guard, the secret shield,
-// usage, processes, touched files, pane mentions and detach. The button
+// session, whatever waits on you, the turn, the secret shield, usage, Quick
+// Actions, Activity (what kit guard, pins, processes, touched files and pane
+// mentions have to say) and detach. The button
 // has no count: what waits on you is its card's amber ring.
 //
 // The cards follow the focused tab: the focused panel's front tab is a
@@ -31,10 +32,11 @@
 // Settings › Claude mods' switches take a mod's card away at once
 // (settingsModal.js sends claude-mods-state).
 //
-// The cards stand in for what the mods draw in the terminal: this page says
-// which ones it draws for each pane (claudeModsSay.js), and those mods then
-// leave their rows, panes and status lines out. So an edit the collision
-// guard holds shows its card whether the sidebar was open or not, unfolded.
+// The mods draw nothing in the terminal: the cards are all there is of them.
+// This page says which ones it draws for each pane (claudeModsSay.js), so an
+// edit the collision guard holds is asked about on its card, shown whether the
+// sidebar was open or not and unfolded, and by Claude Code's own dialog where
+// no card shows.
 //
 // A card's button goes back to the mod as claude_mod_action.
 import { invoke } from "./tauri.js";
@@ -74,6 +76,10 @@ const ICON = {
   play: sv('<path d="M7 4v16l13-8z"/>'),
   jump: sv('<path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 10l3 2l-3 2M13 15h3"/>'),
   x: sv('<path d="M18 6L6 18M6 6l12 12"/>'),
+  handoff: sv('<path d="M4 12h12M12 8l4 4l-4 4"/><path d="M20 5v14"/>'),
+  merge: sv('<circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="14" r="2"/><path d="M7 7v10M7 8a6 6 0 0 0 8 6"/>'),
+  push: sv('<path d="M12 19V7M7 12l5-5l5 5M5 4h14"/>'),
+  release: sv('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5l8-4.5M12 12v9"/>'),
   settings: sv('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h11M19 18h1"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
 };
 
@@ -85,6 +91,11 @@ const hostKey = (conn) => (conn ? remoteKey(conn) : "local");
 let open = true;
 let folded = new Set();
 let touchFilter = "all";
+// Activity's open lines, and when Release was pressed once (a second press
+// sends it): neither is kept.
+const activity = new Set();
+let releaseAsked = 0;
+const RELEASE_ASK_MS = 6000;
 let order = [];
 let hidden = new Set();
 // The waiting cards placed by hand since they started waiting (not kept).
@@ -174,7 +185,7 @@ function viewOf(at) {
   }
   const view = modsView({
     state: h.state, reports, now: Date.now() + (reports.skew ?? 0),
-    host: placeLabel(at.conn), ui: { folded, touchFilter, order, hidden, placed },
+    host: placeLabel(at.conn), ui: { folded, activity, touchFilter, order, hidden, placed },
   });
   if (view) placed = placedNow(placed, view.urgentIds);
   return view && { ...view, termId: at.termId, conn: at.conn, state: h.state };
@@ -226,7 +237,7 @@ function ariaMeter(e, label, now, max, text) {
   e.setAttribute("aria-valuetext", text);
   return e;
 }
-const RING_LABEL = { cache: "Prompt cache", ctx: "Context", h5: "5-hour limit" };
+const RING_LABEL = { cache: "Prompt cache", ctx: "Context", h5: "5-hour limit", wk: "Weekly limit" };
 /// A thin ring: the arc is a dash on a circle of pathLength 100.
 function ring(r) {
   const m = ariaMeter(div("mods-ring"), RING_LABEL[r.m] ?? r.cap, r.now, r.max, r.text);
@@ -263,6 +274,143 @@ function limitBar(l) {
   }
   return m;
 }
+
+const ACTION_TITLE = {
+  now: "Carry this conversation on in a fresh chat, with a handoff Claude writes",
+  merge: "Ask Claude to land this session's work in main (kit merge)",
+  push: "Ask Claude to push main to origin (kit push)",
+  release: "Ask Claude to cut a release (kit release); asks you once more first",
+};
+
+/// Quick Actions' foot: the automatic handoff, its fill against its range, and
+/// the steps while one is made.
+function handoffEl(h) {
+  const box = div("mods-handoff");
+  const row = div("mods-meter-row");
+  row.append(el("b", null, h.busy ? h.head : `Auto handoff ${h.phase === "off" ? "off" : h.phase === "blocked" ? "unavailable" : "on"}`), el("span", "v", h.used));
+  if (h.auto) row.appendChild(btn(h.auto === "on" ? "Turn on" : "Turn off", "act", { mod: "conch-handoff", op: h.auto }));
+  box.appendChild(row);
+  if (h.used && h.phase !== "off") {
+    const range = ariaMeter(div("mods-range"), "Context against the handoff range", h.pct, 100, h.used);
+    if (h.band) {
+      const band = el("span", "band");
+      band.style.left = `${h.band.left}%`;
+      band.style.width = `${h.band.width}%`;
+      range.appendChild(band);
+    }
+    const fill = el("i");
+    fill.style.width = `${h.pct}%`;
+    range.appendChild(fill);
+    box.appendChild(range);
+  }
+  if (h.line) box.appendChild(div("mods-note", h.line));
+  if (h.held) box.appendChild(div("mods-note", h.held));
+  if (h.steps.length) {
+    const ul = el("ul", "mods-tl mods-steps");
+    for (const s of h.steps) {
+      const li = el("li", s.state);
+      li.append(el("span", "d"), el("span", "arg", s.label), el("span", "dur", s.state === "working" ? "now" : ""));
+      ul.appendChild(li);
+    }
+    box.appendChild(ul);
+  }
+  if (h.file) {
+    const f = div("mods-file");
+    const p = el("span", "p", h.file);
+    p.title = h.file;
+    f.append(p, el("span", "ago", h.keepDays ? `${h.keepDays} days` : ""));
+    box.appendChild(f);
+  }
+  return box;
+}
+
+/// What each of Activity's lines opens to.
+const LINE = {
+  guard(d, mod) {
+    const g = div("mods-guard deny");
+    const gh = div("gh");
+    gh.append(el("span", null, `Denied ${d.what}`), el("span", "who", d.ago));
+    const p = el("p");
+    p.append(document.createTextNode("Claude ran "), el("code", "was", d.command), document.createTextNode(d.jj ? ". The jj way:" : ` In a jj repo: ${d.instead ?? "use jj"}.`));
+    g.append(gh, p);
+    if (d.jj) g.appendChild(cmdBox(d.jj));
+    const acts = div("mods-acts");
+    acts.appendChild(btn("Dismiss", "act", { mod, op: "dismiss" }));
+    g.appendChild(acts);
+    return g;
+  },
+  pins(d, mod) {
+    const box = document.createDocumentFragment();
+    for (const p of d.pins) {
+      const g = div(`mods-guard${p.isNew ? "" : " done"}`);
+      const gh = div("gh");
+      gh.append(el("span", null, p.where), el("span", "who", p.ago));
+      const acts = div("mods-acts");
+      acts.appendChild(btn("Work on this", "act", { mod, op: "work", target: p.id, primary: p.isNew }, "use"));
+      if (p.isNew) acts.appendChild(btn("Dismiss", "act", { mod, op: "dismiss", target: p.id }));
+      g.append(gh, el("p", null, p.text), acts);
+      box.appendChild(g);
+    }
+    if (d.more) box.appendChild(div("mods-note", `${d.more} more open.`));
+    return box;
+  },
+  procs(d, mod) {
+    const box = document.createDocumentFragment();
+    for (const p of d.procs) {
+      const row = div("mods-proc");
+      row.dataset.st = p.status;
+      const info = div("info");
+      const meta = div("meta");
+      meta.append(el("span", "st", `● ${p.word}`));
+      for (const t of [p.port, p.status === "ready" && p.pid ? `pid ${p.pid}` : "", p.up]) if (t) meta.appendChild(el("span", null, t));
+      info.append(div("cmd", p.cmd), meta);
+      const acts = div("acts");
+      if (p.status === "ready" || p.status === "starting") {
+        const r = btn("Restart", "act", { mod, op: "restart", target: p.id }, "restart");
+        r.disabled = p.status === "starting";
+        acts.append(r, btn("Stop", "act", { mod, op: "stop", target: p.id }, "stop"));
+      } else acts.appendChild(btn("Start", "act", { mod, op: "start", target: p.id }, "play"));
+      row.append(info, acts);
+      box.appendChild(row);
+    }
+    return box;
+  },
+  files(d) {
+    const box = document.createDocumentFragment();
+    const chips = div("mods-chips");
+    for (const [k, label] of d.chips) {
+      const b = el("button", "mods-chip", label);
+      b.dataset.act = "touch";
+      b.dataset.f = k;
+      b.setAttribute("aria-pressed", String(d.filter === k));
+      chips.appendChild(b);
+    }
+    box.appendChild(chips);
+    if (!d.files.length) box.appendChild(empty("None of that kind."));
+    for (const f of d.files) {
+      const row = div("mods-touch");
+      const p = el("span", "p");
+      p.title = f.note ? `${f.dir}${f.file} · ${f.note}` : `${f.dir}${f.file}`;
+      const bdi = el("bdi");
+      bdi.append(document.createTextNode(f.dir), el("b", null, f.file));
+      p.appendChild(bdi);
+      row.append(el("span", `rec ${f.kind}`, f.kind), p, el("span", "ago", f.ago));
+      box.appendChild(row);
+    }
+    return box;
+  },
+  panes(d) {
+    if (d.draft) return empty(`@pane:${d.draft} is in the prompt: its screen goes along when it's sent.`);
+    const box = document.createDocumentFragment();
+    if (d.problem) box.appendChild(empty(d.problem));
+    for (const a of d.attached) {
+      const row = div("mods-touch");
+      row.append(el("span", "rec C", "@"), el("span", "p", `pane:${a.pane} · ${a.desc ?? ""}`), el("span", "ago", `${a.lines} lines`));
+      box.appendChild(row);
+    }
+    return box;
+  },
+};
 
 const BODY = {
   claude(c, v) {
@@ -346,61 +494,6 @@ const BODY = {
     }
     return empty("Nothing waiting. An edit to a file another agent changed minutes ago pauses here.");
   },
-  kit(c) {
-    const d = c.data;
-    const box = document.createDocumentFragment();
-    box.appendChild(kv([
-      ["Repo", d.path ? `${d.repo} · ${d.path}` : d.repo],
-      ["jj change", d.change, true],
-      ["Lands on", "main via kit merge"],
-    ]));
-    if (d.last) {
-      const g = div(`mods-guard ${d.fresh ? "deny" : "done"}`);
-      const gh = div("gh");
-      gh.append(el("span", null, d.fresh ? `Denied ${d.what}` : "Last deny"), el("span", "who", d.last.ago));
-      const p = el("p");
-      p.append(document.createTextNode("Claude ran "), el("code", "was", d.last.command), document.createTextNode(d.last.jj ? ". The jj way:" : ` In a jj repo: ${d.last.instead ?? "use jj"}.`));
-      g.append(gh, p);
-      if (d.last.jj) g.appendChild(cmdBox(d.last.jj));
-      if (d.fresh) {
-        const acts = div("mods-acts");
-        acts.appendChild(btn("Dismiss", "act", { mod: c.mod, op: "dismiss" }));
-        g.appendChild(acts);
-      }
-      box.appendChild(g);
-    } else box.appendChild(empty("No git write denied yet."));
-    return box;
-  },
-  desk(c) {
-    const d = c.data;
-    const box = document.createDocumentFragment();
-    for (const p of d.pins) {
-      const g = div(`mods-guard${p.isNew ? "" : " done"}`);
-      const gh = div("gh");
-      gh.append(el("span", null, p.where), el("span", "who", p.ago));
-      const acts = div("mods-acts");
-      acts.appendChild(btn("Work on this", "act", { mod: c.mod, op: "work", target: p.id, primary: p.isNew }, "use"));
-      if (p.isNew) acts.appendChild(btn("Dismiss", "act", { mod: c.mod, op: "dismiss", target: p.id }));
-      g.append(gh, el("p", null, p.text), acts);
-      box.appendChild(g);
-    }
-    if (d.more) box.appendChild(div("mods-note", `${d.more} more open.`));
-    if (d.jobs.length) {
-      const ul = el("ul", "mods-tl");
-      for (const j of d.jobs) {
-        const li = el("li", j.state);
-        const t = el("span", "arg", j.note ? `${j.label} · ${j.note}` : j.label);
-        t.title = t.textContent;
-        li.append(el("span", "d"), t, el("span", "dur", j.took));
-        ul.appendChild(li);
-      }
-      box.appendChild(ul);
-    }
-    if (!d.pins.length && !d.jobs.length) box.appendChild(empty(d.hasJobs ? "No open pin, and kit has nothing under way." : "No open pin."));
-    box.appendChild(kv([["Release", d.release, true], ["Trace", d.trace, true], ["Machines", d.machines], ["Secrets", d.secrets],
-      ["Long reply", d.replies[0]?.path, true]]));
-    return box;
-  },
   shield(c) {
     const d = c.data;
     const box = document.createDocumentFragment();
@@ -428,110 +521,53 @@ const BODY = {
     for (const l of d.bars) box.appendChild(limitBar(l));
     return box;
   },
-  handoff(c) {
+  actions(c) {
     const d = c.data;
     const box = document.createDocumentFragment();
-    const row = div("mods-meter-row");
-    row.append(el("b", null, d.head), el("span", "v", d.used));
-    box.appendChild(row);
-    if (d.used) {
-      const range = ariaMeter(div("mods-range"), "Context against the handoff range", d.pct, 100, d.used);
-      if (d.band) {
-        const band = el("span", "band");
-        band.style.left = `${d.band.left}%`;
-        band.style.width = `${d.band.width}%`;
-        range.appendChild(band);
+    if (d.acts.length) {
+      const acts = div("mods-quick");
+      const asking = Date.now() - releaseAsked < RELEASE_ASK_MS;
+      for (const a of d.acts) {
+        const ask = a.op === "release" && asking;
+        const b = btn(ask ? "Confirm" : a.label, "act", { mod: a.mod, op: a.op, primary: ask }, a.op === "now" ? "handoff" : a.op);
+        b.disabled = a.disabled;
+        b.title = ACTION_TITLE[a.op];
+        if (ask) b.setAttribute("aria-label", "Confirm the release");
+        acts.appendChild(b);
       }
-      const fill = el("i");
-      fill.style.width = `${d.pct}%`;
-      range.appendChild(fill);
-      box.appendChild(range);
+      box.appendChild(acts);
     }
-    if (d.line) box.appendChild(div("mods-note", d.line));
-    if (d.held) box.appendChild(div("mods-note", d.held));
-    if (d.steps.length) {
-      const ul = el("ul", "mods-tl mods-steps");
-      for (const s of d.steps) {
-        const li = el("li", s.state);
-        li.append(el("span", "d"), el("span", "arg", s.label), el("span", "dur", s.state === "working" ? "now" : ""));
+    if (d.jobs.length) {
+      const ul = el("ul", "mods-tl");
+      for (const j of d.jobs) {
+        const li = el("li", j.state);
+        const t = el("span", "arg", j.note ? `${j.label} · ${j.note}` : j.label);
+        t.title = t.textContent;
+        li.append(el("span", "d"), t, el("span", "dur", j.took));
         ul.appendChild(li);
       }
       box.appendChild(ul);
     }
-    if (d.file) {
-      const f = div("mods-file");
-      const p = el("span", "p", d.file);
-      p.title = d.file;
-      f.append(p, el("span", "ago", d.keepDays ? `${d.keepDays} days` : ""));
-      box.appendChild(f);
-    }
-    if (d.acts.length) {
-      const acts = div("mods-acts");
-      const LABEL = { now: "Hand off now", off: "Turn off", on: "Turn on" };
-      for (const op of d.acts) acts.appendChild(btn(LABEL[op], "act", { mod: c.mod, op, primary: op === "on" }));
-      box.appendChild(acts);
-    }
+    if (d.handoff) box.appendChild(handoffEl(d.handoff));
     return box;
   },
-  procs(c) {
-    const d = c.data;
-    if (!d.procs.length) return empty("Nothing docked. A `cmd &` Claude starts becomes a managed process here.");
+  activity(c) {
+    const { rows } = c.data;
+    if (!rows.length) return empty("Nothing to show. Running processes, changed files, page pins and denied commands turn up here.");
     const box = document.createDocumentFragment();
-    for (const p of d.procs) {
-      const row = div("mods-proc");
-      row.dataset.st = p.status;
-      const info = div("info");
-      const meta = div("meta");
-      meta.append(el("span", "st", `● ${p.word}`));
-      for (const t of [p.port, p.status === "ready" && p.pid ? `pid ${p.pid}` : "", p.up]) if (t) meta.appendChild(el("span", null, t));
-      info.append(div("cmd", p.cmd), meta);
-      const acts = div("acts");
-      if (p.status === "ready" || p.status === "starting") {
-        const r = btn("Restart", "act", { mod: c.mod, op: "restart", target: p.id }, "restart");
-        r.disabled = p.status === "starting";
-        acts.append(r, btn("Stop", "act", { mod: c.mod, op: "stop", target: p.id }, "stop"));
-      } else acts.appendChild(btn("Start", "act", { mod: c.mod, op: "start", target: p.id }, "play"));
-      row.append(info, acts);
-      box.appendChild(row);
-    }
-    return box;
-  },
-  touched(c) {
-    const d = c.data;
-    if (!d.total) return empty("No file read, edited or created yet.");
-    const box = document.createDocumentFragment();
-    const chips = div("mods-chips");
-    for (const [k, label] of d.chips) {
-      const b = el("button", "mods-chip", label);
-      b.dataset.act = "touch";
-      b.dataset.f = k;
-      b.setAttribute("aria-pressed", String(d.filter === k));
-      chips.appendChild(b);
-    }
-    box.appendChild(chips);
-    if (!d.files.length) box.appendChild(empty("None of that kind."));
-    for (const f of d.files) {
-      const row = div("mods-touch");
-      const p = el("span", "p");
-      p.title = f.note ? `${f.dir}${f.file} · ${f.note}` : `${f.dir}${f.file}`;
-      const bdi = el("bdi");
-      bdi.append(document.createTextNode(f.dir), el("b", null, f.file));
-      p.appendChild(bdi);
-      row.append(el("span", `rec ${f.kind}`, f.kind), p, el("span", "ago", f.ago));
-      box.appendChild(row);
-    }
-    return box;
-  },
-  mentions(c) {
-    const d = c.data;
-    if (d.problem && !d.draft) return empty(d.problem);
-    if (d.draft) return empty(`@pane:${d.draft} is in the prompt: its screen goes along when it's sent.`);
-    if (!d.attached.length) return empty("Type @pane:<name> in Claude's prompt to attach another pane's screen.");
-    const box = document.createDocumentFragment();
-    for (const a of d.attached) {
-      const row = div("mods-touch");
-      row.append(el("span", "rec C", "@"), el("span", "p", `pane:${a.pane} · ${a.desc ?? ""}`), el("span", "ago", `${a.lines} lines`));
-      box.appendChild(row);
+    for (const r of rows) {
+      const line = el("button", "mods-line");
+      line.dataset.act = "line";
+      line.dataset.target = r.id;
+      line.setAttribute("aria-expanded", String(r.open));
+      const chev = icon("chev");
+      chev.classList.add("chev");
+      line.append(chev, el("b", null, r.label), el("span", `v${r.tone ? ` ${r.tone}` : ""}`, r.text));
+      box.appendChild(line);
+      if (!r.open) continue;
+      const more = div("mods-line-b");
+      more.appendChild(LINE[r.id](r.data, r.mod));
+      box.appendChild(more);
     }
     return box;
   },
@@ -550,7 +586,7 @@ const BODY = {
 function cardEl(c, v) {
   const s = el("section", `mods-card${c.folded ? " folded" : ""}${c.urgent ? " urgent" : ""}`);
   s.dataset.card = c.id;
-  s.dataset.mod = c.mod;
+  s.dataset.mod = c.mods.join(" ");
   s.setAttribute("aria-label", c.name);
   const h = div("mods-card-h");
   const grip = el("button", "mods-grip");
@@ -892,6 +928,11 @@ async function act(b) {
     touchFilter = b.dataset.f;
     return render();
   }
+  if (a === "line") {
+    const id = b.dataset.target;
+    activity.has(id) ? activity.delete(id) : activity.add(id);
+    return render();
+  }
   if (a === "jump") return void focusShell(v.termId);
   if (a === "settings") return void import("./settingsModal.js").then((m) => m.openSettings("claudeMods"));
   if (a === "sessions") {
@@ -904,8 +945,19 @@ async function act(b) {
   }
   const mod = a === "use" ? "conch-kit-guard" : b.dataset.mod;
   const op = a === "use" ? "use" : b.dataset.op;
+  // A release goes out to everyone: the first press only asks.
+  if (a === "act" && op === "release") {
+    if (Date.now() - releaseAsked >= RELEASE_ASK_MS) {
+      releaseAsked = Date.now();
+      announce("Press again to confirm the release");
+      return render();
+    }
+    releaseAsked = 0;
+    render();
+  }
   try {
     await invoke("claude_mod_action", { termId: v.termId, mod, action: op, target: b.dataset.target ?? null });
+    if (["merge", "push", "release"].includes(op)) toast(`Asked Claude to run kit ${op}`, "ok");
     if (a === "use") toast(`Sent to Claude: ${b.dataset.cmd}`, "ok");
   } catch (e) {
     toast(`${mod}: ${e}`, "err");
@@ -938,7 +990,7 @@ const hostState = (conn) => hosts.get(hostKey(conn))?.state ?? null;
 
 /// The phone's cards (mobileMods.js), which draws them itself: `draw()` on
 /// every change, `front()` the pane its session screen has in front, or null.
-/// Only that pane's cards stand in for the terminal, and only while it is.
+/// Only that pane's cards count as shown (claudeModsSay.js), and only while it is.
 /// Returns what it draws with: `view(at)` that pane's cards, every one of them
 /// (nothing here hides one, and its Settings has no Show), `list(v)` them as
 /// elements, `act(button)` a press on one, `focusKey(el)` what finds a control

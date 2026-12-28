@@ -18,7 +18,7 @@ export type CollisionPending = {
   other: CollisionEdit
 }
 
-// What became of the last collision, shown on the band for a while.
+// What became of the last collision, for the card.
 export type CollisionDecision = {
   verdict: 'allow' | 'deny' | 'paused'
   path: string
@@ -31,12 +31,7 @@ declare module 'claude-code' {
   interface PluginState {
     'conch-collision-guard': {
       pending: CollisionPending | null
-      // The other session's change the pane shows.
-      shown: CollisionEdit | null
       title: string
-      decision: CollisionDecision | null
-      // A card in Conch's sidebar stands in for the band and the pane.
-      inSidebar: boolean
     }
   }
 }
