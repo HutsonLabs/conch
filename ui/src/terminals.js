@@ -2454,6 +2454,9 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
     });
     pane.gate.settle(token, gen);
     crumb(`spawned ${pane.id} gen ${gen}`);
+    // A reconnect's screen may have shown a background Claude session before
+    // there was a new attachment to tell: what heard it was the old one.
+    if (pane.job.view.job) pane.tellJob();
   } catch (e) {
     crumb(`spawn ${pane.id} failed: ${e}`);
     if (!pane.gate.isCurrent(token)) return;

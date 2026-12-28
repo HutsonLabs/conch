@@ -32,7 +32,7 @@ import type { Child, CommandInfo, EngineInterface, Register, Timer } from 'claud
 import type { ChatWhy } from '../types'
 import { Conversation, bytes, isPasted, pack, rowsFor, userPart } from './rows'
 import type { Extra } from './rows'
-import { drawBeacon, isInSidebar, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, isInSidebar, keepShown, sidebarChanged, startSidebar } from './sidebar'
 
 type Engine = EngineInterface
 
@@ -441,6 +441,7 @@ async function act($: Engine, action: string, target: string): Promise<void> {
 
 export const register: Register = on => {
   drawBeacon(on)
+  keepShown(on)
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)

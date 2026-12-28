@@ -4,7 +4,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { BridgeMark, BridgeState, BridgeStatus } from '../types'
 import { conchPane, conchStatus, oneLine } from './conch'
 import { BAND, INK, clip, clock } from './look'
-import { drawBeacon, openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, keepShown, openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PLUGIN = 'conch-status-bridge'
 const PANE = 'turn'
@@ -213,6 +213,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 export const register: Register = on => {
   drawBeacon(on)
+  keepShown(on)
   on('state.set', { plugin: 'conch-status-bridge', key: ['status', 'timeline', 'turnAt', 'turns', 'tool'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

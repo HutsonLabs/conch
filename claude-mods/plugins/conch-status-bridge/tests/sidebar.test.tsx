@@ -67,3 +67,32 @@ test('in the sidebar: the turn is on the cards, with no band, timeline pane or s
   await settle(clock)
   expect(status.at(-1)).toBe('conch ✓ done')
 })
+
+// /clear starts the mod's state over in the same process, with no
+// session.start; the link has said `shown` and won't again.
+test('after /clear the card still stands in: the mod is told again', async ($, on) => {
+  const { link, clock } = machine(on)
+  const told: unknown[] = []
+  on('state.set', { plugin: 'conch-status-bridge', key: 'inSidebar' }, (_, e, next) => {
+    told.push(e.value)
+
+    return next(e)
+  })
+  on('classic.SessionStart', () => ({}))
+  await $.session.start(start)
+  await $.classic.SessionStart({ source: 'startup' })
+  await settle(clock)
+  expect(told).not.toContain(true)
+  link.shown(true)
+  await settle(clock)
+  expect(told.filter(v => v === true).length).toBe(1)
+  await $.classic.SessionStart({ source: 'clear' })
+  await settle(clock)
+  expect(told.filter(v => v === true).length).toBe(2)
+  // Back in the terminal: nothing to say again.
+  link.shown(false)
+  await settle(clock)
+  await $.classic.SessionStart({ source: 'clear' })
+  await settle(clock)
+  expect(told.filter(v => v === true).length).toBe(2)
+})

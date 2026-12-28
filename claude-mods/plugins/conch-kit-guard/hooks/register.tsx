@@ -5,7 +5,7 @@ import type { KitBanner, KitDecision } from '../types'
 import { mentionsVcs, parseDenied, parseRules, upTheTree } from './guard'
 import type { Denied } from './guard'
 import { BAND, INK, clip } from './look'
-import { drawBeacon, openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, keepShown, openByItself, paneAsked, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 
 const PLUGIN = 'conch-kit-guard'
 const PANE = 'kit-guard'
@@ -190,6 +190,7 @@ async function onCard($: Engine, action: string): Promise<void> {
 
 export const register: Register = on => {
   drawBeacon(on)
+  keepShown(on)
   on('state.set', { plugin: 'conch-kit-guard', key: ['banner', 'lastDeny', 'decisions'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

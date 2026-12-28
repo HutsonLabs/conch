@@ -199,6 +199,46 @@ describe.skipIf(!ready)("the mods on a phone", () => {
     }
   }, T);
 
+  test("an agent's cards come back after the connection is lost, though its screen is back first", async () => {
+    const ui = await phone();
+    try {
+      const p = ui.page;
+      const JOB = "d7fe4c93";
+      const id = ui.ids()[0];
+      // The backend: a watch per attachment, which knows the session only once told.
+      let viewing = null;
+      const reports = () => ui.backend.emit(`pty://mods/${id}`, {
+        gen: 1, now: Date.now(), job: viewing, mods: viewing ? [{ id: "conch-status-bridge", state: "idle", turns: 1, title: "Fix the minimap" }] : [],
+      });
+      ui.backend.on("claude_mods_viewing", ({ job }) => {
+        viewing = job;
+        queueMicrotask(reports);
+        return true;
+      });
+      const screen = `\x1b[2J\x1b[H\r\n  conch:${JOB} ~/code main\r\n`;
+      ui.out(id, screen);
+      await p.click(".m-ses-mods");
+      await p.waitForSelector(".m-mods .mods-card[data-card=claude]");
+      const spawns = ui.ids().length;
+      ui.backend.on("pty_spawn", async () => {
+        ui.out(id, screen);
+        await new Promise((r) => setTimeout(r, 600));
+        viewing = null; // the new attachment's
+        return 1;
+      });
+      ui.backend.emit(`pty://exit/${id}`, { gen: 1, lost: true });
+      for (let i = 0; ui.ids().length === spawns && i < 100; i++) await p.waitForTimeout(100);
+      expect(ui.ids().length).toBe(spawns + 1);
+      await p.waitForTimeout(900);
+      expect(viewing).toBe(JOB);
+      if (!(await p.isVisible(".m-mods"))) await p.click(".m-ses-mods");
+      await p.waitForSelector(".m-mods .mods-card[data-card=claude]");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("on Claude's list of agents the sheet says to open one, and has Mods settings", async () => {
     const ui = await phone();
     try {

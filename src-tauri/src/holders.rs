@@ -976,8 +976,9 @@ impl Attachment {
     /// session's mods are heard in place of the pane's.
     pub(crate) fn mods_viewing(&self, job: Option<String>) {
         if let Some(m) = &mut *lock(&self.mods) {
+            // The page dropped its reports before it said so: the set again.
             if m.job == job {
-                return;
+                return self.watch_mods(m, true, false);
             }
             self.watch_mods(m, false, true);
             m.job = job;

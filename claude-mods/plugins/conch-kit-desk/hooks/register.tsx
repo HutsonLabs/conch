@@ -4,7 +4,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { DeskContext, Job, LongReply, Pin } from '../types'
 import { current, folded, jobLine, longReply, names, parse, parseJobs, parsePins, pinPrompt, replyOf } from './desk'
 import { BAND, INK, clip } from './look'
-import { drawBeacon, paneAsked, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, keepShown, paneAsked, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'kit-desk'
 // How often kit is asked: its jobs often while one runs, its pins now and then.
@@ -193,6 +193,7 @@ const colorOf = (job: Job) => COLOR[job.state as keyof typeof COLOR] ?? INK.yell
 
 export const register: Register = on => {
   drawBeacon(on)
+  keepShown(on)
   on('state.set', { plugin: 'conch-kit-desk', key: ['context', 'pins', 'quietPins', 'jobs', 'replies'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

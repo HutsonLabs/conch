@@ -3,7 +3,7 @@ import type { EngineInterface, Register, SessionMeasureInput, Timer } from 'clau
 
 import type { Meter } from '../types'
 import { BAND, INK } from './look'
-import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, keepShown, sidebarChanged, startSidebar } from './sidebar'
 
 const PANE = 'cache-keeper'
 const meter = atom({ plugin: 'conch-cache-keeper', key: 'meter' } as const, null)
@@ -181,6 +181,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 export const register: Register = on => {
   drawBeacon(on)
+  keepShown(on)
   on('state.set', { plugin: 'conch-cache-keeper', key: 'meter' }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

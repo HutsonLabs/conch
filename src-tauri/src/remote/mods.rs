@@ -23,6 +23,9 @@ struct State {
     /// The background session the pane shows.
     job: Option<String>,
     shows: Option<Vec<String>>,
+    /// The page has no reports of what it shows now: the next watch asks for
+    /// the whole set.
+    fresh: bool,
     ended: bool,
     /// Bumped by whatever wants the next `mods.watch` said now.
     turn: u64,
@@ -55,7 +58,7 @@ impl ModsWatch {
             client: client_name(),
             cap,
             screen,
-            state: Mutex::new(State { job: None, shows: None, ended: false, turn: 0 }),
+            state: Mutex::new(State { job: None, shows: None, fresh: false, ended: false, turn: 0 }),
             wake: Condvar::new(),
         });
         let run = me.clone();
@@ -81,11 +84,15 @@ impl ModsWatch {
         }
     }
 
-    /// The pane shows background session `job` (None: none, its own).
+    /// The pane shows background session `job` (None: none, its own). The
+    /// page dropped its reports before it said so, so the set is asked for
+    /// again even where the job is the one last heard of: a page that lost a
+    /// session and found it again may say both within one request.
     pub(crate) fn viewing(&self, job: Option<String>) {
-        if self.lock().job != job {
-            self.change(|st| st.job = job);
-        }
+        self.change(|st| {
+            st.job = job;
+            st.fresh = true;
+        });
     }
 
     /// What the watch is of: the job the pane shows, else the pane.
@@ -135,9 +142,9 @@ impl ModsWatch {
         // what it was of.
         let mut on: Option<(u64, String)> = None;
         loop {
-            let (job, shows, ended, turn) = {
-                let st = self.lock();
-                (st.job.clone(), st.shows.clone(), st.ended, st.turn)
+            let (job, shows, fresh, ended, turn) = {
+                let mut st = self.lock();
+                (st.job.clone(), st.shows.clone(), std::mem::take(&mut st.fresh), st.ended, st.turn)
             };
             if ended {
                 if let Some((_, was)) = on.filter(|_| self.cap.mods_up()) {
@@ -152,7 +159,7 @@ impl ModsWatch {
                     self.say(&was, None, false, true);
                 }
             }
-            let said = self.cap.mods_up() && self.say(&now.1, shows, on.as_ref() != Some(&now), false);
+            let said = self.cap.mods_up() && self.say(&now.1, shows, fresh || on.as_ref() != Some(&now), false);
             if said {
                 on = Some(now);
             } else if on.take().is_some() {
@@ -177,6 +184,9 @@ mod tests {
         old: AtomicBool,
         epoch: AtomicU64,
         got: Mutex<Vec<(String, Value)>>,
+        /// Held by a test: requests wait on their way (`waiting`).
+        gate: Mutex<()>,
+        waiting: AtomicBool,
     }
 
     impl Cap for Host {
@@ -190,6 +200,9 @@ mod tests {
             self.epoch.load(Ordering::SeqCst)
         }
         fn request(&self, cmd: &str, args: Value) -> Sent {
+            self.waiting.store(true, Ordering::SeqCst);
+            drop(self.gate.lock().unwrap());
+            self.waiting.store(false, Ordering::SeqCst);
             self.got.lock().unwrap().push((cmd.into(), args));
             Sent::Done(json!({}))
         }
@@ -284,6 +297,37 @@ mod tests {
         assert_eq!(host.last()["pane"], "p1");
         w.heard(&of("p1", 4));
         assert_eq!(tab.0.lock().unwrap().len(), 1, "nothing once the tab has ended");
+    }
+
+    /// A reconnect replays the screen, so the page loses the session it shows
+    /// and finds it again, maybe all while one `mods.watch` is on its way. It
+    /// dropped the reports with it, and must be sent them again.
+    #[test]
+    fn a_session_lost_and_found_during_a_request_is_told_anew() {
+        let (host, tab) = (Arc::new(Host::default()), Arc::new(Tab::default()));
+        host.up.store(true, Ordering::SeqCst);
+        let w = ModsWatch::start("p1".into(), host.clone(), tab.clone());
+        w.viewing(Some("d7fe4c93".into()));
+        wait_for("the job's watch", || host.last()["pane"] == "job:d7fe4c93");
+        std::thread::sleep(Duration::from_millis(50));
+
+        let said = host.count();
+        {
+            let _slow = host.gate.lock().unwrap();
+            w.poke();
+            wait_for("a request on its way", || host.waiting.load(Ordering::SeqCst));
+            w.viewing(None);
+            w.viewing(Some("d7fe4c93".into()));
+        }
+        let fresh = || {
+            let got = host.got.lock().unwrap();
+            got[said..].iter().any(|(_, v)| v["pane"] == "job:d7fe4c93" && v["fresh"] == true)
+        };
+        wait_for("the set asked for again", fresh);
+        // And once: the watch then goes on as before.
+        w.poke();
+        wait_for("a plain renewal", || host.last()["fresh"] == false);
+        w.end();
     }
 
     #[test]

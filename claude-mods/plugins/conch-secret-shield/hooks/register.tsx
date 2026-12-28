@@ -3,7 +3,7 @@ import type { ApiContentBlock, EngineInterface, Register } from 'claude-code'
 
 import type { ShieldEntry } from '../types'
 import { BAND, INK, clip } from './look'
-import { drawBeacon, pinStatus, sidebarChanged, startSidebar } from './sidebar'
+import { drawBeacon, keepShown, pinStatus, sidebarChanged, startSidebar } from './sidebar'
 import { denyText, leakOf, redactKnown, unmaskHarmless } from './shield'
 
 const PANE = 'secret-shield'
@@ -102,6 +102,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 export const register: Register = on => {
   drawBeacon(on)
+  keepShown(on)
   on('state.set', { plugin: 'conch-secret-shield', key: ['log', 'alert'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()

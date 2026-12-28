@@ -135,6 +135,21 @@ export function startSidebar($: Engine, mine: SidebarOptions): void {
   }
 }
 
+// /clear, /resume and the like start the mod's state over in the same process,
+// with no session.start. The link goes on and says `shown` only when it
+// changes, so the mod is told again here that its card still stands in.
+export function keepShown(on: On): void {
+  on('classic.SessionStart', async ($, e, next) => {
+    const done = await next(e)
+
+    if (shown) {
+      await options?.onShown(true).catch(() => undefined)
+    }
+
+    return done
+  }).catch(($, e, next) => next(e))
+}
+
 // The session's job at the start of its status line, from this mod when the
 // links picked it: dim text, since Claude Code draws no link where a session's
 // environment names no terminal, and a daemon's names none. Stays while cards
