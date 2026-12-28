@@ -28,7 +28,7 @@ const ROWS: SessionMessage[] = [
   { role: 'user', text: '<task-notification>done</task-notification>', toolUses: [] },
 ]
 
-type World = { tokens: number; window: number; skip?: string; surfaces?: string[]; status?: string; draft?: string }
+type World = { tokens: number; window: number; skip?: string; surfaces?: string[]; status?: string; draft?: string; busy?: boolean }
 
 function machine(on: On, world: World) {
   const clock = mock.clock(on, { now: T0 })
@@ -53,7 +53,7 @@ function machine(on: On, world: World) {
   // The kit has no conversation to swap, so its load always rejects: a new id
   // says the swap was made, as the mod reads it.
   on('session.id', () => ({ value: seen.swaps === 0 ? '3f9c2a1e-aaaa' : `fresh${seen.swaps}` }))
-  on('session.info', () => ({ value: { transcriptPath: '/h/t.jsonl', state: { status: world.status ?? 'idle' } } }) as never)
+  on('session.info', () => ({ value: { transcriptPath: '/h/t.jsonl', state: { status: world.busy ? 'busy' : (world.status ?? 'idle') } } }) as never)
   on('session.messages', (_, e) => ({
     value: (e as { agentId?: string }).agentId === 'a1'
       ? [{ role: 'assistant', text: '', toolUses: [use('Edit', { file_path: '/w/sub.ts' })] }]
@@ -66,6 +66,11 @@ function machine(on: On, world: World) {
 
     if (world.skip !== undefined) {
       return { skip: world.skip }
+    }
+
+    // A turn is running: the engine refuses the swap.
+    if (world.busy) {
+      throw new Error('a turn is running')
     }
     seen.order.push('load')
     seen.swaps += 1
@@ -136,19 +141,22 @@ async function step($: Engine, turnId: string, index: number, says = 'ok') {
   }
 }
 
-const start = ($: Engine, turnId: string) => $.turn.start({ turnId, text: 'go' } as never)
+const start = ($: Engine, turnId: string, text = 'go') => $.turn.start({ turnId, text } as never)
+// The turn of the prompt the mod sent last, as the engine frames it. The
+// submit has long resolved by then: it promises only that the prompt entered.
+const startOwn = ($: Engine, turnId: string, seen: { submits: string[] }) =>
+  start($, turnId, `The conch-handoff plugin sent a message:\n${seen.submits.at(-1) ?? ''}`)
 const end = ($: Engine, turnId: string, reason = 'answer') =>
   $.turn.complete({ turnId, reason, answer: 'ok', durationMs: 1, isAborted: reason === 'aborted' } as never)
 
 // A person's turn that ends in the range, up to the request for the handoff.
-async function toWriting($: Engine, clock: { advance: (ms: number) => Promise<unknown> }) {
+async function toWriting($: Engine, clock: { advance: (ms: number) => Promise<unknown> }, seen: { submits: string[] }) {
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await start($, 't1')
   await step($, 't1', 0)
   await end($, 't1')
-  // The submit resolves as the handoff's own turn starts.
-  await start($, 't2')
   await clock.advance(400)
+  await startOwn($, 't2', seen)
 }
 
 test('the range: 300k or 60% of the window, whichever is first, and always ahead of a compaction', () => {
@@ -206,7 +214,7 @@ test('the file: names, its folder, and what it says of subagents', () => {
 test('under the range nothing happens', async ($, on) => {
   steps(on)
   const { clock, seen } = machine(on, { tokens: 299_000, window: 1_000_000 })
-  await toWriting($, clock)
+  await toWriting($, clock, seen)
   expect(seen.submits).toEqual([])
   expect((await $.agent.spawn({ prompt: 'x' } as never)).deny).toBeUndefined()
 })
@@ -224,8 +232,8 @@ test('in the range the turn goes on without new subagents, and at its end the wh
   expect(seen.submits).toEqual([])
 
   await end($, 't1')
-  await start($, 't2')
   await clock.advance(400)
+  await startOwn($, 't2', seen)
   expect(seen.submits).toHaveLength(1)
   expect(seen.submits[0]).toContain(WRITE_MARK)
   expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).deny).toContain('without tools')
@@ -279,11 +287,11 @@ test("the person's Esc on their own turn hands nothing off", async ($, on) => {
 test('an incomplete handoff is asked for once more, then goes on with the last messages', async ($, on) => {
   steps(on)
   const { clock, seen } = machine(on, { tokens: 312_000, window: 1_000_000 })
-  await toWriting($, clock)
+  await toWriting($, clock, seen)
   await step($, 't2', 0, '## Goal\nfix it')
   await end($, 't2')
-  await start($, 't3')
   await clock.advance(400)
+  await startOwn($, 't3', seen)
   expect(seen.submits[1]).toContain('left out ## What was asked')
   await step($, 't3', 0, 'no')
   await end($, 't3')
@@ -297,7 +305,7 @@ test('an incomplete handoff is asked for once more, then goes on with the last m
 test('where the chat cannot be swapped the work goes on in this one, and it does not try again', async ($, on) => {
   steps(on)
   const { clock, seen } = machine(on, { tokens: 312_000, window: 1_000_000, skip: 'on hold' })
-  await toWriting($, clock)
+  await toWriting($, clock, seen)
   await step($, 't2', 0, WHOLE)
   await end($, 't2')
   await clock.advance(400)
@@ -312,7 +320,7 @@ test('where the chat cannot be swapped the work goes on in this one, and it does
 test('a session with no terminal is left alone', async ($, on) => {
   steps(on)
   const { clock, seen } = machine(on, { tokens: 312_000, window: 1_000_000, surfaces: [] })
-  await toWriting($, clock)
+  await toWriting($, clock, seen)
   expect(seen.submits).toEqual([])
 })
 
@@ -320,7 +328,7 @@ test('it repeats: the next chat hands off too, but not one that merely started o
   steps(on)
   const world: World = { tokens: 312_000, window: 1_000_000 }
   const { clock, seen } = machine(on, world)
-  await toWriting($, clock)
+  await toWriting($, clock, seen)
   await step($, 't2', 0, WHOLE)
   await end($, 't2')
   await clock.advance(400)
@@ -338,8 +346,8 @@ test('it repeats: the next chat hands off too, but not one that merely started o
   await start($, 't4')
   await step($, 't4', 0)
   await end($, 't4')
-  await start($, 't5')
   await clock.advance(400)
+  await startOwn($, 't5', seen)
   await step($, 't5', 0, WHOLE)
   await end($, 't5')
   await clock.advance(400)
@@ -373,4 +381,59 @@ test('/handoff now hands off at any fill', async ($, on) => {
   expect((await $.command.run({ command: 'handoff', args: 'now' } as never)).text).toBe('Handing off to a fresh chat.')
   await clock.advance(400)
   expect(seen.submits[0]).toContain(WRITE_MARK)
+})
+
+test('/handoff now under the range goes all the way to the fresh chat', async ($, on) => {
+  steps(on)
+  const { clock, seen } = machine(on, { tokens: 90_000, window: 1_000_000 })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await start($, 't1')
+  await step($, 't1', 0)
+  await end($, 't1')
+  await $.command.run({ command: 'handoff', args: 'now' } as never)
+  await clock.advance(400)
+  // A prompt the person had queued runs first, and is not the handoff.
+  await start($, 't2')
+  await step($, 't2', 0, 'theirs')
+  await end($, 't2')
+  await clock.advance(400)
+  expect(seen.loads).toBe(0)
+  await startOwn($, 't3', seen)
+  await step($, 't3', 0, WHOLE)
+  await end($, 't3')
+  await clock.advance(400)
+  expect(seen.order).toEqual(['submit', 'write', 'load', 'submit'])
+  expect(seen.writes[0]?.text).not.toContain('theirs')
+})
+
+test('/handoff now under the range, put off by a turn that got in first, is made when that turn ends', async ($, on) => {
+  steps(on)
+  const world: World = { tokens: 90_000, window: 1_000_000 }
+  const { clock, seen } = machine(on, world)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'handoff', args: 'now' } as never)
+  await clock.advance(400)
+  await startOwn($, 't1', seen)
+  await step($, 't1', 0, WHOLE)
+  await end($, 't1')
+  world.busy = true
+  await start($, 't2')
+  await clock.advance(400)
+  expect(seen.swaps).toBe(0)
+  await step($, 't2', 0)
+  world.busy = false
+  await end($, 't2')
+  await clock.advance(400)
+  expect(seen.submits).toHaveLength(2)
+  await startOwn($, 't3', seen)
+  await step($, 't3', 0, WHOLE)
+  await end($, 't3')
+  await clock.advance(400)
+  expect(seen.swaps).toBe(1)
+  // Made once: the fresh chat, under the range, is left alone.
+  await start($, 't4')
+  await step($, 't4', 0)
+  await end($, 't4')
+  await clock.advance(400)
+  expect(seen.submits).toHaveLength(3)
 })

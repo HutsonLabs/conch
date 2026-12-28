@@ -3,6 +3,7 @@ import type { EngineInterface, PluginOptions, Register, SessionMessage } from 'c
 
 import type { Handoff } from '../types'
 import {
+  WRITE_MARK,
   WRITE_PROMPT,
   bestOf,
   compose,
@@ -62,6 +63,13 @@ let limits = limitsOf({})
 // The main conversation's running turn, and the one Claude writes the handoff in.
 let turnId = ''
 let writingTurn = ''
+// The request for the handoff is sent and its turn has not started yet.
+let isAsked = false
+// The turn the handoff was written in, once it has ended.
+let wroteIn = ''
+// The person asked for this handoff (the card's button, `/handoff now`): it is
+// due at any fill until it is made, or they stop it.
+let isWanted = false
 let attempt = 0
 // What Claude replied with in that turn, a text per step.
 let replies: string[] = []
@@ -93,7 +101,7 @@ async function look($: Engine): Promise<Handoff> {
   // window, long instructions) has to grow by half first, or it would hand off
   // again at once, for ever.
   const floor = was.floor ?? (was.count > 0 && tokens > 0 ? tokens : undefined)
-  const isIn = tokens >= Math.max(range.start, (floor ?? 0) * 1.5) && !was.isOff && was.blocked === undefined
+  const isIn = isWanted || (tokens >= Math.max(range.start, (floor ?? 0) * 1.5) && !was.isOff && was.blocked === undefined)
   const phase = was.phase === 'watching' && isIn ? 'draining' : was.phase === 'draining' && !isIn ? 'watching' : was.phase
   await set($, { ...range, ...(floor === undefined ? {} : { floor }), tokens, window: context.window, phase, ...(phase === 'draining' && was.phase === 'watching' ? { held: 0 } : {}) })
 
@@ -106,25 +114,35 @@ async function retryLater($: Engine, why: string): Promise<void> {
   await set($, { phase: 'draining', putOff: why })
 }
 
+// Its turn is known by its text, at turn.start. The submit's own end says
+// nothing of it: it can resolve before that turn's start has come through the
+// other mods' hooks to this one, or while the prompt waits behind another turn.
 async function ask($: Engine, text: string): Promise<void> {
   writingTurn = ''
-  const sent = await $.prompt.submit({ text })
+  isAsked = true
 
-  if (sent.drop !== undefined) {
-    throw new Error(sent.drop)
+  try {
+    const sent = await $.prompt.submit({ text })
+
+    if (sent.drop !== undefined) {
+      throw new Error(sent.drop)
+    }
+  } catch (error) {
+    isAsked = false
+    throw error
   }
-  // The submit resolves as its turn starts (one the person queued runs first).
-  writingTurn = turnId
 }
 
 async function begin($: Engine, isForced = false): Promise<void> {
   const h = isForced ? await read($, handoff) : await look($)
 
-  if (!isForced && h.phase === 'watching') {
+  // Being made already: a turn's end and the button can both come here.
+  if (h.phase === 'writing' || h.phase === 'swapping' || (!isForced && h.phase === 'watching')) {
     return
   }
 
   if (!(await $.session.surfaces()).includes('terminal')) {
+    isWanted = false
     await set($, { phase: 'watching', blocked: 'a chat can only be swapped in a terminal session' })
 
     return
@@ -212,7 +230,7 @@ async function swap($: Engine): Promise<{ isDone: true } | { isDone: false; why:
       return { isDone: true }
     }
 
-    if ((await $.session.info()).state?.status === 'busy' && turnId !== writingTurn) {
+    if ((await $.session.info()).state?.status === 'busy' && turnId !== wroteIn) {
       return { isDone: false, why: 'a new turn started', isBusy: true }
     }
     await $.clock.sleep(1000)
@@ -248,6 +266,7 @@ async function finish($: Engine, reply: string, isWhole: boolean): Promise<void>
   if (!swapped.isDone && swapped.isBusy) {
     return retryLater($, swapped.why)
   }
+  isWanted = false
 
   if (!swapped.isDone) {
     // The work goes on where it is; the engine's own compaction takes over.
@@ -316,6 +335,8 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 // `/handoff off`, `on` and `now`, the command's and the card's alike.
 async function turnOff($: Engine): Promise<void> {
+  isWanted = false
+  isAsked = false
   await set($, { isOff: true, phase: 'watching' })
   writingTurn = ''
 }
@@ -332,6 +353,7 @@ async function handOffNow($: Engine): Promise<boolean> {
   if (phase === 'writing' || phase === 'swapping') {
     return false
   }
+  isWanted = true
   await look($)
   later($, () => begin($, true))
 
@@ -385,6 +407,8 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     if (!isOwnSwap && (e.reason === 'clear' || e.reason === 'resume')) {
       writingTurn = ''
+      isAsked = false
+      isWanted = false
       await update($, handoff, () => FRESH)
     }
 
@@ -432,6 +456,11 @@ export const register: Register = (on, options) => {
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       turnId = e.turnId
+
+      if (isAsked && e.text.includes(WRITE_MARK)) {
+        isAsked = false
+        writingTurn = e.turnId
+      }
     }
 
     return next(e)
@@ -469,10 +498,12 @@ export const register: Register = (on, options) => {
     const { phase } = await read($, handoff)
 
     if (phase === 'writing' && e.turnId === writingTurn) {
+      wroteIn = writingTurn
       writingTurn = ''
 
       if (e.reason === 'aborted') {
-        // The person's Esc.
+        // The person's Esc: one they asked for is called off.
+        isWanted = false
         await retryLater($, 'stopped')
       } else {
         later($, () => onReply($))

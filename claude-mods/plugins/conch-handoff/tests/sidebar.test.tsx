@@ -56,11 +56,10 @@ test('in the sidebar: the range is on the card, and its buttons are /handoff off
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ isOff: false, usedK: 88, windowK: 200, startK: 120, latestK: 150 })
   used = 90_000
-  // The submit resolves as the handoff's own turn starts.
-  await $.turn.start({ text: 'x', turnId: 't2' })
   link.act('now')
   await settle(clock, 1200)
   await settle(clock)
+  await $.turn.start({ text: `The conch-handoff plugin sent a message:\n${submitted.at(-1) ?? ''}`, turnId: 't2' })
   expect(submitted.length).toBe(1)
   expect(link.reports.at(-1)).toMatchObject({ phase: 'writing', usedK: 90 })
   // The handoff's own turn, stopped by the person: put off, and the card says why.
