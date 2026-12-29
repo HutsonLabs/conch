@@ -36,17 +36,16 @@ describe("gating: nothing new unless something reports Claude Code and its mods"
     const v = modsView({ state: hostState(), reports: idle(), now: NOW });
     expect(v).not.toBeNull();
     expect(v.tone).toBe("idle");
-    expect(v.cards[0].id).toBe("claude");
-    expect(v.cards.map((c) => c.id)).toEqual(["claude", "turn", "shield", "usage", "actions", "activity", "detach", "collision"]);
+    // At rest: a pin waits, a release can be cut, and nothing else has a card.
+    expect(v.cards.map((c) => c.id)).toEqual(["needs", "claude", "ship"]);
   });
 });
 
 describe("Settings › Claude mods' switches", () => {
   test("an off mod has no card and no part in the button, whatever it last reported", () => {
-    const off = ALL.filter((id) => id !== MOD.shield && id !== MOD.bridge);
+    const off = ALL.filter((id) => id !== MOD.desk && id !== MOD.bridge);
     const v = modsView({ state: hostState(off), reports: idle(), now: NOW });
-    expect(v.cards.map((c) => c.id)).not.toContain("shield");
-    expect(v.cards.map((c) => c.id)).not.toContain("turn");
+    expect(v.cards.map((c) => c.id)).toEqual(["claude"]);
     // Without status bridge the button has no state of its own.
     expect(v.tone).toBe("on");
     expect(v.cards[0].data.bridge).toBe(false);
@@ -57,176 +56,265 @@ describe("Settings › Claude mods' switches", () => {
     expect(v.cards.map((c) => c.id)).toEqual(["claude"]);
   });
   test("a report from a mod the switches call off means they're stale", () => {
-    expect(switchesStale(hostState(ALL.filter((id) => id !== MOD.kit)), idle())).toBe(true);
+    expect(switchesStale(hostState(ALL.filter((id) => id !== MOD.touch)), idle())).toBe(true);
     expect(switchesStale(hostState(), idle())).toBe(false);
     expect(switchesStale(null, idle())).toBe(false);
-    expect(enabledOf(hostState([MOD.kit]))).toEqual(new Set([MOD.kit]));
+    expect(enabledOf(hostState([MOD.touch]))).toEqual(new Set([MOD.touch]));
   });
 });
 
-describe("the cards", () => {
-  const live = (patch) => reports(idleReports(() => true, NOW).map((r) => (patch[r.id] ? { ...r, ...patch[r.id] } : r)));
+/// The idle reports with some mods' fields replaced.
+const live = (patch, on = ALL) => reports(idle(on).mods.map((r) => (patch[r.id] ? { ...r, ...patch[r.id] } : r)));
+const viewOf = (patch = {}, ui = {}, on = ALL) => modsView({ state: hostState(on), reports: live(patch, on), now: NOW, host: "This Mac", ui });
+const cardOf = (id, patch, ui, on) => viewOf(patch, ui, on).cards.find((c) => c.id === id);
+const ids = (v) => v.cards.map((c) => c.id);
+const NO_PINS = { [MOD.desk]: { pins: [] } };
+const pending = (extra = {}) => ({ path: "ui/src/minimap.js", by: "Tidy minimap scroll", session: "9d03", tool: "Edit", mins: 4, stat: "+1 −1", diff: ["+ x"], inTerminal: false, ...extra });
+const proc = (over = {}) => ({ id: "dev", cmd: "bun run dev", port: 5173, pid: 4, status: "ready", since: NOW - 754_000, exitCode: null, signal: null, endedAt: null, isHandled: false, ...over });
+const agent = (id, over = {}) => ({ id, description: `job ${id}`, type: "Explore", status: "running", startedAt: NOW - 65_000, tokens: 12_400, steps: [{ at: NOW - 5000, label: "Read: a.js" }], calls: 1, files: [], lastAt: NOW - 5000, ...over });
+const file = (path, kinds, at = NOW) => ({ path, kinds, at, note: "", count: 1 });
 
-  test("Claude: status bridge's state, how long, the tool, the session", () => {
-    const v = modsView({
-      state: hostState(),
-      reports: live({ [MOD.bridge]: { state: "working", since: NOW - 125_000, tool: "Bash: bun test", turns: 2 } }),
-      now: NOW,
-      host: "This Mac",
+describe("Session", () => {
+  test("status bridge's state, how long, the step, what the mods behind it say", () => {
+    const v = viewOf({
+      [MOD.bridge]: { state: "working", since: NOW - 125_000, tool: "Bash: bun test", title: "Fix the minimap" },
+      [MOD.quiet]: { line: "~/code main" }, [MOD.mentions]: { problem: "no pane named x" },
     });
     expect(v.tone).toBe("working");
     expect(v.label).toBe("Claude Code — Working · 2m 05s");
-    expect(v.cards[0].data).toMatchObject({ state: "working", tool: "Bash: bun test", turns: 2, host: "This Mac" });
-  });
-  test("what waits on you moves up under Claude, and its card says so (the button has no count)", () => {
-    const v = modsView({
-      state: hostState(),
-      reports: live({
-        [MOD.collision]: { pending: { path: "ui/src/minimap.js", by: "Tidy minimap scroll", session: "9d03", tool: "Edit", mins: 4, stat: "+1 −1" } },
-        [MOD.kit]: { deny: { command: 'git commit -am "x"', jj: 'jj commit -m "x"', at: NOW - 60_000 } },
-      }),
-      now: NOW,
+    expect(v.cards.find((c) => c.id === "claude").data).toMatchObject({
+      state: "working", step: "Bash: bun test", title: "Fix the minimap", host: "This Mac", statusLine: "~/code main", pane: "no pane named x", shield: null,
     });
-    // What kit guard denied Claude has read already: nothing waits on you.
-    expect(v.cards.slice(0, 3).map((c) => c.id)).toEqual(["claude", "collision", "turn"]);
-    expect(v.needs).toBe(1);
-    expect(v.cards.filter((c) => c.urgent).map((c) => c.id)).toEqual(["collision"]);
-    expect(v.cards[1].count).toEqual({ n: 1, tone: "y" });
   });
-  test("Usage: a ring each (cache, context, 5-hour, weekly), any other window as a bar, and the week's reset in the header", () => {
+  test("the meters: a ring each (cache, context, 5-hour, weekly), any other window as a bar", () => {
     const H = 3_600_000;
-    const v = modsView({
-      state: hostState(),
-      reports: live({ [MOD.cache]: {
-        ctx: { usedK: 124, windowK: 200 },
-        limits: [
-          { kind: "five_hour", label: "5-hour", pct: 41, at: NOW + 2 * H + 14 * 60_000 },
-          { kind: "seven_day", label: "Weekly", pct: 27, resets: "Fri 9:00", at: NOW + 86 * H },
-          { kind: "seven_day_opus", label: "Weekly Opus", pct: 9, resets: "Fri 9:00", at: NOW + 86 * H },
-        ],
-        cache: { coldAt: NOW + 252_000, ttl: 300 },
-      } }),
-      now: NOW,
-    });
-    const c = v.cards.find((x) => x.id === "usage");
-    expect(c.sum).toBe("resets Fri 9:00");
-    expect(c.data.rings).toEqual([
+    const { usage } = cardOf("claude", { [MOD.cache]: {
+      ctx: { usedK: 124, windowK: 200 },
+      limits: [
+        { kind: "five_hour", label: "5-hour", pct: 41, at: NOW + 2 * H + 14 * 60_000 },
+        { kind: "seven_day", label: "Weekly", pct: 27, resets: "Fri 9:00", at: NOW + 86 * H },
+        { kind: "seven_day_opus", label: "Weekly Opus", pct: 9, resets: "Fri 9:00", at: NOW + 86 * H },
+      ],
+      cache: { coldAt: NOW + 252_000, ttl: 300 },
+    } }).data;
+    expect(usage.rings).toEqual([
       { m: "cache", cap: "Cache", val: "4:12", sub: "warm · 5m TTL", now: 252, max: 300, pct: 84, text: "4:12 left of 5m" },
       { m: "ctx", cap: "Context", val: "62%", sub: "124k / 200k", now: 62, max: 100, pct: 62, text: "62% · 124k of 200k tokens" },
       { m: "h5", cap: "5-hour", val: "41%", sub: "resets in 2h 14m", now: 41, max: 100, pct: 41, text: "41% used · resets in 2h 14m" },
       { m: "wk", cap: "Weekly", val: "27%", sub: "3d 14h left", now: 27, max: 100, pct: 27, text: "27% used · resets Fri 9:00, in 3d 14h" },
     ]);
-    expect(c.data.bars).toEqual([
+    expect(usage.bars).toEqual([
       { m: "other", label: "Weekly Opus", pct: 9, resets: "Fri 9:00", in: "3d 14h", text: "9% used · resets Fri 9:00, in 3d 14h" },
     ]);
   });
-  test("Usage degrades: no 5-hour window is left out (never a zero), a reset with no time says only its day, no request yet is cold", () => {
-    const v = modsView({
-      state: hostState(),
-      reports: live({ [MOD.cache]: { ctx: { usedK: 38, windowK: 200 }, limits: [{ label: "Weekly", pct: 50, resets: "Fri" }], cache: null } }),
-      now: NOW,
-    });
-    const c = v.cards.find((x) => x.id === "usage");
-    expect(c.sum).toBe("resets Fri");
-    expect(c.data.rings.map((r) => r.m)).toEqual(["cache", "ctx", "wk"]);
-    expect(c.data.rings[0]).toEqual({ m: "cache", cap: "Cache", val: "—", sub: "no request yet", now: 0, max: 100, pct: 0, text: "cold, no request yet" });
-    expect(c.data.rings[2]).toMatchObject({ val: "50%", sub: "", text: "50% used · resets Fri" });
-    expect(c.data.bars).toEqual([]);
+  test("the meters degrade: a window not reported is left out, never a zero; no request yet is cold; the 1h cache cools in its last five minutes", () => {
+    const { usage } = cardOf("claude", { [MOD.cache]: { ctx: { usedK: 38, windowK: 200 }, limits: [{ label: "Weekly", pct: 50, resets: "Fri" }], cache: null } }).data;
+    expect(usage.rings.map((x) => x.m)).toEqual(["cache", "ctx", "wk"]);
+    expect(usage.rings[0]).toMatchObject({ val: "—", sub: "no request yet", text: "cold, no request yet" });
+    expect(usage.rings[2]).toMatchObject({ val: "50%", sub: "", text: "50% used · resets Fri" });
+    expect(usage.bars).toEqual([]);
+    const at = (left, limits = []) => cardOf("claude", { [MOD.cache]: { ctx: { usedK: 124, windowK: 200 }, limits, cache: { coldAt: NOW + left, ttl: 3600 } } }).data.usage.rings;
+    expect(at(252_000)[0]).toMatchObject({ val: "4:12", sub: "cooling · 1h TTL", pct: 7 });
+    expect(at(1_800_000)[0]).toMatchObject({ val: "30m", sub: "warm · 1h TTL", pct: 50 });
+    expect(at(-5_000)[0]).toMatchObject({ val: "0:00", sub: "cold · 1h TTL", now: 0, text: "cold" });
+    expect(at(252_000, [{ label: "5h", pct: 12, resets: "14:00" }])[2]).toMatchObject({ m: "h5", sub: "resets 14:00", text: "12% used · resets 14:00" });
   });
-  test("Usage: the 1h cache cools in its last five minutes and goes cold; a 5-hour reset given as text; no limits at all", () => {
-    const at = (left, limits = []) => modsView({
-      state: hostState(),
-      reports: live({ [MOD.cache]: { ctx: { usedK: 124, windowK: 200 }, limits, cache: { coldAt: NOW + left, ttl: 3600 } } }),
-      now: NOW,
-    }).cards.find((x) => x.id === "usage");
-    expect(at(252_000).data.rings[0]).toMatchObject({ val: "4:12", sub: "cooling · 1h TTL", now: 252, max: 3600, pct: 7, text: "4:12 left of 1h" });
-    expect(at(1_800_000).data.rings[0]).toMatchObject({ val: "30m", sub: "warm · 1h TTL", pct: 50 });
-    expect(at(-5_000).data.rings[0]).toMatchObject({ val: "0:00", sub: "cold · 1h TTL", now: 0, pct: 0, text: "cold" });
-    const u = at(252_000, [{ label: "5h", pct: 12, resets: "14:00" }]);
-    expect(u.data.rings[2]).toMatchObject({ m: "h5", sub: "resets 14:00", text: "12% used · resets 14:00" });
-    expect(u.sum).toBe("resets 14:00");
-    expect(at(252_000).sum).toBe("62% context");
-    expect(at(252_000).data.bars).toEqual([]);
+  test("the shield is a line only once it caught something, and opens to what", () => {
+    const caught = { [MOD.shield]: { blocked: 1, masked: 2, events: [{ kind: "blocked", text: "Blocked a read", tool: "Bash", at: NOW - 60_000 }] } };
+    expect(cardOf("claude", caught).data.shield).toMatchObject({ text: "1 blocked · 2 masked", open: false });
+    const { shield } = cardOf("claude", caught, { lines: new Set(["shield"]) }).data;
+    expect(shield.open).toBe(true);
+    expect(shield.events[0].meta).toBe("Bash · 1m");
   });
-  test("the shield, and a folded card", () => {
-    const v = modsView({
-      state: hostState(),
-      reports: live({ [MOD.shield]: { blocked: 1, masked: 2, alert: "prints a file of credentials", events: [{ kind: "blocked", text: "Blocked a read", tool: "Bash", at: NOW - 60_000 }] } }),
-      now: NOW,
-      ui: { folded: new Set(["usage"]) },
-    });
-    const shield = v.cards.find((c) => c.id === "shield");
-    expect(shield.urgent).toBe(true);
-    expect(shield.data.events[0].meta).toBe("Bash · 1m");
-    expect(v.cards.find((c) => c.id === "usage").folded).toBe(true);
+  test("handoff: off until asked for, lit when it is due, nothing more to press for while one is made", () => {
+    const h = (over) => cardOf("claude", { [MOD.handoff]: { isOff: false, ...over } }).data.handoff;
+    expect(cardOf("claude").data.handoff).toMatchObject({ phase: "off", auto: "on", due: false, canStart: true });
+    expect(h({ usedK: 88 })).toMatchObject({ head: "Watching", used: "88k / 200k", pct: 44, band: { left: 60, width: 15 }, auto: "off", steps: [], due: false });
+    expect(h({ usedK: 124 }).due).toBe(true);
+    expect(h({ blocked: "no terminal" })).toMatchObject({ line: "no terminal", auto: "on" });
+    expect(h({ phase: "draining", held: 1 })).toMatchObject({ due: true, canStart: true, held: "1 new subagent held for the fresh chat." });
+    expect(h({ phase: "draining", putOff: "stopped" }).line).toBe("Put off: stopped. It tries again when the next turn ends.");
+    const s = h({ phase: "swapping" });
+    expect(s.steps.map((x) => x.state)).toEqual(["done", "working"]);
+    expect(s).toMatchObject({ auto: null, canStart: false });
+  });
+  test("detach: ready, starting, and the agent that has the work", () => {
+    expect(cardOf("claude").data.detach).toEqual({ agent: null, isStarting: false, problem: null });
+    expect(cardOf("claude", { [MOD.detach]: { isStarting: true } }).data.detach.isStarting).toBe(true);
+    expect(cardOf("claude", { [MOD.detach]: { agent: { id: "ag-1", status: "working" } } }).data.detach.agent.id).toBe("ag-1");
+    expect(cardOf("claude", {}, {}, ALL.filter((id) => id !== MOD.detach)).data.detach).toBeNull();
   });
 });
 
-const waiting = () => reports(idleReports(() => true, NOW).map((r) => (r.id === MOD.collision
-  ? { ...r, pending: { path: "ui/src/minimap.js", by: "Tidy minimap scroll", session: "9d03", tool: "Edit", mins: 4, stat: "+1 −1" } }
-  : r)));
-const ids = (v) => v.cards.map((c) => c.id);
+describe("Needs you", () => {
+  test("there only while something waits: the held edit, failed jobs, crashed processes, new pins, in that order", () => {
+    expect(cardOf("needs", NO_PINS)).toBeUndefined();
+    const v = viewOf({
+      [MOD.collision]: { pending: pending() },
+      [MOD.desk]: {
+        failed: [{ id: "push:1", kind: "push", name: "", note: "rejected", at: NOW - 60_000 }],
+        pins: [{ id: "old", page: "/", text: "x", at: NOW, isNew: false }, { id: "new", page: "/app/", target: "Editor", text: "", at: NOW, isNew: true }],
+      },
+      [MOD.dock]: { procs: [proc({ status: "exited", exitCode: 1, endedAt: NOW - 45_000 })] },
+    });
+    const c = v.cards[0];
+    expect(c.id).toBe("needs");
+    expect(v.needs).toBe(4);
+    expect(c.count).toEqual({ n: 4, tone: "r" });
+    expect(c.data.items.map((i) => [i.kind, i.mod, i.id])).toEqual([
+      ["edit", MOD.collision, "edit"], ["job", MOD.desk, "push:1"], ["proc", MOD.dock, "dev"], ["pin", MOD.desk, "new"],
+    ]);
+    expect(c.data.items.slice(1).map((i) => [i.title, i.text, i.ago])).toEqual([
+      ["Push failed", "rejected", "1m"], ["dev exited with code 1", "bun run dev", "45s"], ["Pin on /app/", "(no text)", "now"],
+    ]);
+  });
+  test("a process that ended well, by hand or already dealt with doesn't wait on anyone; one ended by a signal does", () => {
+    const needs = (over) => !!cardOf("needs", { ...NO_PINS, [MOD.dock]: { procs: [proc(over)] } });
+    expect(needs({ status: "exited", exitCode: 0 })).toBe(false);
+    expect(needs({ status: "stopped" })).toBe(false);
+    expect(needs({ status: "exited", exitCode: 1, isHandled: true })).toBe(false);
+    expect(needs({ status: "exited", exitCode: null, signal: "SIGKILL" })).toBe(true);
+  });
+  test("no more than eight at once, and how many more", () => {
+    const pins = Array.from({ length: 11 }, (_, i) => ({ id: `${i}`, page: "/", text: "x", at: NOW, isNew: true }));
+    const c = cardOf("needs", { [MOD.desk]: { pins } });
+    expect([c.data.items.length, c.data.more, c.count.n, c.sum]).toEqual([8, 3, 11, "11 new pins"]);
+  });
+});
+
+describe("Subagents", () => {
+  const card = (agents, over = {}, ui) => cardOf("agents", { [MOD.agents]: { agents, ...over } }, ui);
+  const flags = (...agents) => card(agents).data.rows.map((a) => a.flags.map((f) => f.text));
+
+  test("none, no card; each under the one that started it, a circle of parents said flat", () => {
+    expect(card([])).toBeUndefined();
+    const c = card([agent("a"), agent("b"), agent("a1", { parent: "a" }), agent("a2", { parent: "a1" }), agent("lost", { parent: "gone" })]);
+    expect(c.data.rows.map((a) => [a.id, a.depth])).toEqual([["a", 0], ["a1", 1], ["a2", 2], ["b", 0], ["lost", 0]]);
+    expect(card([agent("x", { parent: "y" }), agent("y", { parent: "x" })]).data.rows.map((a) => a.id).sort()).toEqual(["x", "y"]);
+  });
+  test("a live one says its step, an ended one its result; the count is the live ones", () => {
+    const c = card([agent("a"), agent("b", { status: "completed", answer: "All clear.", endedAt: NOW - 5000 })]);
+    expect(c).toMatchObject({ count: { n: 1, tone: null }, sum: "1 working", data: { ended: 1 } });
+    expect(c.data.rows[0]).toMatchObject({ live: true, state: "working", line: "Read: a.js", took: "1m 05s", meta: "1 call · 12k tokens" });
+    expect(c.data.rows[1]).toMatchObject({ live: false, state: "done", word: "done", line: "All clear.", took: "1m 00s" });
+    expect(card([agent("b", { status: "completed" })])).toMatchObject({ count: null, sum: "1 finished" });
+  });
+  test("what is worth a look: failed, waiting, quiet, in circles, on a file another edits", () => {
+    expect(flags(agent("a"))).toEqual([[]]);
+    expect(flags(agent("a", { status: "failed" }))).toEqual([["failed"]]);
+    expect(flags(agent("a", { status: "waiting" }))).toEqual([["waits for an answer in the terminal"]]);
+    expect(flags(agent("a", { lastAt: NOW - 200_000 }))).toEqual([["quiet for 3m"]]);
+    const same = (n) => Array.from({ length: n }, () => ({ at: NOW, label: "Bash: bun test" }));
+    expect(flags(agent("a", { steps: same(2) }))).toEqual([[]]);
+    expect(flags(agent("a", { steps: [{ at: NOW, label: "Read: b.js" }, ...same(4)] }))).toEqual([["the same step 4 times"]]);
+    expect(flags(agent("a", { files: ["/r/x.js"] }), agent("b", { files: ["/r/x.js"] }))).toEqual([["x.js is also edited by job b"], ["x.js is also edited by job a"]]);
+    // One that has ended is in nobody's way.
+    expect(flags(agent("a", { files: ["/r/x.js"] }), agent("b", { files: ["/r/x.js"], status: "completed" }))).toEqual([[], []]);
+    expect(card([agent("a", { status: "waiting" })]).count.tone).toBe("y");
+  });
+  test("opened, and the transcript of the one it is for", () => {
+    const c = card([agent("a"), agent("b")], { transcript: { id: "b", rows: [{ who: "you", text: "go", tools: [] }] } }, { lines: new Set(["agent:a"]) });
+    expect(c.data.rows.map((a) => [a.open, a.transcript?.length ?? null])).toEqual([[true, null], [false, 1]]);
+  });
+});
+
+describe("Ship, Running and Changes: there only with something in them", () => {
+  const job = (over) => ({ kind: "merge", name: "agent-a", state: "running", note: "rebasing onto main", startedAt: NOW - 65_000, finishedAt: null, ...over });
+  test("Ship: the buttons that apply, what waits, and what kit is doing", () => {
+    const c = cardOf("ship", { [MOD.desk]: { actions: ["release", "push", "merge"], isUnlanded: true, unpushed: 2 } });
+    expect(c.data.acts.map((a) => a.label)).toEqual(["Merge", "Push", "Release"]);
+    expect(c).toMatchObject({ sum: "work to land · 2 to push", data: { canReview: true } });
+    expect(cardOf("ship", { [MOD.desk]: { actions: [], jobs: [] } })).toBeUndefined();
+    const busy = cardOf("ship", { [MOD.desk]: { actions: [], jobs: [job(), job({ kind: "run", name: "x", state: "failed", note: "exit 3", finishedAt: NOW - 60_000 }), job({ state: "lost" }), job({ name: "older" })] } });
+    expect(busy.sum).toBe("Landing agent-a");
+    expect(busy.data.jobs).toEqual([
+      { state: "working", label: "Landing agent-a", note: "rebasing onto main", took: "1m 05s" },
+      { state: "error", label: "Run x", note: "exit 3", took: "5s" },
+      { state: "error", label: "Landing agent-a", note: "stopped without a word", took: "1m 05s" },
+    ]);
+  });
+  test("Running: what each process can do now, and the log of the one opened", () => {
+    expect(cardOf("running")).toBeUndefined();
+    const c = cardOf("running", { [MOD.dock]: { procs: [proc(), proc({ id: "w", port: null, status: "exited", exitCode: 2 }), proc({ id: "s", status: "stopped" })], log: { id: "w", lines: ["boom"] } } });
+    expect(c).toMatchObject({ count: { n: 1 }, sum: "1 running" });
+    expect(c.data.procs[0]).toMatchObject({ port: ":5173", word: "running", up: "up 12m", url: "http://localhost:5173/", live: true, canFix: false, log: null });
+    expect(c.data.procs[1]).toMatchObject({ word: "exited with code 2", url: null, live: false, canFix: true, log: ["boom"] });
+    expect(c.data.procs[2]).toMatchObject({ word: "stopped", canFix: false });
+  });
+  test("Changes: edited and created files, the latest first, each with the path to open; a file only read isn't one", () => {
+    expect(cardOf("changes", { [MOD.touch]: { files: [file("a.js", ["read"])] } })).toBeUndefined();
+    const c = cardOf("changes", { [MOD.touch]: { base: "/r/", files: [file("ui/a.js", ["read", "edited"], NOW - 60_000), file("/etc/b", ["created"])] } });
+    expect(c.sum).toBe("1 edited · 1 created");
+    expect(c.data.files.map((f) => [f.kind, f.dir, f.file, f.path])).toEqual([["C", "/etc/", "b", "/etc/b"], ["E", "ui/", "a.js", "/r/ui/a.js"]]);
+    // With no folder to go by, there is nothing to open.
+    expect(cardOf("changes", { [MOD.touch]: { base: null, files: [file("a.js", ["edited"])] } }).data.files[0].path).toBeNull();
+  });
+  test("Changes lists eight until asked for all", () => {
+    const patch = { [MOD.touch]: { base: "/r", total: 40, files: Array.from({ length: 11 }, (_, i) => file(`${i}.js`, ["edited"], NOW - i)) } };
+    const c = cardOf("changes", patch);
+    expect([c.data.files.length, c.data.more, c.count.n]).toEqual([8, 3, 40]);
+    expect(cardOf("changes", patch, { lines: new Set(["changes"]) }).data).toMatchObject({ more: 0, all: true });
+  });
+});
+
+/// Every card on screen: an edit held, an agent, a process and a change.
+const FULL = {
+  [MOD.collision]: { pending: pending() }, [MOD.agents]: { agents: [agent("a")] }, [MOD.dock]: { procs: [proc()] },
+  [MOD.touch]: { base: "/r", files: [file("a.js", ["edited"])] },
+};
 
 describe("the person's order", () => {
   test("no order kept: the default one", () => {
     expect(baseOrder([])).toEqual(CARD_IDS);
     expect(baseOrder(null)).toEqual(CARD_IDS);
+    expect(ids(viewOf(FULL))).toEqual(CARD_IDS);
   });
-  test("a kept order wins; a card it doesn't name yet goes after the one it follows by default; unknown ids drop", () => {
-    const kept = ["usage", "claude", "kit", "handoff", "turn", "shield", "procs", "detach", "collision"];
-    expect(baseOrder(kept)).toEqual(["usage", "actions", "activity", "claude", "turn", "shield", "detach", "collision"]);
-    expect(baseOrder(["turn", "claude"])[0]).toBe("turn");
-    const o = baseOrder(["usage", "claude"]);
-    expect(new Set(o)).toEqual(new Set(CARD_IDS));
-    expect(o.length).toBe(CARD_IDS.length);
-  });
-  test("the cards come in the kept order", () => {
-    const order = ["usage", "claude", "activity", ...CARD_IDS.filter((id) => !["usage", "claude", "activity"].includes(id))];
-    const v = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { order } });
-    expect(ids(v)).toEqual(order);
+  test("a kept order wins; a card it doesn't name yet goes after the one it follows by default; the old cards' ids drop", () => {
+    expect(baseOrder(["usage", "running", "claude", "kit", "activity"])).toEqual(["needs", "running", "changes", "claude", "agents", "ship"]);
+    const o = baseOrder(["changes", "claude"]);
+    expect([o.length, new Set(o)]).toEqual([CARD_IDS.length, new Set(CARD_IDS)]);
   });
   test("a new order of the shown cards keeps the hidden ones where they were", () => {
-    const hidden = new Set(["shield"]);
-    const shown = ["claude", "usage", "turn", "actions", "activity", "detach", "collision"];
+    const shown = ["changes", "claude", "agents", "running"];
     const next = reorder(CARD_IDS, shown);
-    expect(next.indexOf("shield")).toBe(CARD_IDS.indexOf("shield"));
-    expect(next.filter((id) => !hidden.has(id))).toEqual(shown);
+    expect(next.indexOf("ship")).toBe(CARD_IDS.indexOf("ship"));
+    expect(next.filter((id) => shown.includes(id))).toEqual(shown);
   });
-  test("a card that waits on you rises under Claude's, until the person places it", () => {
-    const order = ["usage", ...CARD_IDS.filter((id) => id !== "usage")];
-    const v = modsView({ state: hostState(), reports: waiting(), now: NOW, ui: { order } });
-    expect(ids(v).slice(0, 3)).toEqual(["usage", "claude", "collision"]);
-    expect(v.urgentIds).toEqual(["collision"]);
+  test("Needs you rises to the top, until the person places it", () => {
+    const order = ["changes", ...CARD_IDS.filter((id) => id !== "changes")];
+    const v = viewOf(FULL, { order });
+    expect(ids(v).slice(0, 3)).toEqual(["needs", "changes", "claude"]);
+    expect(v.risenIds).toEqual(["needs"]);
     // Placed by hand (a drag or ⌥↓): it stays where it was put.
-    const placed = placedNow(new Set(), v.urgentIds, v.urgentIds);
-    const order2 = reorder(order, [...ids(v).filter((id) => id !== "collision"), "collision"]);
-    const v2 = modsView({ state: hostState(), reports: waiting(), now: NOW, ui: { order: order2, placed } });
-    expect(ids(v2).at(-1)).toBe("collision");
+    const placed = placedNow(new Set(), v.risenIds, v.risenIds);
+    const order2 = reorder(order, [...ids(v).filter((id) => id !== "needs"), "needs"]);
+    expect(ids(viewOf(FULL, { order: order2, placed })).at(-1)).toBe("needs");
     // Answered, it is no longer placed: the next wait rises again.
-    const quiet = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { order: order2, placed } });
-    expect(placedNow(placed, quiet.urgentIds)).toEqual(new Set());
+    expect(placedNow(placed, viewOf(NO_PINS, { order: order2, placed }).risenIds)).toEqual(new Set());
   });
 });
 
 describe("hidden cards (the mod keeps running)", () => {
   test("a hidden card isn't shown, and is listed to bring back", () => {
-    const v = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { hidden: new Set(["usage", "activity"]) } });
-    expect(ids(v)).not.toContain("usage");
-    expect(ids(v)).not.toContain("activity");
-    expect(v.closed).toEqual(["usage", "activity"]);
+    const v = viewOf(FULL, { hidden: new Set(["claude", "changes"]) });
+    expect(ids(v)).toEqual(["needs", "agents", "ship", "running"]);
+    expect(v.closed).toEqual(["claude", "changes"]);
     // The mod is still on: the button's state still comes from status bridge.
     expect(v.tone).toBe("idle");
-    expect(hiddenCards([], new Set(["usage", "actions", "kit"]))).toEqual([{ id: "usage", title: "Usage" }, { id: "actions", title: "Quick Actions" }]);
+    expect(hiddenCards([], new Set(["claude", "changes", "usage"]))).toEqual([{ id: "claude", title: "Session" }, { id: "changes", title: "Changes" }]);
   });
-  test("a card that waits on you shows while it waits even if hidden, and can't be closed", () => {
-    const v = modsView({ state: hostState(), reports: waiting(), now: NOW, ui: { hidden: new Set(["collision"]) } });
-    const c = v.cards.find((x) => x.id === "collision");
-    expect(c).toBeTruthy();
-    expect(c.closable).toBe(false);
-    expect(v.cards.find((x) => x.id === "usage").closable).toBe(true);
+  test("Needs you, hidden or folded, shows open while an edit waits on it, and can't be closed; for less it stays hidden", () => {
+    const ui = { hidden: new Set(["needs"]), folded: new Set(["needs", "claude"]) };
+    const v = viewOf(FULL, ui);
+    expect(v.cards[0]).toMatchObject({ id: "needs", urgent: true, closable: false, folded: false });
+    expect(v.cards[1]).toMatchObject({ id: "claude", closable: true, folded: true });
+    expect(ids(viewOf({}, ui))).not.toContain("needs");
+    expect(viewOf().cards[0]).toMatchObject({ id: "needs", urgent: false, closable: true });
+    // The terminal asks about it already.
+    expect(ids(viewOf({ [MOD.collision]: { pending: pending({ inTerminal: true }) } }, ui))).not.toContain("needs");
   });
   test("every card hidden: no cards, and the view says so", () => {
-    const v = modsView({ state: hostState(), reports: idle(), now: NOW, ui: { hidden: new Set(CARD_IDS) } });
+    const v = viewOf({}, { hidden: new Set(CARD_IDS) });
     expect(v.cards).toEqual([]);
     expect(v.closed.length).toBeGreaterThan(0);
     expect(v.tone).toBe("idle");
@@ -276,14 +364,14 @@ describe("following the focused tab", () => {
 
 describe("the report store", () => {
   test("keeps each pane's last set, its host, and how far its clock runs ahead", () => {
-    setModReports("tA", { conn: { host: "studio" } }, [{ id: MOD.kit }, { nope: 1 }], Date.now() + 60_000);
+    setModReports("tA", { conn: { host: "studio" } }, [{ id: MOD.touch }, { nope: 1 }], Date.now() + 60_000);
     const r = modReportsOf("tA");
     expect(r.conn).toEqual({ host: "studio" });
-    expect(r.mods).toEqual([{ id: MOD.kit }]);
+    expect(r.mods).toEqual([{ id: MOD.touch }]);
     expect(r.skew).toBeGreaterThan(59_000);
     setModReports("tA", null, []);
     expect(modReportsOf("tA")).toBeNull();
-    setModReports("tB", null, [{ id: MOD.kit }]);
+    setModReports("tB", null, [{ id: MOD.touch }]);
     dropModReports("tB");
     expect(modReportsOf("tB")).toBeNull();
   });
@@ -301,39 +389,40 @@ test("times", () => {
 });
 
 describe("which mods have a card on screen", () => {
-  const pending = (extra = {}) => ({ path: "a.js", by: "b", tool: "Edit", mins: 1, stat: "+1 −1", diff: ["+ x"], inTerminal: false, ...extra });
-  const withPending = (p, on = ALL) => reports(idle(on).mods.map((r) => (r.id === MOD.collision ? { ...r, pending: p } : r)));
-
-  test("every mod that's on is on a card, its own or one it shares; the chat view has none (claudeChat.js)", () => {
-    const r = reports([...idle().mods, { id: "conch-from-a-later-release" }]);
-    expect(shownMods(hostState(), r).sort()).toEqual(ALL.filter((id) => id !== "conch-chat").sort());
-    // Each listed one really is on screen, or in a card that was closed.
-    const v = modsView({ state: hostState(), reports: r, now: NOW });
-    expect(new Set(v.cards.flatMap((c) => c.mods))).toEqual(new Set(shownMods(hostState(), r)));
+  const OPEN = { open: true };
+  test("every mod that's on is on a card; the chat view and kit guard have none", () => {
+    const r = reports([...idle().mods, { id: "conch-kit-guard" }, { id: "conch-from-a-later-release" }]);
+    expect(shownMods(hostState(), r, OPEN).sort()).toEqual(ALL.filter((id) => id !== "conch-chat" && id !== "conch-kit-guard").sort());
   });
   test("nothing is said while the host isn't known; a host without Claude Code draws none", () => {
-    expect(shownMods(null, idle())).toBeNull();
-    expect(shownMods(hostState(), reports([]))).toBeNull();
-    expect(shownMods(hostState(ALL, false), idle())).toEqual([]);
+    expect(shownMods(null, idle(), OPEN)).toBeNull();
+    expect(shownMods(hostState(), reports([]), OPEN)).toBeNull();
+    expect(shownMods(hostState(ALL, false), idle(), OPEN)).toEqual([]);
   });
-  test("a mod that is off has no card — but a waiting edit always has its card", () => {
-    const state = hostState(ALL.filter((id) => id !== MOD.collision && id !== MOD.kit));
-    expect(shownMods(state, idle())).not.toContain(MOD.collision);
-    expect(shownMods(state, idle())).not.toContain(MOD.kit);
-    const r = withPending(pending());
+  test("the two that keep lines out of the terminal count only while their card is really on screen", () => {
+    const has = (ui) => [MOD.quiet, MOD.agents].map((id) => shownMods(hostState(), idle(), ui).includes(id));
+    expect(has(OPEN)).toEqual([true, true]);
+    expect(has({ open: false })).toEqual([false, false]);
+    expect(has(undefined)).toEqual([false, false]);
+    expect(has({ open: true, hidden: new Set(["claude"]) })).toEqual([false, true]);
+    expect(has({ open: true, folded: new Set(["agents"]) })).toEqual([true, false]);
+    // The others count whether the sidebar is open or not.
+    expect(shownMods(hostState(), idle(), { open: false, hidden: new Set(CARD_IDS) })).toContain(MOD.collision);
+  });
+  test("a mod that is off has no card, but a waiting edit always has its card", () => {
+    const state = hostState(ALL.filter((id) => id !== MOD.collision));
+    expect(shownMods(state, idle(), OPEN)).not.toContain(MOD.collision);
+    const r = live({ [MOD.collision]: { pending: pending() } });
     expect(shownMods(state, r)).toContain(MOD.collision);
-    expect(modsView({ state, reports: r, now: NOW }).cards.map((c) => c.id)).toContain("collision");
+    expect(ids(modsView({ state, reports: r, now: NOW }))).toContain("needs");
   });
-  test("a waiting edit shows the sidebar however it was left, its card unfolded and first; one the terminal asks about doesn't", () => {
+  test("a waiting edit shows the sidebar however it was left; one the terminal asks about doesn't", () => {
     const tab = { termId: "t1", conn: null };
     const on = { session: tab, onClaude: true, last: tab };
-    const r = withPending(pending());
-    expect(editWaits(r)).toBe(true);
+    expect(editWaits(live({ [MOD.collision]: { pending: pending() } }))).toBe(true);
     expect(capState(on, false, true)).toEqual({ on: true });
     expect(capState({ ...on, onClaude: false }, false, true)).toEqual({ on: false });
-    const v = modsView({ state: hostState(), reports: r, now: NOW, ui: { folded: new Set(["collision"]), hidden: new Set(["collision"]) } });
-    expect(v.cards[1]).toMatchObject({ id: "collision", folded: false, closable: false });
-    expect(editWaits(withPending(pending({ inTerminal: true })))).toBe(false);
+    expect(editWaits(live({ [MOD.collision]: { pending: pending({ inTerminal: true }) } }))).toBe(false);
     expect(editWaits(idle())).toBe(false);
   });
   test("the panes with reports are the ones to say it for", () => {
@@ -344,61 +433,13 @@ describe("which mods have a card on screen", () => {
   });
 });
 
-describe("Quick Actions", () => {
-  const cardOf = (extra = {}, desk = {}, on = ALL) => {
-    const r = reports(idle(on).mods.map((x) => (x.id === MOD.handoff ? { ...x, ...extra } : x.id === MOD.desk ? { ...x, ...desk } : x)));
-    const v = modsView({ state: hostState(on), reports: r, now: NOW });
-    const at = v.cards.findIndex((c) => c.id === "actions");
-    return { card: v.cards[at], at };
-  };
-  const labels = (c) => c.data.acts.map((a) => a.label);
-  const job = (over) => ({ kind: "merge", name: "agent-a", state: "running", note: "rebasing onto main", startedAt: NOW - 65_000, finishedAt: null, ...over });
-
-  test("Handoff, Merge, Push and Release, each for the mod that does it", () => {
-    const { card } = cardOf();
-    expect(card).toMatchObject({ title: "Quick Actions", sum: "", mods: [MOD.handoff, MOD.desk], lifted: false, closable: true });
-    expect(card.data.acts.map((a) => [a.mod, a.op, a.label])).toEqual([
-      [MOD.handoff, "now", "Handoff"], [MOD.desk, "merge", "Merge"], [MOD.desk, "push", "Push"], [MOD.desk, "release", "Release"],
-    ]);
-  });
-  test("only what is there to do: no release in a repo without one, one mod off, both off", () => {
-    expect(labels(cardOf({}, { actions: ["merge", "push"] }).card)).toEqual(["Handoff", "Merge", "Push"]);
-    expect(labels(cardOf({}, {}, ALL.filter((id) => id !== MOD.desk)).card)).toEqual(["Handoff"]);
-    expect(labels(cardOf({}, {}, ALL.filter((id) => id !== MOD.handoff)).card)).toEqual(["Merge", "Push", "Release"]);
-    expect(cardOf({}, {}, ALL.filter((id) => id !== MOD.handoff && id !== MOD.desk)).at).toBe(-1);
-  });
-  test("what kit is doing is the card's line, and how it ended is said", () => {
-    const { card } = cardOf({}, { jobs: [job(), job({ kind: "run", name: "x", state: "failed", note: "exited · exit 3", finishedAt: NOW - 60_000 }), job({ state: "lost" }), job({ name: "older" })] });
-    expect(card.sum).toBe("Landing agent-a");
-    expect(card.data.jobs).toEqual([
-      { state: "working", label: "Landing agent-a", note: "rebasing onto main", took: "1m 05s" },
-      { state: "error", label: "Run x", note: "exited · exit 3", took: "5s" },
-      { state: "error", label: "Landing agent-a", note: "stopped without a word", took: "1m 05s" },
-    ]);
-  });
-  test("the automatic handoff: the fill against its range, and its switch", () => {
-    expect(cardOf({ usedK: 88 }).card.data.handoff).toMatchObject({ head: "Watching", used: "88k / 200k", pct: 44, band: { left: 60, width: 15 }, auto: "off", steps: [] });
-    expect(cardOf({ isOff: true, phase: "draining" }).card.data.handoff.auto).toBe("on");
-    expect(cardOf({ blocked: "no terminal" }).card.data.handoff).toMatchObject({ line: "no terminal", auto: "on" });
-    expect(cardOf({ count: 2, file: "x.md" }).card.data.handoff).toMatchObject({ count: 2, file: "x.md", keepDays: 14 });
-  });
-  test("it rises under Claude's card while it hands off, with no second one to press for", () => {
-    const due = cardOf({ phase: "draining", usedK: 124, held: 1 });
-    expect(due).toMatchObject({ at: 1, card: { sum: "when this turn ends", data: { handoff: { held: "1 new subagent held for the fresh chat." } } } });
-    expect(due.card.data.acts[0].disabled).toBe(false);
-    expect(cardOf({ phase: "draining", putOff: "stopped" }).card.data.handoff.line).toBe("Put off: stopped. It tries again when the next turn ends.");
-    const { card, at } = cardOf({ phase: "swapping" });
-    expect(at).toBe(1);
-    expect(card.data.handoff.steps.map((s) => s.state)).toEqual(["done", "working"]);
-    expect(card.data.handoff.auto).toBeNull();
-    expect(card.data.acts[0].disabled).toBe(true);
-  });
-});
-
 test("an old report, or a broken one, never breaks a card", () => {
-  const junk = ALL.map((id) => ({ id, files: "x", procs: 3, limits: {}, marks: null, events: 1, attached: 0, decisions: "", state: 9, phase: {}, pending: null }));
-  expect(() => modsView({ state: hostState(), reports: reports(junk), now: NOW })).not.toThrow();
-  expect(modsView({ state: hostState(), reports: reports(ALL.map((id) => ({ id }))), now: NOW }).cards.length).toBeGreaterThan(5);
+  const odd = ["x", 3, {}, null, [null], [{}], [3]];
+  for (const v of odd) {
+    const junk = ALL.map((id) => ({ id, files: v, procs: v, limits: v, events: v, attached: v, agents: v, transcript: v, failed: v, pins: v, jobs: v, actions: v, log: v, line: v, cache: v, ctx: v, base: v, state: v, phase: v, pending: null }));
+    expect(() => modsView({ state: hostState(), reports: reports(junk), now: NOW, ui: { lines: new Set(["shield", "changes"]) } })).not.toThrow();
+  }
+  expect(ids(modsView({ state: hostState(), reports: reports(ALL.map((id) => ({ id }))), now: NOW }))).toEqual(["claude"]);
 });
 
 describe("a pane that shows Claude's agents", () => {
@@ -420,58 +461,14 @@ describe("a pane that shows Claude's agents", () => {
     expect(agentsView({ state: hostState(), view: null })).toBeNull();
   });
   test("what the pane showed before goes with it, and the pane with its tab", () => {
-    setModReports("t-ag", { conn: null }, [{ id: MOD.kit }]);
+    setModReports("t-ag", { conn: null }, [{ id: MOD.touch }]);
     setPaneView("t-ag", { conn: null }, { job: "d7fe4c93" });
     expect(modReportsOf("t-ag")).toBeNull();
     expect(paneViewOf("t-ag")).toEqual({ conn: null, job: "d7fe4c93", list: false });
-    setModReports("t-ag", { conn: null }, [{ id: MOD.kit }]);
+    setModReports("t-ag", { conn: null }, [{ id: MOD.touch }]);
     setPaneView("t-ag", { conn: null }, { list: true });
     expect(modReportsOf("t-ag")).toBeNull();
     dropModReports("t-ag");
     expect(paneViewOf("t-ag")).toBeNull();
-  });
-});
-
-describe("Activity", () => {
-  const QUIET = { [MOD.kit]: { deny: null }, [MOD.desk]: { pins: [] }, [MOD.dock]: { procs: [] }, [MOD.touch]: { files: [], total: 0 }, [MOD.mentions]: { draft: null, attached: [], problem: null } };
-  const cardOf = (patch = {}, ui = {}) => {
-    const all = { ...QUIET, ...patch };
-    const r = reports(idle().mods.map((x) => (all[x.id] ? { ...x, ...all[x.id] } : x)));
-    return modsView({ state: hostState(), reports: r, now: NOW, ui }).cards.find((c) => c.id === "activity");
-  };
-  const row = (c, id) => c.data.rows.find((r) => r.id === id);
-  const pin = (id, over = {}) => ({ id, page: "/app/", target: "", text: `pin ${id}`, at: NOW - 60_000, isNew: false, ...over });
-
-  test("nothing to say: one quiet card, no lines", () => {
-    const c = cardOf();
-    expect([c.sum, c.count, c.urgent, c.data.rows]).toEqual(["quiet", null, false, []]);
-    expect(c.mods).toEqual([MOD.kit, MOD.desk, MOD.dock, MOD.touch, MOD.mentions]);
-  });
-  test("a line for each mod with something to say; the header takes the first two; a line opens", () => {
-    const c = cardOf({
-      [MOD.kit]: { deny: { command: "git commit -m x", jj: "jj commit -m x", at: NOW - 60_000 } },
-      [MOD.dock]: { procs: [{ id: "dev", cmd: "bun run dev", port: 5173, pid: 4, status: "ready", since: NOW - 754_000 }, { id: "w", cmd: "w", status: "stopped" }] },
-      [MOD.touch]: { files: [{ path: "ui/src/minimap.js", kinds: ["read", "edited"], at: NOW - 30_000 }, { path: "a.txt", kinds: ["created"], at: NOW }] },
-      [MOD.mentions]: { draft: null, attached: [{ pane: "tests", lines: 14 }], problem: null },
-    }, { activity: new Set(["procs"]), touchFilter: "E" });
-    expect(c.data.rows.map((r) => [r.label, r.text, r.open])).toEqual([
-      ["kit guard", "denied a git write", false], ["Processes", "1 running", true], ["Files", "1 edited · 1 created", false], ["Panes", "1 attached", false],
-    ]);
-    expect(c.sum).toBe("denied a git write · 1 running");
-    expect(row(c, "guard").data).toMatchObject({ jj: "jj commit -m x", ago: "1m" });
-    expect(row(c, "procs").data.procs[0]).toMatchObject({ port: ":5173", word: "running", up: "up 12m" });
-    expect(row(c, "procs").data.procs[1].word).toBe("stopped");
-    expect(row(c, "files").data.files.map((f) => f.file)).toEqual(["minimap.js"]);
-  });
-  test("pins, the latest first; the new ones are counted", () => {
-    const c = cardOf({ [MOD.desk]: { pins: [pin("a"), pin("b", { isNew: true, target: "Editor" }), pin("c", { text: "" })] } });
-    expect(c.sum).toBe("1 new pin");
-    expect(row(c, "pins")).toMatchObject({ text: "3 open · 1 new", tone: "y" });
-    expect(row(c, "pins").data.pins.map((p) => [p.id, p.where, p.text])).toEqual([["c", "/app/", "(no text)"], ["b", "/app/ · Editor", "pin b"], ["a", "/app/", "pin a"]]);
-    expect(row(cardOf({ [MOD.desk]: { pins: Array.from({ length: 8 }, (_, i) => pin(String(i))) } }), "pins").data.more).toBe(3);
-  });
-  test("a jj command denied is called one; a pane that wasn't attached says so", () => {
-    expect(row(cardOf({ [MOD.kit]: { deny: { command: "jj describe", jj: null, instead: "x", at: NOW } } }), "guard").text).toBe("denied a jj command");
-    expect(row(cardOf({ [MOD.mentions]: { draft: null, attached: [], problem: "no pane named x" } }), "panes")).toMatchObject({ text: "not attached", tone: "y" });
   });
 });

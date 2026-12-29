@@ -241,7 +241,8 @@ function scrollBox(tag, cls, key, end = false) {
   const box = el(tag, cls);
   box.dataset.scroll = key;
   if (end) box.dataset.end = "";
-  box.tabIndex = 0;
+  // For the keyboard to scroll it; on the phone it is no button.
+  if (draw === renderBar) box.tabIndex = 0;
   return box;
 }
 /// The places of the scroll boxes under `root`, before a redraw; the function it

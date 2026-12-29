@@ -94,7 +94,7 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
       const id = ui.backend.callsOf("pty_spawn")[0].termId;
       const out = (t) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(t) });
       const mods = (job, total) => ui.backend.emit(`pty://mods/${id}`, { gen: 1, now: Date.now(), job,
-        mods: [{ id: "conch-touch-map", total, files: [{ path: `${job ?? "own"}.rs`, kinds: ["read"], at: Date.now(), count: 1 }] }] });
+        mods: [{ id: "conch-touch-map", total, files: [{ path: `${job ?? "own"}.rs`, kinds: ["edited"], at: Date.now(), count: 1 }] }] });
       const text = () => ui.page.$eval("#mods-sidebar", (a) => (a.hidden ? null : a.textContent));
       const viewing = () => ui.backend.callsOf("claude_mods_viewing").map((c) => c.job);
       const session = (job) => `\x1b[2J\x1b[H❯ hi\r\n\r\n❯ \r\n  \x1b[2mconch:${job}\x1b[22m ~/code main\r\n`;
@@ -107,8 +107,6 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
       // The pane's own set, late: not this agent's.
       mods(null, 9);
       mods("d7fe4c93", 1);
-      // Activity's Files line, opened, stays open from session to session.
-      await ui.page.click('#mods-sidebar .mods-card[data-card=activity] [data-act="line"]');
       await until("its cards", async () => (await text())?.includes("d7fe4c93.rs"));
       expect(await text()).not.toContain("own.rs");
 
@@ -132,8 +130,8 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
     }
   }, T);
 
-  test("Quick Actions, Activity and Usage: their buttons reach the mods, Release asks twice, and nothing runs out of a card", async () => {
-    const MODS = ["conch-handoff", "conch-kit-desk", "conch-kit-guard", "conch-process-dock", "conch-touch-map", "conch-pane-mentions", "conch-cache-keeper"];
+  test("every card acts: its buttons reach the mods, Release and Stop ask first, and nothing runs out of a card", async () => {
+    const MODS = ["conch-handoff", "conch-detach", "conch-kit-desk", "conch-process-dock", "conch-touch-map", "conch-cache-keeper", "conch-subagents", "conch-quiet"];
     const ui = await boot((b) => {
       b.on("claude_mods_list", () => ({ claude: { installed: true, version: "2.1.355" }, dir: "/m", bundled: true, reload: false, error: null,
         agentView: { off: false, elsewhere: null }, mods: MODS.map((name) => ({ name, title: name, description: "", defaultEnabled: true, enabled: true, installed: true })) }));
@@ -143,48 +141,122 @@ describe.skipIf(!ready)("the Claude card sidebar", () => {
       await until("the shell", () => ui.backend.callsOf("pty_spawn").length === 1);
       const id = ui.backend.callsOf("pty_spawn")[0].termId;
       const now = Date.now(), H = 3_600_000;
-      ui.backend.emit(`pty://mods/${id}`, { gen: 1, now, job: null, mods: [
-        { id: "conch-handoff", phase: "watching", isOff: false, blocked: null, usedK: 88, windowK: 200, startK: 120, latestK: 150, count: 0, held: 0, putOff: null, file: null, keepDays: 14 },
-        { id: "conch-kit-desk", repo: "conch", actions: ["merge", "push", "release"],
+      const long = Array.from({ length: 40 }, (_, i) => ({ who: i ? "agent" : "you", text: `line ${i} of what it said`, tools: ["Read: ui/src/minimap.js"] }));
+      const emit = () => ui.backend.emit(`pty://mods/${id}`, { gen: 1, now: Date.now(), job: null, mods: [
+        { id: "conch-handoff", phase: "watching", isOff: true, blocked: null, usedK: 88, windowK: 200, startK: 120, latestK: 150, count: 0, held: 0, putOff: null },
+        { id: "conch-detach", agent: null, isStarting: false, problem: null },
+        { id: "conch-kit-desk", repo: "conch", worktree: "wt", isUnlanded: true, unpushed: 2, actions: ["merge", "push", "release"], problem: null,
+          failed: [{ id: "push:1", kind: "push", name: "", note: "rejected: the remote has work this checkout does not", at: now - 90_000 }],
           pins: [{ id: "fa258b", page: "/app/", target: "Toggle sidebar", text: "<b>make</b> this icon blue", at: now - 60_000, isNew: true }],
           jobs: [{ kind: "merge", name: "agent-ab1e7b12ce4b0d60e", state: "running", note: "rebasing onto main", startedAt: now - 12_000, finishedAt: null }] },
-        { id: "conch-kit-guard", deny: { at: now, command: 'git commit -am "fix(minimap): await the first frame"', instead: "use jj", jj: 'jj commit -m "fix(minimap): await the first frame"' }, decisions: [] },
-        { id: "conch-process-dock", procs: [{ id: "dev", cmd: "bun run dev", port: 5173, pid: 4, status: "ready", since: now - 754_000 }] },
-        { id: "conch-touch-map", total: 1, files: [{ path: "ui/src/minimap.js", kinds: ["edited"], at: now, count: 1, note: "+1 −1" }] },
-        { id: "conch-pane-mentions", draft: null, attached: [{ pane: "tests", desc: "bun", lines: 14 }], problem: null },
+        { id: "conch-process-dock", procs: [{ id: "dev", cmd: "bun run dev", port: 5173, pid: 4, status: "ready", since: now - 754_000 }], log: { id: "dev", lines: ["VITE ready"] } },
+        { id: "conch-touch-map", base: "/Users/me/site", total: 1, files: [{ path: "ui/src/minimap.js", kinds: ["edited"], at: now, count: 1, note: "+1 −1" }] },
         { id: "conch-cache-keeper", ctx: { usedK: 124, windowK: 200 }, cache: { coldAt: now + 252_000, ttl: 300 }, limits: [
           { kind: "five_hour", label: "5-hour", pct: 41, at: now + 2 * H }, { kind: "seven_day", label: "Weekly", pct: 27, resets: "Fri 9:00", at: now + 86 * H }] },
+        { id: "conch-subagents", problem: null, transcript: { id: "a1", rows: long }, agents: [
+          { id: "a1", description: "Look for other unclamped rows in every editor module", type: "Explore", status: "running", startedAt: now - 65_000, model: "haiku", tokens: 12_400,
+            task: "Search ui/src.", steps: [{ at: now, label: "Read: ui/src/scrollbar.js" }], calls: 4, files: ["/Users/me/site/a.js"], lastAt: now },
+          { id: "a2", parent: "a1", description: "Check the gutter", type: "Explore", status: "completed", answer: "It clamps already.", startedAt: now - 60_000, endedAt: now - 30_000, tokens: 9000, steps: [], calls: 2, files: [], lastAt: now - 30_000 }] },
+        { id: "conch-quiet", line: "~/code/site main" },
       ] });
+      emit();
       const card = (name) => ui.page.locator(`.mods-card[data-card="${name}"]`);
-      const inside = (c) => c.evaluate((el) => [...el.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > el.getBoundingClientRect().right + 1).length);
+      const press = (c, name) => c.getByRole("button", { name, exact: true }).click();
+      const inside = (c) => c.evaluate((el) => [...el.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > el.getBoundingClientRect().right + 1
+        && !e.closest(".mods-touch .p, [data-scroll]")).length);
       const calls = () => ui.backend.callsOf("claude_mod_action").map((c) => [c.mod, c.action, c.target ?? null]);
-      await card("actions").waitFor();
-      expect(await ui.page.locator("#mods-sidebar .mods-card").evaluateAll((l) => l.map((c) => c.dataset.card))).toEqual(["claude", "usage", "actions", "activity"]);
+      const next = async (what, want) => {
+        const n = calls().length;
+        await what();
+        await until(`${want}`, () => calls().length === n + 1);
+        expect(calls().at(-1)).toEqual(want);
+      };
+      await card("needs").waitFor();
+      const shown = () => ui.page.locator("#mods-sidebar .mods-card").evaluateAll((l) => l.map((c) => c.dataset.card));
+      expect(await shown()).toEqual(["needs", "claude", "agents", "ship", "running", "changes"]);
+      // The terminal's own lines go while these cards say them.
+      const says = () => ui.backend.callsOf("claude_mods_shown").filter((c) => c.termId === id).at(-1)?.mods ?? [];
+      await until("the shown mods", () => says().includes("conch-quiet") && says().includes("conch-subagents"));
 
-      if (process.env.SHOT) await ui.page.locator("#mods-sidebar").screenshot({ path: process.env.SHOT });
-      const quick = card("actions");
-      for (const name of ["Handoff", "Merge", "Push"]) await quick.getByRole("button", { name, exact: true }).click();
-      await quick.getByRole("button", { name: "Release", exact: true }).click();
-      expect(calls().map((c) => c[1])).toEqual(["now", "merge", "push"]);
-      await quick.getByRole("button", { name: /Confirm/ }).click();
-      await until("the release", () => calls().length === 4);
-      expect(calls().map((c) => c.slice(0, 2))).toEqual([["conch-handoff", "now"], ["conch-kit-desk", "merge"], ["conch-kit-desk", "push"], ["conch-kit-desk", "release"]]);
-
-      // Activity: a line each, that opens to its detail.
-      const act = card("activity");
-      const lines = act.locator('[data-act="line"]');
-      expect(await lines.count()).toBe(5);
-      for (let i = 0; i < 5; i++) await lines.nth(i).click();
+      const needs = card("needs");
       // A pin is a stranger's text: drawn as text.
-      expect(await act.textContent()).toContain("<b>make</b> this icon blue");
-      await act.getByRole("button", { name: "Work on this" }).click();
-      await until("the pin", () => calls().length === 5);
-      expect(calls().at(-1)).toEqual(["conch-kit-desk", "work", "fa258b"]);
+      expect(await needs.textContent()).toContain("<b>make</b> this icon blue");
+      await next(() => press(needs, "Fix with Claude"), ["conch-kit-desk", "fix", "push:1"]);
+      await next(() => press(needs, "Work on this"), ["conch-kit-desk", "work", "fa258b"]);
 
-      const usage = card("usage");
-      expect(await usage.locator(".mods-ring").count()).toBe(4);
-      expect(await usage.textContent()).toContain("resets Fri 9:00");
-      for (const c of [quick, act, usage]) expect(await inside(c)).toBe(0);
+      const session = card("claude");
+      expect(await session.locator(".mods-ring").count()).toBe(4);
+      expect(await session.textContent()).toContain("~/code/site main");
+      await next(() => press(session, "Handoff"), ["conch-handoff", "now", null]);
+      await next(() => press(session, "Detach"), ["conch-detach", "detach", null]);
+
+      const ship = card("ship");
+      await next(() => press(ship, "Merge"), ["conch-kit-desk", "merge", null]);
+      await next(() => press(ship, "Push"), ["conch-kit-desk", "push", null]);
+      const before = calls().length;
+      await press(ship, "Release");
+      expect(calls().length).toBe(before);
+      await next(() => ship.getByRole("button", { name: /Confirm/ }).click(), ["conch-kit-desk", "release", null]);
+
+      const running = card("running");
+      expect(await running.locator("pre").textContent()).toBe("VITE ready");
+      await next(() => press(running, "Restart"), ["conch-process-dock", "restart", "dev"]);
+
+      // A subagent opens to its transcript, at its end; read back, it stays
+      // where it was over a redraw.
+      const agents = card("agents");
+      await agents.locator(".mods-agent-h").first().click();
+      const log = agents.locator(".mods-transcript");
+      await log.waitFor();
+      const left = () => log.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
+      expect(await left()).toBeLessThan(4);
+      await log.evaluate((e) => (e.scrollTop = 30));
+      emit();
+      await sleep(1200);
+      expect(await log.evaluate((e) => e.scrollTop)).toBe(30);
+      if (process.env.SHOT) {
+        await ui.page.setViewportSize({ width: 1400, height: 1900 });
+        await ui.page.locator("#mods-sidebar").screenshot({ path: process.env.SHOT });
+      }
+      await press(agents, "Message");
+      await ui.page.locator("dialog[open] input, .modal input").last().fill("check the gutter  too");
+      await next(() => ui.page.getByRole("button", { name: "Send", exact: true }).click(), ["conch-subagents", "say", "a1 check the gutter too"]);
+      const n = calls().length;
+      await press(agents, "Stop");
+      await ui.page.getByText("It ends where it is.").waitFor();
+      expect(calls().length).toBe(n);
+      if (process.env.SHOT) await ui.page.screenshot({ path: process.env.SHOT.replace(".png", "-stop.png") });
+      await next(() => ui.page.getByRole("button", { name: "Stop", exact: true }).last().click(), ["conch-subagents", "stop", "a1"]);
+
+      for (const name of await shown()) expect([name, await inside(card(name))]).toEqual([name, 0]);
+
+      // Folded, or with the sidebar closed, a card no longer stands in for the terminal's lines.
+      await agents.locator(".mods-fold").click();
+      await until("the subagent rows back", () => says().includes("conch-quiet") && !says().includes("conch-subagents"));
+      await ui.page.click("#claude-btn");
+      await until("the status line back", () => !says().includes("conch-quiet"));
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a changed file opens as its diff, and as itself where there is none", async () => {
+    const ui = await boot((b) => {
+      b.on("claude_mods_list", () => ({ claude: { installed: true, version: "2.1.355" }, dir: "/m", bundled: true, reload: false, error: null,
+        agentView: { off: false, elsewhere: null }, mods: [{ name: "conch-touch-map", title: "", description: "", defaultEnabled: true, enabled: true, installed: true }] }));
+      b.on("git_file_diff", ({ file }) => (file === "a.js" ? "--- a/ui/a.js\n+++ b/ui/a.js\n@@ -1 +1 @@\n-old line\n+new line\n" : ""));
+      b.on("fs_read", () => ({ content: "the whole file", size: 14 }));
+    });
+    try {
+      await until("the shell", () => ui.backend.callsOf("pty_spawn").length === 1);
+      const id = ui.backend.callsOf("pty_spawn")[0].termId;
+      ui.backend.emit(`pty://mods/${id}`, { gen: 1, now: Date.now(), job: null, mods: [
+        { id: "conch-touch-map", base: "/Users/me/site", total: 1, files: [{ path: "ui/a.js", kinds: ["edited"], at: Date.now(), count: 1 }] }] });
+      await ui.page.locator(".mods-card[data-card=changes] .mods-touch .p").click();
+      await until("the diff asked for", () => ui.backend.callsOf("git_file_diff").length === 1);
+      expect(ui.backend.callsOf("git_file_diff")[0]).toMatchObject({ path: "/Users/me/site/ui", file: "a.js", staged: false });
+      await ui.page.getByText("new line").first().waitFor();
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

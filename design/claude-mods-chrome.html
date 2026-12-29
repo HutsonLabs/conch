@@ -611,14 +611,16 @@
       back in Settings › Claude mods (a mod's card switch there, which the app already has; here the tray's "Settings › Claude mods" item);
       never again after. A card that waits on you (a paused edit, a fresh deny) can't be closed until it's answered, and shows even if
       closed while it waits. Turning a mod off stays where it is today, in Settings › Claude mods.</li>
-    <li><b>Since this mockup (December 28, 2026).</b> The app has fewer cards than this page draws: kit guard, Processes and Touched are lines
-      of one <b>Activity</b> card, Handoff is in <b>Quick Actions</b> with Merge, Push and Release, the weekly limit is a ring and Usage's
-      header says when it resets. The mods draw nothing in the terminal any more, card or no card; <code>claude-mods/README.md</code> has it.</li>
+    <li><b>Since this mockup (December 29, 2026).</b> The app's cards are for acting, not only for reading: <b>Needs you</b> on top while
+      something waits (a held edit, a failed kit job, a process that went down, a new pin), <b>Session</b> with the rings, Handoff and Detach,
+      then <b>Subagents</b>, <b>Ship</b>, <b>Running</b> and <b>Changes</b>, each only while it has something in it. kit guard has no card, and
+      the shield is a line of Session once it caught something. The mods draw nothing in the terminal, and while the cards show, the status
+      line, key hints and subagent rows around the prompt stay out of it too; <code>claude-mods/README.md</code> has it.</li>
     <li><b>Built in /app/.</b> The real app has it: <code>ui/src/claudeModsBar.js</code> draws the button (<code>#tb-claude-cap</code>) and the
       cards (<code>#mods-sidebar</code>) from <code>ui/src/claudeModsModel.js</code>, which holds each pane's reports and decides what shows.
       In <a href="/app/" style="color:var(--ctp-lavender)">/app/</a> type <code>claude mods</code> (every mod that's on, at rest),
       or <code>claude mods live</code> (all of them in one session, reporting as it goes) in the terminal;
-      Settings › Claude mods takes a mod's card away at once and brings it back; Restart / Stop, Allow / Deny and kit guard's Use / Dismiss
+      Settings › Claude mods takes a mod's card away at once and brings it back; Restart / Stop, Allow / Deny and a subagent's Message / Stop
       reach the playing session. The demo backend (<code>design/app/demo.ts</code>) sends the reports as <code>pty://mods/&lt;term&gt;</code>;
       in the real app the mods do (below).</li>
     <li><b>Only where Claude Code is.</b> The Claude button and the sidebar (and <span class="kbd">⌥⌘I</span>) exist only

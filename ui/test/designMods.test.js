@@ -43,7 +43,7 @@ const prompts = (s) => s.split("\x1b]133;D;0\x07").length - 1;
 const NAMES = [
   "conch-status-bridge", "conch-pane-mentions", "conch-process-dock", "conch-collision-guard", "conch-cache-keeper",
   "conch-touch-map", "conch-secret-shield", "conch-detach", "conch-kit-guard",
-  "conch-handoff", "conch-kit-desk", "conch-chat",
+  "conch-handoff", "conch-kit-desk", "conch-chat", "conch-subagents", "conch-quiet",
 ];
 
 test("the demo's mods are claude-mods/catalog.json's: ids, titles, descriptions and defaults, in order", async () => {
@@ -182,7 +182,7 @@ test("claude mods live: every mod that's on in one session, and none of them dra
   // This Mac's look: its status line, its mode, the legend.
   expect(w.screen).toContain("~/code/conch main");
   expect(w.screen).toContain("⏵⏵ auto mode on");
-  expect(w.screen).toMatch(/1●bridge .* 9●kit 10●handoff 11●desk 12●chat/);
+  expect(w.screen).toMatch(/1●bridge .* 9●kit 10●handoff 11●desk 12●chat 13●agents 14●quiet/);
   // Each mod acted, in Claude Code's own words.
   const all = w.all();
   for (const s of ["@pane:bun", 'conch-process-dock: started as the managed process "dev"', "Reason: conch is a jj repo:",
@@ -220,7 +220,7 @@ test("claude mods live with every mod off is plain Claude Code, a ※ line where
 }, 30000);
 
 test("claude mods live: 1–9 turn a mod on and off as it plays, the same switch as Settings", async () => {
-  const w = await live();
+  const w = await live([], { cols: 180 });
   w.send("5");
   expect((await w.demo.invoke("claude_mods_list", {})).mods.find((m) => m.name === "conch-cache-keeper").enabled).toBe(false);
   const screen = await w.demo.invoke("pane_capture", { session: "hut_sh_mods" });
@@ -246,7 +246,8 @@ test("claude mods: the mods that are on report at rest to Conch's chrome; off on
   w.send("claude mods\r");
   await w.until(() => modReports(w.events).length > 0, "a report");
   const r = lastReport(w.events);
-  const on = MODS.filter((m) => m.defaultEnabled).map((m) => m.id);
+  // kit guard has no card, so it reports nothing.
+  const on = MODS.filter((m) => m.defaultEnabled && m.id !== "conch-kit-guard").map((m) => m.id);
   expect(r.mods.map((m) => m.id)).toEqual(on);
   expect(typeof r.gen).toBe("number");
   expect(typeof r.now).toBe("number");
@@ -262,12 +263,13 @@ test("a switch in Settings takes a mod's report away at once, and brings it back
   const w = world();
   w.send("claude mods\r");
   await w.until(() => modReports(w.events).length > 0, "a report");
-  expect(reportOf(lastReport(w.events), "conch-kit-guard")).toBeTruthy();
-  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: false });
-  expect(reportOf(lastReport(w.events), "conch-kit-guard")).toBeUndefined();
-  expect(lastReport(w.events).mods).toHaveLength(MODS.length - 1);
-  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: true });
-  expect(reportOf(lastReport(w.events), "conch-kit-guard")).toMatchObject({ deny: null });
+  const all = lastReport(w.events).mods.length;
+  expect(reportOf(lastReport(w.events), "conch-touch-map")).toBeTruthy();
+  await w.demo.invoke("claude_mods_set", { name: "conch-touch-map", enabled: false });
+  expect(reportOf(lastReport(w.events), "conch-touch-map")).toBeUndefined();
+  expect(lastReport(w.events).mods).toHaveLength(all - 1);
+  await w.demo.invoke("claude_mods_set", { name: "conch-touch-map", enabled: true });
+  expect(reportOf(lastReport(w.events), "conch-touch-map")).toMatchObject({ files: [] });
 });
 
 test("claude mods live reports each mod's state as the session goes, and a card's button reaches the mod", async () => {
@@ -277,16 +279,16 @@ test("claude mods live reports each mod's state as the session goes, and a card'
   // report yet, and isn't counted here).
   expect(r.mods.map((m) => m.id)).toEqual(expect.arrayContaining([
     "conch-status-bridge", "conch-pane-mentions", "conch-process-dock", "conch-collision-guard", "conch-cache-keeper",
-    "conch-touch-map", "conch-secret-shield", "conch-detach", "conch-kit-guard",
+    "conch-touch-map", "conch-secret-shield", "conch-detach", "conch-kit-desk", "conch-subagents", "conch-quiet",
   ]));
   const bridge = reportOf(r, "conch-status-bridge");
   expect(bridge.state).toBe("done");
   expect(bridge.turns).toBeGreaterThanOrEqual(2);
-  expect(bridge.marks.length).toBeGreaterThan(0);
   // Somewhere along the way it was working, and collision guard paused an edit.
   expect(modReports(w.events).some((p) => reportOf(p, "conch-status-bridge")?.state === "working")).toBe(true);
   expect(modReports(w.events).some((p) => reportOf(p, "conch-collision-guard")?.pending?.path?.endsWith("minimap.js"))).toBe(true);
-  expect(reportOf(r, "conch-kit-guard").decisions.at(-1).jj).toContain("jj commit");
+  expect(reportOf(r, "conch-kit-guard")).toBeUndefined();
+  expect(reportOf(r, "conch-quiet").line).toContain("~/code/conch main");
   expect(reportOf(r, "conch-secret-shield").blocked).toBe(1);
   expect(reportOf(r, "conch-touch-map").files.map((f) => f.path)).toContain("ui/src/minimap.js");
   expect(reportOf(r, "conch-detach").agent.id).toBe("ag-7f3");
@@ -298,9 +300,29 @@ test("claude mods live reports each mod's state as the session goes, and a card'
   expect(reportOf(lastReport(w.events), "conch-process-dock").procs[0].status).toBe("stopped");
   await w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-process-dock", action: "start", target: "dev" });
   await w.until(() => reportOf(lastReport(w.events), "conch-process-dock").procs[0].status === "ready", "dev running again");
-  // Quick Actions: Merge starts a landing, Handoff goes to a fresh chat.
+  const act = (mod, action, target = null) => w.demo.invoke("claude_mod_action", { termId: "t1", mod, action, target });
+  const now = (id) => reportOf(lastReport(w.events), id);
+  // Its log opens and closes; a stopped one can be dismissed.
+  await act("conch-process-dock", "log", "dev");
+  expect(now("conch-process-dock").log).toMatchObject({ id: "dev" });
+  await act("conch-process-dock", "log", "dev");
+  expect(now("conch-process-dock").log).toBeNull();
+  // A subagent looked elsewhere meanwhile: its transcript, a message that
+  // starts it again, Stop, and Clear.
+  const sub = now("conch-subagents").agents[0];
+  expect(sub).toMatchObject({ status: "completed", description: "Look for other unclamped rows", calls: 3 });
+  await act("conch-subagents", "transcript", sub.id);
+  expect(now("conch-subagents").transcript.rows[0].who).toBe("you");
+  await act("conch-subagents", "say", `${sub.id} check the gutter too`);
+  expect(now("conch-subagents").transcript.rows.map((x) => x.text)).toContain("check the gutter too");
+  await w.until(() => now("conch-subagents").agents[0].status === "completed", "its second answer");
+  await act("conch-subagents", "clear");
+  expect(now("conch-subagents")).toMatchObject({ agents: [], transcript: null });
+  // Ship: the commit is there to land, and landing it leaves a push.
+  expect(now("conch-kit-desk").actions).toEqual(["merge", "release"]);
   await w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-kit-desk", action: "merge", target: null });
   await w.until(() => reportOf(lastReport(w.events), "conch-kit-desk").jobs[0]?.state === "ok", "the landing");
+  expect(now("conch-kit-desk")).toMatchObject({ actions: ["push", "release"], isUnlanded: false, unpushed: 1 });
   await w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-handoff", action: "now", target: null });
   await w.until(() => reportOf(lastReport(w.events), "conch-handoff").count === 1, "the handoff");
   // An off mod takes no button.
@@ -313,12 +335,27 @@ test("claude mods live reports each mod's state as the session goes, and a card'
 test("a shell on a server goes by that server's switches", async () => {
   const w = world({ allOn: false });
   await w.demo.invoke("pty_spawn", { termId: "t2", cwd: null, cols: 100, rows: 30, conn: { host: "studio", user: "hutson" } });
-  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: false });
-  await w.demo.invoke("claude_mods_set", { name: "conch-kit-guard", enabled: true, conn: { host: "studio", user: "hutson" } });
+  await w.demo.invoke("claude_mods_set", { name: "conch-touch-map", enabled: false });
+  await w.demo.invoke("claude_mods_set", { name: "conch-touch-map", enabled: true, conn: { host: "studio", user: "hutson" } });
   await w.demo.invoke("pty_write", { termId: "t2", data: "claude mods\r" });
   await w.until(() => modReports(w.events, "t2").length > 0, "studio's report");
-  expect(reportOf(lastReport(w.events, "t2"), "conch-kit-guard")).toBeTruthy();
+  expect(reportOf(lastReport(w.events, "t2"), "conch-touch-map")).toBeTruthy();
   w.send("claude mods\r");
   await w.until(() => modReports(w.events).length > 0, "this Mac's report");
-  expect(reportOf(lastReport(w.events), "conch-kit-guard")).toBeUndefined();
+  expect(reportOf(lastReport(w.events), "conch-touch-map")).toBeUndefined();
 });
+
+test("while the cards show, the status line and the mode's key hint stay out of the terminal; the mode never does", async () => {
+  const bare = await live([], { cols: 180, rows: 50 });
+  expect(bare.screen).toContain("(shift+tab to cycle)");
+  const quiet = await live([], { cols: 180, rows: 50, cards: ["conch-quiet"] });
+  expect(quiet.screen).toContain("⏵⏵ auto mode on");
+  expect(quiet.screen).not.toContain("(shift+tab to cycle)");
+  expect(quiet.screen).not.toContain("~/code/conch main");
+}, 30000);
+
+test("End this session, on a session a Conch agent took over, ends it", async () => {
+  const w = await live();
+  expect(await w.demo.invoke("claude_mod_action", { termId: "t1", mod: "conch-detach", action: "end", target: null })).toBe(true);
+  await w.until(() => prompts(w.text()) === 1, "the shell back");
+}, 30000);

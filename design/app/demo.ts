@@ -28,10 +28,10 @@ import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
 import { homedir } from "node:os";
-import { idleReports, isLiveCommand, type Look, type ModReport, MODS, modsMenu, playLive, type Player, SNAPSHOT } from "./mods.ts";
+import { idleReports, isLiveCommand, type Look, type ModReport, MODS, modsMenu, playLive, type Player, REPO, SNAPSHOT } from "./mods.ts";
 import { DemoChat } from "./chat.ts";
 
-export const REPO = normalize(join(import.meta.dir, "../.."));
+export { REPO };
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj demo@conch";
 
@@ -563,14 +563,18 @@ export function backend(ctx: Ctx) {
         return sh.chat.act(action, target ?? "");
       }
       if (sh.player?.act?.(mod, action, target)) return true;
-      if (mod === "conch-process-dock") {
+      if (mod === "conch-process-dock" && ["stop", "start", "restart"].includes(action)) {
         const status = action === "stop" ? "stopped" : "ready";
         change((r) => ({ ...r, procs: (r.procs ?? []).map((p: any) => (p.id === target ? { ...p, status, since: Date.now(), pid: status === "ready" ? p.pid + 7 : p.pid } : p)) }));
       } else if (mod === "conch-collision-guard" && (action === "allow" || action === "deny")) {
         change((r) => (r.pending ? { ...r, pending: null, last: { verdict: action, path: r.pending.path, by: r.pending.by, at: Date.now() } } : r));
-      } else if (mod === "conch-kit-guard") change((r) => ({ ...r, deny: null }));
-      else if (mod === "conch-kit-desk") change((r) => ({ ...r, pins: r.pins.map((p: any) => (p.id === target ? { ...p, isNew: false } : p)) }));
+      } else if (mod === "conch-kit-desk" && (action === "work" || action === "dismiss")) change((r) => ({ ...r, pins: r.pins.map((p: any) => (p.id === target ? { ...p, isNew: false } : p)) }));
       else if (mod === "conch-handoff" && (action === "on" || action === "off")) change((r) => ({ ...r, isOff: action === "off" }));
+      else if (mod === "conch-kit-desk" && action === "release") {
+        const at = Date.now();
+        change((r) => ({ ...r, jobs: [{ kind: "release", name: "conch", state: "ok", note: "", startedAt: at - 1000, finishedAt: at }, ...r.jobs] }));
+      } else if (mod === "conch-detach" && action === "detach") change((r) => ({ ...r, agent: { id: "ag-7f3", label: "Claude Code", status: "working", last: null } }));
+      else if (mod === "conch-detach" && action === "end") report(sh, []);
       else if (mod === "conch-handoff" && action === "now") change((r) => ({ ...r, count: r.count + 1, file: "20261222-120000-7d2f0c1e.md" }));
       else return false;
       return true;
@@ -661,9 +665,10 @@ export function backend(ctx: Ctx) {
       const diff = git("show", "--format=", "--patch", rev, ...(file ? ["--", file] : []));
       return { meta, body, diff };
     },
-    git_file_diff: ({ file, conn }) => {
+    git_file_diff: ({ path, file, conn }) => {
       if (conn) return W.git_file_diff({ file });
-      const rel = String(file ?? "");
+      // `file` is under `path`, a folder of the repo (a card's file) or its root.
+      const rel = path && path !== REPO && inRepo(path) ? relOf(join(path, String(file ?? ""))) : String(file ?? "");
       if (!TRACKED.has(rel)) return "";
       return git("diff", "HEAD", "--", rel) || demoDiff(rel);
     },

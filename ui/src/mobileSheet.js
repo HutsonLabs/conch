@@ -70,7 +70,8 @@ const layers = [];
 
 function onKey(e) {
   const top = layers[layers.length - 1];
-  if (!top) return;
+  // A confirm or a prompt (toast.js) over the sheet has the keys while it asks.
+  if (!top || document.querySelector(".confirm-overlay")) return;
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopPropagation();

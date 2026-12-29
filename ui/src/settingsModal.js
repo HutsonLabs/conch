@@ -534,8 +534,8 @@ export const SECTIONS = [
     groups: [
       { title: "Mods", fields: [
         { key: "claudeMods", type: "claudeMods", label: "Claude Code",
-          hint: "Conch's Claude Code plugins: status bridge, @pane mentions, process dock, collision " +
-            "guard, cache keeper, touch map, secret shield, /detach and kit's guard." },
+          hint: "Conch's Claude Code plugins: what Claude and its subagents are doing, what needs you and " +
+            "what changed, on cards beside the terminal, with the buttons to act on it." },
       ] },
     ],
   }),

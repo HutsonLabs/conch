@@ -22,7 +22,7 @@ const shot = async (page, name) => {
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
 
-const NAMES = ["conch-status-bridge", "conch-cache-keeper", "conch-collision-guard", "conch-touch-map", "conch-chat"];
+const NAMES = ["conch-status-bridge", "conch-cache-keeper", "conch-collision-guard", "conch-touch-map", "conch-chat", "conch-subagents", "conch-quiet", "conch-process-dock"];
 const held = { path: "ui/src/main.js", by: "bear", session: "s2", tool: "Edit", mins: 4, stat: "+2 −1", diff: ["+one", "-two"], inTerminal: false };
 
 /// The mods in pane `term()`, reporting as conch-server passes them on.
@@ -36,10 +36,14 @@ function mods(term) {
   });
   const emit = () => ui && term() && ui.backend.emit(`pty://mods/${term()}`, {
     gen: 1, now: Date.now(), mods: [
-      { id: "conch-status-bridge", state: "working", tool: "Bash", detail: "bun test", title: "Fix the minimap", since: Date.now() - 9000, turns: 3, inTurn: true, turnAt: Date.now() - 9000, marks: [{ at: Date.now() - 5000, state: "working", label: "Bash bun test" }], model: "claude-opus-5-6", version: "2.1.358" },
+      { id: "conch-status-bridge", state: "working", tool: "Bash", detail: "bun test", title: "Fix the minimap", since: Date.now() - 9000, turns: 3, inTurn: true, turnAt: Date.now() - 9000, model: "claude-opus-5-6", version: "2.1.358" },
       { id: "conch-cache-keeper", ctx: { usedK: 80, windowK: 400 }, limits: [{ label: "Weekly", kind: "seven_day", pct: 31, resets: "Fri 9:00" }], cache: { coldAt: Date.now() + 1800_000, ttl: 3600 } },
       { id: "conch-collision-guard", pending, last: null },
-      { id: "conch-touch-map", total: 1, files: [{ path: "ui/src/main.js", kinds: ["read"], at: Date.now(), count: 1 }] },
+      { id: "conch-touch-map", base: "/home/me/site", total: 1, files: [{ path: "ui/src/main.js", kinds: ["edited"], at: Date.now(), count: 1 }] },
+      { id: "conch-subagents", problem: null, transcript: null, agents: [{ id: "a1", description: "Look for other unclamped rows", type: "Explore", status: "running",
+        startedAt: Date.now() - 65_000, tokens: 12_400, task: "Search ui/src.", steps: [{ at: Date.now(), label: "Read: ui/src/scrollbar.js" }], calls: 4, files: [], lastAt: Date.now() }] },
+      { id: "conch-quiet", line: "~/code/site main" },
+      { id: "conch-process-dock", log: null, procs: [{ id: "dev", cmd: "bun run dev", port: 5173, pid: 4, status: "ready", since: Date.now() - 754_000 }] },
       { id: "conch-chat", ...chat.report() },
     ],
   });
@@ -105,22 +109,40 @@ describe.skipIf(!ready)("the mods on a phone", () => {
       expect(await p.getAttribute(".m-ses-mods", "data-tone")).toBe("working");
       expect(await p.getAttribute(".m-ses-mods", "aria-label")).toContain("Working");
       await p.waitForFunction(() => true);
-      expect(shows(ui)).toEqual(["conch-status-bridge", "conch-cache-keeper", "conch-collision-guard", "conch-touch-map"]);
+      expect(shows(ui)).toEqual(["conch-status-bridge", "conch-cache-keeper", "conch-collision-guard", "conch-touch-map", "conch-process-dock"]);
       await shot(p, "phone-button");
       await p.click(".m-ses-mods");
-      await p.waitForSelector(".m-mods .mods-card[data-card=usage]");
-      expect(await p.locator(".m-mods .mods-card").count()).toBe(5);
-      expect(await p.locator(".m-mods :is(.mods-x, .mods-grip, [data-act=settings], [data-act=jump])").evaluateAll((l) => l.filter((e) => e.offsetParent).length)).toBe(0);
+      await p.waitForSelector(".m-mods .mods-card[data-card=claude]");
+      expect(await p.locator(".m-mods .mods-card").evaluateAll((l) => l.map((c) => c.dataset.card))).toEqual(["claude", "agents", "running", "changes"]);
+      // The terminal's own lines go only while the sheet says them.
+      for (let i = 0; !shows(ui).includes("conch-quiet") && i < 40; i++) await p.waitForTimeout(50);
+      expect(shows(ui)).toEqual(expect.arrayContaining(["conch-quiet", "conch-subagents"]));
+      expect(await p.locator(".m-mods :is(.mods-card-h .mods-x, .mods-grip, [data-act=settings])").evaluateAll((l) => l.filter((e) => e.offsetParent).length)).toBe(0);
       await p.waitForTimeout(500);
       await assertTargets(p, ".m-sheet");
       await assertNames(p, ".m-sheet");
       await shot(p, "phone-sheet");
+      // A subagent opened, its buttons big enough too; its message is asked for over the sheet.
+      await p.click(".m-mods .mods-agent-h");
+      await p.waitForSelector('.m-mods .mods-agent [data-act="say"]');
+      await assertTargets(p, ".m-sheet");
+      await p.locator('.m-mods .mods-agent [data-act="say"]').evaluate((e) => e.scrollIntoView({ block: "center" }));
+      await shot(p, "phone-agent");
+      await p.click('.m-mods .mods-agent [data-act="say"]');
+      await p.getByText("It reads this at its next step.").waitFor();
+      await shot(p, "phone-message");
+      await p.locator("dialog[open] input, .modal input").last().fill("check the gutter too");
+      await p.getByRole("button", { name: "Send", exact: true }).click();
+      for (let i = 0; !ui.backend.callsOf("claude_mod_action").length && i < 40; i++) await p.waitForTimeout(50);
+      expect(ui.backend.callsOf("claude_mod_action").at(-1)).toMatchObject({ mod: "conch-subagents", action: "say", target: "a1 check the gutter too" });
       // Folding survives the redraws a report and the clock bring.
-      await p.click('.m-mods [data-act=fold][data-card=usage]');
+      await p.click('.m-mods [data-act=fold][data-card=agents]');
       ui.m.emit();
-      await p.waitForSelector(".m-mods .mods-card.folded[data-card=usage]");
+      await p.waitForSelector(".m-mods .mods-card.folded[data-card=agents]");
       await p.keyboard.press("Escape");
       await p.waitForSelector(".m-mods", { state: "detached" });
+      for (let i = 0; shows(ui).includes("conch-quiet") && i < 40; i++) await p.waitForTimeout(50);
+      expect(shows(ui)).not.toContain("conch-quiet");
       await p.click(".m-ses-back");
       await p.waitForSelector(".m-ses", { state: "detached" });
       await p.waitForTimeout(100);
@@ -172,7 +194,7 @@ describe.skipIf(!ready)("the mods on a phone", () => {
       const p = ui.page;
       ui.m.on(ui);
       await p.click(".m-ses-mods");
-      await p.waitForSelector(".m-mods .mods-card[data-card=usage]");
+      await p.waitForSelector(".m-mods .mods-card[data-card=claude] .mods-ring");
       expect((await p.locator("[data-settings]").boundingBox()).height).toBeGreaterThanOrEqual(44);
       await p.click("[data-settings]");
       await p.waitForSelector(".m-mods", { state: "detached" });
@@ -191,8 +213,8 @@ describe.skipIf(!ready)("the mods on a phone", () => {
       expect(shows(ui)).not.toContain("conch-cache-keeper");
       await p.click(".settings-done");
       await p.click(".m-ses-mods");
-      await p.waitForSelector(".m-mods .mods-card[data-card=activity]");
-      expect(await p.locator(".m-mods .mods-card[data-card=usage]").count()).toBe(0);
+      await p.waitForSelector(".m-mods .mods-card[data-card=claude]");
+      expect(await p.locator(".m-mods .mods-ring").count()).toBe(0);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

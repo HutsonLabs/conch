@@ -169,6 +169,8 @@ export function switchesStale(state, reports) {
 /// it is answered. `lifted`: it goes on top while it is there.
 const card = (id, mods, extra) => ({ id, mods, title: CARD_NAME[id], count: null, sum: "", urgent: false, lifted: false, ...extra });
 const listOf = (v) => (Array.isArray(v) ? v : []);
+/// A list of records; anything else in it is left out.
+const rowsOf = (v) => listOf(v).filter((r) => r && typeof r === "object");
 
 /// Session: what this Claude is doing, how full it is, and the two ways to
 /// hand its work on. What the background mods have to say is a line here (the
@@ -204,7 +206,7 @@ function shieldOf(r, ctx) {
   return {
     text: [blocked && `${blocked} blocked`, masked && `${masked} masked`].filter(Boolean).join(" · "),
     open: ctx.lines.has("shield"),
-    events: listOf(r.events).slice(-4).reverse()
+    events: rowsOf(r.events).slice(-4).reverse()
       .map((e) => ({ kind: e.kind, text: e.text, meta: `${e.tool ?? ""}${e.tool ? " · " : ""}${ago(e.at, ctx.now)}` })),
   };
 }
@@ -219,13 +221,13 @@ const howEnded = (p) => (p.exitCode != null ? `exited with code ${p.exitCode}` :
 function needsCard(by, ctx) {
   const edit = by.get(MOD.collision)?.pending ?? null;
   const desk = by.get(MOD.desk);
-  const failed = listOf(desk?.failed).map((j) => ({
+  const failed = rowsOf(desk?.failed).map((j) => ({
     kind: "job", mod: MOD.desk, id: j.id, title: `${JOB_WORD[j.kind] ?? j.kind} failed`, name: j.name ?? "", text: j.note ?? "", ago: ago(j.at, ctx.now),
   })).reverse();
-  const down = listOf(by.get(MOD.dock)?.procs).filter(crashed).map((p) => ({
+  const down = rowsOf(by.get(MOD.dock)?.procs).filter(crashed).map((p) => ({
     kind: "proc", mod: MOD.dock, id: p.id, title: `${p.id} ${howEnded(p)}`, name: "", text: p.cmd ?? "", ago: p.endedAt ? ago(p.endedAt, ctx.now) : "",
   })).reverse();
-  const pins = listOf(desk?.pins).filter((p) => p.isNew).map((p) => ({
+  const pins = rowsOf(desk?.pins).filter((p) => p.isNew).map((p) => ({
     kind: "pin", mod: MOD.desk, id: p.id, title: `Pin on ${p.page}`, name: p.target ?? "", text: p.text || "(no text)", ago: ago(p.at, ctx.now),
   })).reverse();
   const items = [...(edit ? [{ kind: "edit", mod: MOD.collision, id: "edit", edit }] : []), ...failed, ...down, ...pins];
@@ -253,7 +255,7 @@ function agentFlags(a, live, list, now) {
   if (a.status === "failed") flags.push({ text: "failed", tone: "r" });
   if (a.status === "waiting") flags.push({ text: "waits for an answer in the terminal", tone: "y" });
   if (a.status === "running" && now - (a.lastAt ?? now) >= SILENT_MS) flags.push({ text: `quiet for ${ago(a.lastAt, now)}`, tone: "y" });
-  const steps = listOf(a.steps).map((s) => s.label);
+  const steps = rowsOf(a.steps).map((s) => s.label);
   const last = steps.slice(-REPEATS);
   if (live && last.length === REPEATS && last.every((l) => l === last[0])) {
     let n = REPEATS;
@@ -271,7 +273,7 @@ function agentFlags(a, live, list, now) {
 /// Subagents: each under the one that started it, with what it is doing now;
 /// an ended one is its result. Null while there are none.
 function agentsCard(r, ctx) {
-  const list = listOf(r?.agents);
+  const list = rowsOf(r?.agents);
   if (!list.length) return null;
   const known = new Set(list.map((a) => a.id));
   const under = new Map();
@@ -285,7 +287,7 @@ function agentsCard(r, ctx) {
     if (seen.has(a.id)) return;
     seen.add(a.id);
     const live = LIVE.has(a.status);
-    const steps = listOf(a.steps);
+    const steps = rowsOf(a.steps);
     const files = listOf(a.files);
     rows.push({
       id: a.id, depth: Math.min(depth, 3), live, name: a.description || a.type || a.id, type: a.type ?? "",
@@ -297,7 +299,7 @@ function agentsCard(r, ctx) {
       flags: agentFlags(a, live, list, ctx.now), open: ctx.lines.has(`agent:${a.id}`),
       model: a.model ?? "", task: a.task ?? "", answer: a.answer ?? "", files,
       steps: steps.slice(-6).map((s) => ({ label: s.label, ago: ago(s.at, ctx.now) })),
-      transcript: r.transcript?.id === a.id ? listOf(r.transcript.rows) : null,
+      transcript: r.transcript?.id === a.id ? rowsOf(r.transcript.rows) : null,
     });
     for (const child of under.get(a.id) ?? []) add(child, depth + 1);
   };
@@ -317,7 +319,7 @@ const JOB_WORD = { merge: "Landing", push: "Push", release: "Release", verify: "
 const JOB_STATE = { running: "working", ok: "done", failed: "error", lost: "error" };
 
 /// What kit is doing (landings, releases, verifies, runs) and just did.
-const kitJobs = (r, ctx) => listOf(r?.jobs).map((j) => ({
+const kitJobs = (r, ctx) => rowsOf(r?.jobs).map((j) => ({
   state: JOB_STATE[j.state] ?? "idle", label: `${JOB_WORD[j.kind] ?? j.kind} ${j.name}`,
   note: j.state === "lost" ? "stopped without a word" : j.note ?? "",
   took: elapsed((j.finishedAt ?? ctx.now) - j.startedAt),
@@ -366,7 +368,7 @@ const windowOf = (l) =>
 function usageOf(r, ctx) {
   const used = r.ctx?.usedK ?? 0, win = r.ctx?.windowK || 200;
   const pct = Math.min(100, Math.round((used / win) * 100));
-  const limits = (Array.isArray(r.limits) ? r.limits : []).map((l) => {
+  const limits = rowsOf(r.limits).map((l) => {
     const w = windowOf(l);
     return {
       w, label: l.label ?? (w === "h5" ? "5-hour" : w === "wk" ? "Weekly" : l.kind ?? "Limit"), pct: clampPct(l.pct),
@@ -404,7 +406,7 @@ function usageOf(r, ctx) {
 const PROC_WORD = { starting: "starting…", ready: "running", stopped: "stopped", exited: "exited" };
 /// Running: the processes the dock keeps. Null while it has none.
 function runningCard(r, ctx) {
-  const procs = listOf(r?.procs).map((p) => {
+  const procs = rowsOf(r?.procs).map((p) => {
     const status = PROC_WORD[p.status] ? p.status : "ready";
     const up = status === "ready" || status === "starting";
     return {
@@ -425,7 +427,7 @@ function runningCard(r, ctx) {
 /// while it changed none.
 function changesCard(r, ctx) {
   const base = typeof r?.base === "string" ? r.base.replace(/\/+$/, "") : "";
-  const files = listOf(r?.files).filter((f) => typeof f.path === "string" && listOf(f.kinds).some((k) => k !== "read")).map((f) => {
+  const files = rowsOf(r?.files).filter((f) => typeof f.path === "string" && listOf(f.kinds).some((k) => k !== "read")).map((f) => {
     const cut = f.path.lastIndexOf("/") + 1;
     return {
       kind: f.kinds.includes("created") ? "C" : "E", dir: f.path.slice(0, cut), file: f.path.slice(cut), ago: ago(f.at, ctx.now), at: f.at, note: f.note ?? "",

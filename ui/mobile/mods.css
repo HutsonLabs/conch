@@ -14,8 +14,8 @@ html.mobile .m-ses .m-ses-mods[data-tone="blocked"] .claude-tone { background: v
 html.mobile .m-ses .m-ses-mods[data-tone="working"] .claude-tone { border-color: var(--ctp-peach); animation: mods-pulse 1.2s ease-in-out infinite; }
 
 /* The sheet: Chat / Terminal, then the Mac's cards at a phone's sizes. The
-   sheet scrolls, not the list; no grip, ✕, jump or the
-   Mac's settings button here: Mods settings is the sheet's own row. */
+   sheet scrolls, not the list; no grip, ✕ or the Mac's settings button here:
+   Mods settings is the sheet's own row. */
 html.mobile .m-mods { display: flex; flex-direction: column; gap: 14px; padding-bottom: 12px; color: var(--m-label); }
 html.mobile .m-mods-view { display: flex; gap: 2px; padding: 3px; border-radius: 25px; background: var(--m-soft); }
 html.mobile .m-mods-view button {
@@ -34,19 +34,27 @@ html.mobile .m-mods .mods-scroll { overflow: visible; gap: 10px; }
 html.mobile .m-mods .mods-card { border-radius: 18px; box-shadow: inset 0 0 0 1px var(--glass-edge); }
 html.mobile .m-mods .mods-card.urgent { box-shadow: inset 0 0 0 1.5px var(--yellow); }
 html.mobile .m-mods .mods-card-h { height: 48px; padding: 0 6px; touch-action: auto; cursor: default; }
-html.mobile .m-mods :is(.mods-grip, .mods-x, [data-act="jump"], [data-act="settings"], [data-act="sessions"]) { display: none; }
+html.mobile .m-mods :is(.mods-grip, .mods-card-h .mods-x, [data-act="settings"], [data-act="sessions"]) { display: none; }
 html.mobile .m-mods .mods-fold { height: 44px; gap: 8px; padding: 0 6px; font-size: 15px; }
 html.mobile .m-mods .mods-fold .sum { font-size: 13px; color: var(--m-label-2); }
 html.mobile .m-mods .mods-card-b { padding: 0 14px 14px; }
-html.mobile .m-mods :is(.mods-kv, .mods-kv .mono, .mods-tl li, .mods-guard, .mods-guard .gh, .mods-ev, .mods-empty, .mods-none, .mods-pill) { font-size: 13px; }
-html.mobile .m-mods :is(.mods-empty, .mods-kv dt, .mods-tl .dur, .mods-guard .who, .mods-ev .meta) { color: var(--m-label-2); font-size: 12px; }
+html.mobile .m-mods :is(.mods-kv, .mods-kv .mono, .mods-tl li, .mods-guard, .mods-guard .gh, .mods-ev, .mods-empty, .mods-none, .mods-pill, .mods-warn, .mods-text, .mods-transcript, .mods-meter-row, .mods-agent .fl, .mods-agent .ln.res) { font-size: 13px; }
+html.mobile .m-mods :is(.mods-empty, .mods-kv dt, .mods-tl .dur, .mods-guard .who, .mods-ev .meta, .mods-note, .mods-agent .lb) { color: var(--m-label-2); font-size: 12px; }
 html.mobile .m-mods .mods-guard code { font-size: 12px; overflow-wrap: anywhere; }
 html.mobile .m-mods .mods-pill { height: 26px; }
 html.mobile :is(.m-mods, .cchat) .mods-btn { min-height: 44px; padding: 0 16px; border-radius: 22px; font-size: 15px; }
 
 html.mobile .m-mods .mods-quick .mods-btn { height: 60px; padding: 0 4px; border-radius: 16px; font-size: 13px; }
 html.mobile .m-mods .mods-line { height: 44px; font-size: 15px; }
-html.mobile .m-mods .mods-chip { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 22px; font-size: 13px; }
+/* Subagents, Running and Changes: a row is a 44pt press, code at 12px. */
+html.mobile .m-mods .mods-agent-h { min-height: 44px; gap: 8px; font-size: 15px; }
+html.mobile .m-mods :is(.mods-agent-h .ty, .mods-agent-h .tk, .mods-agent .ln:not(.res), .mods-transcript .tool, .mods-diff, .mods-proc .cmd, .mods-proc .meta, .mods-touch .ago) { font-size: 12px; }
+html.mobile .m-mods .mods-agent :is(.ln, .fl, .more) { margin-left: 4px; }
+html.mobile .m-mods :is(.mods-agent .more, .mods-proc) .mods-acts { gap: 8px; }
+html.mobile .m-mods .mods-touch { height: 44px; font-size: 14px; }
+html.mobile .m-mods .mods-touch .mods-x { width: 44px; height: 44px; margin-right: -12px; border-radius: 22px; }
+html.mobile .m-mods .mods-touch .mods-x .mods-ic { width: 16px; height: 16px; }
+html.mobile .m-mods .mods-handoff .mods-btn { flex: none; }
 
 /* The chat over the terminal's place, at a phone's sizes: 16px in its fields,
    or iOS zooms the page to them. */

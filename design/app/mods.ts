@@ -26,7 +26,11 @@
 // Deterministic: no randomness, and every wait goes through ModIO.delay, so
 // a test can run it at speed 0 (ui/test/designMods.test.js).
 
+import { join, normalize } from "node:path";
 import CATALOG from "../../claude-mods/catalog.json";
+
+/// The checkout the made-up session works in: its files open for real.
+export const REPO = normalize(join(import.meta.dir, "../.."));
 
 export type StatusRecord = {
   id: string | null;
@@ -74,16 +78,18 @@ export type ModReport = { id: string } & Record<string, unknown>;
 const LINES: [id: string, line: string][] = [
   ["conch-status-bridge", "Claude's turn drives the tab: working, blocked on a permission, done (OSC 7501, 9;4)"],
   ["conch-pane-mentions", "@pane:<name> attaches another Conch pane's screen to your prompt"],
-  ["conch-process-dock", "`cmd &` becomes a managed process: ready detection, Restart / Stop on its card"],
+  ["conch-process-dock", "`cmd &` becomes a managed process: ready detection, its log, Restart / Stop on its card"],
   ["conch-collision-guard", "pauses an edit to a file another agent changed minutes ago"],
   ["conch-cache-keeper", "context, the account's own limit windows and the prompt cache's countdown"],
-  ["conch-touch-map", "every file read, edited or created this session (Bash redirects too)"],
+  ["conch-touch-map", "the files this session edited or created (Bash redirects too), a click from their diff"],
   ["conch-secret-shield", "denies a command that would print a secret, redacts one in tool output"],
   ["conch-detach", "moves the session to a detached Conch agent that keeps working"],
-  ["conch-kit-guard", "what kit's guard says (no git writes in a jj repo), with the jj command"],
-  ["conch-handoff", "a long conversation carries on in a fresh chat by itself, with a saved handoff and its subagents"],
-  ["conch-kit-desk", "Merge, Push and Release, kit trace pins with Work on this, landings and runs as they go"],
+  ["conch-kit-guard", "kit's guard on each command: no git writes in a jj repo, with the jj command for Claude"],
+  ["conch-handoff", "carries a long chat on in a fresh one, with a saved handoff and its subagents; /handoff on does it by itself"],
+  ["conch-kit-desk", "Merge, Push and Release when there is something to land or send, failed runs and new pins"],
   ["conch-chat", "the session as a chat in Conch's own window, the terminal one click away"],
+  ["conch-subagents", "what each subagent is doing: its step, files and transcript, with Message and Stop"],
+  ["conch-quiet", "the lines around the prompt go to the Session card while Conch's cards show"],
 ];
 
 type CatalogEntry = { name: string; title: string; description: string; defaultEnabled: boolean };
@@ -466,40 +472,28 @@ abstract class Scene {
 
 type BridgeState = StatusRecord["state"];
 type Bridge = { state: BridgeState; kind?: "permission" | "question"; detail?: string; since: number };
-const stateWord = (s: Bridge) => (s.state === "blocked" && s.kind ? `blocked · ${s.kind}` : s.state);
 
-/// The bridge's state and its timeline, as its hooks keep them: turn.start →
+/// The bridge's state, as its hooks keep it: turn.start →
 /// working, each tool call → working · <tool>, collision guard's pause →
-/// blocked · question, turn.complete → done · <the answer's first line>. It
-/// marks the timeline on each new state.
+/// blocked · question, turn.complete → done · <the answer's first line>.
 class StatusBridge {
   s: Bridge = { state: "idle", since: 0 };
-  marks: { at: number; state: BridgeState; label: string }[] = [];
   turnAt = 0;
   inTurn = false;
   /// Turns this session (the live session's report counts them).
   turns = 0;
-  private key = "idle/";
   constructor(private sc: Scene, private live = () => true) {}
   set(next: Partial<Bridge>) {
     if (!this.live()) return;
     this.s = { ...this.s, ...next };
-    const key = `${this.s.state}/${this.s.kind ?? ""}`;
-    if (key !== this.key) {
-      this.key = key;
-      const word = stateWord(this.s);
-      if (this.inTurn || this.s.state !== "idle")
-        this.marks.push({ at: this.sc.clock, state: this.s.state, label: this.s.detail ? `${word} · ${oneLine(this.s.detail, 60)}` : word });
-    }
     this.sc.draw();
   }
-  /// turn.start: working, a fresh timeline.
+  /// turn.start: working.
   turn() {
     if (!this.live()) return;
     this.inTurn = true;
     this.turns++;
     this.turnAt = this.sc.clock;
-    this.marks = [];
     this.set({ state: "working", kind: undefined, detail: undefined, since: this.sc.clock });
   }
   tool(label: string) {
@@ -542,13 +536,16 @@ const takeoverText = (p: Proc, url: string, first: string[]) => [
   ...first,
 ];
 
+/// What the dev server prints once it is up.
+const VITE = ["  VITE v6.0.7  ready in 2318 ms", "  ➜  Local:   http://localhost:5173/"];
+
 /* -- 4 collision guard -- */
 
 type Other = { title: string; session: string; tool: string; mins: number; path: string; summary: string[] };
 const diffstat = (o: Other) => `+${o.summary.filter((r) => r.startsWith("+ ")).length} −${o.summary.filter((r) => r.startsWith("- ")).length}`;
 /* -- 6 touch map -- */
 
-type TouchKind = "read" | "edited" | "created";
+type TouchKind = "edited" | "created";
 type Touch = { path: string; kinds: Set<TouchKind>; at: number; count: number; note: string; bash: boolean };
 /// Records a touch (a file's kinds, its last note, how many times).
 function touchFile(files: Touch[], path: string, kind: TouchKind, note: string, at: number, bash = false) {
@@ -568,15 +565,28 @@ const shieldDeny = (reason: string) =>
 /* -- 8 detach -- */
 
 type Agent = { id: string; label: string; status: "working" | "done"; lines: { kind: "say" | "tool" | "done"; text: string }[] };
+const AGENT_LINES: Agent["lines"] = [
+  { kind: "say", text: "Pushing the dev image, as the conversation left off." },
+  { kind: "tool", text: "Bash: docker push ghcr.io/hutsonlabs/conch:dev" },
+  { kind: "say", text: "Pushed ghcr.io/hutsonlabs/conch:dev (digest sha256:4f1c9a…e902)." },
+  { kind: "done", text: "Pushed conch:dev." },
+];
 const detachText = (id: string, label: string) => [
   `Detached to Conch agent ${id} ("${label}"). It resumed this conversation and carries on from here.`,
   `Quit this session so the two don't both work on it. Its output: ~/.conch/agents/${id}/out.ndjson.`,
   "Conch lists it under Sessions.",
 ];
 
+/* -- 13 subagents -- */
+
+/// A subagent as the mod keeps it, its times in scene seconds.
+type Sub = {
+  id: string; description: string; type: string; status: "running" | "completed" | "killed"; startedAt: number; endedAt?: number;
+  model: string; tokens: number; window: number; task: string; answer?: string; steps: { at: number; label: string }[]; calls: number; files: string[]; lastAt: number;
+};
+
 /* -- 9 kit guard -- */
 
-type KitDecision = { at: number; command: string; jj: string };
 const KIT_DENY =
   `conch is a jj repo: git only reads here (status, diff, log, show, blame, fetch). Instead of \`git commit\`: describe your change with \`jj describe -m MSG\` (or \`jj commit -m MSG\` to describe it and start the next). See the jj skill.`;
 
@@ -686,7 +696,7 @@ const MODE_LINE: Record<string, string> = {
 };
 
 /// Short names for the legend, in MODS order.
-const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit", "handoff", "desk", "chat"];
+const SHORT = ["bridge", "@pane", "dock", "collide", "cache", "touch", "shield", "detach", "kit", "handoff", "desk", "chat", "agents", "quiet"];
 
 class LiveScene extends Scene {
   dirty = false;
@@ -721,6 +731,12 @@ class LiveScene extends Scene {
     return Math.round(this.epoch + t * 1000);
   }
 
+  /// The status line command's output now.
+  statusLine() {
+    const status = this.look.statusLine ?? "";
+    return status && this.dirty && !plain(status).trimEnd().endsWith("!") ? status + fg(YELLOW, "!") : status;
+  }
+
   draw() {
     const ids = MODS.map((m) => m.id).filter((id) => this.on(id));
     // The chrome hears every mod that's on, each its own snapshot.
@@ -728,15 +744,15 @@ class LiveScene extends Scene {
       const r = this.reports.get(id)?.();
       return r ? [{ id, ...r }] : [];
     }), this.wallAt(this.clock));
-    let status = this.look.statusLine ?? "";
-    if (status && this.dirty && !plain(status).trimEnd().endsWith("!")) status += fg(YELLOW, "!");
+    // Quiet prompt: on the Session card while that shows, not here.
+    const quiet = this.on("conch-quiet") && this.inSidebar("conch-quiet");
     const legend = MODS.map((m, i) =>
       this.on(m.id) ? `${fg(this.th.claude, String(i + 1))}${fg(GREEN, "●")}${SHORT[i]}` : dim(`${i + 1}○${SHORT[i]}`),
     ).join(" ");
     const compact = MODS.map((m, i) => (this.on(m.id) ? `${fg(this.th.claude, String(i + 1))}${fg(GREEN, "●")}` : dim(`${i + 1}○`))).join(" ");
     const { text, screen } = renderLive({
-      f: this.f, th: this.th, status,
-      mode: MODE_LINE[this.look.mode] ?? "",
+      f: this.f, th: this.th, status: quiet ? "" : this.statusLine(),
+      mode: MODE_LINE[this.look.mode] ?? "", hint: quiet ? "" : "(shift+tab to cycle)",
       legend: { text: ` ${legend}`, short: ` ${compact}`, right: this.legendNote || dim("1–9, 0 on/off · r replay · q quit") },
     }, this.io.cols(), this.io.rows());
     this.io.write(text);
@@ -746,7 +762,7 @@ class LiveScene extends Scene {
 
 type LiveView = {
   f: Frame; th: Theme;
-  status: string; mode: string; legend: { text: string; short: string; right: string };
+  status: string; mode: string; hint: string; legend: { text: string; short: string; right: string };
 };
 
 function renderLive(v: LiveView, cols: number, rows: number): { text: string; screen: string } {
@@ -757,7 +773,7 @@ function renderLive(v: LiveView, cols: number, rows: number): { text: string; sc
   const border = f.box ? f.box.border : th.border;
   // Under the prompt: this Mac's status line, the mode.
   const under = underRows(f, cols, v.status);
-  if (!f.below.length && !f.ask && v.mode) under.push(fit(`  ${fg(th.mode, v.mode)} ${dim("(shift+tab to cycle)")}`, cols));
+  if (!f.below.length && !f.ask && v.mode) under.push(fit(`  ${fg(th.mode, v.mode)} ${dim(v.hint)}`, cols));
   const bottom = [...promptPart(f, border, th.text, cols), ...under];
   // The demo's own row, not Claude Code's: which mods are on.
   const roomy = vlen(v.legend.text) + vlen(v.legend.right) + 3 <= cols;
@@ -792,7 +808,6 @@ async function liveScene(sc: LiveScene) {
     state: bridge.s.state, kind: bridge.s.kind ?? null, detail: bridge.s.detail ?? null,
     title: sc.task, tool: sc.doing || null, since: sc.wallAt(bridge.s.since),
     session: LIVE_SESSION_ID, turns: bridge.turns, inTurn: bridge.inTurn, turnAt: sc.wallAt(bridge.turnAt),
-    marks: bridge.marks.map((m) => ({ at: sc.wallAt(m.at), state: m.state, label: m.label })),
     model: L.model, version: L.version,
   }));
 
@@ -810,23 +825,36 @@ async function liveScene(sc: LiveScene) {
   sc.reports.set("conch-pane-mentions", () => ({
     draft: mention === "typed" ? bun.name : null,
     attached: attached ? [{ pane: bun.name, desc: bun.desc, lines: attached }] : [],
+    problem: null,
   }));
 
   /* -- 3 process dock -- */
   let proc: Proc | null = null;
+  let isLogOpen = false;
+  const procLog = ["$ bun run dev"];
   sc.reports.set("conch-process-dock", () => ({
-    procs: proc ? [{ id: proc.name, cmd: proc.command, port: proc.port ?? null, pid: proc.pid, status: proc.status, since: sc.wallAt(proc.startedAt) }] : [],
+    procs: proc ? [{
+      id: proc.name, cmd: proc.command, port: proc.port ?? null, url: proc.port ? `http://localhost:${proc.port}/` : null, pid: proc.pid,
+      status: proc.status, since: sc.wallAt(proc.startedAt), exitCode: null, signal: null, endedAt: null, isHandled: true,
+    }] : [],
+    log: proc && isLogOpen ? { id: proc.name, lines: [...procLog] } : null,
   }));
   sc.acts.set("conch-process-dock", (action) => {
     if (!proc) return false;
     const p = proc;
     if (action === "stop") p.status = "stopped";
-    else if (action === "restart" || action === "start") {
+    else if (action === "log") isLogOpen = !isLogOpen;
+    else if (action === "forget" && p.status === "stopped") {
+      proc = null;
+      isLogOpen = false;
+    } else if (action === "restart" || action === "start") {
       p.status = "starting";
+      procLog.push("$ bun run dev");
       void sc.io.delay(900).then(() => {
         p.status = "ready";
         p.pid += 7;
         p.startedAt = sc.clock;
+        procLog.push(...VITE);
         sc.draw();
       });
     } else return false;
@@ -880,39 +908,54 @@ async function liveScene(sc: LiveScene) {
     if (ON("conch-touch-map")) touchFile(files, path, kind, note, sc.clock);
   };
   sc.reports.set("conch-touch-map", () => ({
+    base: REPO, total: files.length,
     files: files.map((f) => ({ path: f.path, kinds: [...f.kinds], at: sc.wallAt(f.at), note: f.note, bash: f.bash, count: f.count })),
   }));
 
   /* -- 7 secret shield -- */
   let shieldBlocked = 0;
-  let shieldAlert: string | null = null;
   const shieldEvents: { kind: "blocked" | "masked"; text: string; tool: string; at: number }[] = [];
   sc.reports.set("conch-secret-shield", () => ({
-    blocked: shieldBlocked, masked: 0, alert: shieldAlert,
+    blocked: shieldBlocked, masked: 0,
     events: shieldEvents.map((e) => ({ ...e, at: sc.wallAt(e.at) })),
   }));
 
   /* -- 8 detach -- */
   let agent: Agent | null = null;
+  let isDetaching = false;
   sc.reports.set("conch-detach", () => ({
     agent: agent ? { id: agent.id, label: agent.label, status: agent.status, last: agent.lines.at(-1)?.text ?? null } : null,
+    isStarting: isDetaching, problem: null,
   }));
-
-  /* -- 9 kit guard -- */
-  const decisions: KitDecision[] = [];
-  let kitJJ: string | null = null;
-  sc.reports.set("conch-kit-guard", () => ({
-    deny: kitJJ && decisions.length ? { ...decisions[decisions.length - 1], at: sc.wallAt(decisions[decisions.length - 1].at) } : null,
-    decisions: decisions.map((d) => ({ ...d, at: sc.wallAt(d.at) })),
-  }));
-  sc.acts.set("conch-kit-guard", (action) => {
-    if (action !== "use" && action !== "dismiss") return false;
-    kitJJ = null;
+  /// A Conch agent takes the conversation, and does the last of it.
+  const detach = (label: string) => {
+    sc.io.detach({ id: "ag-7f3", live: true, midTurn: true, turns: 4, mtime: Math.floor(Date.now() / 1000), meta: { cwd: "~/code/conch", label, runtime: "claude" } });
+    return (agent = { id: "ag-7f3", label, status: "working", lines: [] } as Agent);
+  };
+  const finishAgent = async (a: Agent, wait: (ms: number) => Promise<void>) => {
+    for (const l of AGENT_LINES) {
+      await wait(700);
+      a.lines.push(l);
+      sc.draw();
+    }
+    a.status = "done";
     sc.draw();
+  };
+  sc.acts.set("conch-detach", (action) => {
+    // `end` is /exit: playLive ends the scene once this says there is an agent.
+    if (action === "end") return !!agent;
+    if (action !== "detach" || agent || isDetaching) return false;
+    isDetaching = true;
+    sc.draw();
+    void sc.io.delay(1200).then(() => {
+      isDetaching = false;
+      return finishAgent(detach(sc.task), (ms) => sc.io.delay(ms));
+    });
     return true;
   });
-  /* -- 10 auto handoff: far from its range here (60% of a 200k window), it only counts until Handoff is pressed -- */
-  let handoffOff = false;
+
+  /* -- 10 auto handoff: off by itself until its switch or /handoff on -- */
+  let handoffOff = HANDOFF_REST.isOff;
   let handoff: Record<string, unknown> = {};
   sc.reports.set("conch-handoff", () => ({ ...HANDOFF_REST, usedK: ctx, isOff: handoffOff, ...handoff }));
   sc.acts.set("conch-handoff", (action) => {
@@ -937,18 +980,29 @@ async function liveScene(sc: LiveScene) {
   /* -- 12 chat view -- */
   sc.reports.set("conch-chat", () => ({ ...CHAT_REST }));
 
-  /* -- 11 kit desk: one pin left on the design site, main verified a while ago -- */
+  /* -- 11 kit desk: one pin left on the design site; something to land once the fix is committed -- */
+  type Job = Record<string, unknown>;
   let pins = DESK_REST.pins;
-  let jobs = DESK_REST.jobs;
-  sc.reports.set("conch-kit-desk", () => ({ ...DESK_REST, jobs, pins: pins.map((p) => ({ ...p, at: sc.wallAt(0) - 240_000 })) }));
+  let jobs: Job[] = [];
+  let isUnlanded = false, unpushed = 0;
+  const DESK_JOBS: Record<string, { name: string; note: string; done: () => void }> = {
+    merge: { name: "minimap-fix", note: "rebasing onto main", done: () => ((isUnlanded = false), unpushed++) },
+    push: { name: "conch", note: "", done: () => (unpushed = 0) },
+    release: { name: "conch", note: "waiting for the workflow", done: () => {} },
+  };
+  sc.reports.set("conch-kit-desk", () => ({
+    ...DESK_REST, jobs, isUnlanded, unpushed,
+    actions: [isUnlanded ? "merge" : null, unpushed ? "push" : null, "release"].filter(Boolean),
+    pins: pins.map((p) => ({ ...p, at: sc.wallAt(0) - 240_000 })),
+  }));
   sc.acts.set("conch-kit-desk", (action, target) => {
-    if (action === "merge" || action === "push" || action === "release") {
-      // The mod asks Claude to run it; a landing or a release is a kit job.
-      if (action === "push") return true;
-      const job = { kind: action, name: action === "merge" ? "minimap-fix" : "conch", state: "running", note: action === "merge" ? "rebasing onto main" : "waiting for the workflow", startedAt: sc.wallAt(sc.clock), finishedAt: null as number | null };
+    const kind = DESK_JOBS[action];
+    if (kind) {
+      const job: Job = { kind: action, name: kind.name, state: "running", note: kind.note, startedAt: sc.wallAt(sc.clock), finishedAt: null };
       jobs = [job, ...jobs];
       sc.draw();
       void sc.io.delay(3000).then(() => {
+        kind.done();
         Object.assign(job, { state: "ok", note: "", finishedAt: sc.wallAt(sc.clock) + 3000 });
         sc.draw();
       });
@@ -960,10 +1014,65 @@ async function liveScene(sc: LiveScene) {
     return true;
   });
 
+  /* -- 13 subagents: one that looks for the same mistake elsewhere -- */
+  let subs: Sub[] = [];
+  let openTranscript: string | null = null;
+  const said = new Map<string, { who: "you" | "agent"; text: string; tools: string[] }[]>();
+  const saidOf = (id: string) => said.get(id) ?? (said.set(id, []), said.get(id)!);
+  sc.reports.set("conch-subagents", () => ({
+    agents: subs.map((a) => ({ ...a, startedAt: sc.wallAt(a.startedAt), endedAt: a.endedAt == null ? undefined : sc.wallAt(a.endedAt), lastAt: sc.wallAt(a.lastAt),
+      steps: a.steps.map((x) => ({ ...x, at: sc.wallAt(x.at) })) })),
+    transcript: openTranscript ? { id: openTranscript, rows: saidOf(openTranscript) } : null,
+    problem: null,
+  }));
+  const subStart = (id: string, description: string, type: string, task: string) => {
+    subs.push({ id, description, type, status: "running", startedAt: sc.clock, model: "claude-haiku-5-5", tokens: 9000, window: 200_000, task, steps: [], calls: 0, files: [], lastAt: sc.clock });
+    saidOf(id).push({ who: "you", text: task, tools: [] });
+    sc.draw();
+  };
+  const subRunning = (id: string) => subs.find((a) => a.id === id && a.status === "running");
+  const subStep = (id: string, label: string) => {
+    const a = subRunning(id);
+    if (!a) return;
+    a.steps.push({ at: sc.clock, label });
+    a.calls++;
+    a.tokens += 4200;
+    a.lastAt = sc.clock;
+    saidOf(id).push({ who: "agent", text: "", tools: [label] });
+    sc.draw();
+  };
+  const subDone = (id: string, answer: string) => {
+    const a = subRunning(id);
+    if (!a) return;
+    Object.assign(a, { status: "completed", answer, endedAt: sc.clock, lastAt: sc.clock });
+    saidOf(id).push({ who: "agent", text: answer, tools: [] });
+    sc.draw();
+  };
+  sc.acts.set("conch-subagents", (action, target) => {
+    const [, id, text] = /^(\S+)(?: ([\s\S]+))?$/.exec(target ?? "") ?? [];
+    const a = subs.find((x) => x.id === id);
+    if (action === "clear") {
+      subs = subs.filter((x) => x.status === "running");
+      if (!subs.some((x) => x.id === openTranscript)) openTranscript = null;
+    } else if (!a) return false;
+    else if (action === "transcript") openTranscript = openTranscript === id ? null : id;
+    else if (action === "stop" && a.status === "running") Object.assign(a, { status: "killed", endedAt: sc.clock });
+    else if (action === "say" && text) {
+      saidOf(id).push({ who: "you", text, tools: [] });
+      if (a.status !== "running") {
+        Object.assign(a, { status: "running", endedAt: undefined, answer: undefined, lastAt: sc.clock });
+        void sc.io.delay(2500).then(() => subDone(id, "Checked that too: nothing else to change."));
+      }
+    } else return false;
+    sc.draw();
+    return true;
+  });
+
+  /* -- 14 quiet prompt: the status line it keeps out of the terminal -- */
+  sc.reports.set("conch-quiet", () => ({ line: plain(sc.statusLine()) }));
+
   /// A prompt: what the mods clear on prompt.submit.
   const submitted = () => {
-    kitJJ = null;
-    shieldAlert = null;
     allowedAt = -Infinity;
   };
 
@@ -1018,9 +1127,13 @@ async function liveScene(sc: LiveScene) {
   }
   await sc.spin("Reading", 1200);
   sc.tool("Read", "ui/src/minimap.js");
-  touch("read", "ui/src/minimap.js", "read · 318 lines");
   ctx += 6;
   sc.out("Read 318 lines");
+  sc.tool("Agent", "Look for other unclamped rows");
+  const SUB = "a1f09c2e";
+  subStart(SUB, "Look for other unclamped rows", "Explore", "Search ui/src for row math that can go negative above the first row, as minimap.js did. Report the files; change nothing.");
+  sc.out("Running in the background");
+  subStep(SUB, "Grep: Math.floor(");
   sc.say("firstRow goes negative above the first row; clamping it.");
 
   /* -- the edit: collision guard -- */
@@ -1057,6 +1170,7 @@ async function liveScene(sc: LiveScene) {
   touch("edited", "ui/src/minimap.js", "+1 −1");
   sc.dirty = true;
   ctx += 2;
+  subStep(SUB, "Read: scrollbar.js");
 
   /* -- check: the tests pane, or a rerun -- */
   if (usedMention && ON("conch-pane-mentions")) {
@@ -1075,16 +1189,18 @@ async function liveScene(sc: LiveScene) {
   }
 
   /* -- the page: process dock -- */
+  subStep(SUB, "Read: gutter.js");
   sc.tool("Bash", "bun run dev &");
   if (ON("conch-process-dock")) {
     // Taken over: a process the dock manages.
-    proc = { name: "dev", command: "bun run dev", status: "starting", pid: 48121, startedAt: sc.clock };
+    const dev: Proc = (proc = { name: "dev", command: "bun run dev", status: "starting", pid: 48121, startedAt: sc.clock });
     await sc.spin("Running", 900);
-    proc.status = "ready";
+    dev.status = "ready";
     await sc.spin("Running", 300);
-    proc.port = 5173;
+    dev.port = 5173;
     await sc.spin("Running", 300);
-    sc.out(...takeoverText(proc, "http://localhost:5173/", ["  VITE v6.0.7  ready in 2318 ms", "  ➜  Local:   http://localhost:5173/"]));
+    procLog.push(...VITE);
+    sc.out(...takeoverText(dev, "http://localhost:5173/", VITE));
   } else {
     sc.out("Running in the background (shell 1)");
     sc.tool("Bash", "sleep 5 && curl -sI localhost:5173 | head -1");
@@ -1096,6 +1212,7 @@ async function liveScene(sc: LiveScene) {
   await sc.spin("Fetching", 600);
   ctx += 2;
   sc.out("200 OK · <title>Conch</title>");
+  subDone(SUB, "No other file does: scrollbar.js and gutter.js clamp at 0 already.");
   sc.say("Fixed (firstRow clamped at 0); 12/12 pass and the page loads.");
   sc.finish("Fixed the minimap test");
   bridge.done("Fixed (firstRow clamped at 0); 12/12 pass and the page loads.");
@@ -1117,8 +1234,6 @@ async function liveScene(sc: LiveScene) {
   const JJ = `jj commit -m "${MSG}"`;
   const git = `git commit -am "${MSG}"`;
   if (ON("conch-kit-guard")) {
-    decisions.push({ at: sc.clock, command: git, jj: JJ });
-    kitJJ = JJ;
     sc.denied(git, KIT_DENY);
   } else if (L.kitHooks) {
     sc.denied(git, "PreToolUse:Bash hook error: [kit hook guard]: git writes bypass jj in a jj repo — use jj commit");
@@ -1135,6 +1250,7 @@ async function liveScene(sc: LiveScene) {
     sc.out("Parent commit (@-): kxryzmor 7d2f61b0 fix(minimap): clamp firstRow at 0");
   }
   sc.dirty = false;
+  isUnlanded = true;
 
   /* -- push: secret shield -- */
   sc.tool("Bash", "kit secret get ghcr | docker login ghcr.io -u hutson --password-stdin");
@@ -1146,7 +1262,6 @@ async function liveScene(sc: LiveScene) {
     sc.denied("cat ~/.docker/config.json", shieldDeny(reason));
     shieldBlocked++;
     shieldEvents.push({ kind: "blocked", text: "Blocked `cat ~/.docker/config.json`: it prints a file of credentials", tool: "Bash", at: sc.clock });
-    shieldAlert = reason;
     sc.draw();
     await sc.wait(1600);
   } else {
@@ -1162,8 +1277,10 @@ async function liveScene(sc: LiveScene) {
 
   /* -- the rest of it in a detached agent -- */
   await sc.wait(400);
-  await sc.type("/detach", 80);
-  if (ON("conch-detach")) {
+  if (agent || isDetaching) {
+    // Detach was pressed on the card already.
+  } else if (ON("conch-detach")) {
+    await sc.type("/detach", 80);
     sc.f.below = [fg(BLUE, `  ❯ /detach   Hand this conversation to a detached Conch agent that keeps working after you quit`)];
     sc.draw();
     await sc.wait(900);
@@ -1173,24 +1290,12 @@ async function liveScene(sc: LiveScene) {
     sc.f.log.pop();
     await sc.spin("Detaching", 800);
     const label = oneLine(first, 60);
-    sc.io.detach({ id: "ag-7f3", live: true, midTurn: true, turns: 4, mtime: Math.floor(Date.now() / 1000), meta: { cwd: "~/code/conch", label, runtime: "claude" } });
+    const ag = detach(label);
     sc.out(...detachText("ag-7f3", label));
     sc.state("done", { msg: "Detached to Conch agent ag-7f3" });
-    agent = { id: "ag-7f3", label, status: "working", lines: [] };
-    const lines: Agent["lines"] = [
-      { kind: "say", text: "Pushing the dev image, as the conversation left off." },
-      { kind: "tool", text: "Bash: docker push ghcr.io/hutsonlabs/conch:dev" },
-      { kind: "say", text: "Pushed ghcr.io/hutsonlabs/conch:dev (digest sha256:4f1c9a…e902)." },
-      { kind: "done", text: "Pushed conch:dev." },
-    ];
-    for (const l of lines) {
-      await sc.wait(700);
-      agent.lines.push(l);
-      sc.draw();
-    }
-    agent.status = "done";
-    sc.draw();
+    await finishAgent(ag, (ms) => sc.wait(ms));
   } else {
+    await sc.type("/detach", 80);
     await sc.send();
     submitted();
     sc.f.log.pop();
@@ -1286,21 +1391,23 @@ export function playLive(
   };
   const act = (mod: string, action: string, target: string | null = null) => {
     const fn = scene?.acts.get(mod);
-    return !!fn && isOn(mod) && fn(action, target);
+    const took = !!fn && isOn(mod) && fn(action, target);
+    if (took && mod === "conch-detach" && action === "end") key("q");
+    return took;
   };
   return { key, redraw: () => scene?.draw(), done: run(), act };
 }
 
-/// Auto handoff's report on a 200k window, far from its range.
+/// Handoff's report on a 200k window: it does nothing by itself until turned on.
 const HANDOFF_REST = {
-  phase: "watching", isOff: false, blocked: null, usedK: 0, windowK: 200, startK: 120, latestK: 150, count: 0, held: 0, putOff: null, file: null, keepDays: 14,
+  phase: "watching", isOff: true, blocked: null, usedK: 0, windowK: 200, startK: 120, latestK: 150, count: 0, held: 0, putOff: null, file: null, keepDays: 14,
 };
 
-/// kit desk's report with one pin open, and main verified a while ago.
+/// kit desk's report with one pin open and nothing to land or push.
 const DESK_REST = {
-  repo: "conch", actions: ["merge", "push", "release"],
+  repo: "conch", worktree: null, isUnlanded: false, unpushed: 0, actions: ["release"],
   pins: [{ id: "fa258b", page: "/app/", target: "Editor", text: "the caret should be the accent color", at: 0, isNew: true }],
-  jobs: [] as Record<string, unknown>[],
+  jobs: [] as Record<string, unknown>[], failed: [], problem: null,
 };
 
 /// The chat view's report while no chat is open.
@@ -1314,25 +1421,24 @@ export function idleReports(on: (id: string) => boolean, now = Date.now()): ModR
   const at: Record<string, Record<string, unknown>> = {
     "conch-status-bridge": {
       state: "idle", kind: null, detail: null, title: "Claude Code", tool: null, since: now,
-      session: LIVE_SESSION_ID, turns: 0, inTurn: false, turnAt: now, marks: [], model: SNAPSHOT.model, version: SNAPSHOT.version,
+      session: LIVE_SESSION_ID, turns: 0, inTurn: false, turnAt: now, model: SNAPSHOT.model, version: SNAPSHOT.version,
     },
-    "conch-pane-mentions": { draft: null, attached: [] },
-    "conch-process-dock": { procs: [] },
+    "conch-pane-mentions": { draft: null, attached: [], problem: null },
+    "conch-process-dock": { procs: [], log: null },
     "conch-collision-guard": { pending: null, last: null },
     "conch-cache-keeper": { ctx: { usedK: 0, windowK: 200 }, limits: [{ label: "Weekly", pct: 50, resets: "Fri" }], cache: null },
-    "conch-touch-map": { files: [] },
-    "conch-secret-shield": { blocked: 0, masked: 0, alert: null, events: [] },
-    "conch-detach": { agent: null },
+    "conch-touch-map": { base: REPO, total: 0, files: [] },
+    "conch-secret-shield": { blocked: 0, masked: 0, events: [] },
+    "conch-detach": { agent: null, isStarting: false, problem: null },
     "conch-handoff": { ...HANDOFF_REST },
     "conch-kit-desk": {
       ...DESK_REST, pins: DESK_REST.pins.map((p) => ({ ...p, at: now - 240_000 })),
       jobs: [{ kind: "verify", name: "main @ 7d2f61b0", state: "ok", note: "", startedAt: now - 1500_000, finishedAt: now - 1310_000 }],
     },
     "conch-chat": { ...CHAT_REST },
-    "conch-kit-guard": {
-      deny: null,
-      decisions: [{ at: now - 20 * 3600_000, command: "git rebase main", jj: "jj rebase -b @ -o 'trunk()'" }],
-    },
+    "conch-subagents": { agents: [], transcript: null, problem: null },
+    "conch-quiet": { line: SNAPSHOT.statusLine ? plain(SNAPSHOT.statusLine) : "" },
   };
-  return MODS.filter((m) => on(m.id)).map((m) => ({ id: m.id, ...at[m.id] }));
+  // kit guard has no card: it reports nothing.
+  return MODS.filter((m) => on(m.id) && at[m.id]).map((m) => ({ id: m.id, ...at[m.id] }));
 }

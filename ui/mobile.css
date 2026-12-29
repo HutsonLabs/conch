@@ -547,6 +547,8 @@ html.mobile body[data-mkb][data-mdrawer] #sidebar { bottom: var(--m-kb); border-
 :is(html.mobile, html.ipad) .m-scrim, html.mobile .modal-overlay { position: fixed; inset: 0; z-index: 100;
   background: var(--scrim); display: flex; align-items: flex-end; justify-content: stretch;
   -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* A confirm or a prompt goes over whatever asked, a sheet (mobileSheet.js) too. */
+html.mobile .confirm-overlay { z-index: 135; }
 :is(html.mobile, html.ipad) .m-drawer, html.mobile .modal { width: 100% !important; max-width: none !important;
   box-sizing: border-box; background: var(--bg-alt); color: var(--text); font: 15px/1.4 var(--font-ui);
   border: 0; border-radius: 38px 38px var(--m-r-screen) var(--m-r-screen) !important;
@@ -826,6 +828,8 @@ html.ipad #mods-sidebar .mods-card-h { height: 2.75rem; touch-action: pan-y; }
 html.ipad #mods-sidebar .mods-grip { width: 1.75rem; height: 2.75rem; touch-action: none; }
 html.ipad #mods-sidebar .mods-fold { height: 2.75rem; }
 html.ipad #mods-sidebar .mods-line { height: 2.75rem; }
+html.ipad #mods-sidebar .mods-agent-h { min-height: 2.75rem; }
+html.ipad #mods-sidebar .mods-touch { height: 2.75rem; }
 html.ipad #mods-sidebar .mods-quick .mods-btn { height: 3.25rem; padding: 0 0.25rem; }
 html.ipad #mods-sidebar .mods-x { width: 2.75rem; height: 2.75rem; }
 html.ipad :is(#mods-sidebar, .cchat) .mods-btn { min-height: 2.25rem; padding: 0 0.75rem; }
