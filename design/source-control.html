@@ -112,6 +112,8 @@ ol{padding-left:20px;max-width:72ch}ol li{margin:8px 0;color:var(--sub)}ol b{col
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation-duration:3s!important}}
 
 /* ---- source control ---- */
+.none{padding:4px 8px;color:var(--o1);font-size:12px}
+.adopt{padding:12px}.adopt b{font-weight:600}.adopt p{margin:4px 0 10px;color:var(--sub);font-size:12px}
 .stage{gap:44px}
 .sb{height:720px}
 .side{flex:1;min-width:300px;max-width:640px}
@@ -163,7 +165,7 @@ td code{white-space:nowrap}
 <body>
 <main>
 <h1>Source control: Git's words, with jj underneath</h1>
-<p class="lede">One panel for the branch you're on. You commit, push, pull and open pull requests as you would in any Git app, to GitHub or repos.hutson.cloud. It works the same whether you or an agent wrote the code, and nothing in it needs Claude.</p>
+<p class="lede">One panel for the branch you're on. You commit, push, pull and open pull requests as you would in any Git app, to GitHub or repos.hutson.cloud. It needs a repo with Git and jj, and nothing else: not kit, and not Claude.</p>
 
 <div class="tray" id="tray"><span>Scene</span></div>
 <div class="stage" id="stage">
@@ -202,36 +204,56 @@ td code{white-space:nowrap}
 <h2>What left the panel</h2>
 <div class="scroll"><table>
   <tr><th>Was in Git, or in Changes and Ship</th><th>Now</th></tr>
-  <tr><td>Workspaces, Ready to land, Still working</td><td>They're branches, so they're in the branch list with the folder they're checked out in. An agent's progress is in Sessions.</td></tr>
-  <tr><td>Land</td><td>“Merge into main” in a branch's menu, which runs the repo's checks through kit</td></tr>
+  <tr><td>Workspaces, Ready to land, Still working</td><td>They're branches, so they're in the branch list with the folder they're checked out in.</td></tr>
+  <tr><td>Land</td><td>“Merge into main” in a branch's menu. With kit on, the repo's checks run first.</td></tr>
   <tr><td>Operations</td><td>Undo; click its text for the list</td></tr>
   <tr><td>History</td><td>Continues below your branch, on main</td></tr>
-  <tr><td>Release, main's check state</td><td>Not in this panel. The title bar keeps its dot, and <code>kit release</code> is unchanged.</td></tr>
+  <tr><td>Release, main's check state</td><td>Not in this panel. With kit on, the title bar keeps its dot and <code>kit release</code> is unchanged.</td></tr>
 </table></div>
 
-<h2>Repos that are plain Git, and Macs without kit</h2>
-<p>A plain Git repo shows one button, Use jj. It adds jj beside Git in the same folder and keeps the history, branches and remotes. Without kit there's no Source control tab and no Claude mods, as you asked. kit's setup would bring jj with it, and wouldn't require Claude Code.</p>
+<h2>When the tab shows</h2>
+<div class="scroll"><table>
+  <tr><th>The open folder</th><th>Sidebar</th></tr>
+  <tr><td>Not a repo</td><td>Files only, with no tabs</td></tr>
+  <tr><td>Git repo, jj isn't installed</td><td>Files and Source control. The panel offers to install jj by turning on kit in Settings.</td></tr>
+  <tr><td>Git repo, jj installed but not used here yet</td><td>Files and Source control. The panel shows one button, Use jj.</td></tr>
+  <tr><td>Repo with Git and jj</td><td>Files and Source control, in full</td></tr>
+</table></div>
+<p>kit is one way to get jj, not a condition. If jj came from Homebrew or anywhere else, the panel works the same. The check is made on the machine the folder is on, so a server is judged by its own Git and jj. The Claude mods still need kit.</p>
+
+<h2>The Sessions tab goes</h2>
+<p>Agents no longer appear in the left sidebar. The Claude side panel shows the session in the tab you're on, and opens only for a Claude tab.</p>
+<div class="scroll"><table>
+  <tr><th>Sessions did this</th><th>Now</th></tr>
+  <tr><td>Show what Claude is doing, and what it's waiting for</td><td>The Claude side panel</td></tr>
+  <tr><td>List and stop what's running in every project</td><td>Shell sessions (⌘⇧U), which already does this</td></tr>
+  <tr><td>Open the changes of an agent started with ⌘⇧N</td><td>Review (⌘⇧Y). These agents have no tab, so the side panel can't follow them.</td></tr>
+  <tr><td>Its switch in Settings</td><td>Removed</td></tr>
+</table></div>
 
 <h2>What it takes to build</h2>
 <ol>
+  <li><b>Remove the Sessions tab,</b> its Settings switch, and the links that open it. Auto-land, Review and Shell sessions read the same data, so that part stays.</li>
+  <li><b>When the tab shows:</b> check for a repo, then for jj, on the machine the folder is on.</li>
   <li><b>Already there:</b> commit by file, amend, create, switch and rename branches, fetch, pull, push, squash, split, move, undo.</li>
   <li><b>Branches that follow commits.</b> jj doesn't move a branch when you commit, so Conch has to move the current one.</li>
   <li><b>Stack-aware pull and push.</b> Today push sends only the branches on the last commit, and pull rebases onto the nearest one. Both need to handle the whole stack, including a branch that moved on both sides.</li>
   <li><b>Edits that wait for you.</b> Switching has to reopen the edits you left on that branch.</li>
-  <li><b>Pull requests.</b> kit opens drafts on GitHub and Forgejo, which covers repos.hutson.cloud. Aiming each at the branch below, and noticing merges, is new. GitLab would have push and pull only.</li>
+  <li><b>Pull requests.</b> kit opens drafts on GitHub and Forgejo, which covers repos.hutson.cloud. Without kit, Open PR would push and open the host's own page in the browser. Aiming each at the branch below, and noticing merges, is new. GitLab would have push and pull only.</li>
   <li><b>The file overlap mark,</b> from comparing each checkout's changed files.</li>
-  <li><b>The kit gate and jj install,</b> then the phone's version of this panel.</li>
+  <li><b>jj from kit.</b> kit doesn't install jj today, so turning it on has to.</li>
+  <li><b>The phone's version</b> of this panel.</li>
 </ol>
 </main>
 
 <script>
-const I={files:'<path d="M4 4h6l2 3h8v12H4z"/>',git:'<circle cx="6" cy="5" r="2.500"/><circle cx="6" cy="19" r="2.500"/><circle cx="18" cy="8" r="2.500"/><path d="M6 7.500v9M18 10.500c0 4-6 3-11 6"/>',sessions:'<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.500 13v1.500M14.500 13v1.500"/>'};
+const I={files:'<path d="M4 4h6l2 3h8v12H4z"/>',git:'<circle cx="6" cy="5" r="2.500"/><circle cx="6" cy="19" r="2.500"/><circle cx="18" cy="8" r="2.500"/><path d="M6 7.500v9M18 10.500c0 4-6 3-11 6"/>'};
 const svg=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[k]}</svg>`;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 const n=(k,w)=>`${k} ${w}${k==1?"":"s"}`;
 let seq=0;const cid=()=>"kmpqrstvwxyz"[seq%12]+"zylnqwrt"[(seq++>>1)%8]+"ox";
 const C=(t,f,up)=>({id:cid(),t,f,up:!!up});
-const base=()=>({kit:true,jj:true,remote:"repos.hutson.cloud",msg:"",menu:null,open:null,word:null,ops:["Edited files"],
+const base=()=>({repo:true,installed:true,jj:true,remote:"repos.hutson.cloud",msg:"",menu:null,open:null,word:null,ops:["Edited files"],
  files:[["M","ui/src/tree.js"],["M","ui/changes.css"],["M","README.md"]],off:[],also:{},
  stack:[{n:"sidebar-stack",pr:41,pub:true,inc:0,re:0,c:[C("Show the stack in the sidebar",[["A","ui/src/changesPanel.js"],["M","ui/src/tree.js"]]),C("Read the stack without a snapshot",[["M","src-tauri/src/changes.rs"]],1)]}],
  main:{inc:0,c:[],log:["Editor: sticky scroll in Markdown","Release 261229.512","Drag a tab between panels"]},
@@ -246,8 +268,9 @@ const scenes={
  "Conflict":["A pull left a conflict","The rebase finished and the conflict is saved in one commit. You can keep working, but Push waits until it's fixed.",s=>{s.stack[0].c[0].bad="ui/src/tree.js";s.open=s.stack[0].c[0].id;s.files=[];s.ops=["Pulled 2 commits from main"];return s}],
  "On main":["Working straight on main","Commit and push, with no branch needed. Or start one from the branch name.",s=>{s.stack=[];s.main.c=[C("Fix a typo in the README",[["M","README.md"]])];return s}],
  "All pushed":["Nothing to do","The button goes quiet and offers Fetch.",s=>{s.files=[];s.stack[0].c.forEach(c=>c.up=true);s.ops=[];return s}],
- "Plain Git repo":["A repo that doesn't use jj yet","One click, and the panel is the same as everywhere else.",s=>{s.jj=false;return s}],
- "No kit":["kit isn't set up on this Mac","The tab isn't there.",s=>{s.kit=false;return s}]};
+ "Repo not using jj":["jj is installed, but this repo doesn't use it yet","One click, and the panel is the same as everywhere else.",s=>{s.jj=false;return s}],
+ "jj not installed":["A Git repo on a Mac without jj","The panel says what's missing and where to turn it on. Installing jj any other way works too.",s=>{s.jj=s.installed=false;return s}],
+ "Not a repo":["A folder with no repo","Only Files, so there are no tabs at all.",s=>{s.repo=false;return s}]};
 let S,past=[],ran=[],view="git";
 const say=(what,...cmd)=>ran.unshift([what,cmd.join("\n")]);
 const act=(op,fn)=>{const {menu,open,word,...k}=S;past.push(JSON.stringify(k));fn();S.ops.unshift(op);S.menu=null;draw()};
@@ -272,6 +295,7 @@ function commit(c,b){const o=S.open===c.id,i=b.c.indexOf(c);
  return h+`</div>`}
 
 function git(){
+ if(!S.installed)return `<div class="body"><div class="card adopt"><b>Source control needs jj</b><p>jj isn't installed on this Mac. Turn on kit in Settings and it installs jj for you.</p><button class="btn p" data-do="settings">Open Settings</button></div></div>`;
  if(!S.jj)return `<div class="body"><div class="card adopt"><b>Turn on source control</b><p>Conch uses jj, which works alongside Git in the same folder. Your history, branches and remotes stay as they are.</p><button class="btn p" data-do="adopt">Use jj</button></div></div>`;
  const [l,k,d,on,tip]=sync(),name=curName();
  let h=`<div class="head"><button class="br" data-do="menu:branch" aria-haspopup="menu" aria-expanded="${S.menu=="branch"}" title="Switch or create a branch"><b><span>${esc(name)}</span></b><small>${S.remote}</small></button><button class="btn ${d=="fetch"?"":"p"}" data-do="${d}" ${on?"":"disabled"} title="${tip}">${l}${k?" "+k:""}</button>`;
@@ -286,9 +310,9 @@ function git(){
  return h}
 
 function draw(){
- const tabs=["files",...(S.kit?["git"]:[]),"sessions"];let v=tabs.includes(view)?view:"files";
- const el=document.getElementById("a"),keep=el.querySelector(".body")?.scrollTop??0,name={files:"Files",git:"Source control",sessions:"Sessions"};
- el.innerHTML=`<div class="lights"><i></i><i></i><i></i></div><div class="tabs" style="--n:${tabs.length};--i:${tabs.indexOf(v)}">${tabs.map(t=>`<button class="${t==v?"on":""}" data-tab="${t}" title="${name[t]}" aria-label="${name[t]}">${svg(t)}${t=="git"&&S.jj&&S.files.length?`<span class="n">${S.files.length}</span>`:""}</button>`).join("")}</div>`+(v=="git"?git():v=="files"?`<div class="body">${["design","docs","kit","src-tauri","ui","README.md"].map(t=>`<div class="row"><span class="t">${t}</span></div>`).join("")}</div>`:`<div class="body"><div class="none">Sessions stays as it is.</div></div>`);
+ const tabs=["files",...(S.repo?["git"]:[])];let v=tabs.includes(view)?view:"files";
+ const el=document.getElementById("a"),keep=el.querySelector(".body")?.scrollTop??0,name={files:"Files",git:"Source control"};
+ el.innerHTML=`<div class="lights"><i></i><i></i><i></i></div>${tabs.length<2?"":`<div class="tabs" style="--n:${tabs.length};--i:${tabs.indexOf(v)}">${tabs.map(t=>`<button class="${t==v?"on":""}" data-tab="${t}" title="${name[t]}" aria-label="${name[t]}">${svg(t)}${t=="git"&&S.jj&&S.files.length?`<span class="n">${S.files.length}</span>`:""}</button>`).join("")}</div>`}`+(v=="git"?git():`<div class="body">${["design","docs","kit","src-tauri","ui","README.md"].map(t=>`<div class="row"><span class="t">${t}</span></div>`).join("")}</div>`);
  el.querySelector(".body").scrollTop=keep;
  document.getElementById("ran").innerHTML=ran.slice(0,7).map(([w,c])=>`<li>${esc(w)}${c?`<code>${esc(c)}</code>`:""}</li>`).join("")||'<li class="empty">Nothing yet.</li>';
  (document.getElementById("word")??document.getElementById("nb"))?.focus()}
@@ -311,15 +335,16 @@ const D={
  fetch(){say("Fetch","jj git fetch");S.menu=null;draw()},
  pull(){const b=S.stack.find(b=>b.inc),t=b?.n??"main",k=b?b.inc:S.main.inc;say(`Pull ${n(k,"commit")}`,"jj git fetch",`jj rebase -b @ --onto ${t}@origin`,...(b?[`jj bookmark move ${t} --to <your last commit>`]:[]));act(`Pulled ${n(k,"commit")} into ${t}`,()=>{if(b){b.inc=0;const at=b.c.findIndex(c=>c.up);b.c.splice(at<0?b.c.length:at,0,C("Name the rows for screen readers",[["M","ui/src/changesPanel.js"]],1),C("Keep the scroll position",[["M","ui/src/tree.js"]],1))}else S.main.inc=0})},
  push(){const m=!S.stack.length,b=S.stack.filter(b=>!b.pub||b.re||b.c.some(c=>!c.up)).reverse(),k=(m?S.main.c:b.flatMap(x=>x.c)).filter(c=>!c.up).length;
-  if(m){say("Push main","kit push");S.main.log.unshift(...S.main.c.map(c=>c.t));S.main.c=[]}
+  if(m){say("Push main","jj git push -b main");S.main.log.unshift(...S.main.c.map(c=>c.t));S.main.c=[]}
   else{say(b.length>1?`Push ${b.length} branches`:`Push ${b[0].n}`,"jj git push "+b.map(x=>"-b "+x.n).join(" "));for(const x of b){x.pub=true;x.re=0;x.c.forEach(c=>c.up=true)}}
   past=[];S.ops=[`Pushed ${n(k,"commit")}`];S.menu=null;draw()},
  pr(nm){const i=S.stack.findIndex(b=>b.n==nm),b=S.stack[i],below=S.stack.slice(i).reverse(),into=S.stack[i+1]?.n??"main";if(below.some(x=>x.c.some(c=>c.bad)||x.inc))return;
-  say(`Open a pull request for ${nm}`,"jj git push "+below.map(x=>"-b "+x.n).join(" "),`kit opens a draft from ${nm} into ${into}`);for(const x of below){x.pub=true;x.re=0;x.c.forEach(c=>c.up=true)}b.pr=43+S.stack.filter(x=>x.pr>42).length;past=[];S.ops=[`Opened #${b.pr}`];S.menu=null;draw()},
- merge(nm){say(`Merge ${nm} into main`,"kit merge");act(`Merged ${nm} into main`,()=>{const b=S.stack.pop();if(S.stack.length)S.main.log.unshift(...b.c.map(c=>c.t));else S.main.c.unshift(...b.c.map(c=>({...c,up:false})));S.open=null})},
+  say(`Open a pull request for ${nm}`,"jj git push "+below.map(x=>"-b "+x.n).join(" "),`Open a draft on ${S.remote}: ${nm} into ${into}`);for(const x of below){x.pub=true;x.re=0;x.c.forEach(c=>c.up=true)}b.pr=43+S.stack.filter(x=>x.pr>42).length;past=[];S.ops=[`Opened #${b.pr}`];S.menu=null;draw()},
+ merge(nm){say(`Merge ${nm} into main`,"kit merge","or, without kit, Conch rebases it and moves main itself");act(`Merged ${nm} into main`,()=>{const b=S.stack.pop();if(S.stack.length)S.main.log.unshift(...b.c.map(c=>c.t));else S.main.c.unshift(...b.c.map(c=>({...c,up:false})));S.open=null})},
  switch(nm){say(`Switch to ${nm}`,`jj new ${nm}`);act(`Switched to ${nm}`,()=>{const from={n:curName(),stack:S.stack,files:S.files};const to=S.others.find(o=>o.n==nm);S.others=S.others.filter(o=>o!==to);if(from.stack.length)S.others.unshift(from);S.stack=to?.stack??[];S.files=to?.files??[];S.off=[];S.open=null})},
  branch(nm){nm=nm.trim().replace(/\s+/g,"-");if(!nm)return;say(`New branch ${nm}`,`jj bookmark create ${nm} -r @-`);act(`Created ${nm}`,()=>{S.stack.unshift({n:nm,pr:null,pub:false,inc:0,re:0,c:[]})})},
  undo(){const p=past.pop();if(p){say(`Undo: ${S.ops[0]}`,"jj undo");S={...JSON.parse(p),menu:null,open:null,word:null};draw()}},
+ settings(){say("Open Settings › kit","Turning kit on installs jj");S.installed=true;draw()},
  adopt(){say("Use jj in this repo","jj git init --colocate");S.jj=true;S.ops=[];draw()}};
 const stage=document.getElementById("a");
 stage.addEventListener("click",e=>{const t=e.target.closest("[data-tab]"),d=e.target.closest("[data-do]");
