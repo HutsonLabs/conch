@@ -307,8 +307,8 @@ fn parse_status_v2_z(stdout: &str) -> StatusV2 {
 /// One full snapshot: status v2, the in-progress operation, and the line
 /// stats. A status failure carries `error` with empty entries and stats: a
 /// broken repo must not read as clean. `vcs` is "jj" in a jj workspace
-/// (`vcs::detect`), where a detached HEAD's `branch` is `@-`'s bookmarks or
-/// short change id (`vcs::head_label`, which reads without a snapshot).
+/// (`vcs::detect`), where a detached HEAD's `branch` is your branch, else the
+/// workspace, else main (`vcs::head_label`, which reads without a snapshot).
 pub fn snapshot(root: &Path) -> Value {
     let (mut v2, error) = match run(root, &["status", "--porcelain=v2", "--branch", "-z"]) {
         Ok(o) if o.success => (parse_status_v2_z(&o.stdout), None),
@@ -486,15 +486,16 @@ mod tests {
     }
 
     #[test]
-    fn a_jj_workspace_names_its_detached_head_by_bookmark_or_change() {
+    fn a_jj_workspace_names_its_detached_head_by_branch() {
         let Some(d) = colocated("watch-jj") else { return };
         let snap = snapshot(&d);
         assert_eq!(snap["vcs"], "jj", "{snap}");
         assert_eq!(snap["detached"], true, "{snap}");
-        let id = snap["branch"].as_str().unwrap_or_else(|| panic!("no change id: {snap}"));
-        assert_eq!(id.len(), 8, "{snap}");
+        assert!(snap["branch"].is_null(), "no branch to name yet: {snap}");
         jj_in(&d, &["bookmark", "create", "feat", "-r", "@-"]);
         assert_eq!(snapshot(&d)["branch"], "feat");
+        // The one-shot status names it the same way.
+        assert_eq!(crate::git::status(&d).branch.as_deref(), Some("feat"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

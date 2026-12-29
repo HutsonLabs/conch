@@ -24,6 +24,7 @@ import { initDesktopChrome } from "./desktopChrome.js";
 import { projectIcon, iconsReady } from "./icons.js";
 import { getSetting } from "./settings.js";
 import { landLabel, landerNote, targetRows, workspaceOf } from "./autoLand.js";
+import { branchCrumb, branchName, projectName } from "./whereLabel.js";
 import { landWorkspace } from "./autoLandUi.js";
 import { projectMenuHint } from "./placeHintsUi.js";
 
@@ -264,22 +265,20 @@ async function runSync(kind, path) {
 /// Repaint the whole git half of the readout from one snapshot (or a
 /// {branch, op} shim from the no-anchor fallback below).
 function paintGitReadout(snap) {
-  lastBranch = snap?.branch ?? null;
+  lastBranch = branchName(snap);
   paintProjectIcon(isGitSnap(snap));
   // Mid-rebase the head is often detached (branch null) while op is set, so
   // the op alone still earns the readout: "rebasing" beats a blank chip.
   const opLabel = GIT_OP_LABEL[snap?.op] ?? null;
-  branchEl().textContent = snap?.branch
-    ? opLabel
-      ? `${snap.branch} · ${opLabel}`
-      : snap.branch
-    : opLabel ?? "";
+  const crumb = branchCrumb(snap, activePath() ?? lastCwd, opLabel);
+  branchEl().textContent = crumb.text;
+  gitBtn().title = crumb.title;
   paintAheadBehind(snap);
   paintDiff(snap?.stats ?? null);
   paintStats();
-  gitBtn().style.display = snap?.branch || opLabel ? "flex" : "none";
+  gitBtn().style.display = crumb.text ? "flex" : "none";
   const sep = document.getElementById("status-git-sep");
-  if (sep) sep.hidden = !(snap?.branch || opLabel);
+  if (sep) sep.hidden = !crumb.text;
   paintLand(snap);
 }
 
@@ -472,7 +471,8 @@ async function refresh() {
   paintGitReadout({ branch, op, error });
 }
 
-/// A project reads as its folder's name, the way Zed's title bar names it —
+/// A project reads as its folder's name (a workspace's as its repo's,
+/// whereLabel.js), the way Zed's title bar names it —
 /// the server beside it already says where, and the tooltip has the full
 /// path. Without a project the shell's cwd is all there is, so it shows whole.
 function paintPath(cwd) {
@@ -481,7 +481,7 @@ function paintPath(cwd) {
   showsProject = !!cwd && activePath() === cwd;
   if (cwd) {
     const b = document.createElement("bdi");
-    b.textContent = showsProject ? cwd.replace(/\/+$/, "").split("/").pop() || cwd : tildify(cwd);
+    b.textContent = showsProject ? projectName(cwd) : tildify(cwd);
     t.appendChild(b);
   }
   // No cwd to show: the label stays empty. "choose folder" used to sit here,
@@ -718,9 +718,12 @@ function buildBranchMenu(menu, path, conn, br) {
 
   function localRow(b) {
     const row = div("bm-row");
-    const btn = mkBtn("", "bm-name" + (b.current ? " current" : ""), () =>
+    // git calls no branch current in a jj workspace: check the one the crumb
+    // names. A click there still starts a new change on its tip.
+    const current = b.current || (jj && b.name === lastBranch);
+    const btn = mkBtn("", "bm-name" + (current ? " current" : ""), () =>
       checkout(b.name, b.current));
-    btn.appendChild(el("span", "bm-check", b.current ? "✓" : ""));
+    btn.appendChild(el("span", "bm-check", current ? "✓" : ""));
     btn.appendChild(el("span", "bm-label", b.name));
     const ab = [b.ahead ? `↑${b.ahead}` : "", b.behind ? `↓${b.behind}` : ""]
       .filter(Boolean).join(" ");

@@ -3,8 +3,8 @@
 // A repo adopted to jj is colocated: `.jj/` sits next to `.git/`, and git's
 // HEAD is jj's `@-`, detached. Every read (status, gutter, numstat, blame,
 // file diffs) stays on git, which is correct in a colocated repo; what jj
-// changes is the name of where you are (a detached HEAD reads as the
-// bookmarks on `@-`, else its short change id) and which of git's writes make
+// changes is the name of where you are (a detached HEAD reads as your branch,
+// else the workspace, else main: `head_label`) and which of git's writes make
 // sense at all (nothing is staged in jj, and there is no stash).
 //
 // A workspace uses jj iff `<workspace root>/.jj` is a directory and jj 0.48 or
@@ -44,9 +44,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// picked up on the next probe after this, without a restart.
 const PROBE_RETRY: Duration = Duration::from_secs(60);
 
-/// The template behind [`head_label`]: `@-`'s local bookmarks, a tab, its
-/// short change id. One line per parent (a merge has several).
-pub const LABEL_TEMPLATE: &str = r#"local_bookmarks.map(|b| b.name()).join(" ") ++ "\t" ++ change_id.short(8) ++ "\n""#;
+/// What [`head_label`] asks jj for: the local bookmarks on each change it
+/// matches, space-separated, one line per change.
+pub const LABEL_TEMPLATE: &str = r#"local_bookmarks.map(|b| b.name()).join(" ") ++ "\n""#;
 
 /// Which version control a workspace is under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,18 +395,31 @@ pub fn op_token(path: &Path) -> Option<String> {
     Some(heads.join(","))
 }
 
-/// [`LABEL_TEMPLATE`]'s output → the name a detached HEAD shows: `@-`'s
-/// bookmarks (", "-joined), else its short change id. Only the first line
-/// counts: a merge's first parent. None for empty output.
-pub fn parse_label(out: &str) -> Option<String> {
-    let line = out.lines().find(|l| !l.trim().is_empty())?;
-    let (bookmarks, change) = line.split_once('\t').unwrap_or(("", line));
-    let names: Vec<&str> = bookmarks.split_whitespace().collect();
-    if !names.is_empty() {
-        return Some(names.join(", "));
-    }
-    let change = change.trim();
-    (!change.is_empty()).then(|| change.to_string())
+/// The bookmarks that can name where `@` is: the nearest ones on work not yet
+/// in the integration branch, or any right on `@` or `@-` (a branch made on
+/// main's tip has no work of its own yet). A bookmark further down, inside
+/// main's history, is one that landed: it doesn't name anything here.
+pub fn label_revset(integration: &str) -> String {
+    let name = crate::jj::quote(integration);
+    format!(
+        "heads(((::@ ~ ::(bookmarks(exact:{name}) | remote_bookmarks(exact:{name}))) | @ | @-) & bookmarks())"
+    )
+}
+
+/// [`LABEL_TEMPLATE`]'s output → the branch you're on: the first line's
+/// bookmarks (", "-joined), leaving out the integration branch, which is the
+/// answer only when there's nothing better ([`head_label`]).
+pub fn parse_label(out: &str, integration: &str) -> Option<String> {
+    out.lines()
+        .map(|l| l.split_whitespace().filter(|n| *n != integration).collect::<Vec<_>>())
+        .find(|names| !names.is_empty())
+        .map(|names| names.join(", "))
+}
+
+/// The name of a workspace other than the repo's main checkout: its
+/// directory's. Its `.jj/repo` is a file pointing at the main checkout's.
+fn secondary_workspace(root: &Path) -> Option<String> {
+    root.join(".jj/repo").is_file().then(|| root.file_name()?.to_str().map(str::to_string))?
 }
 
 /// A cached label and the fingerprint it was read under.
@@ -416,10 +429,12 @@ type Labeled = (String, Option<String>);
 /// checkout, not one per poll.
 static LABELS: Mutex<Option<HashMap<PathBuf, Labeled>>> = Mutex::new(None);
 
-/// The name of where a jj workspace is, for a detached git HEAD: the
-/// bookmarks on `@-`, else `@-`'s short change id. From
-/// `jj --ignore-working-copy log -r @-` (no snapshot: this runs from polls),
-/// cached until the op heads or git's HEAD change. None when jj fails.
+/// The name of where a jj workspace is, for a detached git HEAD. The first of:
+/// the branch you're on ([`label_revset`]), the workspace's name (a
+/// `.worktrees/<name>` whose work has no bookmark), the integration branch.
+/// None when the repo has none of them; never a change id, which names
+/// nothing a reader knows. Read with `--ignore-working-copy` (no snapshot:
+/// this runs from polls), cached until the op heads or git's HEAD change.
 pub fn head_label(root: &Path) -> Option<String> {
     let fp = fingerprint(root);
     if let Some((f, label)) = LABELS.lock_unpoisoned().as_ref().and_then(|m| m.get(root)) {
@@ -427,10 +442,13 @@ pub fn head_label(root: &Path) -> Option<String> {
             return label.clone();
         }
     }
-    let label = run(root, &["--ignore-working-copy", "log", "-r", "@-", "--no-graph", "-T", LABEL_TEMPLATE])
+    let (integration, source) = integration_source(root, false);
+    let label = run(root, &["--ignore-working-copy", "log", "-r", &label_revset(&integration), "--no-graph", "-T", LABEL_TEMPLATE])
         .ok()
         .filter(|o| o.success)
-        .and_then(|o| parse_label(&o.stdout));
+        .and_then(|o| parse_label(&o.stdout, &integration))
+        .or_else(|| secondary_workspace(root))
+        .or_else(|| (source != IntegrationSource::Default).then_some(integration));
     LABELS.lock_unpoisoned().get_or_insert_with(HashMap::new).insert(root.to_path_buf(), (fp, label.clone()));
     label
 }
@@ -724,26 +742,46 @@ mod tests {
     }
 
     #[test]
-    fn labels_are_bookmarks_else_the_change_id() {
-        assert_eq!(parse_label("main\tuynstnmo\n").as_deref(), Some("main"));
-        assert_eq!(parse_label("feature main\tuynstnmo\n").as_deref(), Some("feature, main"));
-        assert_eq!(parse_label("\tpzrtoylx\n").as_deref(), Some("pzrtoylx"));
-        // A merge's first parent wins.
-        assert_eq!(parse_label("\tkkkkkkkk\nmain\tllllllll\n").as_deref(), Some("kkkkkkkk"));
-        assert_eq!(parse_label(""), None);
-        assert_eq!(parse_label("\t\n"), None);
+    fn labels_are_your_bookmarks_not_the_integration_branch() {
+        assert_eq!(parse_label("feature\n", "main").as_deref(), Some("feature"));
+        assert_eq!(parse_label("a main b\n", "main").as_deref(), Some("a, b"));
+        // A merge: the first line with a branch of yours.
+        assert_eq!(parse_label("main\nfeature\n", "main").as_deref(), Some("feature"));
+        assert_eq!(parse_label("main\n", "main"), None);
+        assert_eq!(parse_label("", "main"), None);
     }
 
     #[test]
-    fn a_real_colocated_repo_labels_its_detached_head() {
+    fn a_real_colocated_repo_is_named_by_branch_then_workspace_then_main() {
         // Only where jj is installed: CI without it has nothing to run.
         let Some(d) = colocated("real") else { return };
-        let id = head_label(&d).expect("a change id");
-        assert_eq!(id.len(), 8, "{id}");
-        assert!(id.chars().all(|c| ('k'..='z').contains(&c)), "{id}");
-        // A bookmark is a jj operation: the op heads move, the cache misses.
+        let label = |p: &Path| head_label(p);
+        // No bookmark anywhere: no name, and not a change id.
+        assert_eq!(label(&d), None);
+        jj_in(&d, &["bookmark", "create", "main", "-r", "@-"]);
+        assert_eq!(label(&d).as_deref(), Some("main"));
+        // Unlanded commits on top, with no branch of their own: still main.
+        jj_in(&d, &["commit", "-m", "two"]);
+        assert_eq!(label(&d).as_deref(), Some("main"));
+        // A branch names the commits above it too.
         jj_in(&d, &["bookmark", "create", "feat", "-r", "@-"]);
-        assert_eq!(head_label(&d).as_deref(), Some("feat"));
+        assert_eq!(label(&d).as_deref(), Some("feat"));
+        jj_in(&d, &["commit", "-m", "three"]);
+        assert_eq!(label(&d).as_deref(), Some("feat"));
+        // Landed (main moved past it): main again.
+        jj_in(&d, &["bookmark", "set", "main", "-r", "@-"]);
+        assert_eq!(label(&d).as_deref(), Some("main"));
+        // A branch just made on main's tip.
+        jj_in(&d, &["bookmark", "create", "fresh", "-r", "@-"]);
+        assert_eq!(label(&d).as_deref(), Some("fresh"));
+        jj_in(&d, &["bookmark", "delete", "fresh"]);
+        // A workspace goes by its name until its work has a branch.
+        let ws = d.join(".worktrees/tidy-up");
+        std::fs::create_dir_all(d.join(".worktrees")).unwrap();
+        jj_in(&d, &["workspace", "add", "-r", "main", "--name", "tidy-up", &ws.to_string_lossy()]);
+        assert_eq!(label(&ws).as_deref(), Some("tidy-up"));
+        jj_in(&ws, &["bookmark", "create", "topic", "-r", "@"]);
+        assert_eq!(label(&ws).as_deref(), Some("topic"));
         assert_eq!(detect_with(&d, true), Backend::Jj);
         let _ = std::fs::remove_dir_all(&d);
     }

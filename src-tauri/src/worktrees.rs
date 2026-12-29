@@ -289,8 +289,9 @@ pub fn git_status(
     crate::remote::local_only(conn.as_ref())?;
     if let Some(s) = service_snapshot(&path) {
         // Legacy branch semantics: rev-parse --abbrev-ref prints "HEAD" when
-        // detached, so the snapshot's detached flag maps back to that.
-        let branch = if s["detached"].as_bool().unwrap_or(false) {
+        // detached, so a detached snapshot with no name (a jj workspace's has
+        // one) maps back to that.
+        let branch = if s["detached"].as_bool().unwrap_or(false) && s["branch"].is_null() {
             serde_json::Value::String("HEAD".into())
         } else {
             s["branch"].clone()
@@ -617,8 +618,8 @@ fn parse_status_v2_z(stdout: &str) -> StatusV2 {
 /// in a single tick. A status failure carries `error` with empty
 /// entries/stats — a broken repo must not read as clean. (An SSH
 /// workspace's status is its conch-server's.) `vcs` is "jj" in a jj workspace
-/// (`hut_core::vcs::detect`), where a detached HEAD's `branch` is `@-`'s
-/// bookmarks or short change id, read without a snapshot.
+/// (`hut_core::vcs::detect`), where a detached HEAD's `branch` is yours,
+/// else the workspace, else main, read without a snapshot.
 fn compute_snapshot(root: &str) -> serde_json::Value {
     let status = git_raw(root, &["status", "--porcelain=v2", "--branch", "-z"]);
     let (mut v2, error) =

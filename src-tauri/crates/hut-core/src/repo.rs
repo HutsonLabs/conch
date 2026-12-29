@@ -233,7 +233,7 @@ pub struct ReviewFile {
 /// from before the agent touched it. `head_oid` names the commit any HEAD
 /// texts come from, so the review can cache them across its live re-reads.
 /// `vcs` is "jj" in a jj workspace (`vcs::detect`), which has no index to
-/// stage into; its detached HEAD's `branch` is `@-`'s bookmarks or change id.
+/// stage into; its detached HEAD's `branch` is `vcs::head_label`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewBase {
     pub files: Vec<ReviewFile>,

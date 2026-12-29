@@ -186,9 +186,14 @@ pub(crate) fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec
     })
 }
 
-/// Branch, dirty flag, error, and in-progress operation for `path`.
+/// Branch, dirty flag, error, and in-progress operation for `path`. A jj
+/// workspace's git HEAD is always detached, so its branch is
+/// `vcs::detached_label`'s ("HEAD" when that has no name either).
 pub fn status(path: &Path) -> Status {
-    let branch = branch(path);
+    let branch = match branch(path) {
+        Some(b) if b == "HEAD" => crate::vcs::detached_label(path).or(Some(b)),
+        b => b,
+    };
     let (dirty, error) = match run(path, &["status", "--porcelain", "-z"]) {
         Ok(o) if o.success => (!o.stdout.is_empty(), None),
         Ok(o) => (false, Some(o.stderr.trim().to_string())),

@@ -502,7 +502,7 @@ struct Place {
 /// A cwd's repo, worktree and branch, from one `git rev-parse`. Cached for
 /// a while: the sidebar asks every few seconds and a session's directory
 /// rarely changes between asks. A jj workspace's detached HEAD is named by
-/// `@-`'s bookmarks or change id (`vcs::detached_label`, no snapshot).
+/// `vcs::detached_label` (your branch, else the workspace, else main).
 fn resolve_dir(cwd: &str) -> Place {
     static CACHE: Mutex<Option<HashMap<String, (Instant, Place)>>> = Mutex::new(None);
     const TTL: Duration = Duration::from_secs(30);
