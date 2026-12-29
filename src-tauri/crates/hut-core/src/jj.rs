@@ -155,6 +155,11 @@ pub(crate) fn try_out(path: &Path, args: &[&str]) -> Result<Tried, CoreError> {
 }
 
 impl Trial {
+    /// The repo as it was at operation `op`.
+    pub(crate) fn at(op: &str) -> Trial {
+        Trial { op: op.to_string() }
+    }
+
     /// A read of the repo as it would be.
     pub(crate) fn read(&self, path: &Path, args: &[&str]) -> Result<String, CoreError> {
         let mut all = vec!["--ignore-working-copy", "--at-operation", &self.op];
@@ -169,7 +174,11 @@ impl Trial {
         now.extend(at);
         let (old, new) = (jj(path, &now)?.stdout, self.read(path, &at)?);
         let (old, new) = (format!("commit_id({})", old.trim()), format!("commit_id({})", new.trim()));
-        let out = self.read(path, &["diff", "--from", &old, "--to", &new, "-T", r#"stringify(path) ++ "\n""#])?;
+        // Whichever is the newer operation knows both commits.
+        let args = ["diff", "--from", &old, "--to", &new, "-T", r#"stringify(path) ++ "\n""#];
+        let mut here = vec!["--ignore-working-copy"];
+        here.extend(args);
+        let out = self.read(path, &args).or_else(|_| jj(path, &here).map(|o| o.stdout))?;
         Ok(out.lines().map(str::to_string).collect())
     }
 }

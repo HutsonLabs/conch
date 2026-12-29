@@ -26,6 +26,7 @@ import { commitMoved, reviewBadge } from "./commitReviewModel.js";
 import { openCommitConflicts } from "./commitConflicts.js";
 import { openCommitTwins } from "./commitTwins.js";
 import { openCommitVersions } from "./commitVersions.js";
+import { goBackTo } from "./goBack.js";
 import { pickParts } from "./pickParts.js";
 import { connKey } from "./anchors.js";
 import { filterMatch } from "./treeFilter.js";
@@ -906,10 +907,19 @@ export function createChangesPanel(ctx) {
     if (!steps.length) return;
     ev.stopPropagation();
     const r = undoText.getBoundingClientRect();
-    showMenu(r.left, r.top - 8 - 28 * Math.min(steps.length, 8), steps.slice(0, 8).map((label) => ({ label, disabled: true, run() {} })));
-  }, "Show recent actions");
+    showMenu(r.left, r.top - 8 - 28 * Math.min(steps.length, 8), steps.slice(0, 8).map((label, i) => (
+      // An older server names no operations to go back to.
+      i && data.undoOps?.[i] ? { label: `Go back to: ${label}`, run: () => goBack(data.undoOps[i]) } : { label: i ? label : `Now: ${label}`, disabled: true, run() {} })));
+  }, "Show recent actions, and go back to one");
   const undoBtn = button("jjc-btn small", "Undo", "undo", undo, "Undo the last action");
   foot.append(undoText, undoBtn);
+
+  async function goBack(op) {
+    if (busy) return;
+    await goBackTo({ root: ctx.root(), conn: ctx.conn(), op });
+    ctx.poke();
+    if (key === projectKey()) load(undefined);
+  }
 
   function paintUndo() {
     const steps = data?.undo ?? [];

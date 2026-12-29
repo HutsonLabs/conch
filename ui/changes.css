@@ -138,6 +138,7 @@ body.jjc-dragging, body.jjc-dragging * { cursor: grabbing !important; user-selec
 .jjc-pick { max-height: 50vh; overflow: auto; margin: 0.5rem 0; }
 .jjc-pick-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.1875rem 0; font-size: 0.75rem; overflow-wrap: anywhere; }
 .jjc-pick input { accent-color: var(--accent); margin: 0; flex: none; }
+.gb-steps { margin: 0.25rem 0 0.5rem; padding-left: 1.125rem; font-size: 0.75rem; line-height: 1.6; color: var(--subtext); }
 /* The picker of a commit's parts (pickParts.js): files, hunks, lines. */
 .pp-modal { width: min(46rem, 92vw); max-width: none; }
 .pp-name { display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 0; }

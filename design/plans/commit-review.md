@@ -163,13 +163,25 @@ was shown; keeping a version never touches another checkout's work.
 
 ## S5. Go back to an earlier point
 
-- The Undo list gets "Go back to here", `jj op restore OP`, after a confirm that lists what will be
+- In the Undo list (click its text at the panel's foot) each earlier step is "Go back to: …",
+  `jj op restore OP`, after a confirm that lists what will be
   undone and says if files on disk will change.
 - An operation restore covers the whole repo, every checkout included, so refuse when:
   - an operation after OP ran in another checkout (name it);
   - a push happened after OP (the design's rule: undo stops at a push);
   - the newest operation isn't the one the list was drawn from (refresh and ask again).
 - Snapshot first, then check, as `undo` does, so unsaved-to-jj edits are recorded and can come back.
+- Refuse too when another checkout was made or removed since, or this checkout's own step changed
+  what another has open (rewriting a commit it stands on): the restore would change that checkout.
+- jj has a step for its own push only. A push by git itself (kit's, or one in a terminal) shows as a
+  remote branch moving, like a fetch. It counts as a push when a commit made in this repo became
+  part of a remote branch. A fetch of others' commits doesn't.
+- `jj_go_back_plan` is the confirm's list, and a mutation, since it records the files first. The
+  restore names the plan's newest step. If another checkout's step lands between the check and the
+  restore, the restore is undone and refused.
+- The Undo list is the steps taken in this checkout through Conch (`branches::steps`), so OP is the
+  operation a step ended at. The confirm names those steps, and also what a terminal did in between
+  and file edits. Going back is a step itself.
 - One Undo takes it back.
 
 **Accept when:** each refusal has a test with two real workspaces; file edits made just before

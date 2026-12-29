@@ -309,6 +309,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // Its conflicts, side by side, and the versions it has at once.
     read("jj_conflicts", On(Git)),
     read("jj_twins", On(Git)),
+    // Going back to an earlier step: a mutation, since it has jj record the
+    // files on disk first (hut_core::go_back).
+    mutation("jj_go_back_plan", On(Git)),
     // Landing a jj workspace (`.worktrees/<name>`) on the bookmark its
     // breadcrumb picks (hut_core::land): what it lands on, choosing that,
     // and the land itself (by hand, or as its agent goes idle).

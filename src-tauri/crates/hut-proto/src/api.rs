@@ -181,6 +181,9 @@ pub fn example(name: &str) -> Option<&'static str> {
         }
         "jj_conflicts" => r#"{"path": "~/src/app", "change": "kxqpwvmz"}"#,
         "jj_twins" => r#"{"path": "~/src/app", "change": "kxqpwvmz"}"#,
+        "jj_go_back_plan" => {
+            r#"{"path": "~/src/app", "op": "6a2f0c4e9b1d8f3a7c5e6a2f0c4e9b1d8f3a7c5e6a2f0c4e9b1d8f3a7c5e6a2f"}"#
+        }
         "jj_land_info" => r#"{"path": "~/src/app/.worktrees/fix-parser"}"#,
         "jj_land_target_set" => r#"{"path": "~/src/app/.worktrees/fix-parser", "target": "feat/parser"}"#,
         "jj_land" => r#"{"path": "~/src/app/.worktrees/fix-parser", "auto": false, "onto": null, "claude": true}"#,

@@ -563,6 +563,10 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             &a.path("path")?,
             &a.get::<String>("change")?,
         )),
+        "jj_go_back_plan" => reply(hut_core::go_back::plan(
+            &a.path("path")?,
+            &a.get::<String>("op")?,
+        )),
         "jj_land_info" => reply(hut_core::land::info(&a.path("path")?)),
         "jj_land_target_set" => reply(hut_core::land::set_target(&a.path("path")?, &a.get::<String>("target")?)),
         "jj_land" => {

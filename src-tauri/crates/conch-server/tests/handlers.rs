@@ -431,6 +431,16 @@ fn cases() -> Vec<Case> {
             assert_eq!(v["versions"].as_array().map(Vec::len), Some(1), "{v}");
             assert_eq!((&v["versions"][0]["commit"], &v["versions"][0]["here"]), (&json!(commit(r, "@-")), &json!(true)), "{v}");
         }),
+        case("jj_go_back_plan", |r| {
+            let op = sh(r, "jj --ignore-working-copy op log --no-graph -n 1 -T id");
+            sh(r, "jj describe -m again @- >/dev/null 2>&1");
+            json!({ "path": p(r), "op": op.trim() })
+        })
+        .setup(JJ_STACK)
+        .needs_jj()
+        .check(|_, v| {
+            assert_eq!((v["undone"].as_array().map(Vec::len), &v["disk"], &v["why"]), (Some(1), &json!([]), &json!(null)), "{v}");
+        }),
         case("jj_land_info", |r| json!({ "path": p(&r.join(".worktrees/w")) }))
             .setup(JJ_WORKSPACE)
             .needs_jj()

@@ -130,6 +130,8 @@ pub struct Changes {
     pub remote: Option<String>,
     /// The steps undo takes back, in words, the next one first.
     pub undo: Vec<String>,
+    /// The operation each of those steps ended at, for [`Action::GoBack`].
+    pub undo_ops: Vec<String>,
 }
 
 // --- reads -----------------------------------------------------------------------------
@@ -194,17 +196,20 @@ fn parse_stack(out: &str) -> Result<Vec<Change>, CoreError> {
 fn parse_ops(out: &str) -> Vec<Operation> {
     out.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .map(|v| {
-            let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            Operation {
-                id: s("id"),
-                description: s("description").lines().next().unwrap_or("").to_string(),
-                time: v["time"]["start"].as_str().unwrap_or("").to_string(),
-                snapshot: v["is_snapshot"].as_bool().unwrap_or(false),
-                workspace: s("workspace_name"),
-            }
-        })
+        .map(|v| operation(&v))
         .collect()
+}
+
+/// One operation as jj's `json(self)` writes it.
+pub(crate) fn operation(v: &Value) -> Operation {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    Operation {
+        id: s("id"),
+        description: s("description").lines().next().unwrap_or("").to_string(),
+        time: v["time"]["start"].as_str().unwrap_or("").to_string(),
+        snapshot: v["is_snapshot"].as_bool().unwrap_or(false),
+        workspace: s("workspace_name"),
+    }
 }
 
 /// The jj workspace root `path` is in.
@@ -264,6 +269,7 @@ pub fn list(path: &Path) -> Result<Changes, CoreError> {
     }
     let (workspace, workspaces) = lanes?;
     let (branches, under) = branches::describe(&root, &stack, &label);
+    let undo = branches::undoable(&root);
     Ok(Changes {
         workspace,
         base: label,
@@ -274,7 +280,8 @@ pub fn list(path: &Path) -> Result<Changes, CoreError> {
         branches,
         under,
         remote: branches::remote_host(&root),
-        undo: branches::undoable(&root),
+        undo: undo.iter().map(|s| s.label.clone()).collect(),
+        undo_ops: undo.into_iter().map(|s| s.after).collect(),
     })
 }
 
@@ -469,6 +476,9 @@ pub enum Action {
     /// Undo the last step taken here ([`undo`]). `edits`: also when that takes
     /// file edits back off the disk ([`UNDO_EDITS`]).
     Undo { #[serde(default)] edits: bool },
+    /// Put the repo back to operation `to`, if `newest` is still the last one
+    /// ([`crate::go_back`]).
+    GoBack { to: String, newest: String },
 }
 
 /// A change id as a revset. Only jj's own alphabet passes, at least eight
@@ -566,7 +576,7 @@ pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
     let root = root_of(path)?;
     let label = match action {
         // These are steps of their own already.
-        Action::Undo { .. } | Action::Commit { .. } | Action::Merge { .. } => return step(&root, action),
+        Action::Undo { .. } | Action::GoBack { .. } | Action::Commit { .. } | Action::Merge { .. } => return step(&root, action),
         Action::New => "Started a new commit",
         Action::Describe { .. } => "Reworded a commit",
         Action::Squash { .. } => "Squashed a commit",
@@ -601,6 +611,7 @@ fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
     match action {
         Action::New => run(&["new"], "New change").map(|_| "New change".into()),
         Action::Undo { edits } => undo(root, *edits),
+        Action::GoBack { to, newest } => crate::go_back::go(root, to, newest),
         Action::Describe { change, message } => {
             let rev = Stack::load(root)?.rev(change)?;
             run(&["describe", &rev, &format!("--message={}", message.trim())], "Described").map(|_| "Described".into())
@@ -778,7 +789,7 @@ fn neighbor(stack: &Stack, id: &str, dir: Dir) -> Result<(&'static str, String),
 }
 
 /// How jj names an operation that went back to an earlier one.
-const RESTORES: [&str; 3] =
+pub(crate) const RESTORES: [&str; 3] =
     ["restore to operation ", "undo: restore to operation ", "redo: restore to operation "];
 
 /// How [`Action::Undo`]'s refusal at a push starts.
@@ -792,11 +803,15 @@ fn ops_from(root: &Path, at: &str, n: usize) -> Result<Vec<Operation>, CoreError
 }
 
 /// The operations back from now, seen through any undo: one that went back to
-/// an earlier operation counts as being at that one.
-fn history(root: &Path) -> Result<Vec<Operation>, CoreError> {
+/// an earlier operation counts as being at that one. `stop`: an operation to
+/// see as itself, for a step that went back ([`crate::go_back`]).
+fn history(root: &Path, stop: &str) -> Result<Vec<Operation>, CoreError> {
     let mut at = "@".to_string();
     for _ in 0..50 {
         let Some(op) = ops_from(root, &at, 1)?.pop() else { break };
+        if op.id == stop {
+            break;
+        }
         match RESTORES.iter().find_map(|r| op.description.strip_prefix(r)) {
             Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => at = id.to_string(),
             _ => break,
@@ -824,7 +839,7 @@ pub fn undo(root: &Path, edits: bool) -> Result<String, CoreError> {
     if last.before.is_empty() {
         return refuse(&format!("{UNDO_PUSH}. Others may have it already, so undo stops there."));
     }
-    let ops = history(root)?;
+    let ops = history(root, &last.after)?;
     let Some(at) = ops.iter().position(|o| o.id == last.after) else {
         branches::write_steps(root, &steps);
         return refuse("Too much has happened in this repo since to undo that");

@@ -1903,6 +1903,18 @@ pub fn jj_twins(
     core(hut_core::versions::twins(std::path::Path::new(&path), &change))
 }
 
+/// What going back to an earlier step would undo (hut_core::go_back), or
+/// why it can't be done. Records the files on disk first.
+#[tauri::command(async)]
+pub fn jj_go_back_plan(
+    path: String,
+    op: String,
+    conn: Option<SshConn>,
+) -> Result<hut_core::go_back::GoBack, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::go_back::plan(std::path::Path::new(&path), &op))
+}
+
 /// A jj workspace's land settings (hut_core::land::info): where it lands,
 /// the bookmarks to choose from, and whether kit (or kit's hooks) lands it.
 #[tauri::command(async)]

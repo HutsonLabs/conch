@@ -292,6 +292,49 @@ describe.skipIf(!ready)("the Source control panel", () => {
     }
   }, T);
 
+  test("going back says what it undoes, and asks again when something else happened", async () => {
+    const { ui, page, calls, open, said } = await boot({ more: { undo: ["Committed “C”", "Reworded a commit", "Pulled"], undoOps: ["o3", "o2", "o1"] } });
+    try {
+      await open();
+      const op = (label, description = "") => ({ label, description, snapshot: false });
+      let undone = [op("Committed “C”"), op("Reworded a commit")];
+      let newest = "o3";
+      let why;
+      ui.backend.on("jj_go_back_plan", ({ op: to }) => ({ op: to, newest, why, disk: ["a.js"], undone }));
+      ui.backend.on("jj_change", ({ action }) => {
+        calls.push(["jj_change", { action }]);
+        if (action.newest !== "o3") return "Went back";
+        newest = "o4";
+        undone = [{ description: "abandon commit c", snapshot: false }, ...undone];
+        throw "Something else happened since: look at the list again";
+      });
+      const back = async () => {
+        await page.click(".jjc-undo-text");
+        await pick(page, "Go back to: Pulled");
+      };
+      await page.click(".jjc-undo-text");
+      expect(await page.locator(".tree-menu button").allTextContents()).toEqual(["Now: Committed “C”", "Go back to: Reworded a commit", "Go back to: Pulled"]);
+      await pick(page, "Go back to: Pulled");
+      await page.waitForSelector(".gb-steps");
+      expect(await page.locator(".gb-steps li").allTextContents()).toEqual(["Committed “C”", "Reworded a commit"]);
+      expect(await page.locator(".confirm-modal").textContent()).toContain("This changes files on disk: a.js.");
+      await page.locator(".confirm-modal .primary").click();
+      await page.waitForFunction(() => document.querySelectorAll(".gb-steps li").length === 3);
+      expect(await page.locator(".gb-steps li").first().textContent()).toBe("Dropped a commit");
+      await page.locator(".confirm-modal .primary").click();
+      await said(2);
+      expect(calls.map((c) => c[1].action)).toEqual([{ op: "goBack", to: "o1", newest: "o3" }, { op: "goBack", to: "o1", newest: "o4" }]);
+      why = "Commits were pushed since. Going back stops at a push";
+      await page.waitForSelector(".gb-steps", { state: "detached" });
+      await back();
+      await page.getByText("Going back stops at a push").first().waitFor();
+      expect(calls.length).toBe(2);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("an undo that would take file edits asks first", async () => {
     const { ui, page, open, said } = await boot({ refuseUndo: true });
     try {

@@ -3325,6 +3325,7 @@ pub fn run() {
             worktrees::jj_compare,
             worktrees::jj_conflicts,
             worktrees::jj_twins,
+            worktrees::jj_go_back_plan,
             worktrees::jj_land_info,
             worktrees::jj_land_target_set,
             worktrees::jj_land,

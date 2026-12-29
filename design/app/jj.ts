@@ -122,6 +122,12 @@ function act(a: any): string {
       edit("Fixed a conflict", s);
       return "Conflict fixed";
     }
+    case "goBack": {
+      const to = past[Number(a.to.slice(2))];
+      if (!to) throw "Refused: That step is too far back, or no longer there";
+      edit(`Went back to: ${to.op}`, to.stack);
+      return "Went back";
+    }
     case "keepVersion":
       s[at(a.change)].divergent = false;
       edit("Kept one of two versions", s);
@@ -283,6 +289,7 @@ export const jjCommands = {
       stack: link(state.stack).map((c) => (reviews.has(c.change) ? { ...c, review: reviewOf(c.change).summary } : c)),
       branches, under: { name: "main", incoming: 0 }, remote: "github.com",
       undo: [state, ...[...past].reverse()].map((s) => s.op).filter(Boolean),
+      undoOps: [...past.keys()].map((i) => `op${i + 1}`).reverse(),
       workspaces: [
         { name: "fix-parser", root: "/demo/.worktrees/fix-parser", target: "main", pending: 2, conflict: false, subject: "Parser: accept trailing commas", files: ["README.md"] },
         { name: "lexer", root: "/demo/.worktrees/lexer", target: "main", pending: 1, conflict: true, subject: "Lexer rewrite", files: [] },
@@ -297,6 +304,10 @@ export const jjCommands = {
   jj_review_edit: ({ change, edit }: { change: string; edit: any }) => editReview(change, edit),
   jj_conflicts: ({ change }: { change: string }) => demoConflicts(change),
   jj_twins: ({ change }: { change: string }) => demoTwins(change),
+  jj_go_back_plan: ({ op }: { op: string }) => {
+    const undone = [state, ...[...past].reverse()].slice(0, past.length - Number(op.slice(2))).map((s) => ({ label: s.op, description: "", snapshot: false }));
+    return { op, newest: `op${past.length}`, undone, disk: undone.some((s) => s.label.startsWith("Committed")) ? ["ui/src/tree.js"] : [] };
+  },
   jj_versions: ({ change }: { change: string }) => demoVersions(change),
   jj_compare: ({ change, from, restore }: { change: string; from: string; restore: boolean }) => demoCompare(change, from, restore),
   jj_change: ({ action }: { action: any }) => act(action),

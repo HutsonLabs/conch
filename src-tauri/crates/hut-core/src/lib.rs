@@ -38,6 +38,7 @@
 // `commit_diff` is one commit of a jj repo as hunks with fingerprints, and
 // `review` the marks and notes on them, kept under the app dir by change id.
 // `conflicts` shows a commit's conflicts side by side and settles them.
+// `go_back` puts the repo back to an earlier step of the undo list.
 // `versions` is a commit's earlier versions, compared and put back.
 // `pick` splits off or moves some of a commit's files, hunks or lines.
 
@@ -61,6 +62,7 @@ pub mod events;
 pub mod fs;
 pub mod git;
 pub mod git_watch;
+pub mod go_back;
 pub mod history;
 pub mod jj;
 pub mod json_edit;

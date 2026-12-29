@@ -394,8 +394,8 @@ pub fn settle(root: &Path, rows: &[Change], before: &[Segment]) -> Result<(), Co
 }
 
 /// The steps the next undos take back, the last one first, up to a push.
-pub fn undoable(root: &Path) -> Vec<String> {
-    steps(root).into_iter().rev().take_while(|s| !s.before.is_empty()).map(|s| s.label).collect()
+pub fn undoable(root: &Path) -> Vec<Step> {
+    steps(root).into_iter().rev().take_while(|s| !s.before.is_empty()).collect()
 }
 
 // --- commit ----------------------------------------------------------------------------

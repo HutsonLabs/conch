@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::changes::MOVED;
 use crate::commit_diff::commits;
-use crate::jj::{exact_file, file_bytes, jj, tool_config, try_out, Stage, Tried, Trial};
+use crate::jj::{exact_file, jj, tool_config, try_out, Stage, Tried, Trial};
 use crate::review::commit_of;
 use crate::CoreError;
 
@@ -582,7 +582,7 @@ mod tests {
             self.settle(path, Settled::Conflicts(how))
         }
         fn show(&self, rev: &str, f: &str) -> Vec<u8> {
-            file_bytes(&self.d, rev, f, None).unwrap()
+            crate::jj::file_bytes(&self.d, rev, f, None).unwrap()
         }
         fn mine(&self) -> String {
             format!("change_id({})", self.id)
