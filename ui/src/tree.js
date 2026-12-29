@@ -31,9 +31,12 @@ import { toast, confirmDialog, choiceDialog, promptDialog } from "./toast.js";
 import { setPressed, asDialog } from "./a11y.js";
 import { refPills, commitTitle, relDate } from "./gitFormat.js";
 import {
-  snapshotMaps, bannerFor, isNotRepo, snapVcs, indexActions, vcsMode,
+  snapshotMaps, bannerFor, isNotRepo, snapVcs, snapAccess, indexActions, canWrite,
   commitEnabled, historyActions, needsBookmark, pushNameProblem,
 } from "./gitSnapshot.js";
+import { accessCard } from "./changesModel.js";
+import { createChangesPanel } from "./changesPanel.js";
+import { useJj } from "./kitUi.js";
 import { guardCommit } from "./pullGuard.js";
 import { fetchRepo, lastFetchedAt } from "./autoFetchUi.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -214,14 +217,36 @@ function setGitBanner(kind, text) {
 
 let watchedRoot = null;
 let watchedConn = null;
-// What the watched repo is under, from its latest snapshot: "jj" hides the
-// actions that need git's index (staging, stashes; gitSnapshot.indexActions).
+// What the watched repo is under and what may be written there, from its
+// latest snapshot (gitSnapshot.snapAccess): "jj" shows the Changes panel
+// (changesPanel.js), "legacy" git's staging and commit box, and "read-only"
+// and "needs-jj" a list under a card that says why.
 let gitVcs = "git";
-const canIndex = () => indexActions(gitVcs);
+let gitAccess = "legacy";
+let gitOp = null; // the snapshot's jj operation token
+const canIndex = () => indexActions(gitAccess);
 
-/// The watch's arguments: the root, its connection, and the `vcsBackend`
-/// setting, which the host serving the root takes as its mode.
-const watchArgs = () => ({ root: watchedRoot, conn: watchedConn, vcs: vcsMode(settings().vcsBackend) });
+/// The jj panel, made on first use.
+let jjPanel = null;
+const changesPanel = () => (jjPanel ??= createChangesPanel({
+  root: () => rootPath,
+  conn: () => activeConn(),
+  entries: () => gitEntries,
+  poke: pokeGit,
+  showLive: (rel) => showFileDiff(rel, false),
+  openDiff: async (title, text) => {
+    await openDiffInEditor(title, text, {});
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  },
+  filter: () => (mobile ? "" : filterQuery),
+  discard: discardEntry,
+  copy: copyToClipboard,
+  icon: (name, isDir) => {
+    const icon = el("span", "ficon");
+    setIconMarkup(icon, isDir ? folderIcon(name, false) : fileIcon(name));
+    return icon;
+  },
+}));
 
 const watchKey = (path, conn) => (path ? `${conn ? connKey(conn) : "local"}|${path}` : null);
 
@@ -239,7 +264,7 @@ function ensureGitWatch(path, conn) {
   clearGitState(); // the old repo's badges must not decorate the new tree
   if (watchedRoot) {
     // The watch replies with an immediate snapshot event, which repaints.
-    invoke("git_status_watch", watchArgs()).catch(() => {});
+    invoke("git_status_watch", { root: watchedRoot, conn: watchedConn }).catch(() => {});
     refreshSubmodules(); // once per root; snapshots refine it (#72)
   }
 }
@@ -281,6 +306,8 @@ function clearGitState() {
   histLoading = false;
   stashes = [];
   gitVcs = "git";
+  gitAccess = "legacy";
+  gitOp = null;
   paintIndexButtons();
   gitRootEl.textContent = "";
   setGitBanner(null, "");
@@ -347,6 +374,8 @@ async function applySnapshot(snap) {
   // blanking the view into a fake "no changes".
   if (snap?.error) return;
   gitVcs = snapVcs(snap);
+  gitAccess = snapAccess(snap);
+  gitOp = snap?.jjOp ?? null;
   paintIndexButtons();
   const m = snapshotMaps(snap);
   gitEntries = m.entries;
@@ -451,7 +480,7 @@ async function showFileDiff(rel, staged) {
     const text = await invoke("git_file_diff", { path: rootPath, file: rel, staged, conn: activeConn() });
     // Live tab (#62): the editor re-fetches it off git://status and renders
     // per-hunk stage/unstage bars.
-    await openDiffInEditor(`${baseOf(rel)} — ${staged ? "staged" : "unstaged"}`, text, {
+    await openDiffInEditor(`${baseOf(rel)} — ${!canIndex().stage ? "changes" : staged ? "staged" : "unstaged"}`, text, {
       live: true, root: rootPath, file: rel, staged, conn: activeConn(),
     });
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
@@ -498,7 +527,7 @@ function gitRow(rel, badge, staged, conflicted) {
     item.appendChild(hint);
   } else {
     if (stage) act("+", "Stage", "", () => gitAction("git_stage", rel));
-    act("↺", "Discard changes", " danger", () => discardEntry(rel, badge));
+    if (canWrite(gitAccess)) act("↺", "Discard changes", " danger", () => discardEntry(rel, badge));
   }
   item.appendChild(gstatBadge(badge));
   if (!isDir && badge !== "D") {
@@ -511,9 +540,12 @@ function gitRow(rel, badge, staged, conflicted) {
 /// the sidebar's data-view): a "staged" section and a "changes" section, with
 /// a partially staged file appearing in both.
 function renderGitView() {
-  gitRootEl.textContent = "";
   updateCommitBox();
+  if (rootPath && gitAccess === "jj") return renderJjView();
+  gitRootEl.textContent = "";
   if (!rootPath) return;
+  const card = accessCard(gitAccess, { remote: !!activeConn() });
+  if (card) gitRootEl.appendChild(accessCardEl(card));
   const bySort = (a, b) => a.path.localeCompare(b.path);
   // The bottom bar's filter narrows the changed files too (desktop; the
   // phone's filter is the tree's alone).
@@ -565,9 +597,58 @@ function renderGitView() {
   renderHistorySection();
 }
 
-/// Show the toolbar's index-bound buttons (stash) only where the repo has
-/// git's index: a jj workspace has no stash.
+/// A jj workspace's view: the Changes panel, then History. The panel's
+/// element stays in place across repaints, so a description being typed
+/// keeps its field.
+function renderJjView() {
+  const panel = changesPanel();
+  let hist = gitRootEl.querySelector(":scope > .jjc-history");
+  if (!hist || panel.el.parentElement !== gitRootEl) {
+    hist = el("div", "jjc-history");
+    gitRootEl.replaceChildren(panel.el, hist);
+  }
+  panel.update(gitOp);
+  hist.textContent = "";
+  renderHistorySection(hist);
+}
+
+/// Why the view is read-only, and what to do about it (changesModel.js
+/// accessCard).
+function accessCardEl(card) {
+  const box = el("div", "jjc-card");
+  box.append(el("strong", null, card.title), el("p", null, card.body));
+  if (card.command) {
+    const cmd = el("button", "jjc-cmd", card.command);
+    cmd.title = "Copy the command";
+    cmd.addEventListener("click", async () => {
+      await copyToClipboard(card.command);
+      toast("Copied", "ok");
+    });
+    box.append(cmd);
+  }
+  if (card.action) {
+    const go = el("button", "jjc-btn primary", card.action);
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      const root = rootPath;
+      await useJj(root);
+      go.disabled = false;
+      // Watch again: the repo has an operation log to follow now.
+      if (watchedRoot !== root) return;
+      const conn = watchedConn;
+      ensureGitWatch(null);
+      ensureGitWatch(root, conn);
+    });
+    box.append(go);
+  }
+  return box;
+}
+
+/// Show the commit box for the repo's access (CSS reads data-access: a jj
+/// workspace keeps only pull and push, a read-only repo nothing), and the
+/// index-bound buttons (stash) only where the repo has git's index.
 function paintIndexButtons() {
+  sidebar.dataset.access = gitAccess;
   const stashBtn = document.getElementById("git-stash");
   if (stashBtn) stashBtn.hidden = !canIndex().stash;
 }
@@ -746,15 +827,15 @@ let histDone = false; // git_log returned a short page — nothing further back
 let histLoading = false;
 let histBody = null; // rendered container, rebuilt by renderGitView
 
-function renderHistorySection() {
-  gitRootEl.appendChild(sectionToggle("history", histOpen, () => {
+function renderHistorySection(host = gitRootEl) {
+  host.appendChild(sectionToggle("history", histOpen, () => {
     histOpen = !histOpen;
     renderGitView();
     if (histOpen && !histCommits.length) refreshHistory();
   }));
   if (!histOpen) return void (histBody = null);
   histBody = el("div", "git-subsec");
-  gitRootEl.appendChild(histBody);
+  host.appendChild(histBody);
   renderHistoryInto();
 }
 
@@ -791,11 +872,11 @@ function commitRow(c) {
     const items = {
       revert: { label: "Revert this commit…", run: () => revertCommit(c) },
       reset: { label: "Reset to here…", run: () => resetToCommit(c) },
-      undo: { label: "Undo last operation…", run: () => undoLastOp() },
+      undo: { label: "Undo last operation", run: () => changesPanel().undo() },
     };
+    const writes = historyActions(gitAccess).map((id) => items[id]);
     showMenu(ev.clientX, ev.clientY, [
-      ...historyActions(gitVcs).map((id) => items[id]),
-      "-",
+      ...(writes.length ? [...writes, "-"] : []),
       { label: "Copy hash", run: () => copyToClipboard(c.hash) },
     ]);
   });
@@ -921,25 +1002,6 @@ async function resetToCommit(c) {
   refreshHistory();
 }
 
-/// jj's answer to reset: `jj undo`, the workspace's last operation (a
-/// commit, a rebase, a restore, …).
-async function undoLastOp() {
-  const ok = await confirmDialog({
-    title: "Undo the last jj operation?",
-    body: "Reverts this workspace's last operation (jj undo). Undo again to go further back.",
-    confirmLabel: "Undo",
-  });
-  if (!ok) return;
-  try {
-    const out = await invoke("git_undo", { path: rootPath, conn: activeConn() });
-    toast(String(out ?? "").split("\n")[0] || "Undone", "ok");
-  } catch (e) {
-    toast(e, "err"); // verbatim
-  }
-  pokeGit();
-  refreshHistory();
-}
-
 // --- Commit box -----------------------------------------------------------
 // Message, commit, pull and push at the top of the git view.
 
@@ -952,15 +1014,13 @@ const commitAmendEl = document.getElementById("git-amend");
 
 function updateCommitBox() {
   // Amending needs no staged entries — a message-only amend is legitimate.
-  // In jj any change counts (there is no index), and an amend with a blank
-  // message keeps the parent's (gitSnapshot.commitEnabled).
   const amend = !!commitAmendEl?.checked;
   // Icon-only: the verb lives in the accessible name and the tooltip.
   const verb = amend ? "Amend" : "Commit";
   commitBtn.setAttribute("aria-label", verb);
   commitBtn.title = `${verb} (⌘↵)`;
   commitBtn.disabled = !commitEnabled({
-    vcs: gitVcs, message: commitMsgEl.value, amend, entries: gitEntries,
+    message: commitMsgEl.value, amend, entries: gitEntries,
   });
   paintGitCount();
 }
@@ -1057,9 +1117,7 @@ function initCommitBox() {
       // The commit guard (pullGuard.js): behind the upstream, a modal offers
       // the merge first. Not for an amend — it rewrites a commit already on
       // this base rather than adding one.
-      // jj rebases rather than merges, and its HEAD has no upstream to be
-      // behind: no guard there.
-      if (!amend && settings().gitPullGuard && gitVcs !== "jj") {
+      if (!amend && settings().gitPullGuard) {
         const verdict = await guardCommit({ path, conn, invoke, fetchedAt: lastFetchedAt, fetchRepo });
         pokeGit(); // the fetch or merge moved refs; repaint ↓ either way
         if (verdict !== "commit") return;
@@ -1069,7 +1127,6 @@ function initCommitBox() {
           path,
           message: commitMsgEl.value.trim(),
           amend,
-          // jj: every changed path (there's no selection to narrow it).
           paths: null,
           conn,
         });
@@ -2572,9 +2629,6 @@ export function initTree() {
   paintTabs();
   onSettingsChange((changed) => {
     if (Object.values(TAB_KEYS).some((k) => k in changed)) paintTabs();
-    // A new `vcsBackend`: watching again hands it to the root's host, which
-    // re-snapshots every repo it watches under the new mode.
-    if ("vcsBackend" in changed && watchedRoot) invoke("git_status_watch", watchArgs()).catch(() => {});
   });
   // Stage everything at once — `git add -- .` via the per-path stage command.
   stageAllBtn?.addEventListener("click", (ev) => {
@@ -2716,6 +2770,7 @@ export function initTree() {
     if (sidebar.dataset.view === "sessions") return sessionsMoreMenu(ev, moreBtn);
     // In Changes the options are the git view's: stage everything, stash.
     if (sidebar.dataset.view === "git") {
+      if (gitAccess === "jj") return rootPath && changesPanel().menu(ev, moreBtn);
       const { stage, stash } = canIndex();
       const items = [
         stage && { label: "Stage all changes", run: () => rootPath && gitAction("git_stage", "."), disabled: !rootPath },

@@ -307,11 +307,6 @@ export const DEFAULTS = {
   // The commit guard (pullGuard.js): the git view's Commit stops on a modal
   // when the branch is behind its upstream, offering the merge first.
   gitPullGuard: true,
-  // Which version control a project is under (hut_core::vcs): "auto" uses
-  // jj (Jujutsu) wherever the project has a .jj directory and its host has
-  // jj 0.48 or newer, "git" never does. Sent with every status watch
-  // (tree.js), so it reaches the host that runs the project's commands.
-  vcsBackend: "auto",
   // Auto-land (autoLand.js, hut_core::land): when an agent working in a jj
   // workspace (.worktrees/<name>) finishes a turn and goes idle, land the
   // workspace on the bookmark its breadcrumb picks (the integration branch

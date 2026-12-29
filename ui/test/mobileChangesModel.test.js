@@ -148,7 +148,7 @@ test("jj has no index: one Changes group, no bulk staging, no stage or unstage o
   const g = changeGroups({ ...SNAP, vcs: "jj" });
   expect(g.map((x) => [x.id, x.title, x.count, x.bulk])).toEqual([["unstaged", "Changes", 6, null]]);
   expect(g[0].rows.every((r) => !r.staged)).toBe(true);
-  expect(rowActions(g[0].rows[0], { vcs: "jj" }).map((a) => a.id)).toEqual(["discard"]);
+  expect(rowActions(g[0].rows[0], { access: "jj" }).map((a) => a.id)).toEqual(["discard"]);
 });
 
 test("the sentence VoiceOver reads per row, in order: name, folder, status, size of change", () => {
@@ -199,4 +199,15 @@ test("Discard asks first, saying what it does: tracked files go back, an untrack
     confirm: "Delete",
   });
   expect(discardCopy(unstaged.rows[0], { vcs: "jj" }).body).toBe("keyRow.js goes back to its state in the parent change (@-). Undo can bring the edits back.");
+});
+
+test("a repo Conch only reads lists its changes in one group, with nothing to run", () => {
+  const snap = {
+    vcs: "git", access: "read-only", branch: "main", upstream: "origin/main", ahead: 2, behind: 1,
+    entries: [entry("M", "a.txt", "staged"), entry("M", "b.txt", "unstaged")],
+  };
+  expect(changeGroups(snap).map((g) => [g.title, g.count, g.bulk])).toEqual([["Changes", 2, null]]);
+  expect(rowActions(changeGroups(snap)[0].rows[0], { access: "read-only" })).toEqual([]);
+  expect(branchAction(snap)).toBeNull();
+  expect(branchAction({ ...snap, access: "legacy" })).not.toBeNull();
 });

@@ -78,39 +78,41 @@ export function snapVcs(snap) {
   return snap?.vcs === "jj" ? "jj" : "git";
 }
 
-/// The git actions that work on git's index, by what the repo is under. jj
-/// has no index to stage into and no stash: there every edit is already in
-/// the working-copy change. Everything else (discard, commit, branches,
-/// push) still works in a colocated jj repo, whose jj imports what git did.
-export function indexActions(vcs) {
-  const git = vcs !== "jj";
+/// What Conch may write in the repo (hut_core::vcs::Access): "jj" (a jj
+/// workspace), "legacy" (a git worktree of a repo that uses jj: git's own
+/// writes, until it lands), "read-only" (plain git) or "needs-jj" (a jj repo
+/// on a host without jj). A conch-server from before the field still takes
+/// git's writes, so without it a git repo is "legacy".
+export function snapAccess(snap) {
+  if (["jj", "legacy", "read-only", "needs-jj"].includes(snap?.access)) return snap.access;
+  return snapVcs(snap) === "jj" ? "jj" : "legacy";
+}
+
+/// The actions that work on git's index, by the repo's access: only where
+/// git writes. jj has no index to stage into and no stash (every edit is
+/// already in the working-copy change). "git" reads as "legacy".
+export function indexActions(access) {
+  const git = access === "legacy" || access === "git";
   return { stage: git, stash: git };
 }
 
-/// The `vcsBackend` setting as the backend takes it: "git" or "auto"
-/// (anything else, a missing key included, is auto).
-export function vcsMode(setting) {
-  return setting === "git" ? "git" : "auto";
+/// Whether anything at all may be written: discard, branches, push, pull.
+export const canWrite = (access) => access !== "read-only" && access !== "needs-jj";
+
+/// Whether the commit button can go: git commits its index, so a message
+/// and something staged (an amend needs no staged entry). A jj workspace has
+/// no commit box (changesPanel.js).
+export function commitEnabled({ message, amend, entries }) {
+  return !!String(message ?? "").trim() && (amend || (entries ?? []).some((e) => e.index));
 }
 
-/// Whether the commit button can go, by what the repo is under. git commits
-/// its index: a message and something staged (an amend needs no staged
-/// entry). jj has no index: a message and any change at all (every changed
-/// path is listed under Changes, staged or not); an amend folds `@` into
-/// `@-` and needs neither, since a blank message keeps `@-`'s
-/// (`jj squash -u`).
-export function commitEnabled({ vcs, message, amend, entries }) {
-  const msg = !!String(message ?? "").trim();
-  const list = entries ?? [];
-  if (vcs === "jj") return amend || (msg && list.length > 0);
-  return msg && (amend || list.some((e) => e.index));
-}
-
-/// A history row's context-menu actions, by what the repo is under. jj has
+/// A history row's context-menu actions, by the repo's access: none where
+/// nothing may be written. jj has
 /// no soft/mixed reset: its answer is Undo (`jj undo`), the workspace's last
 /// operation, whichever commit was right-clicked.
-export function historyActions(vcs) {
-  return vcs === "jj" ? ["revert", "undo"] : ["revert", "reset"];
+export function historyActions(access) {
+  if (!canWrite(access)) return [];
+  return access === "jj" ? ["revert", "undo"] : ["revert", "reset"];
 }
 
 /// The backend's refusal of a jj push when `@-` has no bookmark

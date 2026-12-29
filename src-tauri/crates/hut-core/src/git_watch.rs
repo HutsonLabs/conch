@@ -80,19 +80,6 @@ impl Statuses {
     /// or another) re-sends its latest snapshot, so "watch means an
     /// immediate first event" holds for every caller.
     pub fn watch(&self, client: &str, root: &str) {
-        self.watch_in(client, root, None)
-    }
-
-    /// [`Statuses::watch`], first setting this host's `vcsBackend` mode
-    /// when the client sent one. A mode that changed re-snapshots every
-    /// watched repo, so a jj workspace turns back into a git one (or the
-    /// reverse) without waiting for the poll.
-    pub fn watch_in(&self, client: &str, root: &str, mode: Option<vcs::Mode>) {
-        if mode.is_some_and(vcs::set_mode) {
-            for w in self.repos.lock_unpoisoned().values() {
-                let _ = w.tx.send(Tick::Poke);
-            }
-        }
         let mut repos = self.repos.lock_unpoisoned();
         if let Some(w) = repos.get_mut(root) {
             w.clients.insert(client.to_string());
@@ -191,7 +178,7 @@ fn poll(root: &str, rx: &mpsc::Receiver<Tick>, last: &Mutex<Option<Value>>, sink
 /// The git dir comes from `rev-parse --absolute-git-dir` because a
 /// worktree's `.git` is a pointer file. None outside a repo: the poll alone
 /// then reports the error. A jj workspace's `.jj/repo/op_heads/heads` is
-/// watched too, whatever the `vcsBackend` mode: every jj operation, from a
+/// watched too: every jj operation, from a
 /// terminal or an agent, replaces a file there.
 fn arm_git_dir_watch(root: &Path, tx: Sender<Tick>) -> Option<notify::RecommendedWatcher> {
     let out = run(root, &["rev-parse", "--absolute-git-dir"]).ok().filter(|o| o.success)?;
@@ -360,6 +347,8 @@ pub fn snapshot(root: &Path) -> Value {
         "entries": v2.entries,
         "stats": stats,
         "vcs": backend.name(),
+        "access": vcs::access(root).name(),
+        "jjOp": vcs::op_token(root),
     })
 }
 

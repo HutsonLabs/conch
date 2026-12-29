@@ -51,7 +51,7 @@ fn jj_error(args: &[&str], o: &Output) -> CoreError {
 }
 
 /// `jj <args>` in `path`; the whole output on success, `Git(stderr)` otherwise.
-fn jj(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
+pub(crate) fn jj(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
     let o = vcs::run(path, args)?;
     if o.success {
         Ok(o)
@@ -80,7 +80,7 @@ fn read(path: &Path, args: &[&str]) -> String {
 
 /// The first line jj wrote to stderr (where it reports what it did), else
 /// `fallback`.
-fn first_line(o: &Output, fallback: &str) -> String {
+pub(crate) fn first_line(o: &Output, fallback: &str) -> String {
     o.stderr
         .lines()
         .chain(o.stdout.lines())
@@ -188,10 +188,11 @@ pub fn revert(path: &Path, rev: &str) -> Result<(), CoreError> {
     jj(path, &["revert", "-r", rev, "-B", "@"]).map(drop)
 }
 
-/// Undo this workspace's last operation: `jj undo`. Returns jj's line about
+/// Undo this workspace's last operation: `jj undo`, unless that would take
+/// file edits off the disk (`crate::changes::undo`). Returns jj's line about
 /// what it undid.
 pub fn undo(path: &Path) -> Result<String, CoreError> {
-    jj(path, &["undo"]).map(|o| first_line(&o, "Undone"))
+    crate::changes::undo(path, false)
 }
 
 // --- bookmarks -----------------------------------------------------------------------

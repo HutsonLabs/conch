@@ -640,7 +640,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             client,
             arg(&a, "root")?,
             arg(&a, "conn")?,
-            arg(&a, "vcs")?,
         )?),
         "git_status_unwatch" => {
             crate::worktrees::git_status_unwatch_for_client(
@@ -787,6 +786,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "git_undo" => j(crate::worktrees::git_undo(arg(&a, "path")?, arg(&a, "conn")?)?),
+        "jj_changes" => j(crate::worktrees::jj_changes(arg(&a, "path")?, arg(&a, "conn")?)?),
+        "jj_change_diff" => j(crate::worktrees::jj_change_diff(
+            arg(&a, "path")?,
+            arg(&a, "change")?,
+            arg(&a, "file")?,
+            arg(&a, "conn")?,
+        )?),
+        "jj_change" => j(crate::worktrees::jj_change(arg(&a, "path")?, arg(&a, "action")?, arg(&a, "conn")?)?),
         "jj_land_info" => j(crate::worktrees::jj_land_info(arg(&a, "path")?, arg(&a, "conn")?)?),
         "jj_land_target_set" => j(crate::worktrees::jj_land_target_set(
             arg(&a, "path")?,

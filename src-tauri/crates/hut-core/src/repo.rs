@@ -21,8 +21,7 @@ use crate::git::{run, run_input, Output};
 use crate::vcs::{self, Backend};
 use crate::CoreError;
 
-/// Whether `path` is a jj workspace on this host, in this process's mode:
-/// then the writes below run jj (`crate::jj`) instead of git.
+/// Whether `path` is a jj workspace on this host: then the writes below run jj (`crate::jj`) instead of git.
 fn is_jj(path: &Path) -> bool {
     vcs::detect(path) == Backend::Jj
 }
@@ -242,6 +241,8 @@ pub struct ReviewBase {
     pub branch: Option<String>,
     pub head_oid: Option<String>,
     pub vcs: &'static str,
+    /// What may be written there (`vcs::Access`).
+    pub access: &'static str,
 }
 
 /// [`ReviewBase`] for `path`: staged and unstaged changes against HEAD
@@ -346,6 +347,7 @@ pub fn review_base(path: &Path, heads: Option<&[String]>) -> Result<ReviewBase, 
         branch,
         head_oid,
         vcs: backend.name(),
+        access: vcs::access(path).name(),
     })
 }
 
@@ -567,12 +569,14 @@ fn parse_blame(out: &str) -> Option<Blame> {
 
 /// Stage one path (a file, or an untracked directory).
 pub fn stage(path: &Path, file: &str) -> Result<(), CoreError> {
+    vcs::git_writable(path)?;
     git_out(path, &["add", "--", file]).map(drop)
 }
 
 /// Unstage one path. Only an unborn HEAD falls back to dropping the path
 /// from the index: with commits, `rm --cached` would untrack the file.
 pub fn unstage(path: &Path, file: &str) -> Result<(), CoreError> {
+    vcs::git_writable(path)?;
     match git_out(path, &["restore", "--staged", "--", file]) {
         Ok(_) => Ok(()),
         Err(e) if rev_exists(path, "HEAD") => Err(e),
@@ -586,12 +590,14 @@ pub fn discard(path: &Path, file: &str) -> Result<(), CoreError> {
     if is_jj(path) {
         return crate::jj::discard(path, file);
     }
+    vcs::git_writable(path)?;
     git_out(path, &["restore", "--", file]).map(drop)
 }
 
 /// Apply `patch` (one hunk with its file headers) to the index only,
 /// reversed to unstage it.
 fn apply_to_index(path: &Path, patch: &str, reverse: bool) -> Result<(), CoreError> {
+    vcs::git_writable(path)?;
     // git apply wants a final newline; hunks cut from a diff view may lack it.
     let patch = if patch.ends_with('\n') {
         patch.to_string()
@@ -634,6 +640,7 @@ pub fn commit(path: &Path, message: &str, amend: bool, paths: &[String]) -> Resu
     if is_jj(path) {
         return crate::jj::commit(path, message, amend, paths);
     }
+    vcs::git_writable(path)?;
     if amend {
         let published = run(path, &["branch", "--remotes", "--contains", "HEAD"])
             .is_ok_and(|o| o.success && !o.stdout.trim().is_empty());
@@ -670,6 +677,7 @@ pub fn revert(path: &Path, hash: &str) -> Result<(), CoreError> {
     if is_jj(path) {
         return crate::jj::revert(path, hash);
     }
+    vcs::git_writable(path)?;
     git_out(path, &["revert", "--no-edit", hash]).map(drop)
 }
 
@@ -680,6 +688,7 @@ pub fn reset(path: &Path, hash: &str, mode: &str) -> Result<(), CoreError> {
     if is_jj(path) {
         return Err(CoreError::Refused("a jj workspace has no reset; use Undo".into()));
     }
+    vcs::git_writable(path)?;
     let flag = match mode {
         "soft" => "--soft",
         "mixed" => "--mixed",
@@ -792,6 +801,7 @@ pub fn checkout(path: &Path, branch: &str) -> Result<(), CoreError> {
     if is_jj(path) {
         return crate::jj::checkout(path, branch);
     }
+    vcs::git_writable(path)?;
     if !rev_exists(path, &format!("refs/heads/{branch}"))
         && rev_exists(path, &format!("refs/remotes/{branch}"))
     {
@@ -812,6 +822,7 @@ pub fn branch_create(path: &Path, name: &str, checkout: bool) -> Result<(), Core
         // A bookmark, on @ (or @- while @ is empty); nothing to switch to.
         return crate::jj::branch_create(path, name);
     }
+    vcs::git_writable(path)?;
     let args: &[&str] = if checkout {
         &["checkout", "-b", name]
     } else {
@@ -825,6 +836,7 @@ pub fn branch_delete(path: &Path, name: &str, force: bool) -> Result<(), CoreErr
     if is_jj(path) {
         return crate::jj::branch_delete(path, name);
     }
+    vcs::git_writable(path)?;
     git_out(
         path,
         &["branch", if force { "-D" } else { "-d" }, "--", name],
@@ -837,6 +849,7 @@ pub fn branch_rename(path: &Path, from: &str, to: &str) -> Result<(), CoreError>
     if is_jj(path) {
         return crate::jj::branch_rename(path, from, to);
     }
+    vcs::git_writable(path)?;
     git_out(path, &["branch", "-m", "--", from, to]).map(drop)
 }
 
@@ -886,6 +899,7 @@ pub fn stash_push(
     message: Option<&str>,
     include_untracked: bool,
 ) -> Result<(), CoreError> {
+    vcs::git_writable(path)?;
     let mut args = vec!["stash", "push"];
     if include_untracked {
         args.push("--include-untracked");
@@ -898,12 +912,14 @@ pub fn stash_push(
 
 /// `stash apply|pop stash@{index}`.
 pub fn stash_apply(path: &Path, index: u32, pop: bool) -> Result<(), CoreError> {
+    vcs::git_writable(path)?;
     let sel = format!("stash@{{{index}}}");
     git_out(path, &["stash", if pop { "pop" } else { "apply" }, &sel]).map(drop)
 }
 
 /// `stash drop stash@{index}`.
 pub fn stash_drop(path: &Path, index: u32) -> Result<(), CoreError> {
+    vcs::git_writable(path)?;
     let sel = format!("stash@{{{index}}}");
     git_out(path, &["stash", "drop", &sel]).map(drop)
 }
@@ -926,6 +942,7 @@ pub fn pull(path: &Path) -> Result<String, CoreError> {
     if is_jj(path) {
         return crate::jj::pull(path);
     }
+    vcs::git_writable(path)?;
     git_out(path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
 }
 
@@ -950,6 +967,7 @@ pub fn merge_upstream(path: &Path) -> Result<String, CoreError> {
     if is_jj(path) {
         return Err(CoreError::Refused("a jj workspace doesn't merge its upstream; Pull rebases onto it".into()));
     }
+    vcs::git_writable(path)?;
     // No upstream (or an unborn branch): say so before anything moves.
     let up = run(path, &["rev-parse", "--verify", "--quiet", "@{u}"])?;
     if !up.success {
@@ -1023,6 +1041,7 @@ pub fn push(path: &Path, bookmark: Option<&str>) -> Result<Pushed, CoreError> {
     if is_jj(path) {
         return crate::jj::push(path, bookmark);
     }
+    vcs::git_writable(path)?;
     let direct = git_out(path, &["push"]).map(drop).or_else(|first| {
         if !first.to_string().contains("no upstream") {
             return Err(first);
@@ -1274,6 +1293,7 @@ pub fn create_worktree(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreE
     if is_jj(repo) {
         return crate::jj::create_workspace(repo, name);
     }
+    vcs::not_missing_jj(repo)?;
     let base = match slugify(name) {
         s if s.is_empty() => "task".to_string(),
         s => s,
@@ -1344,6 +1364,7 @@ pub fn remove_worktree(
     if Path::new(worktree).join(".jj").is_dir() && is_jj(Path::new(worktree)) {
         return crate::jj::remove_workspace(repo, worktree, force);
     }
+    vcs::not_missing_jj(Path::new(worktree))?;
     // The branch is looked up first: once removed, git no longer knows it.
     let branch = run(repo, &["worktree", "list", "--porcelain"])
         .ok()

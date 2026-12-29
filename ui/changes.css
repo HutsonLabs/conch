@@ -1,0 +1,107 @@
+/* The Changes panel (src/changesPanel.js): a jj workspace's stack, the other
+   workspaces and the operation log in the git view, and the card a read-only
+   repo shows there (src/tree.js accessCardEl). */
+
+/* What the commit box keeps, by the repo's access (tree.js paintIndexButtons):
+   jj commits nothing by hand, so only pull and push stay; a read-only repo
+   has neither. */
+#sidebar[data-access="jj"] :is(#git-commit-msg, #git-amend-row, #git-commit-btn, #git-stash, #git-stage-all) { display: none !important; }
+#sidebar[data-access="jj"][data-view="git"] #git-commit { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+#sidebar:is([data-access="read-only"], [data-access="needs-jj"]) :is(#git-commit, #git-stage-all) { display: none !important; }
+
+.jjc.busy { opacity: 0.6; pointer-events: none; }
+.jjc button { font-family: inherit; }
+.jjc .sp { flex: 1; }
+.jjc-err { color: var(--red); font-size: 0.6875rem; padding: 0.25rem 0.5rem; white-space: pre-wrap; }
+
+.jjc-bar { display: flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.25rem 0.5rem; flex-wrap: wrap; }
+.jjc-btn { flex: none; border: 0; border-radius: 0.4375rem; padding: 0.1875rem 0.5rem; cursor: pointer;
+  background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); font-size: 0.6875rem;
+  line-height: 1.4; }
+.jjc-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 13%, transparent); }
+.jjc-btn:disabled { opacity: 0.4; cursor: default; }
+.jjc-btn.primary { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.jjc-btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 38%, transparent); }
+.jjc :is(button, textarea):focus-visible, .jjc-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* The stack: a rail through one dot per change, @ filled in. */
+.jjc-change { position: relative; padding-left: 1.125rem; border-radius: 0.5rem; }
+.jjc-change::before { content: ""; position: absolute; left: 0.5rem; top: 0; bottom: 0; width: 1px;
+  background: var(--border-strong); }
+.jjc-change:first-child::before { top: 0.8125rem; }
+.jjc-change::after { content: ""; position: absolute; left: 0.3125rem; top: 0.625rem; width: 0.4375rem; height: 0.4375rem;
+  box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--ctp-overlay2); background: var(--bg-alt); }
+.jjc-change.current::after { border-color: var(--accent); background: var(--accent); }
+.jjc-change.conflict::after { border-color: var(--ctp-peach); }
+.jjc-change.drop { background: var(--accent-sel); box-shadow: inset 0 0 0 1px var(--accent); }
+.jjc-head { display: flex; align-items: center; gap: 0.3125rem; min-height: 1.625rem; padding-right: 0.125rem;
+  border-radius: 0.5rem; }
+.jjc-change:not(.current) > .jjc-head:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.jjc-title { display: flex; align-items: baseline; gap: 0.375rem; flex: 1; min-width: 0; border: 0; padding: 0.1875rem 0.125rem;
+  background: none; color: var(--text); text-align: left; font-size: 0.75rem; cursor: pointer; border-radius: 0.375rem; }
+.jjc-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.jjc-text.missing { color: var(--ctp-overlay1); }
+.jjc-id { flex: none; font: 0.625rem var(--font-mono); color: var(--subtext); padding-left: 0.125rem; }
+.jjc-title .jjc-id { padding-left: 0; }
+.jjc-tag { font-size: 0.6875rem; color: var(--subtext); }
+.jjc-n { flex: none; font-size: 0.625rem; color: var(--subtext); font-variant-numeric: tabular-nums; }
+.jjc-badge { flex: none; font-size: 0.5625rem; line-height: 1; padding: 0.125rem 0.3125rem; border-radius: 0.5rem;
+  border: 1px solid var(--border); color: var(--subtext); }
+.jjc-badge.conflict { color: var(--ctp-peach); border-color: var(--ctp-peach); }
+.jjc-more { flex: none; border: 0; background: none; color: var(--subtext); cursor: pointer; border-radius: 0.375rem;
+  width: 1.375rem; height: 1.25rem; padding: 0; font-size: 0.75rem; line-height: 1; }
+.jjc-more:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+.jjc-desc { display: block; box-sizing: border-box; width: calc(100% - 0.25rem); margin: 0 0 0.25rem; resize: none;
+  background: color-mix(in srgb, var(--bg) 55%, transparent); color: var(--text); border: 1px solid var(--border);
+  border-radius: 0.5rem; padding: 0.3125rem 0.4375rem; font: 0.75rem/1.45 var(--font-ui); }
+.jjc-desc::placeholder { color: var(--ctp-overlay1); }
+.jjc-files { padding-bottom: 0.25rem; }
+#sidebar .jjc-file { width: 100%; border: 0; background: none; text-align: left; font-size: 0.75rem; }
+#sidebar .jjc-file:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.jjc-base { position: relative; padding: 0.125rem 0.25rem 0.375rem 1.125rem; font-size: 0.6875rem; color: var(--subtext); }
+.jjc-base::after { content: ""; position: absolute; left: 0.3125rem; top: 0.4375rem; width: 0.4375rem; height: 0.125rem;
+  background: var(--border-strong); }
+.jjc-ghost { position: fixed; left: 0; top: 0; z-index: 9999; pointer-events: none; padding: 0.1875rem 0.5rem;
+  border-radius: 0.4375rem; background: var(--surface); color: var(--text); font: 0.75rem var(--font-ui);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.3); }
+body.jjc-dragging, body.jjc-dragging * { cursor: grabbing !important; user-select: none; }
+
+/* Workspaces and Operations, under the git view's own section headers. */
+#sidebar #git-root .jjc-sec { width: calc(100% - 1rem); border: 0; background: none; padding: 0; cursor: pointer; text-align: left;
+  display: flex; align-items: center; gap: 0.25rem; }
+#sidebar #git-root .jjc-sec:hover { color: var(--text); }
+.jjc-chev { width: 0.3125rem; height: 0.3125rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg); margin: 0 0.1875rem; }
+.jjc-sec[aria-expanded="true"] .jjc-chev { transform: rotate(45deg); }
+.jjc-lane, .jjc-op { display: flex; align-items: center; gap: 0.375rem; padding: 0.1875rem 0.5rem; font-size: 0.75rem;
+  color: var(--text); }
+.jjc-lane-words { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.jjc-lane-name, .jjc-lane-sub, .jjc-op-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jjc-lane-sub { font-size: 0.6875rem; color: var(--subtext); }
+.jjc-lane.quiet .jjc-lane-name, .jjc-op.quiet { color: var(--subtext); }
+.jjc-op-text { flex: 1; min-width: 0; }
+.jjc-op-ws { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 0.625rem; color: var(--subtext); }
+.jjc-op .gdate { flex: none; font-size: 0.625rem; color: var(--subtext); }
+.jjc-all { margin: 0.125rem 0.5rem; }
+
+/* The read-only card. */
+.jjc-card { margin: 0.25rem 0.25rem 0.625rem; padding: 0.625rem 0.75rem; border-radius: 0.75rem; font-size: 0.75rem;
+  color: var(--text); background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.jjc-card strong { font-weight: 600; }
+.jjc-card p { margin: 0.25rem 0 0.5rem; color: var(--subtext); line-height: 1.45; }
+.jjc-card .jjc-btn { font-size: 0.75rem; padding: 0.3125rem 0.75rem; font-family: inherit; }
+.jjc-cmd { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 0.4375rem; background: var(--bg);
+  color: var(--text); font: 0.6875rem var(--font-mono); padding: 0.25rem 0.5rem; cursor: copy; text-align: left;
+  white-space: normal; }
+
+/* File choice in the split and move dialogs. */
+.jjc-pick { max-height: 40vh; overflow-y: auto; margin: 0.5rem 0; }
+.jjc-pick-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.1875rem 0; font-size: 0.75rem; overflow-wrap: anywhere; }
+.jjc-pick-row input { accent-color: var(--accent); margin: 0; flex: none; }
+
+/* A finger needs more than a pointer does. */
+html.mobile .jjc-head { min-height: 2.5rem; }
+html.mobile .jjc-change::after { top: 1.0625rem; }
+html.mobile .jjc-more { width: 2.5rem; height: 2.5rem; }
+html.mobile .jjc-btn { padding: 0.5rem 0.75rem; font-size: 0.8125rem; }

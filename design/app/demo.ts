@@ -22,6 +22,7 @@
 // (claude_mods_list / claude_mods_set, in memory, the shape src-tauri's
 // answers), and the shell's `claude mods` list follows. Its host picker lists
 // This Mac and the connected servers (studio, box), each with mods of its own.
+import { jjCommands, jjSnapshot } from "./jj.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
@@ -139,7 +140,7 @@ const DEMO_CHANGES = [
 ];
 function snapshot() {
   const branch = git("rev-parse", "--abbrev-ref", "HEAD").trim() || "main";
-  return { branch, upstream: `origin/${branch}`, ahead: 2, behind: 0, entries: DEMO_CHANGES };
+  return { branch, upstream: `origin/${branch}`, ahead: 2, behind: 0, entries: DEMO_CHANGES, ...jjSnapshot() };
 }
 
 // git log as worktrees.rs LOG_FIELDS parses it.
@@ -644,7 +645,12 @@ export function backend(ctx: Ctx) {
       setTimeout(() => ctx.emit("git://status", { root: root ?? REPO, snapshot: snap }), 50);
       return snap;
     },
-    git_status_poke: () => null,
+    // The poke answers here, unlike the rest: a jj edit moves the stack.
+    git_status_poke: ({ root, conn }) => {
+      if (!conn) ctx.emit("git://status", { root: root ?? REPO, snapshot: snapshot() });
+      return null;
+    },
+    ...jjCommands,
     git_status_unwatch: () => null,
     git_branches: (a) => a.conn ? W.git_branches(a) : ({ local: [{ name: "main", current: true }, { name: "feat/ios" }, { name: "spaces-runners" }], remote: [] }),
     git_log: ({ limit = 50, skip = 0 }) => logOf(["-n", String(limit), "--skip", String(skip)]),

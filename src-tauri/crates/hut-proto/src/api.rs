@@ -168,6 +168,9 @@ pub fn example(name: &str) -> Option<&'static str> {
         "git_status" | "git_diff_stat" | "git_branches" | "git_stash_list" | "git_fetch" | "git_undo"
         | "git_submodule_status" => r#"{"path": "~/src/app"}"#,
         "git_push" => r#"{"path": "~/src/app", "bookmark": null}"#,
+        "jj_changes" => r#"{"path": "~/src/app"}"#,
+        "jj_change_diff" => r#"{"path": "~/src/app", "change": "kxqpwvmz", "file": null}"#,
+        "jj_change" => r#"{"path": "~/src/app", "action": {"op": "describe", "change": "kxqpwvmz", "message": "fix: the parser"}}"#,
         "jj_land_info" => r#"{"path": "~/src/app/.worktrees/fix-parser"}"#,
         "jj_land_target_set" => r#"{"path": "~/src/app/.worktrees/fix-parser", "target": "feat/parser"}"#,
         "jj_land" => r#"{"path": "~/src/app/.worktrees/fix-parser", "auto": false, "onto": null, "claude": true}"#,
@@ -193,7 +196,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         "git_stash_push" => r#"{"path": "~/src/app", "message": "wip", "includeUntracked": false}"#,
         "git_stash_apply" => r#"{"path": "~/src/app", "index": 0, "pop": true}"#,
         "git_stash_drop" => r#"{"path": "~/src/app", "index": 0}"#,
-        "git_status_watch" => r#"{"root": "~/src/app", "clientId": "tab-1", "vcs": "auto"}"#,
+        "git_status_watch" => r#"{"root": "~/src/app", "clientId": "tab-1"}"#,
         "git_status_unwatch" => r#"{"root": "~/src/app", "clientId": "tab-1"}"#,
         "git_status_poke" => r#"{"root": "~/src/app"}"#,
         "list_worktrees" => r#"{"repoPath": "~/src/app"}"#,

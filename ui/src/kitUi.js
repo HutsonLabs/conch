@@ -106,6 +106,9 @@ function offerJj(path, status) {
   });
 }
 
+/// "Use jj" from the git view's read-only card.
+export const useJj = (root) => adopt(root);
+
 async function adopt(root) {
   try {
     const r = await invoke("kit_jj_adopt", { path: root });

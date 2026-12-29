@@ -269,6 +269,13 @@ fn review_base_on_an_unborn_head() {
 
 // --- the commit guard: incoming commits and the merge that keeps the index ------------
 
+/// Turn the repo at the cwd into a git worktree, with no `.jj` of its own, of a repo that uses jj
+/// (`../host`): the one kind of checkout git may still write in (`vcs::Access::Legacy`).
+const LEGACY_WORKTREE: &str = r#"mkdir ../host ../host/.jj && sha=$(git rev-parse HEAD) && mv .git ../host/.git \
+    && w=../host/.git/worktrees/wt && mkdir -p $w && mv ../host/.git/index $w/index && mv ../host/.git/HEAD $w/HEAD \
+    && echo $sha > ../host/.git/HEAD && echo ../.. > $w/commondir && echo "$PWD/.git" > $w/gitdir \
+    && echo "gitdir: $(cd $w && pwd)" > .git"#;
+
 /// `up` with a.txt and b.txt, cloned to `me` (with an identity of its own,
 /// for the merge commit hut-core makes outside `sh`'s env), then one commit
 /// upstream that touches only a.txt and has been fetched.
@@ -282,6 +289,7 @@ fn behind_clone() -> (TempDir, std::path::PathBuf) {
          && cd up && printf 'a2\\n' >> a.txt && git commit -q -am upstream-change && cd ../me && git fetch -q",
     );
     let me = t.path().join("me");
+    sh(&me, LEGACY_WORKTREE);
     (t, me)
 }
 
@@ -336,13 +344,31 @@ fn merge_upstream_aborts_a_conflicted_merge() {
     let err = hut_core::repo::merge_upstream(&me).unwrap_err().to_string();
     assert!(err.contains("CONFLICT") && err.contains("aborted"), "{err}");
     assert_eq!(sh(&me, "git rev-parse HEAD"), head);
-    assert!(!me.join(".git/MERGE_HEAD").exists());
+    assert!(!sh(&me, "ls $(git rev-parse --git-dir)").contains("MERGE_HEAD"));
     assert_eq!(sh(&me, "git diff --cached --name-only"), "b.txt\n");
 }
 
 #[test]
 fn merge_upstream_without_an_upstream_is_refused() {
-    let t = committed();
-    let err = hut_core::repo::merge_upstream(t.path()).unwrap_err().to_string();
+    let (t, me) = behind_clone();
+    sh(&me, "git branch --unset-upstream");
+    let err = hut_core::repo::merge_upstream(&me).unwrap_err().to_string();
     assert!(err.contains("no upstream"), "{err}");
+    drop(t);
+}
+
+/// A plain git repo is read-only in the app; the refusal says what to do.
+#[test]
+fn a_plain_git_repo_refuses_writes() {
+    let t = committed();
+    let head = sh(t.path(), "git rev-parse HEAD");
+    for r in [
+        hut_core::repo::commit(t.path(), "x", true, &[]).map(drop),
+        hut_core::repo::merge_upstream(t.path()).map(drop),
+        hut_core::repo::branch_create(t.path(), "b", false).map(drop),
+        hut_core::repo::discard(t.path(), "a.txt").map(drop),
+    ] {
+        assert_eq!(r.unwrap_err().to_string(), hut_core::vcs::READ_ONLY);
+    }
+    assert_eq!(sh(t.path(), "git rev-parse HEAD"), head);
 }

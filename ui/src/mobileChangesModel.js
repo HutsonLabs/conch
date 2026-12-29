@@ -1,3 +1,5 @@
+import { canWrite, indexActions, snapAccess } from "./gitSnapshot.js";
+
 // A project's Changes on the iPhone (design/iphone/project.html C;
 // design/plans/iphone-redesign.md §3 "Project C", PJ3), as data: pure, no
 // DOM, no invoke. mobileProjectChanges.js draws it.
@@ -51,7 +53,7 @@ export function upstreamModel(snap) {
 /// to do in one tap: in step, no upstream, detached, mid-operation, or a
 /// repo the status service can't read. `steps` are the invokes, in order.
 export function branchAction(snap) {
-  if (!snap?.branch || !snap.upstream || snap.op || snap.error) return null;
+  if (!snap?.branch || !snap.upstream || snap.op || snap.error || !canWrite(snapAccess(snap))) return null;
   const a = snap.ahead ?? 0;
   const b = snap.behind ?? 0;
   if (b) {
@@ -125,7 +127,8 @@ export function changeGroups(snap) {
   const entries = snap?.entries ?? [];
   if (!entries.length) return [];
   const stats = new Map((snap?.stats?.files ?? []).map((f) => [f.path, f]));
-  if (snap?.vcs === "jj") {
+  // One list where there is no staging: jj, and a repo Conch only reads.
+  if (!indexActions(snapAccess(snap)).stage) {
     const rows = entries.map((e) => rowOf(e, e.work || e.index || e.status, false, stats));
     return [{ id: "unstaged", title: "Changes", count: rows.length, bulk: null, rows }];
   }
@@ -155,13 +158,13 @@ export function rowLabel(r) {
 
 /// A row's actions, in the order the swipe reveals them (the first is what
 /// a full swipe runs). VoiceOver gets the same, as buttons in the row.
-export function rowActions(r, { vcs = "git" } = {}) {
-  if (r.conflicted) return [];
+export function rowActions(r, { access = "legacy" } = {}) {
+  if (r.conflicted || !canWrite(access)) return [];
   const discard = {
     id: "discard", title: r.untracked ? "Delete" : "Discard",
     label: r.untracked ? `Delete ${r.name}` : `Discard changes to ${r.name}`, destructive: true,
   };
-  if (vcs === "jj") return [discard];
+  if (!indexActions(access).stage) return [discard];
   if (r.staged) return [{ id: "unstage", title: "Unstage", label: `Unstage ${r.name}`, cmd: "git_unstage" }];
   return [{ id: "stage", title: "Stage", label: `Stage ${r.name}`, cmd: "git_stage" }, discard];
 }

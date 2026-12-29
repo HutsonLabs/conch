@@ -3,7 +3,7 @@
 // these folds wrong would corrupt every git readout at once.
 import { describe, expect, test } from "bun:test";
 import {
-  snapshotMaps, rollUpDirStats, bannerFor, isNotRepo, aheadBehind, snapVcs, indexActions, vcsMode,
+  snapshotMaps, rollUpDirStats, bannerFor, isNotRepo, aheadBehind, snapVcs, snapAccess, indexActions, canWrite,
   commitEnabled, historyActions, needsBookmark, pushNameProblem,
 } from "../src/gitSnapshot.js";
 
@@ -110,17 +110,18 @@ describe("vcs", () => {
     expect(snapVcs(null)).toBe("git");
   });
 
-  test("jj hides staging and stashes; git keeps them", () => {
-    expect(indexActions("jj")).toEqual({ stage: false, stash: false });
-    expect(indexActions("git")).toEqual({ stage: true, stash: true });
-    expect(indexActions(snapVcs(undefined))).toEqual({ stage: true, stash: true });
+  test("access is the snapshot's; an older server's git repo still takes writes", () => {
+    for (const a of ["jj", "legacy", "read-only", "needs-jj"]) expect(snapAccess({ vcs: "git", access: a })).toBe(a);
+    expect(snapAccess({ vcs: "jj" })).toBe("jj");
+    expect(snapAccess({ vcs: "git" })).toBe("legacy");
+    expect(snapAccess({ access: "sudo" })).toBe("legacy");
+    expect(snapAccess(null)).toBe("legacy");
   });
 
-  test("the setting goes to the backend as auto or git", () => {
-    expect(vcsMode("git")).toBe("git");
-    expect(vcsMode("auto")).toBe("auto");
-    expect(vcsMode(undefined)).toBe("auto");
-    expect(vcsMode("jj")).toBe("auto");
+  test("only a git worktree an adopted repo still has gets staging and stashes", () => {
+    expect(indexActions("legacy")).toEqual({ stage: true, stash: true });
+    for (const a of ["jj", "read-only", "needs-jj"]) expect(indexActions(a)).toEqual({ stage: false, stash: false });
+    expect(["jj", "legacy", "read-only", "needs-jj"].map(canWrite)).toEqual([true, true, false, false]);
   });
 });
 
@@ -128,26 +129,19 @@ describe("commitEnabled", () => {
   const staged = [entry("a.txt", "M", { index: "M", work: "" })];
   const unstaged = [entry("b.txt", "M")];
   test("git needs a message and something staged, unless amending", () => {
-    expect(commitEnabled({ vcs: "git", message: "x", amend: false, entries: staged })).toBe(true);
-    expect(commitEnabled({ vcs: "git", message: "x", amend: false, entries: unstaged })).toBe(false);
-    expect(commitEnabled({ vcs: "git", message: " ", amend: false, entries: staged })).toBe(false);
-    expect(commitEnabled({ vcs: "git", message: "x", amend: true, entries: [] })).toBe(true);
-    expect(commitEnabled({ vcs: "git", message: "", amend: true, entries: [] })).toBe(false);
-  });
-  test("jj needs a message and any change; an amend needs neither", () => {
-    expect(commitEnabled({ vcs: "jj", message: "x", amend: false, entries: unstaged })).toBe(true);
-    expect(commitEnabled({ vcs: "jj", message: "x", amend: false, entries: staged })).toBe(true);
-    expect(commitEnabled({ vcs: "jj", message: "x", amend: false, entries: [] })).toBe(false);
-    expect(commitEnabled({ vcs: "jj", message: "", amend: false, entries: unstaged })).toBe(false);
-    expect(commitEnabled({ vcs: "jj", message: "", amend: true, entries: [] })).toBe(true);
+    expect(commitEnabled({ message: "x", amend: false, entries: staged })).toBe(true);
+    expect(commitEnabled({ message: "x", amend: false, entries: unstaged })).toBe(false);
+    expect(commitEnabled({ message: " ", amend: false, entries: staged })).toBe(false);
+    expect(commitEnabled({ message: "x", amend: true, entries: [] })).toBe(true);
+    expect(commitEnabled({ message: "", amend: true, entries: [] })).toBe(false);
   });
 });
 
 describe("historyActions", () => {
   test("git offers reset, jj offers undo in its place", () => {
-    expect(historyActions("git")).toEqual(["revert", "reset"]);
+    expect(historyActions("legacy")).toEqual(["revert", "reset"]);
     expect(historyActions("jj")).toEqual(["revert", "undo"]);
-    expect(historyActions(undefined)).toEqual(["revert", "reset"]);
+    expect(historyActions("read-only")).toEqual([]);
   });
 });
 

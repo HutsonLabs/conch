@@ -15,7 +15,7 @@ import {
 } from "./anchors.js";
 import { remoteStatus, onIncidentsChange } from "./remoteUi.js";
 import { serverMark, localMark, paintMark } from "./serverUi.js";
-import { aheadBehind, snapVcs, indexActions } from "./gitSnapshot.js";
+import { aheadBehind, snapVcs, snapAccess, indexActions, canWrite } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
@@ -228,7 +228,7 @@ function paintStats() {
 /// only behind. Diverged has no one-click answer (the pull is ff-only and a
 /// push would be rejected), so that one still opens the git view.
 function syncAction(snap) {
-  if (!snap?.upstream) return null;
+  if (!snap?.upstream || !canWrite(snapAccess(snap))) return null;
   const a = snap.ahead ?? 0;
   const b = snap.behind ?? 0;
   if (a && !b) return "push";
@@ -530,7 +530,9 @@ function buildBranchMenu(menu, path, conn, br) {
   // reruns the original operation after the stash lands. Not in a jj
   // workspace, which has no stash: there the refusal is just shown.
   const jj = snapVcs(activeSnap) === "jj";
-  const canStash = indexActions(snapVcs(activeSnap)).stash;
+  const canStash = indexActions(snapAccess(activeSnap)).stash;
+  // A plain git repo (or a jj one without jj) lists its branches, no more.
+  const writable = canWrite(snapAccess(activeSnap));
   const dirtyCheckout = (msg) =>
     canStash && /overwritten by checkout|commit your changes or stash/i.test(msg);
   async function stashAndRetry(label, msg, retry) {
@@ -553,7 +555,7 @@ function buildBranchMenu(menu, path, conn, br) {
 
   async function checkout(name, isCurrent) {
     closeMenus();
-    if (isCurrent) return;
+    if (isCurrent || !writable) return;
     try {
       await invoke("git_checkout", { path, branch: name, conn });
       // jj starts a new change on the bookmark (jj new).
@@ -670,6 +672,7 @@ function buildBranchMenu(menu, path, conn, br) {
     // repaint the world through toasts + the status event.
     e.preventDefault();
     e.stopPropagation();
+    if (!writable) return;
     showMenu(e.clientX, e.clientY, [
       { label: "Rename…", run: () => renameBranch(b) },
       { label: "Delete…", danger: true, run: () => deleteBranch(b) },
@@ -686,7 +689,7 @@ function buildBranchMenu(menu, path, conn, br) {
   menu.appendChild(filter);
 
   const actionsRow = div("bm-actions");
-  actionsRow.appendChild(mkBtn(jj ? "New bookmark…" : "New branch…", "bm-item", () => newBranchForm()));
+  if (writable) actionsRow.appendChild(mkBtn(jj ? "New bookmark…" : "New branch…", "bm-item", () => newBranchForm()));
   const fetchBtn = mkBtn("Fetch", "bm-item", async () => {
     if (fetchBtn.classList.contains("busy")) return;
     fetchBtn.classList.add("busy");
@@ -727,7 +730,7 @@ function buildBranchMenu(menu, path, conn, br) {
     const more = mkBtn("⋯", "bm-more", (e) => branchOps(b, e));
     more.title = "Rename / delete";
     more.setAttribute("aria-label", `Branch actions for ${b.name}`);
-    row.appendChild(more);
+    if (writable) row.appendChild(more);
     row.addEventListener("contextmenu", (e) => branchOps(b, e));
     return row;
   }
@@ -736,7 +739,7 @@ function buildBranchMenu(menu, path, conn, br) {
     const btn = mkBtn("", "bm-name remote", () => checkout(name, false));
     btn.appendChild(el("span", "bm-check", ""));
     btn.appendChild(el("span", "bm-label", name));
-    btn.title = `Check out ${name} as a local tracking branch`;
+    btn.title = writable ? `Check out ${name} as a local tracking branch` : name;
     const row = div("bm-row");
     row.appendChild(btn);
     return row;

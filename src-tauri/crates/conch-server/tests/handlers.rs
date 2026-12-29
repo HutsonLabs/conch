@@ -192,10 +192,12 @@ struct Case {
     check: Check,
     /// Runs only where jj is installed (its setup makes a jj repo).
     jj: bool,
+    /// Runs in a [`LEGACY_WORKTREE`]: a write a plain git repo refuses.
+    legacy: bool,
 }
 
 fn case(cmd: &'static str, args: impl Fn(&Path) -> Value + 'static) -> Case {
-    Case { cmd, setup: "", args: Box::new(args), check: Box::new(|_, _| {}), jj: false }
+    Case { cmd, setup: "", args: Box::new(args), check: Box::new(|_, _| {}), jj: false, legacy: false }
 }
 
 /// Whether this host has a jj the server will use.
@@ -204,6 +206,11 @@ fn jj_installed() -> bool {
 }
 
 impl Case {
+    fn legacy(mut self) -> Case {
+        self.legacy = true;
+        self
+    }
+
     fn needs_jj(mut self) -> Self {
         self.jj = true;
         self
@@ -229,11 +236,27 @@ const JJ_WORKSPACE: &str = "printf '/.worktrees/\\n' >> .git/info/exclude \
     && jj git init --colocate >/dev/null 2>&1 && mkdir -p .worktrees \
     && jj workspace add --colocate -r main --name w .worktrees/w >/dev/null 2>&1";
 
+/// Turn the repo at the cwd into a git worktree, with no `.jj` of its own, of a repo that uses jj
+/// (`../host`): the one kind of checkout git may still write in (`vcs::Access::Legacy`).
+const LEGACY_WORKTREE: &str = r#"mkdir ../host ../host/.jj && sha=$(git rev-parse HEAD) && mv .git ../host/.git \
+    && w=../host/.git/worktrees/wt && mkdir -p $w && mv ../host/.git/index $w/index && mv ../host/.git/HEAD $w/HEAD \
+    && echo $sha > ../host/.git/HEAD && echo ../.. > $w/commondir && echo "$PWD/.git" > $w/gitdir \
+    && echo "gitdir: $(cd $w && pwd)" > .git"#;
+
 /// [`JJ_WORKSPACE`] with one described change in it.
 const JJ_WORKSPACE_WITH_WORK: &str = "printf '/.worktrees/\\n' >> .git/info/exclude \
     && jj git init --colocate >/dev/null 2>&1 && mkdir -p .worktrees \
     && jj workspace add --colocate -r main --name w .worktrees/w >/dev/null 2>&1 \
     && cd .worktrees/w && echo w > w.txt && jj commit -m 'w: a file' >/dev/null 2>&1";
+
+/// Two described changes above `main`, and an empty `@`.
+const JJ_STACK: &str = "git stash -q -u && jj git init --colocate >/dev/null 2>&1 \
+    && echo one > 1.txt && jj commit -m first >/dev/null 2>&1 && echo two > 2.txt && jj commit -m second >/dev/null 2>&1";
+
+/// The change id of `rev`.
+fn change(r: &Path, rev: &str) -> String {
+    sh(r, &format!("jj --ignore-working-copy log -r {rev} --no-graph -T change_id")).trim().to_string()
+}
 
 /// A case for every command the cap table routes to fs, search or git.
 /// Each succeeds on the seeded repo; mutations are checked on the host.
@@ -319,25 +342,41 @@ fn cases() -> Vec<Case> {
             .check(|_, v| assert_eq!(v, &json!(false))),
         case("list_worktrees", |r| json!({ "repoPath": p(r) })),
         // ---- git: mutations
-        case("git_stage", |r| json!({ "path": p(r), "file": "new.txt" }))
+        case("git_stage", |r| json!({ "path": p(r), "file": "new.txt" })).legacy()
             .check(|r, _| assert!(git_out(r, "diff --cached --name-only").contains("new.txt"))),
-        case("git_unstage", |r| json!({ "path": p(r), "file": "staged.txt" }))
+        case("git_unstage", |r| json!({ "path": p(r), "file": "staged.txt" })).legacy()
             .check(|r, _| assert!(!git_out(r, "diff --cached --name-only").contains("staged.txt"))),
-        case("git_stage_hunk", |r| json!({ "path": p(r), "patch": git_out(r, "diff -- README.md") }))
+        case("git_stage_hunk", |r| json!({ "path": p(r), "patch": git_out(r, "diff -- README.md") })).legacy()
             .check(|r, _| assert!(git_out(r, "diff --cached --name-only").contains("README.md"))),
-        case("git_unstage_hunk", |r| json!({ "path": p(r), "patch": git_out(r, "diff --cached -- staged.txt") }))
+        case("git_unstage_hunk", |r| json!({ "path": p(r), "patch": git_out(r, "diff --cached -- staged.txt") })).legacy()
             .check(|r, _| assert!(!git_out(r, "diff --cached --name-only").contains("staged.txt"))),
-        case("git_discard", |r| json!({ "path": p(r), "file": "README.md" }))
+        case("git_discard", |r| json!({ "path": p(r), "file": "README.md" })).legacy()
             .check(|r, _| assert_eq!(std::fs::read_to_string(r.join("README.md")).unwrap(), "# fixture repo\n")),
-        case("git_commit", |r| json!({ "path": p(r), "message": "from the server", "amend": false }))
+        case("git_commit", |r| json!({ "path": p(r), "message": "from the server", "amend": false })).legacy()
             .check(|r, _| assert_eq!(git_out(r, "log -1 --format=%s").trim(), "from the server")),
-        case("git_revert", |r| json!({ "path": p(r), "hash": git_out(r, "rev-parse HEAD").trim() }))
+        case("git_revert", |r| json!({ "path": p(r), "hash": git_out(r, "rev-parse HEAD").trim() })).legacy()
             .setup("git stash -q && printf 'r\\n' > r.txt && git add r.txt && git commit -qm r")
             .check(|r, _| assert!(!r.join("r.txt").exists())),
         case("git_undo", |r| json!({ "path": p(r) }))
             .setup("jj git init --colocate >/dev/null 2>&1 && jj describe -m undo-me >/dev/null 2>&1")
             .needs_jj()
             .check(|r, _| assert!(!sh(r, "jj --ignore-working-copy log -r @ --no-graph -T description").contains("undo-me"))),
+        case("jj_changes", |r| json!({ "path": p(r) })).setup(JJ_STACK).needs_jj().check(|_, v| {
+            let subjects: Vec<_> = v["stack"].as_array().unwrap().iter().map(|c| c["description"].clone()).collect();
+            assert_eq!(subjects, [json!(""), json!("second"), json!("first")], "{v}");
+            assert_eq!(v["stack"][1]["files"], json!([{ "status": "A", "path": "2.txt" }]), "{v}");
+            assert!(v["ops"].as_array().is_some_and(|o| !o.is_empty()), "{v}");
+        }),
+        case("jj_change_diff", |r| json!({ "path": p(r), "change": change(r, "@-"), "file": "2.txt" }))
+            .setup(JJ_STACK)
+            .needs_jj()
+            .check(|_, v| assert!(v.as_str().is_some_and(|d| d.contains("+two")), "{v}")),
+        case("jj_change", |r| {
+            json!({ "path": p(r), "action": { "op": "squash", "change": change(r, "@-"), "message": "both" } })
+        })
+        .setup(JJ_STACK)
+        .needs_jj()
+        .check(|r, _| assert_eq!(sh(r, "jj --ignore-working-copy log -r @- --no-graph -T description").trim(), "both")),
         case("jj_land_info", |r| json!({ "path": p(&r.join(".worktrees/w")) }))
             .setup(JJ_WORKSPACE)
             .needs_jj()
@@ -357,28 +396,28 @@ fn cases() -> Vec<Case> {
                 assert_eq!(v["outcome"], "landed", "{v}");
                 assert_eq!(git_out(r, "show main:w.txt").trim(), "w");
             }),
-        case("git_reset", |r| json!({ "path": p(r), "hash": git_out(r, "rev-parse HEAD~1").trim(), "mode": "soft" }))
+        case("git_reset", |r| json!({ "path": p(r), "hash": git_out(r, "rev-parse HEAD~1").trim(), "mode": "soft" })).legacy()
             .setup("git commit -qm second")
             .check(|r, _| assert_eq!(git_out(r, "rev-list --count HEAD").trim(), "1")),
-        case("git_checkout", |r| json!({ "path": p(r), "branch": "feature" }))
+        case("git_checkout", |r| json!({ "path": p(r), "branch": "feature" })).legacy()
             .check(|r, _| assert_eq!(git_out(r, "rev-parse --abbrev-ref HEAD").trim(), "feature")),
-        case("git_branch_create", |r| json!({ "path": p(r), "name": "made", "checkout": false }))
+        case("git_branch_create", |r| json!({ "path": p(r), "name": "made", "checkout": false })).legacy()
             .check(|r, _| assert!(git_out(r, "branch --list made").contains("made"))),
-        case("git_branch_delete", |r| json!({ "path": p(r), "name": "feature", "force": false }))
+        case("git_branch_delete", |r| json!({ "path": p(r), "name": "feature", "force": false })).legacy()
             .check(|r, _| assert!(git_out(r, "branch --list feature").trim().is_empty())),
-        case("git_branch_rename", |r| json!({ "path": p(r), "from": "feature", "to": "renamed" }))
+        case("git_branch_rename", |r| json!({ "path": p(r), "from": "feature", "to": "renamed" })).legacy()
             .check(|r, _| assert!(git_out(r, "branch --list renamed").contains("renamed"))),
-        case("git_stash_push", |r| json!({ "path": p(r), "message": "parked", "includeUntracked": false }))
+        case("git_stash_push", |r| json!({ "path": p(r), "message": "parked", "includeUntracked": false })).legacy()
             .check(|r, _| assert!(git_out(r, "stash list").contains("parked"))),
-        case("git_stash_apply", |r| json!({ "path": p(r), "index": 0, "pop": true }))
+        case("git_stash_apply", |r| json!({ "path": p(r), "index": 0, "pop": true })).legacy()
             .setup("git stash -q")
             .check(|r, _| assert!(git_out(r, "stash list").trim().is_empty())),
-        case("git_stash_drop", |r| json!({ "path": p(r), "index": 0 }))
+        case("git_stash_drop", |r| json!({ "path": p(r), "index": 0 })).legacy()
             .setup("git stash -q")
             .check(|r, _| assert!(git_out(r, "stash list").trim().is_empty())),
         case("git_fetch", |r| json!({ "path": p(r) })),
-        case("git_pull", |r| json!({ "path": p(r) })),
-        case("git_push", |r| json!({ "path": p(r) }))
+        case("git_pull", |r| json!({ "path": p(r) })).legacy(),
+        case("git_push", |r| json!({ "path": p(r) })).legacy()
             .setup("git commit -qm pushed")
             .check(|r, _| {
                 assert_eq!(git_out(r, "rev-parse HEAD"), git_out(&r.join("../origin.git"), "rev-parse main"))
@@ -427,6 +466,9 @@ fn every_fs_search_and_git_command_is_served() {
             continue;
         }
         let repo = server.repo(&format!("c{n}"));
+        if c.legacy {
+            sh(&repo, LEGACY_WORKTREE);
+        }
         if !c.setup.is_empty() {
             sh(&repo, c.setup);
         }
@@ -443,6 +485,23 @@ fn every_fs_search_and_git_command_is_served() {
     }
     ping_ok(&mut server.link, &mut server.s);
     assert!(failed.is_empty(), "{} of {} commands not served:\n{}", failed.len(), served_now().len(), failed.join("\n"));
+}
+
+/// A plain git repo is read-only: every write is refused, saying why, and
+/// changes nothing.
+#[test]
+fn a_plain_git_repo_refuses_every_write() {
+    let mut server = Server::start();
+    let repo = server.repo("plain");
+    sh(&repo, "git commit -qm second");
+    let state = |r: &Path| (git_out(r, "status --porcelain"), git_out(r, "for-each-ref"), git_out(r, "symbolic-ref HEAD"));
+    let before = state(&repo);
+    for c in cases().into_iter().filter(|c| c.legacy) {
+        let args = (c.args)(&repo);
+        let e = server.call(c.cmd, args).expect_err(c.cmd);
+        assert!(format!("{e:?}").contains("only reads plain git repos"), "{}: {e:?}", c.cmd);
+    }
+    assert_eq!(state(&repo), before);
 }
 
 #[test]

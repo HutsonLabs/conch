@@ -7,10 +7,12 @@
 // bookmarks on `@-`, else its short change id) and which of git's writes make
 // sense at all (nothing is staged in jj, and there is no stash).
 //
-// A workspace uses jj iff `<workspace root>/.jj` is a directory, jj 0.48 or
-// newer is on this host's PATH, and the user's `vcsBackend` setting isn't
-// "git" ([`Mode`]). Each workspace is checked on its own: a jj workspace
-// (`.worktrees/<name>`) has its own `.jj` beside its own `.git` pointer file.
+// A workspace uses jj iff `<workspace root>/.jj` is a directory and jj 0.48 or
+// newer is on this host's PATH. Each workspace is checked on its own: a jj
+// workspace (`.worktrees/<name>`) has its own `.jj` beside its own `.git`
+// pointer file. What the app may write there is [`access`]: jj writes in a jj
+// workspace, git writes only in a git worktree an adopted repo still has,
+// and nothing in a plain git repo.
 //
 // jj snapshots the working copy into `@` on every command, and every
 // snapshot is an operation in the op log. A poll runs every few seconds, so
@@ -20,7 +22,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -64,48 +65,6 @@ impl Backend {
     }
 }
 
-/// The user's `vcsBackend` setting: `Auto` uses jj wherever `.jj` exists,
-/// `Git` never does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Auto,
-    Git,
-}
-
-impl Mode {
-    /// The setting's value: "git" is `Git`, anything else (missing, "auto",
-    /// a value from a newer build) is `Auto`.
-    pub fn parse(s: &str) -> Mode {
-        if s.eq_ignore_ascii_case("git") {
-            Mode::Git
-        } else {
-            Mode::Auto
-        }
-    }
-}
-
-/// This process's mode: 0 Auto, 1 Git. One per host: the app's for local
-/// workspaces, each conch-server's for its own.
-static MODE: AtomicU8 = AtomicU8::new(0);
-
-/// Set this process's mode (the window sends its `vcsBackend` setting with
-/// `git_status_watch`). Returns whether it changed.
-pub fn set_mode(mode: Mode) -> bool {
-    let v = match mode {
-        Mode::Auto => 0,
-        Mode::Git => 1,
-    };
-    MODE.swap(v, Ordering::Relaxed) != v
-}
-
-/// This process's mode.
-pub fn mode() -> Mode {
-    match MODE.load(Ordering::Relaxed) {
-        1 => Mode::Git,
-        _ => Mode::Auto,
-    }
-}
-
 // --- detection -----------------------------------------------------------------------
 
 /// The workspace `path` is in: the nearest ancestor (or `path` itself)
@@ -122,28 +81,113 @@ pub fn has_jj_dir(root: &Path) -> bool {
     root.join(".jj").is_dir()
 }
 
-/// [`detect`] with the mode and the probe given: jj iff `mode` allows it,
-/// jj is usable, and `path`'s workspace root holds a `.jj` directory.
-pub fn detect_with(path: &Path, mode: Mode, jj_usable: bool) -> Backend {
-    if mode == Mode::Git || !jj_usable {
-        return Backend::Git;
-    }
+/// [`detect`] with the probe given: jj iff jj is usable and `path`'s
+/// workspace root holds a `.jj` directory.
+pub fn detect_with(path: &Path, jj_usable: bool) -> Backend {
     match workspace_root(path) {
-        Some(root) if has_jj_dir(&root) => Backend::Jj,
+        Some(root) if has_jj_dir(&root) && jj_usable => Backend::Jj,
         _ => Backend::Git,
     }
 }
 
-/// Which version control `path`'s workspace is under, on this host and in
-/// this process's mode. The `.jj` check comes first, so a plain git repo
-/// never pays for the jj probe.
+/// Which version control `path`'s workspace is under, on this host. The
+/// `.jj` check comes first, so a plain git repo never pays for the jj probe.
 pub fn detect(path: &Path) -> Backend {
-    if mode() == Mode::Git {
-        return Backend::Git;
-    }
     match workspace_root(path) {
         Some(root) if has_jj_dir(&root) && jj_available() => Backend::Jj,
         _ => Backend::Git,
+    }
+}
+
+// --- what may be written -----------------------------------------------------------
+
+/// What the app may do to the workspace a path is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// A jj workspace: every write is jj's.
+    Jj,
+    /// A `.jj` directory, but no usable jj on this host: read-only, since
+    /// git's writes would go behind jj's back.
+    NeedsJj,
+    /// A git worktree, with no `.jj` of its own, of a repo that uses jj (one
+    /// made before the repo was adopted): git's writes work until it lands.
+    Legacy,
+    /// Plain git: status, diffs and history, no writes.
+    ReadOnly,
+}
+
+/// The refusal of a write in a plain git repo.
+pub const READ_ONLY: &str =
+    "Conch only reads plain git repos: use jj for this repo to make changes here, or run git in a terminal";
+
+/// The refusal of a write in a jj repo on a host without a usable jj.
+pub const NEEDS_JJ: &str = "This repo uses jj, and jj 0.48 or newer isn't on this host's PATH: \
+install it (brew install jj, or cargo install --locked --bin jj jj-cli)";
+
+impl Access {
+    /// The snapshot's `access` field.
+    pub fn name(self) -> &'static str {
+        match self {
+            Access::Jj => "jj",
+            Access::NeedsJj => "needs-jj",
+            Access::Legacy => "legacy",
+            Access::ReadOnly => "read-only",
+        }
+    }
+}
+
+/// [`access`] with the probe given.
+pub fn access_with(path: &Path, jj_usable: impl FnOnce() -> bool) -> Access {
+    let Some(root) = workspace_root(path) else { return Access::ReadOnly };
+    if has_jj_dir(&root) {
+        return if jj_usable() { Access::Jj } else { Access::NeedsJj };
+    }
+    match linked_from(&root) {
+        Some(main) if has_jj_dir(&main) => Access::Legacy,
+        _ => Access::ReadOnly,
+    }
+}
+
+/// What the app may write in `path`'s workspace. Only `stat`s and one small
+/// file read (and jj's cached probe): the status poll asks every tick.
+pub fn access(path: &Path) -> Access {
+    access_with(path, jj_available)
+}
+
+/// Refused in a jj workspace this host has no usable jj for, where git
+/// would make or remove a worktree behind jj's back. (A plain git repo may
+/// still have agent worktrees.)
+pub fn not_missing_jj(path: &Path) -> Result<(), CoreError> {
+    match access(path) {
+        Access::NeedsJj => Err(CoreError::Refused(NEEDS_JJ.into())),
+        _ => Ok(()),
+    }
+}
+
+/// The main checkout of the linked git worktree at `root`, from its `.git`
+/// pointer (`<main>/.git/worktrees/<name>`), without running git. None for
+/// a main checkout, a submodule, or a bare repo's worktree.
+fn linked_from(root: &Path) -> Option<PathBuf> {
+    if !root.join(".git").is_file() {
+        return None;
+    }
+    let dir = git_dir(root)?;
+    let worktrees = dir.parent().filter(|d| d.file_name().is_some_and(|n| n == "worktrees"))?;
+    let common = worktrees.parent().filter(|d| d.file_name().is_some_and(|n| n == ".git"))?;
+    common.parent().map(Path::to_path_buf)
+}
+
+/// Ok when git may write in `path`'s workspace ([`Access::Legacy`]), else
+/// why not. The caller has already sent a jj workspace's writes to jj;
+/// what still gets here in one has no jj counterpart (the index, stashes).
+pub fn git_writable(path: &Path) -> Result<(), CoreError> {
+    match access(path) {
+        Access::Legacy => Ok(()),
+        Access::ReadOnly => Err(CoreError::Refused(READ_ONLY.into())),
+        Access::NeedsJj => Err(CoreError::Refused(NEEDS_JJ.into())),
+        Access::Jj => Err(CoreError::Refused(
+            "a jj workspace has no staging area and no stash: edits are already in the working-copy change".into(),
+        )),
     }
 }
 
@@ -334,6 +378,21 @@ fn fingerprint(root: &Path) -> String {
     heads.sort();
     let head = git_dir(root).and_then(|d| std::fs::read_to_string(d.join("HEAD")).ok()).unwrap_or_default();
     format!("{}\n{}", heads.join(","), head.trim())
+}
+
+/// The jj workspace's op heads as one short token, for the status snapshot:
+/// it changes with every jj operation (a describe or a squash changes no
+/// file, so nothing else in the snapshot would), from any workspace. None
+/// outside a jj repo.
+pub fn op_token(path: &Path) -> Option<String> {
+    let root = workspace_root(path).filter(|r| has_jj_dir(r))?;
+    let mut heads: Vec<String> = std::fs::read_dir(op_heads_dir(&root)?)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().chars().take(16).collect())
+        .collect();
+    heads.sort();
+    Some(heads.join(","))
 }
 
 /// [`LABEL_TEMPLATE`]'s output → the name a detached HEAD shows: `@-`'s
@@ -572,26 +631,18 @@ mod tests {
     }
 
     #[test]
-    fn modes_parse_and_anything_but_git_is_auto() {
-        assert_eq!(Mode::parse("git"), Mode::Git);
-        assert_eq!(Mode::parse("GIT"), Mode::Git);
-        assert_eq!(Mode::parse("auto"), Mode::Auto);
-        assert_eq!(Mode::parse(""), Mode::Auto);
-        assert_eq!(Mode::parse("jj"), Mode::Auto);
-    }
-
-    #[test]
     fn a_dot_jj_directory_at_the_workspace_root_is_jj() {
         let d = scratch("colocated");
         std::fs::create_dir_all(d.join(".git")).unwrap();
         std::fs::create_dir_all(d.join(".jj")).unwrap();
         std::fs::create_dir_all(d.join("src/deep")).unwrap();
         assert_eq!(workspace_root(&d.join("src/deep")), Some(d.clone()));
-        assert_eq!(detect_with(&d, Mode::Auto, true), Backend::Jj);
-        assert_eq!(detect_with(&d.join("src/deep"), Mode::Auto, true), Backend::Jj);
-        // The setting, or no usable jj, falls back to git.
-        assert_eq!(detect_with(&d, Mode::Git, true), Backend::Git);
-        assert_eq!(detect_with(&d, Mode::Auto, false), Backend::Git);
+        assert_eq!(detect_with(&d, true), Backend::Jj);
+        assert_eq!(detect_with(&d.join("src/deep"), true), Backend::Jj);
+        // No usable jj reads as git, but nothing may write there.
+        assert_eq!(detect_with(&d, false), Backend::Git);
+        assert_eq!(access_with(&d, || true), Access::Jj);
+        assert_eq!(access_with(&d.join("src/deep"), || false), Access::NeedsJj);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -606,16 +657,29 @@ mod tests {
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join(".git"), "gitdir: ../../.git/worktrees/plain\n").unwrap();
         assert_eq!(workspace_root(&wt), Some(wt.clone()));
-        assert_eq!(detect_with(&wt, Mode::Auto, true), Backend::Git);
+        assert_eq!(detect_with(&wt, true), Backend::Git);
+        // It predates the repo's jj: git's writes work in it until it lands,
+        // whether or not this host has jj.
+        assert_eq!(access_with(&wt, || false), Access::Legacy);
         // A `.jj` that is a file is not a workspace.
         let odd = d.join("odd");
         std::fs::create_dir_all(odd.join(".git")).unwrap();
         std::fs::write(odd.join(".jj"), "").unwrap();
-        assert_eq!(detect_with(&odd, Mode::Auto, true), Backend::Git);
+        assert_eq!(detect_with(&odd, true), Backend::Git);
         // A plain git repo, and no repo at all.
         let git = d.join("git");
         std::fs::create_dir_all(git.join(".git")).unwrap();
-        assert_eq!(detect_with(&git, Mode::Auto, true), Backend::Git);
+        assert_eq!(detect_with(&git, true), Backend::Git);
+        assert_eq!(access_with(&git, || true), Access::ReadOnly);
+        // A worktree of a plain git repo, and a submodule of a jj one.
+        let side = git.join("side");
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(side.join(".git"), "gitdir: ../.git/worktrees/side\n").unwrap();
+        assert_eq!(access_with(&side, || true), Access::ReadOnly);
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        assert_eq!(access_with(&sub, || true), Access::ReadOnly);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -680,7 +744,7 @@ mod tests {
         // A bookmark is a jj operation: the op heads move, the cache misses.
         jj_in(&d, &["bookmark", "create", "feat", "-r", "@-"]);
         assert_eq!(head_label(&d).as_deref(), Some("feat"));
-        assert_eq!(detect_with(&d, Mode::Auto, true), Backend::Jj);
+        assert_eq!(detect_with(&d, true), Backend::Jj);
         let _ = std::fs::remove_dir_all(&d);
     }
 

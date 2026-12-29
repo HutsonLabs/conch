@@ -23,8 +23,8 @@ import { el, mkBtn } from "./dom.js";
 import { invoke, listen } from "./tauri.js";
 import { toast } from "./toast.js";
 import { hostName } from "./remoteUi.js";
-import { settings } from "./settings.js";
-import { vcsMode, needsBookmark } from "./gitSnapshot.js";
+import { snapAccess, needsBookmark } from "./gitSnapshot.js";
+import { accessCard } from "./changesModel.js";
 import { kitIcon } from "./mobileIcons.js";
 import { menu as sheetMenu, sheet as sheetOpen } from "./mobileSheet.js";
 import {
@@ -84,11 +84,15 @@ export function renderSegment(body, env) {
   const up = el("section", "m-ch-up");
   const groups = el("div", "m-ch-groups");
   const none = el("p", "m-ch-none");
-  wrap.append(up, groups, none);
+  // A plain git repo, or a jj one whose host has no jj, is only read.
+  const why = el("p", "m-ch-none");
+  why.hidden = true;
+  wrap.append(up, why, groups, none);
   body.append(wrap);
 
   const poke = () => invoke("git_status_poke", { root, conn }).catch(() => {});
   const vcs = () => (snap?.vcs === "jj" ? "jj" : "git");
+  const access = () => snapAccess(snap);
 
   // --- the branch against its upstream, and the one button ----------------------------
   let upSig = "";
@@ -206,6 +210,9 @@ export function renderSegment(body, env) {
     });
     const empty = !gs.length;
     none.hidden = !empty;
+    const card = accessCard(access(), { remote: true });
+    why.hidden = !card;
+    why.textContent = card ? `${card.title}. ${card.body} ${card.command}` : "";
     none.textContent = !snap ? "Reading the changes…" : snap.error ? String(snap.error) : "No changes. The working tree matches the last commit.";
     wrap.classList.toggle("empty", empty);
   };
@@ -304,7 +311,7 @@ export function renderSegment(body, env) {
       const where = e.type === "pointercancel" ? "reset" : swipeEnd(dx);
       if (where === "run") {
         close();
-        const first = rowActions(r, { vcs: vcs() })[0];
+        const first = rowActions(r, { access: access() })[0];
         if (first) runAction(first, r, item);
       } else if (where === "reveal") reveal();
       else close();
@@ -331,7 +338,7 @@ export function renderSegment(body, env) {
     });
 
     const longPress = () => {
-      const list = rowActions(r, { vcs: vcs() });
+      const list = rowActions(r, { access: access() });
       if (!list.length) return;
       const entries = list.map((x) => ({
         label: x.title, icon: x.id === "stage" ? "plus" : x.id === "unstage" ? "remove" : "xmark-circle",
@@ -372,7 +379,7 @@ export function renderSegment(body, env) {
           for (const x of [lead, b]) x.setAttribute("aria-hidden", "true");
           front.replaceChildren(lead, b, trail);
         }
-        const list = rowActions(r, { vcs: vcs() });
+        const list = rowActions(r, { access: access() });
         const as = JSON.stringify(list);
         if (as !== actSig) {
           actSig = as;
@@ -491,7 +498,7 @@ export function renderSegment(body, env) {
   // The snapshot may have come before this module did: the watch (tree.js
   // holds it on the active project) sends its last one again.
   if (!snap) {
-    invoke("git_status_watch", { root, conn, vcs: vcsMode(settings().vcsBackend) })
+    invoke("git_status_watch", { root, conn })
       .then((s) => {
         if (alive && !snaps.has(root) && s && typeof s === "object") {
           snaps.set(root, s);

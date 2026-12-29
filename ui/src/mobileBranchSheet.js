@@ -24,6 +24,7 @@
 // opens only when you tap a field. Nothing here approves, stops or deletes
 // an agent.
 import { el, mkBtn } from "./dom.js";
+import { canWrite, snapAccess } from "./gitSnapshot.js";
 import { invoke, listen } from "./tauri.js";
 import { toast } from "./toast.js";
 import { anchorsSnapshot, gitReadout, connKey } from "./anchors.js";
@@ -60,6 +61,7 @@ export function openBranchSheet(button, env) {
   const conn = a.connection ?? null;
   const snap = () => snaps.get(path) ?? null;
   const vcs = () => (snap()?.vcs === "jj" ? "jj" : "git");
+  const writable = () => canWrite(snapAccess(snap())); // else the list is only read
   let branches = null; // git_branches' answer, once it's in
   let query = "";
   let busy = null;
@@ -107,7 +109,7 @@ export function openBranchSheet(button, env) {
     detent: "medium",
     detents: ["medium", "large"],
     toolbar: "close",
-    action: { icon: "plus", label: newBranchTitle(vcs()), onSelect: () => newBranch() },
+    action: writable() ? { icon: "plus", label: newBranchTitle(vcs()), onSelect: () => newBranch() } : undefined,
     content: (body) => body.append(wrap),
   });
   h.el.classList.add("m-br-sheet");
@@ -251,7 +253,7 @@ export function openBranchSheet(button, env) {
       h.close();
       return ctx.openSession(r.open);
     }
-    if (r.kind === "worktree") return;
+    if (r.kind === "worktree" || !writable()) return;
     busy = r.name;
     paint();
     const ok = await attempt(r.name, () => invoke("git_checkout", { path, branch: r.name, conn }), switchedToast(r.name, vcs()));

@@ -15,7 +15,7 @@ import { showMenu } from "./menu.js";
 import { tildify, div } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
-import { snapVcs, indexActions } from "./gitSnapshot.js";
+import { snapAccess, indexActions } from "./gitSnapshot.js";
 import { toast, notify, choiceDialog, promptDialog, confirmDialog } from "./toast.js";
 import {
   previewKind, osOwns, dualView, isMarkdown, opensAsSource, renderPreview, readsText, viewLabel, assetBase,
@@ -1150,7 +1150,7 @@ const makeTab = (path, cursor) => {
 // badges and gutter markers resolve repo-relative entry paths against the
 // absolute paths tabs carry: entry matches file F iff root + "/" + path === F.
 const gitRoots = new Map(); // root -> Map(repo-relative path -> entry)
-const gitVcsOf = new Map(); // root -> "git" | "jj", from its latest snapshot
+const gitAccessOf = new Map(); // root -> gitSnapshot.snapAccess, from its latest snapshot
 
 /// The longest watched root containing `path` — nested worktrees under a
 /// parent repo must match their own snapshot, not the parent's.
@@ -2129,11 +2129,11 @@ function renderDiffTab(tab) {
 /// The per-hunk buttons a live tab's hunk bars carry. Staged views unstage;
 /// unstaged views stage. Discard-hunk is deliberately absent: it would need a
 /// backend command that reverse-applies a patch to the worktree, and none
-/// exists yet (TODO #62) — git_unstage_hunk only touches the index. A jj
-/// workspace has no index, so its hunks carry no buttons.
+/// exists yet (TODO #62) — git_unstage_hunk only touches the index. Where git
+/// doesn't write (a jj workspace, a plain git repo) the hunks carry no buttons.
 function hunkActions(tab) {
   const m = tab.meta;
-  if (!indexActions(gitVcsOf.get(m.root)).stage) return [];
+  if (!indexActions(gitAccessOf.get(m.root)).stage) return [];
   const run = (cmd) => async (patch) => {
     try {
       await invoke(cmd, { path: m.root, patch, conn: m.conn ?? null });
@@ -3977,7 +3977,7 @@ export function initEditor() {
     // the same choice tree.js makes for its badges.
     if (snapshot?.error) return;
     gitRoots.set(root, new Map((snapshot?.entries ?? []).map((en) => [en.path, en])));
-    gitVcsOf.set(root, snapVcs(snapshot));
+    gitAccessOf.set(root, snapAccess(snapshot));
     renderTabs();
     useGroup(F); // the gutter and blame below follow the group in use
     if (currentPath && currentPath.startsWith(root + "/")) gitGutter.schedule();

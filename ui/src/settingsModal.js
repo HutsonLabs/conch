@@ -480,11 +480,6 @@ export const SECTIONS = [
             "aren't checked." },
       ] },
       { title: "Version control", fields: [
-        { key: "vcsBackend", type: "select", label: "Use jj (Jujutsu)",
-          hint: "Automatic uses jj in projects that have a .jj directory, where jj 0.48 or newer " +
-            "is installed: the branch shows the bookmarks of the change you're on, and staging " +
-            "and stashes, which jj doesn't have, are hidden. Never treats every project as plain git.",
-          options: [["auto", "Automatic"], ["git", "Never"]] },
         { key: "autoLand", type: "toggle", label: "Land agent work automatically",
           hint: "When an agent working in a jj workspace (.worktrees/<name>) finishes and goes idle, " +
             "its work lands on the branch picked beside the workspace's branch in the title bar " +

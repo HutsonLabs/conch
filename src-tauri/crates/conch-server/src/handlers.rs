@@ -529,6 +529,15 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         }
         "git_revert" => done(repo::revert(&a.path("path")?, &a.get::<String>("hash")?)),
         "git_undo" => reply(repo::undo(&a.path("path")?)),
+        "jj_changes" => reply(hut_core::changes::list(&a.path("path")?)),
+        "jj_change_diff" => {
+            let file: Option<String> = a.get("file")?;
+            reply(hut_core::changes::diff(&a.path("path")?, &a.get::<String>("change")?, file.as_deref()))
+        }
+        "jj_change" => {
+            let action: hut_core::changes::Action = a.get("action")?;
+            reply(hut_core::changes::act(&a.path("path")?, &action))
+        }
         "jj_land_info" => reply(hut_core::land::info(&a.path("path")?)),
         "jj_land_target_set" => reply(hut_core::land::set_target(&a.path("path")?, &a.get::<String>("target")?)),
         "jj_land" => {
@@ -574,10 +583,7 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         }
         // ---- git: the pushers
         "git_status_watch" => {
-            // `vcs`: the window's `vcsBackend` setting ("auto" | "git"),
-            // this host's mode from then on; an older app sends none.
-            let mode: Option<String> = a.get("vcs")?;
-            s.statuses.watch_in(&a.client()?, &a.path_str("root")?, mode.as_deref().map(hut_core::vcs::Mode::parse));
+            s.statuses.watch(&a.client()?, &a.path_str("root")?);
             Ok(Value::Null)
         }
         "git_status_unwatch" => {

@@ -36,6 +36,7 @@
 // marketplace copied and registered with the host's Claude Code, and each
 // mod switched on or off, for the app's Mac and every conch-server host.
 
+pub mod changes;
 pub mod agent_context;
 pub mod app_dir;
 pub mod atomic;
