@@ -10,7 +10,6 @@ declare module 'claude-code' {
   interface PluginState {
     'conch-secret-shield': {
       log: Shaped<ShieldEntry[]>
-      alert: ShieldEntry | null
     }
   }
 }

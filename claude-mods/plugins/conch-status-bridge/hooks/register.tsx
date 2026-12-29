@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { BridgeMark, BridgeStatus } from '../types'
+import type { BridgeStatus } from '../types'
 import { conchStatus, oneLine } from './conch'
 import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 
@@ -9,7 +9,6 @@ const status = atom({ plugin: 'conch-status-bridge', key: 'status' } as const, {
   state: 'idle',
   since: 0,
 } as BridgeStatus)
-const timeline = atom({ plugin: 'conch-status-bridge', key: 'timeline' } as const, [] as BridgeMark[])
 const turnAt = atom({ plugin: 'conch-status-bridge', key: 'turnAt' } as const, 0)
 // Turns this session, and the last tool: the card's.
 const turns = atom({ plugin: 'conch-status-bridge', key: 'turns' } as const, 0)
@@ -41,15 +40,9 @@ export function toolLabel(e: { tool: string } & Record<string, unknown>): string
   return arg === '' ? name : `${name}: ${oneLine(arg, 48)}`
 }
 
-// The state's name, as the timeline says it.
-export function stateWord(s: Pick<BridgeStatus, 'state' | 'kind'>): string {
-  return s.state === 'blocked' && s.kind !== undefined ? `blocked · ${s.kind}` : s.state
-}
-
 // Conch calls go one at a time, in order, and never hold a hook up.
 let queue: Promise<unknown> = Promise.resolve()
 let lastSent = ''
-let lastState = ''
 let ticker: Timer | undefined
 let isInTurn = false
 
@@ -73,26 +66,8 @@ function send($: Engine, next: BridgeStatus): void {
     .catch(() => undefined)
 }
 
-// A mark on the timeline for each new state of a turn.
-async function mark($: Engine, s: BridgeStatus): Promise<void> {
-  const stateKey = `${s.state}/${s.kind ?? ''}`
-
-  if (stateKey === lastState) {
-    return
-  }
-  lastState = stateKey
-
-  if (!isInTurn && s.state === 'idle') {
-    return
-  }
-  const at = await $.clock.now()
-  const label = s.detail === undefined ? stateWord(s) : `${stateWord(s)} · ${oneLine(s.detail, 60)}`
-  await update($, timeline, list => [...list, { at, state: s.state, label }].slice(-60))
-}
-
 async function set($: Engine, change: (was: BridgeStatus) => BridgeStatus): Promise<void> {
   const next = await update($, status, change)
-  await mark($, next)
   // Said here too: a write from a timer raises no state.set of the mod's own.
   sidebarChanged()
   send($, next)
@@ -139,7 +114,6 @@ async function heldByCollision($: Engine, pending: { path: string } | null): Pro
 
 async function card($: Engine): Promise<Record<string, unknown>> {
   const s = await read($, status)
-  const marks = await read($, timeline)
 
   return {
     state: s.state,
@@ -152,7 +126,6 @@ async function card($: Engine): Promise<Record<string, unknown>> {
     turns: await read($, turns),
     inTurn: isInTurn,
     turnAt: await read($, turnAt),
-    marks: marks.slice(-30).map(m => ({ at: m.at, state: m.state, label: m.label })),
     model: await $.session.model().catch(() => null),
     version: await $.session.version().then(
       v => v.version,
@@ -163,7 +136,7 @@ async function card($: Engine): Promise<Record<string, unknown>> {
 
 export const register: Register = on => {
   drawBeacon(on)
-  on('state.set', { plugin: 'conch-status-bridge', key: ['status', 'timeline', 'turnAt', 'turns', 'tool'] }, async ($, e, next) => {
+  on('state.set', { plugin: 'conch-status-bridge', key: ['status', 'turnAt', 'turns', 'tool'] }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()
 
@@ -190,7 +163,6 @@ export const register: Register = on => {
       isInTurn = true
       const t = await $.clock.now()
       await update($, turnAt, () => t)
-      await update($, timeline, () => [])
       await update($, turns, n => n + 1)
       await set($, () => ({ state: 'working', title: oneLine(e.text, 60), since: t }))
       tick($, true)

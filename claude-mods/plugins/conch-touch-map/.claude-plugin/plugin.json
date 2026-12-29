@@ -1,7 +1,7 @@
 {
   "name": "conch-touch-map",
   "version": "0.1.0",
-  "description": "Every file this session read, edited or created, in Conch's sidebar",
+  "description": "Every file this session edited or created, in Conch's sidebar, a click from its diff",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

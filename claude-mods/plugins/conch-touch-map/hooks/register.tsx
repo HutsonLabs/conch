@@ -107,9 +107,11 @@ const CARD_FILES = 150
 
 async function card($: Engine): Promise<Record<string, unknown>> {
   const base = await read($, cwd)
-  const list = [...(await read($, files))].sort((a, b) => b.at - a.at)
+  // Reads are kept (another mod may ask) and not told: they are nothing to act on.
+  const list = (await read($, files)).filter(t => t.kinds.some(kind => kind !== 'read')).sort((a, b) => b.at - a.at)
 
   return {
+    base,
     total: list.length,
     files: list.slice(0, CARD_FILES).map(t => ({
       path: relative(t.path, base),

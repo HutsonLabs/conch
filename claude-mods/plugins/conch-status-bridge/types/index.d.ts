@@ -15,13 +15,6 @@ export type BridgeStatus = {
   isHeldByMod?: boolean
 }
 
-// One mark on the turn's timeline: when, and what Claude did.
-export type BridgeMark = {
-  at: number
-  state: BridgeState
-  label: string
-}
-
 // collision-guard's pending collision, as far as the bridge reads it: any
 // value means its Allow / Deny waits on the person.
 export type BridgeCollision = { path: string } | null
@@ -30,8 +23,7 @@ declare module 'claude-code' {
   interface PluginState {
     'conch-status-bridge': {
       status: BridgeStatus
-      timeline: BridgeMark[]
-      // When this turn began, for the timeline's clock.
+      // When this turn began.
       turnAt: number
       // Turns this session, and the last tool's label.
       turns: number

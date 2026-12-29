@@ -6,8 +6,8 @@ export type Phase = 'watching' | 'draining' | 'stopping' | 'writing' | 'swapping
 
 export type Handoff = {
   phase: Phase
-  // The person's /handoff off: nothing starts until /handoff on, or a fresh
-  // session of their own.
+  // No automatic handoff: the default, until /handoff on (kept for later
+  // sessions). `/handoff now` works either way.
   isOff: boolean
   // Why handing off can't work in this session (no terminal to swap in).
   blocked?: string

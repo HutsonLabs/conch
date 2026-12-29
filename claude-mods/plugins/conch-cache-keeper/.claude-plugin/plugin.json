@@ -1,7 +1,7 @@
 {
   "name": "conch-cache-keeper",
   "version": "0.1.0",
-  "description": "Context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, on Conch's Usage card",
+  "description": "Context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, on Conch's Session card",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

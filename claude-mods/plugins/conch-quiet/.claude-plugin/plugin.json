@@ -1,7 +1,7 @@
 {
   "name": "conch-quiet",
   "version": "0.1.0",
-  "description": "While Conch's cards are open, takes the status line, the shortcut hints and the subagent rows from under the prompt; the permission mode stays",
+  "description": "While Conch's cards show, leaves out the status line, the key hints and the subagent rows around Claude Code's prompt. The permission mode always stays",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

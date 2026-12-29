@@ -1,7 +1,7 @@
 {
   "name": "conch-subagents",
   "version": "0.1.0",
-  "description": "What each subagent is doing, on a card in Conch's sidebar: its steps, files and result, with its transcript, a message to it and Stop",
+  "description": "What each subagent is doing, on a card: its step, files, time and tokens, its transcript, and Message and Stop",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts"
 }

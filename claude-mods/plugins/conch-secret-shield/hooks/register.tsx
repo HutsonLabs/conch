@@ -6,7 +6,6 @@ import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 import { denyText, leakOf, redactKnown, unmaskHarmless } from './shield'
 
 const log = atom({ plugin: 'conch-secret-shield', key: 'log' } as const, [], { shape: 'log-1' })
-const alert = atom({ plugin: 'conch-secret-shield', key: 'alert' } as const, null)
 
 type Engine = EngineInterface
 
@@ -73,19 +72,17 @@ async function note($: Engine, entry: ShieldEntry): Promise<void> {
 // Reasons and kinds only, as the log keeps them: never a value.
 async function card($: Engine): Promise<Record<string, unknown>> {
   const list = await read($, log)
-  const now = await read($, alert)
 
   return {
     blocked: list.filter(x => x.kind === 'deny').length,
     masked: list.filter(x => x.kind === 'redact').length,
-    alert: now === null ? null : now.detail,
     events: list.slice(-6).map(x => ({ kind: x.kind === 'deny' ? 'blocked' : 'masked', text: x.detail, tool: x.tool ?? '', at: x.at })),
   }
 }
 
 export const register: Register = on => {
   drawBeacon(on)
-  on('state.set', { plugin: 'conch-secret-shield', key: ['log', 'alert'] }, async ($, e, next) => {
+  on('state.set', { plugin: 'conch-secret-shield', key: 'log' }, async ($, e, next) => {
     const done = await next(e)
     sidebarChanged()
 
@@ -104,12 +101,6 @@ export const register: Register = on => {
     return started
   })
 
-  on('prompt.submit', async ($, e, next) => {
-    await update($, alert, () => null)
-
-    return next(e)
-  })
-
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const reason = leakOf(e.command)
 
@@ -118,7 +109,6 @@ export const register: Register = on => {
     }
     const entry: ShieldEntry = { at: await $.clock.now(), kind: 'deny', detail: reason, tool: 'Bash' }
     await note($, entry)
-    await update($, alert, () => entry)
 
     return { deny: denyText(reason) }
   }).catch(($, e, next) => {

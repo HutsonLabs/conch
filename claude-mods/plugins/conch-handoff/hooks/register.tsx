@@ -22,7 +22,8 @@ import { drawBeacon, sidebarChanged, startSidebar } from './sidebar'
 
 type Engine = EngineInterface
 
-const FRESH: Handoff = { phase: 'watching', isOff: false, tokens: 0, window: 0, start: 0, latest: 0, count: 0, trail: [], held: 0 }
+// Automatic handoff is off until the person turns it on.
+const FRESH: Handoff = { phase: 'watching', isOff: true, tokens: 0, window: 0, start: 0, latest: 0, count: 0, trail: [], held: 0 }
 const handoff = atom({ plugin: 'conch-handoff', key: 'handoff' } as const, FRESH, { shape: 'handoff-1' })
 
 // A pause between a turn's end and what the mod does next: the engine takes
@@ -168,6 +169,25 @@ async function folder($: Engine): Promise<string> {
   }
 
   return `${home}/.conch/mods/handoff`
+}
+
+// Whether the person turned automatic handoff on, kept for later sessions.
+async function isAutomatic($: Engine): Promise<boolean> {
+  try {
+    return (await $.fs.read(`${await folder($)}/automatic`)).trim() === 'on'
+  } catch {
+    return false
+  }
+}
+
+async function keepAutomatic($: Engine, isOn: boolean): Promise<void> {
+  try {
+    const dir = await folder($)
+    await $.process.run(['mkdir', '-p', '-m', '700', dir], { timeoutMs: 5000 })
+    await $.fs.write(`${dir}/automatic`, isOn ? 'on' : 'off')
+  } catch {
+    // This session has it all the same.
+  }
 }
 
 // Saves the handoff and reads it back; undefined where it could not be, and
@@ -339,10 +359,12 @@ async function turnOff($: Engine): Promise<void> {
   isAsked = false
   await set($, { isOff: true, phase: 'watching' })
   writingTurn = ''
+  await keepAutomatic($, false)
 }
 
 async function turnOn($: Engine): Promise<Handoff> {
   await update($, handoff, ({ blocked: _, ...was }) => ({ ...was, isOff: false }))
+  await keepAutomatic($, true)
 
   return look($)
 }
@@ -388,8 +410,9 @@ export const register: Register = (on, options) => {
       argumentHint: '[now | on | off]',
       description: 'Hand this conversation to a fresh chat now, or turn the automatic handoff on or off',
     })
+    const isOn = await isAutomatic($)
     // A reload in the middle of one: its timers are gone, so it starts over.
-    await update($, handoff, was => ({ ...was, phase: 'watching' as const }))
+    await update($, handoff, was => ({ ...was, phase: 'watching' as const, isOff: !isOn }))
     if (e.isInteractive) {
       startSidebar($, {
         mod: 'conch-handoff',
@@ -409,7 +432,8 @@ export const register: Register = (on, options) => {
       writingTurn = ''
       isAsked = false
       isWanted = false
-      await update($, handoff, () => FRESH)
+      const isOn = await isAutomatic($)
+      await update($, handoff, () => ({ ...FRESH, isOff: !isOn }))
     }
 
     return next(e)
@@ -421,13 +445,13 @@ export const register: Register = (on, options) => {
     if (arg === 'off') {
       await turnOff($)
 
-      return { text: 'Automatic handoff is off for this session. /handoff on turns it back on.' }
+      return { text: 'Automatic handoff is off, here and in new sessions. /handoff on turns it on; /handoff now still hands off.' }
     }
 
     if (arg === 'on') {
       const h = await turnOn($)
 
-      return { text: `Automatic handoff is on, from ${k(h.start)} tokens.` }
+      return { text: `Automatic handoff is on, here and in new sessions, from ${k(h.start)} tokens.` }
     }
     const h = await read($, handoff)
 
@@ -442,7 +466,7 @@ export const register: Register = (on, options) => {
     return {
       text: [
         h.isOff
-          ? 'Automatic handoff is off. /handoff on turns it back on.'
+          ? 'Automatic handoff is off. /handoff now hands off once; /handoff on does it by itself when this chat fills up.'
           : h.blocked !== undefined
             ? `Automatic handoff can't run here: ${h.blocked}. /handoff on tries again.`
             : h.start === 0

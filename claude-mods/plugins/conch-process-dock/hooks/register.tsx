@@ -36,6 +36,10 @@ function scheduleFlush($: Engine): void {
       snapshot[name] = r.lines.slice(-KEEP_LINES)
     }
     void update($, logs, was => ({ ...was, ...snapshot }))
+
+    if (openLog !== undefined) {
+      sidebarChanged()
+    }
   })
 }
 
@@ -230,22 +234,54 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
+// The process whose log the card has open.
+let openLog: string | undefined
+const CARD_LINES = 60
+
+async function linesOf($: Engine, name: string): Promise<readonly string[]> {
+  return running.get(name)?.lines ?? (await read($, logs))[name] ?? []
+}
+
+// What Fix with Claude asks about a process that went down.
+export function fixPrompt(p: DockProc, lines: readonly string[]): string {
+  const how = p.exitCode == null ? (p.exitSignal == null ? 'ended' : `was ended by ${p.exitSignal}`) : `exited with code ${p.exitCode}`
+
+  return [
+    `The docked process "${p.name}" (\`${p.command}\`, in ${p.cwd}) ${how}. Its last output:`,
+    '',
+    '```',
+    ...(lines.length === 0 ? ['(none)'] : lines.slice(-30).map(line => clip(line, 300))),
+    '```',
+    '',
+    `Find out why and fix it, then start it again with dock_start under the name "${p.name}".`,
+  ].join('\n')
+}
+
 async function card($: Engine): Promise<Record<string, unknown>> {
   return {
+    log: openLog === undefined ? null : { id: openLog, lines: (await linesOf($, openLog)).slice(-CARD_LINES).map(line => clip(line, 300)) },
     procs: (await read($, procs)).slice(-12).map(p => ({
       id: p.name,
       cmd: clip(p.command, 200),
       port: p.port ?? null,
+      url: p.url ?? null,
+      exitCode: p.exitCode ?? null,
+      signal: p.exitSignal ?? null,
+      endedAt: p.endedAt ?? null,
       pid: p.pid ?? null,
       status: p.status,
+      isHandled: p.isHandled === true,
       since: p.startedAt,
     })),
   }
 }
 
-// The card's Restart, Stop and Start: on a process the dock lists.
+// The card's buttons, on a process the dock lists: Restart, Stop, Start, Log
+// (open or closed), Fix with Claude, and Dismiss of one that is down.
 async function onCard($: Engine, action: string, target: string | undefined): Promise<void> {
-  if (target === undefined || !(await read($, procs)).some(p => p.name === target)) {
+  const proc = (await read($, procs)).find(p => p.name === target)
+
+  if (target === undefined || proc === undefined) {
     return
   }
 
@@ -253,6 +289,14 @@ async function onCard($: Engine, action: string, target: string | undefined): Pr
     await stop($, target)
   } else if (action === 'restart' || action === 'start') {
     await restart($, target)
+  } else if (action === 'log') {
+    openLog = openLog === target ? undefined : target
+  } else if (action === 'forget' && !running.has(target)) {
+    await update($, procs, all => all.filter(p => p.name !== target))
+    openLog = openLog === target ? undefined : openLog
+  } else if (action === 'fix' && proc.status === 'exited') {
+    await $.prompt.submit({ text: fixPrompt(proc, await linesOf($, target)) })
+    await update($, procs, all => all.map(p => (p.name === target ? { ...p, isHandled: true } : p)))
   }
 }
 

@@ -173,10 +173,130 @@ function follow($: Engine, isOn: boolean): void {
   poller = isOn ? $.clock.every(2000, () => void poll($)) : undefined
 }
 
+// Starts the agent; the answer is what /detach says.
+async function detach($: Engine, note: string): Promise<{ text: string }> {
+  const h = await home($)
+  const cwd = await $.session.cwd()
+  const id = await $.session.id()
+
+  if (h === undefined) {
+    return { text: 'detach: no HOME to find the agent in.' }
+  }
+  const t = await $.clock.now()
+  const first = (await $.session.messages()).find(m => m.role === 'user' && m.text.trim() !== '')
+  let label = oneLine(first?.text ?? 'detached session', 60)
+  let how: string
+
+  // The agent resumes this very conversation where Conch can (--resume).
+  let ran = await conchTry($, ['agent', 'run', '--resume', id, '--cwd', cwd, '--label', label, '--prompt', resumePrompt(note)], {
+    anywhere: true,
+    timeoutMs: 30_000,
+  })
+  let briefPath: string | undefined
+
+  if (ran.isOk && agentIdOf(ran.stdout) !== undefined) {
+    how = 'It resumed this conversation and carries on from here.'
+  } else if (!ran.isOk && ran.reason === 'missing') {
+    return { text: 'detach: Conch could not start an agent: the conch CLI is not on PATH here. This session goes on as before.' }
+  } else {
+    // An older conch: a fresh agent with a handoff brief instead.
+    const info = await $.session.info()
+    const text = await brief($)
+    label = oneLine((text.match(/## Goal\s*\n+([^\n]+)/)?.[1] ?? label).replace(/^[-*]\s*/, ''), 60)
+    const prompt = [
+      `You are continuing a Claude Code conversation that the person detached from session ${id} into this Conch agent.`,
+      `Working directory: ${cwd}. The full transcript, if you need a detail the brief leaves out: ${info.transcriptPath}`,
+      'Pick up at "Next steps" and keep going until the goal is met; the person may check in later.',
+      ...(note === '' ? [] : ['', `## The person's note on detaching`, note]),
+      '',
+      text,
+    ].join('\n')
+    const dir = `${h}/.conch/mods/detach`
+    briefPath = `${dir}/${id}-${t}.md`
+
+    try {
+      await $.process.run(['mkdir', '-p', dir], { timeoutMs: 5000 })
+      await $.fs.write(briefPath, prompt)
+    } catch {
+      return { text: `detach: could not write the handoff brief to ${briefPath}.` }
+    }
+    ran = await conchTry($, ['agent', 'run', '--cwd', cwd, '--prompt-file', briefPath, '--label', label], {
+      anywhere: true,
+      timeoutMs: 30_000,
+    })
+    how = `It started from a handoff brief of this conversation (${briefPath}).`
+  }
+  const stdout = ran.isOk ? ran.stdout : ''
+  const agentId = agentIdOf(stdout)
+
+  if (agentId === undefined) {
+    const why = ran.isOk ? 'it printed no agent id' : oneLine(ran.stderr.replace(/^(?:conch|hut):\s*/, ''), 200)
+
+    return {
+      text: `detach: Conch could not start an agent: ${why}.${briefPath === undefined ? '' : ` The brief is at ${briefPath}.`} This session goes on as before.`,
+    }
+  }
+  const a: DetachedAgent = {
+    id: agentId,
+    label,
+    dir: agentDirOf(stdout, agentId, h),
+    ...(briefPath === undefined ? {} : { briefPath }),
+    startedAt: t,
+    status: 'working',
+    lines: [],
+  }
+  offset = 0
+  carry = ''
+  await update($, agent, () => a)
+  follow($, true)
+
+  return {
+    text: [
+      `Detached to Conch agent ${agentId} ("${label}"). ${how}`,
+      `Quit this session so the two don't both work on it. Its output: ${a.dir}/out.ndjson.`,
+      'Conch lists it under Sessions.',
+    ].join('\n'),
+  }
+}
+
+// Why the card's last button did nothing.
+let problem: string | undefined
+let isStarting = false
+
+// The card's Detach, and End this session once the agent has the work.
+async function onCard($: Engine, action: string): Promise<void> {
+  problem = undefined
+
+  if (action === 'detach' && !isStarting) {
+    isStarting = true
+    sidebarChanged()
+
+    try {
+      const had = (await read($, agent))?.id
+      const { text } = await detach($, '')
+      problem = (await read($, agent))?.id === had ? oneLine(text.replace(/^detach: /, ''), 300) : undefined
+    } catch (error) {
+      problem = oneLine(`Not detached: ${error instanceof Error ? error.message : String(error)}`, 300)
+    } finally {
+      isStarting = false
+    }
+  } else if (action === 'end' && (await read($, agent)) !== null) {
+    try {
+      await $.command.run({ command: 'exit' })
+    } catch {
+      problem = 'Claude Code would not end this session from here: type /exit in the terminal.'
+    }
+  }
+}
+
 async function card($: Engine): Promise<Record<string, unknown>> {
   const a = await read($, agent)
 
-  return { agent: a === null ? null : { id: a.id, label: a.label, status: a.status, last: a.lines.at(-1)?.text ?? null } }
+  return {
+    agent: a === null ? null : { id: a.id, label: a.label, status: a.status, last: a.lines.at(-1)?.text ?? null },
+    isStarting,
+    problem: problem ?? null,
+  }
 }
 
 export const register: Register = on => {
@@ -207,96 +327,12 @@ export const register: Register = on => {
         // A background session is detached already.
         isForegroundOnly: true,
         report: () => card($),
+        act: action => onCard($, action),
       })
     }
 
     return started
   })
 
-  on('command.run', { command: 'detach' }, async ($, e) => {
-    const h = await home($)
-    const cwd = await $.session.cwd()
-    const id = await $.session.id()
-
-    if (h === undefined) {
-      return { text: 'detach: no HOME to find the agent in.' }
-    }
-    const note = e.args.trim()
-    const t = await $.clock.now()
-    const first = (await $.session.messages()).find(m => m.role === 'user' && m.text.trim() !== '')
-    let label = oneLine(first?.text ?? 'detached session', 60)
-    let how: string
-
-    // The agent resumes this very conversation where Conch can (--resume).
-    let ran = await conchTry($, ['agent', 'run', '--resume', id, '--cwd', cwd, '--label', label, '--prompt', resumePrompt(note)], {
-      anywhere: true,
-      timeoutMs: 30_000,
-    })
-    let briefPath: string | undefined
-
-    if (ran.isOk && agentIdOf(ran.stdout) !== undefined) {
-      how = 'It resumed this conversation and carries on from here.'
-    } else if (!ran.isOk && ran.reason === 'missing') {
-      return { text: 'detach: Conch could not start an agent: the conch CLI is not on PATH here. This session goes on as before.' }
-    } else {
-      // An older conch: a fresh agent with a handoff brief instead.
-      const info = await $.session.info()
-      const text = await brief($)
-      label = oneLine((text.match(/## Goal\s*\n+([^\n]+)/)?.[1] ?? label).replace(/^[-*]\s*/, ''), 60)
-      const prompt = [
-        `You are continuing a Claude Code conversation that the person detached from session ${id} into this Conch agent.`,
-        `Working directory: ${cwd}. The full transcript, if you need a detail the brief leaves out: ${info.transcriptPath}`,
-        'Pick up at "Next steps" and keep going until the goal is met; the person may check in later.',
-        ...(note === '' ? [] : ['', `## The person's note on detaching`, note]),
-        '',
-        text,
-      ].join('\n')
-      const dir = `${h}/.conch/mods/detach`
-      briefPath = `${dir}/${id}-${t}.md`
-
-      try {
-        await $.process.run(['mkdir', '-p', dir], { timeoutMs: 5000 })
-        await $.fs.write(briefPath, prompt)
-      } catch {
-        return { text: `detach: could not write the handoff brief to ${briefPath}.` }
-      }
-      ran = await conchTry($, ['agent', 'run', '--cwd', cwd, '--prompt-file', briefPath, '--label', label], {
-        anywhere: true,
-        timeoutMs: 30_000,
-      })
-      how = `It started from a handoff brief of this conversation (${briefPath}).`
-    }
-    const stdout = ran.isOk ? ran.stdout : ''
-    const agentId = agentIdOf(stdout)
-
-    if (agentId === undefined) {
-      const why = ran.isOk ? 'it printed no agent id' : oneLine(ran.stderr.replace(/^(?:conch|hut):\s*/, ''), 200)
-
-      return {
-        text: `detach: Conch could not start an agent: ${why}.${briefPath === undefined ? '' : ` The brief is at ${briefPath}.`} This session goes on as before.`,
-      }
-    }
-    const a: DetachedAgent = {
-      id: agentId,
-      label,
-      dir: agentDirOf(stdout, agentId, h),
-      ...(briefPath === undefined ? {} : { briefPath }),
-      startedAt: t,
-      status: 'working',
-      lines: [],
-    }
-    offset = 0
-    carry = ''
-    await update($, agent, () => a)
-    follow($, true)
-
-    return {
-      text: [
-        `Detached to Conch agent ${agentId} ("${label}"). ${how}`,
-        `Quit this session so the two don't both work on it. Its output: ${a.dir}/out.ndjson.`,
-        'Conch lists it under Sessions.',
-      ].join('\n'),
-    }
-  })
-
+  on('command.run', { command: 'detach' }, ($, e) => detach($, e.args.trim()))
 }

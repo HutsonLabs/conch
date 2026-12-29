@@ -95,18 +95,18 @@ to = "claude-mods/plugins/conch-collision-guard/hooks/text.ts"
 
 [[copy]]
 from = "claude-mods/shared/text.ts"
-to = "claude-mods/plugins/conch-kit-guard/hooks/text.ts"
-
-[[copy]]
-from = "claude-mods/shared/text.ts"
 to = "claude-mods/plugins/conch-handoff/hooks/text.ts"
 
 [[copy]]
 from = "claude-mods/shared/text.ts"
 to = "claude-mods/plugins/conch-kit-desk/hooks/text.ts"
 
+[[copy]]
+from = "claude-mods/shared/text.ts"
+to = "claude-mods/plugins/conch-subagents/hooks/text.ts"
+
 # The mods' line to Conch's own chrome (`conch mod link`): one source, a copy in
-# every mod.
+# every mod with a card.
 [[copy]]
 from = "claude-mods/shared/sidebar.ts"
 to = "claude-mods/plugins/conch-status-bridge/hooks/sidebar.ts"
@@ -141,10 +141,6 @@ to = "claude-mods/plugins/conch-detach/hooks/sidebar.ts"
 
 [[copy]]
 from = "claude-mods/shared/sidebar.ts"
-to = "claude-mods/plugins/conch-kit-guard/hooks/sidebar.ts"
-
-[[copy]]
-from = "claude-mods/shared/sidebar.ts"
 to = "claude-mods/plugins/conch-handoff/hooks/sidebar.ts"
 
 [[copy]]
@@ -154,6 +150,14 @@ to = "claude-mods/plugins/conch-kit-desk/hooks/sidebar.ts"
 [[copy]]
 from = "claude-mods/shared/sidebar.ts"
 to = "claude-mods/plugins/conch-chat/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-subagents/hooks/sidebar.ts"
+
+[[copy]]
+from = "claude-mods/shared/sidebar.ts"
+to = "claude-mods/plugins/conch-quiet/hooks/sidebar.ts"
 
 # The mods' tests' stand-in for that link.
 [[copy]]
@@ -190,10 +194,6 @@ to = "claude-mods/plugins/conch-detach/tests/link.ts"
 
 [[copy]]
 from = "claude-mods/shared/link.ts"
-to = "claude-mods/plugins/conch-kit-guard/tests/link.ts"
-
-[[copy]]
-from = "claude-mods/shared/link.ts"
 to = "claude-mods/plugins/conch-handoff/tests/link.ts"
 
 [[copy]]
@@ -203,6 +203,14 @@ to = "claude-mods/plugins/conch-kit-desk/tests/link.ts"
 [[copy]]
 from = "claude-mods/shared/link.ts"
 to = "claude-mods/plugins/conch-chat/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-subagents/tests/link.ts"
+
+[[copy]]
+from = "claude-mods/shared/link.ts"
+to = "claude-mods/plugins/conch-quiet/tests/link.ts"
 
 # The files a Bash command reads or writes, as the touch map reads them.
 [[copy]]

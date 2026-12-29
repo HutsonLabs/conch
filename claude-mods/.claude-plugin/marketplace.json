@@ -22,7 +22,7 @@
     {
       "name": "conch-process-dock",
       "source": "./plugins/conch-process-dock",
-      "description": "Turns a backgrounded dev server (`cmd &`, run_in_background) into a managed process: ready detection, Restart / Stop in Conch's sidebar, and dock_* tools for the model",
+      "description": "Turns a backgrounded dev server (`cmd &`, run_in_background) into a managed process: ready detection, its log, Restart, Stop and Fix with Claude in Conch's sidebar, and dock_* tools for the model",
       "version": "0.1.0"
     },
     {
@@ -34,13 +34,13 @@
     {
       "name": "conch-cache-keeper",
       "source": "./plugins/conch-cache-keeper",
-      "description": "Context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, on Conch's Usage card",
+      "description": "Context used, the 5-hour and weekly limits, and the prompt cache's warm countdown, on Conch's Session card",
       "version": "0.1.0"
     },
     {
       "name": "conch-touch-map",
       "source": "./plugins/conch-touch-map",
-      "description": "Every file this session read, edited or created, in Conch's sidebar",
+      "description": "Every file this session edited or created, in Conch's sidebar, a click from its diff",
       "version": "0.1.0"
     },
     {
@@ -52,7 +52,7 @@
     {
       "name": "conch-detach",
       "source": "./plugins/conch-detach",
-      "description": "/detach hands this conversation to a detached Conch agent (conch agent run --resume) that keeps working after you quit",
+      "description": "Detach (or /detach) hands this conversation to a detached Conch agent (conch agent run --resume) that keeps working after you quit",
       "version": "0.1.0"
     },
     {
@@ -64,19 +64,31 @@
     {
       "name": "conch-handoff",
       "source": "./plugins/conch-handoff",
-      "description": "From 300k tokens (or 60% of a smaller window) lets the turn end, saves a checked handoff file and carries on in a fresh chat by itself, running subagents included; /handoff off stops it",
+      "description": "Handoff carries a long chat on in a fresh one, with a saved, checked handoff file and its running subagents. /handoff on does it by itself from 300k tokens (or 60% of a smaller window)",
       "version": "0.1.0"
     },
     {
       "name": "conch-kit-desk",
       "source": "./plugins/conch-kit-desk",
-      "description": "kit beside the chat: Merge, Push and Release on the Quick Actions card, new kit trace pins with Work on this, and landings, releases, verifies and kit runs as they go. Needs kit",
+      "description": "kit beside the chat: Merge, Push and Release when there is something to land or send, failed landings and releases with Fix with Claude, and new kit trace pins with Work on this. Needs kit",
       "version": "0.1.0"
     },
     {
       "name": "conch-chat",
       "source": "./plugins/conch-chat",
       "description": "Shows this session as a chat in Conch, over the same live Claude Code: messages, tool calls with their diffs, a prompt box, questions and permissions. The terminal stays one click away",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-subagents",
+      "source": "./plugins/conch-subagents",
+      "description": "What each subagent is doing, on a card: its step, files, time and tokens, its transcript, and Message and Stop",
+      "version": "0.1.0"
+    },
+    {
+      "name": "conch-quiet",
+      "source": "./plugins/conch-quiet",
+      "description": "While Conch's cards show, leaves out the status line, the key hints and the subagent rows around Claude Code's prompt. The permission mode always stays",
       "version": "0.1.0"
     }
   ]

@@ -1,7 +1,7 @@
 {
   "name": "conch-handoff",
   "version": "0.1.0",
-  "description": "Hands a long conversation to a fresh chat by itself: from 300k tokens it lets the turn end, saves a checked handoff file and carries on in a new chat, running subagents included",
+  "description": "Handoff carries a long chat on in a fresh one, with a saved, checked handoff file and its running subagents. /handoff on does it by itself from 300k tokens (or 60% of a smaller window)",
   "author": { "name": "Conch" },
   "types": "./types/index.d.ts",
   "userConfig": {

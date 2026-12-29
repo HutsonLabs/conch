@@ -21,6 +21,8 @@ export type DockProc = {
   // it, or `lost` when its output stream failed under the dock.
   exitSignal?: string | null
   endedAt?: number
+  // It went down and Claude was asked to fix it: it waits on nobody.
+  isHandled?: true
   // Lines of output so far.
   lineCount: number
 }
