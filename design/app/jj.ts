@@ -35,6 +35,9 @@ let state: State = {
   ],
 };
 let past: State[] = [];
+// DEMO_JJ=conflict or DEMO_JJ=versions starts the demo with a commit to sort out.
+if (process.env.DEMO_JJ === "conflict") Object.assign(state.stack[2], { conflict: true, conflicts: ["README.md"] });
+if (process.env.DEMO_JJ === "versions") state.stack[2].divergent = true;
 
 const link = (stack: Change[]) => stack.map((c, i) => ({
   ...c, parents: [stack[i + 1]?.change ?? BASE], empty: !c.files.length, commit: c.change,
@@ -111,8 +114,20 @@ function act(a: any): string {
       edit("Dropped a commit", s);
       return "Abandoned";
     }
+    case "resolve": {
+      const c = s[at(a.change)];
+      if (a.how.conflicts?.some((x: unknown) => !x)) throw "Refused: the demo settles a file in one go";
+      c.conflicts = c.conflicts.filter((p) => p !== a.path);
+      c.conflict = c.conflicts.length > 0;
+      edit("Fixed a conflict", s);
+      return "Conflict fixed";
+    }
+    case "keepVersion":
+      s[at(a.change)].divergent = false;
+      edit("Kept one of two versions", s);
+      return "Kept this version";
     case "restoreVersion":
-      edit("restore into commit", s);
+      edit("Put an earlier version of a commit back", s);
       return "Restored";
     case "absorb":
       return "Nothing changed.";
@@ -225,6 +240,30 @@ const demoCompare = (id: string, from: string, restore: boolean) => {
   return { to: id, files, message: true, gone: false, restore: restore ? { ok, why, disk: ok ? files.map((f) => f.path) : [] } : undefined };
 };
 
+// --- conflicts and two versions (hut_core::conflicts, versions::twins) -----------------------
+
+const demoConflicts = (id: string) => {
+  const c = state.stack[at(id)];
+  return {
+    change: id, commit: c.change, description: c.description, current: c.current,
+    files: c.conflicts.map((path) => ({
+      path, kind: "text", labels: ["main", `Your commit: ${c.description}`],
+      conflicts: [
+        { sides: ["Tokens come from the new lexer.\n", "The parser reads tokens one at a time.\n"], original: "The parser reads text.\n", before: "# demo\n\n", after: "\n## Use\n", last: false },
+        { sides: ["Run `demo --lex`.\n", "Run `demo`.\nIt prints the tree.\n"], original: "Run it.\n", before: "\n## Use\n", after: "", last: true },
+      ],
+    })),
+  };
+};
+
+const demoTwins = (id: string) => {
+  const c = state.stack[at(id)];
+  const time = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const versions = [{ commit: c.change, description: c.description, author: "You", time: time(5), here: true, stays: "Your working copy is on top of it" }];
+  if (c.divergent) versions.push({ commit: `${c.change}-2`, description: `${c.description}, reworded`, author: "You", time: time(40), here: false } as any);
+  return { change: id, versions };
+};
+
 /// The fields a jj workspace's snapshot adds.
 export const jjSnapshot = () => ({ vcs: "jj", access: "jj", jjReady: true, jjOp: `${past.length}.${made}.${wrote}` });
 
@@ -256,6 +295,8 @@ export const jjCommands = {
   },
   jj_review: ({ change }: { change: string }) => reviewOf(change),
   jj_review_edit: ({ change, edit }: { change: string; edit: any }) => editReview(change, edit),
+  jj_conflicts: ({ change }: { change: string }) => demoConflicts(change),
+  jj_twins: ({ change }: { change: string }) => demoTwins(change),
   jj_versions: ({ change }: { change: string }) => demoVersions(change),
   jj_compare: ({ change, from, restore }: { change: string; from: string; restore: boolean }) => demoCompare(change, from, restore),
   jj_change: ({ action }: { action: any }) => act(action),

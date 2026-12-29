@@ -1880,6 +1880,29 @@ pub fn jj_compare(
     core(hut_core::versions::compare(std::path::Path::new(&path), &change, &from, to.as_deref(), restore))
 }
 
+/// A commit's conflicts (hut_core::conflicts), both sides and the original
+/// of each.
+#[tauri::command(async)]
+pub fn jj_conflicts(
+    path: String,
+    change: String,
+    conn: Option<SshConn>,
+) -> Result<hut_core::conflicts::Conflicts, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::conflicts::list(std::path::Path::new(&path), &change))
+}
+
+/// The versions a commit has at once (hut_core::versions::twins).
+#[tauri::command(async)]
+pub fn jj_twins(
+    path: String,
+    change: String,
+    conn: Option<SshConn>,
+) -> Result<hut_core::versions::Twins, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::versions::twins(std::path::Path::new(&path), &change))
+}
+
 /// A jj workspace's land settings (hut_core::land::info): where it lands,
 /// the bookmarks to choose from, and whether kit (or kit's hooks) lands it.
 #[tauri::command(async)]

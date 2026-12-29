@@ -64,7 +64,19 @@ pub(crate) fn jj(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
 /// A file's exact content in `rev` (a revset), without a snapshot. `at`: in
 /// the repo as a [`Trial`] would leave it.
 pub(crate) fn file_bytes(path: &Path, rev: &str, file: &str, at: Option<&Trial>) -> Result<Vec<u8>, CoreError> {
+    file_bytes_with(path, rev, file, at, &[])
+}
+
+/// [`file_bytes`] with more global arguments (`--config …`).
+pub(crate) fn file_bytes_with(
+    path: &Path,
+    rev: &str,
+    file: &str,
+    at: Option<&Trial>,
+    global: &[&str],
+) -> Result<Vec<u8>, CoreError> {
     let mut args = vec!["--ignore-working-copy"];
+    args.extend_from_slice(global);
     if let Some(t) = at {
         args.extend(["--at-operation", &t.op]);
     }

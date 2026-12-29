@@ -9,6 +9,10 @@
 // other parents that would also take back what the commits below changed
 // since, so it is refused unless the parents' trees are the same.
 //
+// Two versions of one commit can also be current at once (jj calls it
+// divergent): it was rewritten in two places. [`twins`] shows them, and
+// [`keep`] drops all but one, unless something stands on what would go.
+//
 // Every read passes `--ignore-working-copy`.
 
 use std::path::Path;
@@ -216,6 +220,138 @@ pub(crate) fn restore(root: &Path, change: &str, rev: &str, commit: &str, versio
     Ok("Restored".into())
 }
 
+// --- two versions at once ----------------------------------------------------------------
+
+/// One of a commit's current versions.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Twin {
+    pub commit: String,
+    pub description: String,
+    pub author: String,
+    /// When it was last written, RFC 3339.
+    pub time: String,
+    /// In this workspace's stack.
+    pub here: bool,
+    /// Why it can't be dropped for the other; None when it can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stays: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Twins {
+    pub change: String,
+    pub versions: Vec<Twin>,
+}
+
+const TWIN: &str = r#""[" ++ separate(",",
+  stringify(change_id).escape_json(),
+  stringify(commit_id).escape_json(),
+  description.escape_json(),
+  stringify(author.name()).escape_json(),
+  json(committer.timestamp()),
+  "[" ++ working_copies.map(|w| stringify(w.name()).escape_json()).join(",") ++ "]",
+  "[" ++ local_bookmarks.map(|b| stringify(b.name()).escape_json()).join(",") ++ "]",
+  if(current_working_copy, "true", "false"),
+  if(divergent, "true", "false"),
+) ++ "]\n""#;
+
+/// (change, commit, message, author, time, the checkouts it is the working
+/// copy of, its branches, whether it is this one's working copy, whether it
+/// has two versions). jj names no checkout in a repo with only one.
+type TwinRow = (String, String, String, String, String, Vec<String>, Vec<String>, bool, bool);
+
+fn twin_rows(root: &Path, revset: &str) -> Result<Vec<TwinRow>, CoreError> {
+    let out = jj(root, &["--ignore-working-copy", "log", "--no-graph", "-r", revset, "-T", TWIN])?.stdout;
+    out.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).map_err(|e| CoreError::Git(format!("jj log printed an unexpected line: {e}"))))
+        .collect()
+}
+
+/// Why dropping `t` would touch more than itself.
+fn stays(root: &Path, t: &TwinRow, here: &str) -> Result<Option<String>, CoreError> {
+    let title = |d: &str| d.lines().next().filter(|l| !l.is_empty()).unwrap_or("no message").to_string();
+    if let Some(w) = t.5.iter().find(|w| *w != here) {
+        return Ok(Some(format!("It is what the checkout {w} is working on")));
+    }
+    if t.7 {
+        return Ok(Some("It is your working copy".into()));
+    }
+    if let Some(b) = t.6.first() {
+        return Ok(Some(format!("The branch {b} points at it")));
+    }
+    let above = twin_rows(root, &format!("children({})", commit_rev(&t.1)?))?;
+    Ok(above.first().map(|c| match c.5.iter().find(|w| *w != here) {
+        Some(w) => format!("The checkout {w} is working on top of it"),
+        None if c.7 => "Your working copy is on top of it".into(),
+        None if c.8 => format!("“{}” is on top of it, and has two versions too: choose there first", title(&c.2)),
+        None => format!("“{}” is on top of it", title(&c.2)),
+    }))
+}
+
+/// The current versions of `change`, newest first.
+pub fn twins(path: &Path, change: &str) -> Result<Twins, CoreError> {
+    let root = root_of(path)?;
+    let mut rows = twin_rows(&root, &change_rev(change)?)?;
+    let Some(id) = rows.first().map(|r| r.0.clone()) else {
+        return Err(CoreError::Refused(format!("commit {} is no longer in this repo", short(change))));
+    };
+    // Written in the same second, their ids keep the order the same.
+    rows.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| a.1.cmp(&b.1)));
+    let here = crate::changes::workspace_name(&root)?;
+    let (base, _) = crate::changes::base_of(&root);
+    let mine = twin_rows(&root, &format!("{} & ({base}..@)", change_rev(change)?))?;
+    let versions = rows
+        .iter()
+        .map(|t| {
+            Ok(Twin {
+                commit: t.1.clone(),
+                description: t.2.trim_end().to_string(),
+                author: t.3.clone(),
+                time: t.4.clone(),
+                here: mine.iter().any(|m| m.1 == t.1),
+                stays: stays(&root, t, &here)?,
+            })
+        })
+        .collect::<Result<_, CoreError>>()?;
+    Ok(Twins { change: id, versions })
+}
+
+/// Keep version `keep` of `change` and drop the others, `drop`: all of the
+/// versions there were on screen. One operation.
+pub(crate) fn keep(root: &Path, change: &str, keep: &str, drop: &[String]) -> Result<String, CoreError> {
+    let refused = |m: String| Err(CoreError::Refused(m));
+    let now = twins(root, change)?;
+    if !now.versions.iter().any(|v| v.here) {
+        return refused(format!("commit {} is not in this workspace's stack", short(change)));
+    }
+    let mut asked: Vec<&str> = drop.iter().map(String::as_str).chain([keep]).collect();
+    let mut have: Vec<&str> = now.versions.iter().map(|v| v.commit.as_str()).collect();
+    asked.sort_unstable();
+    have.sort_unstable();
+    if asked != have || drop.is_empty() {
+        return refused(MOVED.into());
+    }
+    if let Some(why) = now.versions.iter().filter(|v| v.commit != keep).find_map(|v| v.stays.as_ref()) {
+        return refused(format!("The other version can't be dropped. {why}"));
+    }
+    let revs = drop.iter().map(|d| commit_rev(d)).collect::<Result<Vec<_>, _>>()?;
+    let mut args = vec!["abandon"];
+    args.extend(revs.iter().map(String::as_str));
+    let Tried::Would(t) = try_out(root, &args)? else { return refused("That changes nothing".into()) };
+    if !t.disk(root)?.is_empty() {
+        return refused("That would change your files, so nothing was done".into());
+    }
+    // A branch on a remote can keep a version there.
+    let left = t.read(root, &["log", "--no-graph", "-r", &change_rev(change)?, "-T", r#"commit_id ++ "\n""#])?;
+    if left.trim() != keep {
+        return refused("The other version is on a remote branch, so it can't be dropped here".into());
+    }
+    jj(root, &args)?;
+    Ok("Kept this version".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +499,90 @@ mod tests {
         put(&t.d, "w.txt", "typed just now\n");
         assert_eq!(t.restore(&now, &was).unwrap_err().to_string(), MOVED);
         assert_eq!(std::fs::read_to_string(t.d.join("w.txt")).unwrap(), "typed just now\n");
+    }
+
+    /// `work` rewritten twice at once, so it has two versions; the first is
+    /// under `@`. Returns (the one under `@`, the other).
+    fn diverge(t: &T) -> (String, String) {
+        let op = jj(&t.d, &["--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id"]).unwrap().stdout;
+        jj_in(&t.d, &["describe", "-m", "work, here", &t.id]);
+        jj_in(&t.d, &["--at-operation", op.trim(), "describe", "-m", "work, there", &t.id]);
+        jj_in(&t.d, &["st"]);
+        let v = twins(&t.d, &t.id).unwrap().versions;
+        assert_eq!(v.len(), 2, "{v:?}");
+        let under = commit_diff::commits(&t.d, "@-").unwrap()[0].commit.clone();
+        let other = v.iter().find(|v| v.commit != under).unwrap().commit.clone();
+        assert!(v.iter().any(|v| v.commit == under), "{v:?}");
+        (under, other)
+    }
+
+    impl T {
+        fn keep(&self, keep: &str, drop: &[&str]) -> Result<String, CoreError> {
+            let drop = drop.iter().map(|d| d.to_string()).collect();
+            act(&self.d, &Action::KeepVersion { change: self.id.clone(), keep: keep.into(), drop })
+        }
+        fn count(&self) -> usize {
+            twins(&self.d, &self.id).unwrap().versions.len()
+        }
+    }
+
+    #[test]
+    fn one_of_two_versions_is_kept_and_undo_brings_the_other_back() {
+        let Some(t) = T::new("vs-twins") else { return };
+        let (under, other) = diverge(&t);
+        let v = twins(&t.d, &t.id).unwrap().versions;
+        let of = |id: &str| v.iter().find(|v| v.commit == id).unwrap();
+        assert!(of(&under).here && of(&under).stays.as_deref() == Some("Your working copy is on top of it"), "{v:?}");
+        assert!(of(&other).stays.as_deref().unwrap().ends_with("“no message” is on top of it, and has two versions too: choose there first"));
+        assert_eq!(of(&other).author, "t");
+        // Any other edit of it says to choose first, without jj's words.
+        let e = act(&t.d, &Action::Describe { change: t.id.clone(), message: "x".into() }).unwrap_err().to_string();
+        assert!(e.contains("two versions") && !e.contains("divergent"), "{e}");
+        assert!(t.keep(&other, &[&under]).unwrap_err().to_string().contains("on top of it"));
+        assert_eq!(t.keep(&under, &[]).unwrap_err().to_string(), MOVED);
+        assert_eq!(t.keep(&under, &[&"a".repeat(40)]).unwrap_err().to_string(), MOVED);
+        assert_eq!(t.count(), 2);
+        // What jj rebased onto each version has two as well: from the top down.
+        let top = commit_diff::commits(&t.d, "@").unwrap().remove(0);
+        let two = twins(&t.d, &top.change).unwrap().versions;
+        let old = two.iter().find(|v| v.commit != top.commit).unwrap();
+        assert_eq!(two.iter().find(|v| v.commit == top.commit).unwrap().stays.as_deref(), Some("It is your working copy"));
+        act(&t.d, &Action::KeepVersion { change: top.change, keep: top.commit, drop: vec![old.commit.clone()] }).unwrap();
+        t.keep(&under, &[&other]).unwrap();
+        assert_eq!((t.count(), t.now()), (1, under));
+        act(&t.d, &Action::Undo { edits: false }).unwrap();
+        assert_eq!(t.count(), 2);
+    }
+
+    #[test]
+    fn a_version_something_else_stands_on_is_never_dropped() {
+        let Some(t) = T::new("vs-stays") else { return };
+        let (under, other) = diverge(&t);
+        jj_in(&t.d, &["abandon", &format!("children({other})")]);
+        let refusal = |want: &str| {
+            let was = t.count();
+            let e = t.keep(&under, &[&other]).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+            assert_eq!(t.count(), was);
+        };
+        let two = t.d.with_extension("lane");
+        let _ = std::fs::remove_dir_all(&two);
+        // Another checkout working on top of it, then on it.
+        jj_in(&t.d, &["workspace", "add", "--name", "lane", "-r", &other, two.to_str().unwrap()]);
+        put(&two, "theirs.txt", "not recorded yet\n");
+        refusal("The checkout lane is working on top of it");
+        jj_in(&two, &["edit", &other]);
+        refusal("the checkout lane is working on");
+        // That checkout goes elsewhere, leaving a commit there, then a branch.
+        jj_in(&two, &["new", "root()"]);
+        jj_in(&t.d, &["new", "--no-edit", &twins(&t.d, &t.id).unwrap().versions.iter().find(|v| v.commit != under).unwrap().commit, "-m", "theirs"]);
+        let other = twins(&t.d, &t.id).unwrap().versions.into_iter().find(|v| v.commit != under).unwrap().commit;
+        let e = t.keep(&under, &[&other]).unwrap_err().to_string();
+        assert!(e.contains("“theirs” is on top of it"), "{e}");
+        jj_in(&t.d, &["abandon", "description(substring:\"theirs\")"]);
+        jj_in(&t.d, &["bookmark", "create", "feat", "-r", &other]);
+        let e = t.keep(&under, &[&other]).unwrap_err().to_string();
+        assert!(e.contains("The branch feat points at it"), "{e}");
+        let _ = std::fs::remove_dir_all(&two);
     }
 }

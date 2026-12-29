@@ -179,6 +179,8 @@ pub fn example(name: &str) -> Option<&'static str> {
         "jj_compare" => {
             r#"{"path": "~/src/app", "change": "kxqpwvmz", "from": "4fce77f1c0b9d1a26f3b7f0a5f0d9e8c7b6a5948", "to": null, "restore": true}"#
         }
+        "jj_conflicts" => r#"{"path": "~/src/app", "change": "kxqpwvmz"}"#,
+        "jj_twins" => r#"{"path": "~/src/app", "change": "kxqpwvmz"}"#,
         "jj_land_info" => r#"{"path": "~/src/app/.worktrees/fix-parser"}"#,
         "jj_land_target_set" => r#"{"path": "~/src/app/.worktrees/fix-parser", "target": "feat/parser"}"#,
         "jj_land" => r#"{"path": "~/src/app/.worktrees/fix-parser", "auto": false, "onto": null, "claude": true}"#,

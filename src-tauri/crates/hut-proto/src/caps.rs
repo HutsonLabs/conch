@@ -306,6 +306,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // Its earlier versions, and what changed between two (hut_core::versions).
     read("jj_versions", On(Git)),
     read("jj_compare", On(Git)),
+    // Its conflicts, side by side, and the versions it has at once.
+    read("jj_conflicts", On(Git)),
+    read("jj_twins", On(Git)),
     // Landing a jj workspace (`.worktrees/<name>`) on the bookmark its
     // breadcrumb picks (hut_core::land): what it lands on, choosing that,
     // and the land itself (by hand, or as its agent goes idle).

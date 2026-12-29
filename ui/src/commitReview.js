@@ -553,12 +553,43 @@ const CSS_TEXT = `
 .cv-row{width:calc(100% - 1rem);margin:0 0.5rem}
 .cv-row[aria-current="true"]{background:var(--accent-sel)}
 .cv-more{color:var(--subtext)}
+/* Fix conflict (commitConflicts.js) and two versions (commitTwins.js). */
+.cc.busy{cursor:progress}
+.cc-list{flex:1;min-height:0;overflow:auto;padding:0 1rem 2rem;position:relative}
+.cc-file{margin-bottom:1.5rem}
+.cc-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:0.5rem;padding:0.5rem 0;background:var(--bg)}
+.cc-name{flex:1;min-width:0;font:0.8125rem var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cc-why{font-size:0.75rem;color:var(--subtext);margin-bottom:0.5rem}
+.cc-card{margin:0.25rem 0 1rem;padding:0.625rem 0.75rem;border:1px solid var(--border);border-left:3px solid var(--ctp-peach);
+  border-radius:0.5rem;background:var(--bg-alt)}
+.cc-card.settled{border-left-color:var(--green)}
+.cc-stop:focus{outline:2px solid var(--accent);outline-offset:2px}
+.cc-card-head{display:flex;gap:0.75rem;font-size:0.6875rem;color:var(--subtext)}
+.cc-state{color:var(--green)}
+.cc-card pre,.cc-result{font:0.75rem/1.5 var(--font-mono);color:var(--text)}
+.cc-card pre{margin:0;overflow-x:auto;white-space:pre}
+.cc-card pre.cc-near{padding:0.25rem 0.5rem;color:var(--subtext)}
+.cc-sides{display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin:0.25rem 0}
+.cc-side{min-width:0;border-radius:0.375rem;overflow:hidden;background:color-mix(in srgb,var(--ctp-blue) 10%,transparent)}
+.cc-side.b{background:color-mix(in srgb,var(--ctp-mauve) 10%,transparent)}
+.cc-label{padding:0.1875rem 0.5rem;font-size:0.6875rem;color:var(--subtext);border-bottom:1px solid var(--border);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cc-side pre,.cc-card details pre{padding:0.25rem 0.5rem}
+.cc-none{color:var(--subtext);font-style:italic}
+.cc-card summary{font-size:0.6875rem;color:var(--subtext);cursor:pointer}
+.cc-choices{display:flex;flex-wrap:wrap;gap:0.375rem;margin:0.5rem 0}
+.cc-result{display:block;box-sizing:border-box;width:100%;resize:vertical;padding:0.375rem 0.5rem;border:1px solid var(--border);
+  border-radius:0.375rem;background:var(--bg);white-space:pre;overflow-x:auto}
+.ct-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:0.75rem;padding:0.25rem 1rem 0.75rem}
+.ct-card{padding:0.625rem 0.75rem;border:1px solid var(--border);border-radius:0.5rem;background:var(--bg-alt);font-size:0.75rem}
+.ct-title{margin:0.125rem 0;font-size:0.8125rem;overflow-wrap:anywhere}
 .cr-quote{margin:0.25rem 0 0.5rem;padding:0.375rem 0.5rem;max-height:6rem;overflow:auto;border-radius:0.375rem;
   background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text);font:0.6875rem/1.4 var(--font-mono);white-space:pre-wrap}
 .cr-text{height:auto;resize:vertical;font:0.78125rem/1.45 var(--font-ui)}
 @container rv-review (max-width: 40rem){
   .cr-note{margin-left:0.75rem;margin-right:0.75rem}
   .cr .rv-bar{flex-wrap:wrap}
+  .cc-sides{grid-template-columns:1fr}
 }
 `;
 

@@ -416,6 +416,21 @@ fn cases() -> Vec<Case> {
             assert_eq!((&v["message"], &v["files"], &v["to"]), (&json!(true), &json!([]), &json!(commit(r, "@-"))), "{v}");
             assert_eq!(v["restore"]["ok"], false, "its files are the same: {v}");
         }),
+        case("jj_conflicts", |r| {
+            // `second` edits what `first` wrote, and `first` goes.
+            sh(r, "jj edit @- >/dev/null 2>&1; echo edited > 1.txt; jj new >/dev/null 2>&1; jj abandon @-- >/dev/null 2>&1");
+            json!({ "path": p(r), "change": change(r, "@-") })
+        })
+        .setup(JJ_STACK)
+        .needs_jj()
+        .check(|_, v| {
+            assert_eq!((&v["files"][0]["path"], &v["files"][0]["kind"]), (&json!("1.txt"), &json!("sides")), "{v}");
+            assert_eq!(v["files"][0]["deletes"], 0, "{v}");
+        }),
+        case("jj_twins", |r| json!({ "path": p(r), "change": change(r, "@-") })).setup(JJ_STACK).needs_jj().check(|r, v| {
+            assert_eq!(v["versions"].as_array().map(Vec::len), Some(1), "{v}");
+            assert_eq!((&v["versions"][0]["commit"], &v["versions"][0]["here"]), (&json!(commit(r, "@-")), &json!(true)), "{v}");
+        }),
         case("jj_land_info", |r| json!({ "path": p(&r.join(".worktrees/w")) }))
             .setup(JJ_WORKSPACE)
             .needs_jj()

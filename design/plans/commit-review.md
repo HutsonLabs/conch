@@ -150,6 +150,13 @@ move; two hunks of one file land in two commits; one line of a hunk can move; ea
   compares them (author, time, difference) and "Keep this one", which abandons the other by commit
   id after a confirm. If the other has commits on it or is another checkout's working copy, refuse
   and name it. No automatic merge of the two.
+  It is also refused when the other is this checkout's working copy or has a branch on it, since
+  dropping it would move those. When a commit gets two versions, so do the ones above it: choose from
+  the top down, which the refusal says.
+- Each file saves on its own, so each is one Undo. jj reads back what a part-way save leaves, and the
+  save is refused if that isn't the same conflicts ("settle all of them in this file, then save").
+  Text with lines like jj's own markers can be saved only once the whole file is settled.
+- A text that isn't UTF-8 and a file over 2 MB are settled by side, like binary files.
 
 **Accept when:** resolving in a lower commit clears it in those above; the text saved is exactly what
 was shown; keeping a version never touches another checkout's work.

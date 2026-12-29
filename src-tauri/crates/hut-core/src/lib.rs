@@ -37,12 +37,14 @@
 // mod switched on or off, for the app's Mac and every conch-server host.
 // `commit_diff` is one commit of a jj repo as hunks with fingerprints, and
 // `review` the marks and notes on them, kept under the app dir by change id.
+// `conflicts` shows a commit's conflicts side by side and settles them.
 // `versions` is a commit's earlier versions, compared and put back.
 // `pick` splits off or moves some of a commit's files, hunks or lines.
 
 pub mod branches;
 pub mod changes;
 pub mod commit_diff;
+pub mod conflicts;
 pub mod agent_context;
 pub mod app_dir;
 pub mod atomic;

@@ -23,6 +23,8 @@ import { workspaceOf } from "./autoLand.js";
 import { landWorkspace } from "./autoLandUi.js";
 import { openCommitReview, REVIEWED_EVENT } from "./commitReview.js";
 import { commitMoved, reviewBadge } from "./commitReviewModel.js";
+import { openCommitConflicts } from "./commitConflicts.js";
+import { openCommitTwins } from "./commitTwins.js";
 import { openCommitVersions } from "./commitVersions.js";
 import { pickParts } from "./pickParts.js";
 import { connKey } from "./anchors.js";
@@ -476,6 +478,8 @@ export function createChangesPanel(ctx) {
     const x = ev.clientX || r.left;
     const y = ev.clientY || r.bottom;
     showMenu(x, y, [
+      ...(c.divergent ? [{ label: "Compare its two versions", run: () => openCommitTwins(commitArgs(c)) }] : []),
+      ...(canFix(c) ? [{ label: "Fix conflict", run: () => openCommitConflicts(commitArgs(c)) }] : []),
       { label: "Review", disabled: !canReview(c), run: () => review(c) },
       { label: "Earlier versions", disabled: c.divergent, run: () => openCommitVersions(commitArgs(c)) },
       "-",
@@ -539,6 +543,7 @@ export function createChangesPanel(ctx) {
     if (ok) git("git_branch_delete", { name: b.name, force: false }, `Deleted ${b.name}`);
   }
 
+  const canFix = (c) => c.conflict && !c.divergent;
   const canReview = (c) => !c.divergent && (!c.empty || !!c.review);
 
   const canDiscard = (c, f) => c.current && !f.conflicted;
@@ -548,6 +553,7 @@ export function createChangesPanel(ctx) {
     ev.preventDefault();
     ev.stopPropagation();
     showMenu(ev.clientX, ev.clientY, [
+      ...(f.conflicted && canFix(c) ? [{ label: "Fix conflict", run: () => openCommitConflicts({ ...commitArgs(c), file: f.path }) }] : []),
       { label: "Show diff", run: () => showFile(c, f) },
       { label: "Open file", disabled: f.status === "D", run: () => ctx.openFile(f.path) },
       ...(c.immutable || c.divergent || !to.length ? [] : ["-", ...to.map((t) => ({ label: `Move to “${changeTitle(t).text}”`, run: () => move(c, t, [f.path]) }))]),
@@ -692,14 +698,19 @@ export function createChangesPanel(ctx) {
     if (editing === c.change) box.append(field(c));
     const bad = c.conflicts ?? [];
     if (c.conflict) {
-      box.append(el("div", "jjc-warn", `Fix the conflict markers in ${bad.length ? bad.map((p) => p.split("/").pop()).join(", ") : "its files"}, then add your edits here.`));
+      box.append(el("div", "jjc-warn", `There is a conflict in ${bad.length ? bad.map((p) => p.split("/").pop()).join(", ") : "its files"}.`));
     }
     for (const f of shown.files) box.append(fileRow(c, f));
     if (!c.files.length) box.append(el("div", "jjc-none", "No file changes"));
     if (shown.moreFiles) box.append(el("div", "jjc-none", `${shown.moreFiles} more files`));
     const free = changeCan(stack(), i).describe;
     const acts = el("div", "jjc-acts");
-    if (bad.length) acts.append(button("jjc-btn small primary", "Open file", `o:${c.change}`, () => ctx.openFile(bad[0])));
+    if (canFix(c)) acts.append(button("jjc-btn small primary", "Fix conflict", `c:${c.change}`, () => openCommitConflicts(commitArgs(c))));
+    if (c.divergent) {
+      box.append(el("div", "jjc-warn", "This commit was changed in two places, so it has two versions."));
+      acts.append(button("jjc-btn small primary", "Compare them", `v:${c.change}`, () => openCommitTwins(commitArgs(c))));
+    }
+    if (bad.length) acts.append(button("jjc-btn small", "Open file", `o:${c.change}`, () => ctx.openFile(bad[0])));
     const add = button("jjc-btn small", "Add edits", `a:${c.change}`, () => amend(c), "Add the ticked files to this commit");
     add.disabled = !free || !picked().length;
     const word = button("jjc-btn small", "Reword", `w:${c.change}`, () => edit(c));

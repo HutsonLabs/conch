@@ -61,7 +61,7 @@ function fakeReview() {
   return s;
 }
 
-async function boot({ old = false, item = "Review", script } = {}) {
+async function boot({ old = false, item = "Review", script, row: extra = {} } = {}) {
   const r = fakeReview();
   const change = (id, description, more) => ({
     change: id, commit: "c", description, parents: [], empty: false, conflict: false, immutable: false, divergent: false,
@@ -80,7 +80,7 @@ async function boot({ old = false, item = "Review", script } = {}) {
         under: { name: "main", incoming: 0 }, remote: "github.com", undo: [],
         stack: [
           change(AT, "", { current: true, empty: true }),
-          change(TWO, "Second commit", { files: [{ status: "M", path: "src/one.js" }], review: s.reviewed || s.notes ? s : undefined }),
+          change(TWO, "Second commit", { files: [{ status: "M", path: "src/one.js" }], review: s.reviewed || s.notes ? s : undefined, ...extra }),
         ],
       };
     });
@@ -106,6 +106,11 @@ async function boot({ old = false, item = "Review", script } = {}) {
 }
 const row = (id) => `.jjc-change[data-change="${id}"]`;
 const text = (page, sel, want) => page.waitForFunction(([s, w]) => document.querySelector(s)?.textContent.includes(w), [sel, want]);
+
+const until = async (fn) => {
+  for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 20));
+  expect(fn()).toBeTruthy();
+};
 
 describe.skipIf(!ready)("the commit review", () => {
   test("marks by key and by button, walks to what is left, and shows progress in the panel", async () => {
@@ -284,6 +289,96 @@ describe.skipIf(!ready)("the commit review", () => {
         { op: "split", change: TWO, commit: "c1", message: "just those", picks: [{ path: "src/one.js", units: [{ unit: 0, lines: [3] }, { unit: 1 }] }] },
         { op: "split", change: TWO, commit: "c2", message: "", picks: [{ path: "logo.png" }] },
       ]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a conflict is settled by choice and by hand, part way and then whole", async () => {
+    const saved = [];
+    let left = [
+      { sides: ["main 1\n", "mine 1\n"], original: "was 1\n", before: "top\n", after: "mid\n", last: false },
+      { sides: ["main 2\n", "mine 2"], original: "was 2\n", before: "mid\n", after: "", last: true },
+    ];
+    const { ui, page, status } = await boot({ item: "Fix conflict", row: { conflict: true, conflicts: ["src/one.js"] }, script: (b, r) => {
+      b.on("jj_conflicts", () => ({
+        change: TWO, commit: r.commit, description: "Second commit", current: false,
+        files: [
+          ...(left.length ? [{ path: "src/one.js", kind: "text", labels: ["main", "Your commit: Second commit"], conflicts: left }] : []),
+          { path: "logo.png", kind: "sides", why: "One side deleted this file and the other edited it", labels: ["main", "Your commit: Second commit"], deletes: 0, conflicts: [] },
+          { path: "many", kind: "open", why: "More than two versions of this file meet here", labels: [], conflicts: [] },
+        ],
+      }));
+      b.on("jj_change", ({ action }) => {
+        saved.push(action);
+        if (action.how.conflicts) left = left.filter((_, i) => !action.how.conflicts[i]);
+        r.commit += "+";
+        return left.length ? "Saved, 1 left in this file" : "Conflict fixed";
+      });
+    } });
+    try {
+      await text(page, ".cc .rv-where", "4 conflicts left");
+      const cards = page.locator(".cc-card");
+      expect(await cards.first().locator(".cc-label").allTextContents()).toEqual(["main", "Your commit: Second commit"]);
+      const save = page.getByRole("button", { name: /^Save.*src\/one.js/ });
+      expect(await save.isDisabled()).toBe(true);
+      await cards.first().getByRole("button", { name: "Both, your commit first" }).click();
+      expect(await cards.first().locator(".cc-result").inputValue()).toBe("mine 1\nmain 1\n");
+      await text(page, ".cc .rv-where", "3 conflicts left");
+      // What is typed survives a reload of the same version.
+      await cards.nth(1).locator(".cc-result").fill("by hand");
+      status("9");
+      await page.waitForTimeout(150);
+      expect(await cards.nth(1).locator(".cc-result").inputValue()).toBe("by hand");
+      await cards.nth(1).getByRole("button", { name: "Reset" }).click();
+      await page.getByRole("button", { name: "Next" }).click();
+      expect(await page.evaluate(() => document.activeElement.classList.contains("cc-stop"))).toBe(true);
+      expect(await save.textContent()).toBe("Save 1 of 2");
+      await save.click();
+      await page.waitForFunction(() => document.querySelectorAll(".cc-card").length === 1);
+      await cards.first().locator(".cc-result").fill("by hand");
+      await save.click();
+      await page.waitForFunction(() => document.querySelectorAll(".cc-card").length === 0);
+      await page.getByRole("button", { name: "Delete the file, as main does" }).click();
+      await until(() => saved.length === 3);
+      expect(saved).toEqual([
+        { op: "resolve", change: TWO, commit: "c1", path: "src/one.js", how: { conflicts: [{ take: [2, 1] }, null] } },
+        { op: "resolve", change: TWO, commit: "c1+", path: "src/one.js", how: { conflicts: [{ text: "by hand" }] } },
+        { op: "resolve", change: TWO, commit: "c1++", path: "logo.png", how: { side: 1 } },
+      ]);
+      expect(await page.locator('[data-path="many"]').getByRole("button").allTextContents()).toEqual(["Open file"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("of two versions, the one that can be dropped goes after a confirm", async () => {
+    const kept = [];
+    const v = (commit, description, more) => ({ commit, description, author: "Me", time: "2026-12-29T10:00:00Z", here: false, ...more });
+    let versions = [v("v1", "Second commit", { here: true, stays: "Your working copy is on top of it" }), v("v2", "Second, reworded")];
+    const { ui, page } = await boot({ item: "Compare its two versions", row: { divergent: true }, script: (b) => {
+      b.on("jj_twins", () => ({ change: TWO, versions }));
+      b.on("jj_compare", ({ from, to }) => ({
+        to, message: true, gone: false, files: [{ path: "src/one.js", status: "M", units: [hunk("s", 3, [`-${from}`, `+${to}`])] }],
+      }));
+      b.on("jj_change", ({ action }) => {
+        kept.push(action);
+        versions = versions.slice(0, 1);
+        return "Kept this version";
+      });
+    } });
+    try {
+      await text(page, `${row(TWO)} .jjc-hint.conflict`, "two versions");
+      await text(page, ".ct-between", "The messages differ too.");
+      const cards = page.locator(".ct-card");
+      expect(await cards.nth(1).getByRole("button", { name: "Keep this one" }).isDisabled()).toBe(true);
+      await text(page, ".ct-card:nth-child(2)", "Your working copy is on top of it");
+      await cards.first().getByRole("button", { name: "Keep this one" }).click();
+      await page.locator(".confirm-modal").getByRole("button", { name: "Keep this one" }).click();
+      await text(page, ".cr .rv-empty", "This commit has one version.");
+      expect(kept).toEqual([{ op: "keepVersion", change: TWO, keep: "v1", drop: ["v2"] }]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

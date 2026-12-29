@@ -280,6 +280,7 @@ describe.skipIf(!ready)("the Source control panel", () => {
       await page.click(`${row(ONE)} .jjc-title`);
       expect(await page.locator(`${row(ONE)} .jjc-warn`).textContent()).toContain("one.js");
       expect(await button(page, row(ONE), "Open file").isVisible()).toBe(true);
+      expect(await button(page, row(ONE), "Fix conflict").isVisible()).toBe(true);
       expect(await page.getAttribute("#tree-filter-input", "placeholder")).toBe("Filter commits");
       await page.fill("#tree-filter-input", "low.js");
       await page.waitForFunction(() => document.querySelectorAll(".jjc-change").length === 1);

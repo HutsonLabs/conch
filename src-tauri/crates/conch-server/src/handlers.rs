@@ -555,6 +555,14 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             a.get::<Option<String>>("to")?.as_deref(),
             a.get("restore")?,
         )),
+        "jj_conflicts" => reply(hut_core::conflicts::list(
+            &a.path("path")?,
+            &a.get::<String>("change")?,
+        )),
+        "jj_twins" => reply(hut_core::versions::twins(
+            &a.path("path")?,
+            &a.get::<String>("change")?,
+        )),
         "jj_land_info" => reply(hut_core::land::info(&a.path("path")?)),
         "jj_land_target_set" => reply(hut_core::land::set_target(&a.path("path")?, &a.get::<String>("target")?)),
         "jj_land" => {

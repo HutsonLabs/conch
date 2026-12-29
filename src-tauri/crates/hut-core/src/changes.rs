@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::branches::{self, Base, Branch};
+use crate::conflicts::Settled;
 use crate::jj::{fileset, first_line, jj, quote};
 use crate::pick::{self, Pick};
 use crate::vcs;
@@ -329,6 +330,15 @@ fn lanes(root: &Path) -> Result<(String, Vec<Lane>), CoreError> {
     Ok((name, lanes))
 }
 
+/// The name of the workspace at `root`.
+pub(crate) fn workspace_name(root: &Path) -> Result<String, CoreError> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let here = real(root);
+    let out = read(root, &["workspace", "list", "-T", r#"name ++ "\t" ++ if(root, root) ++ "\n""#])?;
+    let name = out.lines().filter_map(|l| l.split_once('\t')).find(|(_, dir)| !dir.is_empty() && real(Path::new(dir)) == here);
+    name.map(|(n, _)| n.to_string()).ok_or_else(|| CoreError::Git("jj doesn't list this checkout".into()))
+}
+
 /// A workspace's working copy, as a revset.
 fn at(workspace: &str) -> String {
     format!("{}@", quote(workspace))
@@ -439,6 +449,12 @@ pub enum Action {
         commit: Option<String>,
     },
     Reorder { change: String, dir: Dir },
+    /// Settle the conflicts of file `path` in `change`
+    /// ([`crate::conflicts`]), as they were in the version `commit`.
+    Resolve { change: String, commit: String, path: String, how: Settled },
+    /// Keep one of the versions a commit has at once and drop the others
+    /// ([`crate::versions::keep`]), all named by commit id.
+    KeepVersion { change: String, keep: String, drop: Vec<String> },
     /// Put the files of an earlier version of `change` back into it
     /// ([`crate::versions`]); `commit` is the version that was on screen.
     RestoreVersion { change: String, commit: String, version: String },
@@ -503,7 +519,7 @@ impl Stack {
         if hits == 1 {
             if self.rows.iter().any(|c| c.change.starts_with(id) && c.divergent) {
                 return Err(CoreError::Refused(format!(
-                    "change {} is divergent (two versions of it exist): abandon one by commit id in a terminal first",
+                    "commit {} has two versions: choose the one to keep first",
                     short(id)
                 )));
             }
@@ -559,6 +575,8 @@ pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
         Action::Split { .. } => "Split a commit",
         Action::Reorder { .. } => "Moved a commit",
         Action::Abandon { .. } => "Dropped a commit",
+        Action::Resolve { .. } => "Fixed a conflict",
+        Action::KeepVersion { .. } => "Kept one of two versions",
         Action::RestoreVersion { .. } => "Put an earlier version of a commit back",
         Action::Amend { into: None, .. } => "Amended the last commit",
         Action::Amend { .. } => "Added edits to a commit",
@@ -698,6 +716,15 @@ fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
             run(&args, "Amended").map(|_| "Amended".into())
         }
         Action::Merge { branch } => branches::merge(root, branch),
+        Action::Resolve { change, commit, path, how } => {
+            let rev = Stack::load(root)?.rev(change)?;
+            crate::conflicts::settle(root, change, &rev, commit, path, how)
+        }
+        Action::KeepVersion { change, keep, drop } => {
+            // Record the files first, as Stack::load does for the others.
+            jj(root, &["log", "--no-graph", "-r", "@", "-T", ""])?;
+            crate::versions::keep(root, change, keep, drop)
+        }
         Action::RestoreVersion { change, commit, version } => {
             let rev = Stack::load(root)?.rev(change)?;
             crate::versions::restore(root, change, &rev, commit, version)
@@ -802,7 +829,7 @@ pub fn undo(root: &Path, edits: bool) -> Result<String, CoreError> {
         branches::write_steps(root, &steps);
         return refuse("Too much has happened in this repo since to undo that");
     };
-    let here = workspace_name(root);
+    let here = workspace_name(root).unwrap_or_default();
     let since = &ops[..at];
     let edited = since.iter().any(|o| o.snapshot && (o.workspace == here || o.workspace.is_empty()));
     let others = since.iter().any(|o| !o.snapshot || o.workspace != here);
@@ -821,13 +848,6 @@ pub fn undo(root: &Path, edits: bool) -> Result<String, CoreError> {
     }
     branches::write_steps(root, &steps);
     Ok(format!("Undid: {}", last.label))
-}
-
-/// This workspace's name, "" when it can't be read.
-fn workspace_name(root: &Path) -> String {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let here = real(root);
-    crate::jj::workspaces(root).into_iter().find(|(_, d)| real(Path::new(d)) == here).map(|(n, _)| n).unwrap_or_default()
 }
 
 #[cfg(test)]

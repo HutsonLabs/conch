@@ -126,7 +126,7 @@ export function changeBadge(c) {
     const list = c.conflicts ?? [];
     return { kind: "conflict", text: "conflict", title: list.length ? `Conflicts in ${list.join(", ")}` : "This commit has conflicts" };
   }
-  if (c.divergent) return { kind: "conflict", text: "two versions", title: "Two versions of this commit exist: pull to sort it out" };
+  if (c.divergent) return { kind: "conflict", text: "two versions", title: "This commit was changed in two places. Keep one of its versions" };
   return c.pushed ? null : { kind: "ahead", text: "↑", title: "Not pushed yet" };
 }
 
