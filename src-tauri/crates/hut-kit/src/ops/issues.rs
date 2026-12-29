@@ -284,7 +284,7 @@ impl Source for Live {
             .milestone_id(milestone)
             .map_err(|e| format!("kit spaces: {e}"))?;
         s.paged(
-            &s.r(&format!("/issues?state=open&type=issues&milestones={id}")),
+            &s.r(&format!("/issues?state=open&type=issues&{}={id}", if s.is_github() { "milestone" } else { "milestones" })),
             2000,
         )
         .map_err(|e| format!("kit spaces: {e}"))

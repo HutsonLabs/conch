@@ -4,9 +4,12 @@ gh a fake on PATH, origin a bare repo under an owner listed in epics.toml."""
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from kittest import KitCase
 
@@ -243,6 +246,122 @@ class GuardTest(EpicCase):
     def test_switching_the_main_checkout_to_the_epic_is_denied(self):
         self.start("QF-1", "--no-pr")
         self.assertIn("stays on main", self.guard("git switch QF-1"))
+
+
+class NoTrackerTest(EpicCase):
+    """The epic flow with no [jira]: an epic is just a branch, named freely, and commits need no key."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.home / ".config" / "devkit" / "epics.toml", 'owners = ["qflowsystems"]\n')
+
+    def test_start_new_names_the_branch_after_the_summary(self):
+        self.start("--new", "Faster, better search")
+        wt = self.root / ".worktrees" / "faster-better-search"
+        self.assertEqual(self.git(wt, "log", "-1", "--format=%s"), "start epic: Faster, better search")
+        self.assertIn("--head faster-better-search --title Faster, better search", self.ghlog.read_text())
+        self.assertIn("faster-better-search  (the active epic", self.kit("main", cwd=self.root, check=True).stdout)
+        self.assertIn("epic faster-better-search: Faster, better search",
+                      self.kit("epic", "status", cwd=self.root, check=True).stdout)
+        self.assertEqual(self.jira.created, [])
+
+    def test_merge_and_push_need_no_key(self):
+        self.start("search", "--no-pr")
+        main_before = self.remote_heads()["main"]
+        wt = self.worktree(self.root, "a", base="search")
+        self.commit(wt, "x", "x\n", "Add x")
+        self.kit("merge", "worktree-a", cwd=self.root, check=True)
+        self.assertEqual(self.git(self.root, "log", "-1", "--format=%s", "search"), "Add x")
+        self.assertIn("pushed search", self.kit("push", cwd=self.root, check=True).stdout)
+        self.assertEqual(self.remote_heads()["search"], self.git(self.root, "rev-parse", "search"))
+        self.assertEqual(self.remote_heads()["main"], main_before)
+
+    def test_guard_still_protects_main_but_asks_for_no_key(self):
+        self.start("search", "--no-pr")
+        self.assertIsNone(self.guard("git commit -m 'no key'", cwd=self.root / ".worktrees" / "search"))
+        self.assertIn("moves only by pull request", self.guard("git push origin main"))
+
+    def test_task_says_there_is_no_tracker(self):
+        self.start("search", "--no-pr")
+        r = self.kit("epic", "task", "Thing", cwd=self.root)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no tracker", r.stderr)
+
+    def test_start_refuses_main(self):
+        self.assertIn("not a branch name", self.kit("epic", "start", "main", cwd=self.root).stderr)
+
+
+@unittest.skipUnless(shutil.which("jj"), "jj isn't installed")
+class JjEpicTest(EpicCase):
+    """An epic in a jj repo: agent work lands from jj workspaces, while the epic's branch stays checked out
+    in its own git worktree."""
+
+    def setUp(self):
+        super().setUp()
+        cfg = self.write(self.tmp / "jjconfig.toml", "")
+        extra = {"JJ_CONFIG": str(cfg), "JJ_USER": "kit test", "JJ_EMAIL": "kit@test.invalid", "KIT_JJ": shutil.which("jj")}
+        self._saved.update({k: os.environ.get(k) for k in extra if k not in self._saved})
+        os.environ.update(extra)
+        self.kit("jj", "adopt", self.root, check=True)
+
+    def ws(self, name):
+        r = self.kit("hook", "worktree-create", input={"name": name, "cwd": str(self.root)},
+                     env={"CLAUDE_PROJECT_DIR": str(self.root)}, check=True)
+        return Path(r.stdout.strip().splitlines()[-1])
+
+    def jj(self, cwd, *args):
+        return subprocess.run([shutil.which("jj"), "--no-pager", "--color=never", *args], cwd=str(cwd),
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def trunk(self):
+        return self.jj(self.root, "config", "get", 'revset-aliases."trunk()"')
+
+    def test_trunk_follows_the_epic(self):
+        self.assertIn('"main"', self.trunk())
+        self.start("QF-1", "--no-pr")
+        self.assertIn('"QF-1"', self.trunk())
+        self.kit("epic", "stop", cwd=self.root, check=True)
+        self.assertIn('"main"', self.trunk())
+
+    def test_landing_carries_the_epics_worktree_along(self):
+        self.start("QF-1", "--no-pr")
+        epic = self.root / ".worktrees" / "QF-1"
+        a = self.ws("a")
+        self.write(a / "x", "x\n")
+        self.jj(a, "describe", "-m", "Add x")
+        self.kit("merge", "a", cwd=self.root, check=True)
+        self.assertEqual(self.git(epic, "branch", "--show-current"), "QF-1")
+        self.assertEqual(self.git(epic, "log", "-1", "--format=%s"), "QF-100: Add x")
+        self.assertEqual(self.git(epic, "status", "--porcelain"), "")
+        self.assertEqual((epic / "x").read_text(), "x\n")
+
+    def test_a_stack_is_one_commit_only_where_each_would_need_an_issue(self):
+        self.start("QF-1", "--no-pr")
+        for name, toml, want in (("a", None, 1), ("b", 'owners = ["qflowsystems"]\n', 2)):
+            if toml:
+                self.write(self.home / ".config" / "devkit" / "epics.toml", toml)
+            before = self.git(self.root, "rev-parse", "QF-1")
+            ws = self.ws(name)
+            for f in ("x", "y"):
+                self.write(ws / f"{name}{f}", "1\n")
+                self.jj(ws, "commit", "-m", f"Add {name}{f}")
+            self.kit("merge", name, cwd=self.root, check=True)
+            self.assertEqual(int(self.git(self.root, "rev-list", "--count", f"{before}..QF-1")), want)
+
+    def test_landing_never_overwrites_edits_in_the_epics_worktree(self):
+        self.start("QF-1", "--no-pr")
+        epic = self.root / ".worktrees" / "QF-1"
+        a = self.ws("a")
+        self.write(a / "x", "theirs\n")
+        self.jj(a, "describe", "-m", "Add x")
+        self.write(epic / "x", "mine\n")
+        before = self.git(self.root, "rev-parse", "QF-1")
+        r = self.kit("merge", "a", cwd=self.root)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(str(epic), r.stderr)
+        self.assertEqual((epic / "x").read_text(), "mine\n")
+        self.assertEqual(self.git(self.root, "rev-parse", "QF-1"), before)
+        self.assertTrue((a / "x").exists())
 
 
 if __name__ == "__main__":

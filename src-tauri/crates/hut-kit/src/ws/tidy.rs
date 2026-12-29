@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::core::integration::{active_epic, home_branch, integration, is_epic_flow, is_epic_key};
+use crate::core::integration::{active_epic, home_branch, integration, is_epic_branch, is_epic_flow};
 use crate::core::jj;
 use crate::core::kit::after_main_moved;
 use crate::core::procs::{own_line, process_table};
@@ -160,7 +160,7 @@ impl EpicGate {
     /// Why not to push (None: push).
     fn check(&self, root: &Path, remote: &str) -> Option<String> {
         let base = format!("refs/remotes/{remote}/{}", self.home);
-        let j = match crate::ops::epic::Jira::new() {
+        let j = match crate::ops::epic::tracker().transpose()? {
             Ok(j) => j,
             Err(e) => return Some(e),
         };
@@ -183,7 +183,7 @@ fn epic_gate(root: &Path) -> (bool, Option<EpicGate>) {
 /// Epic flow, after the epic branch is pushed: its PR (opened as a draft if missing), or an error line.
 fn open_pr(root: &Path) -> String {
     let Some(epic) = active_epic(root) else { return "no PR: no active epic".into() };
-    let r = crate::ops::epic::Jira::new().and_then(|j| crate::ops::epic::ensure_pr(&j, root, &epic, None));
+    let r = crate::ops::epic::tracker().and_then(|j| crate::ops::epic::ensure_pr(j.as_ref(), root, &epic, None));
     r.unwrap_or_else(|e| format!("no PR: {e}"))
 }
 
@@ -510,7 +510,7 @@ impl Tidy {
     fn merged(&self, r: &str, onto: &str) -> Option<&'static str> {
         let reason = integrated(&self.root, r, onto);
         let name = r.rsplit('/').next().unwrap_or(r);
-        if reason == Some("no_added_changes") && is_epic_key(name) && ahead_count(&self.root, r, onto) != 0 {
+        if reason == Some("no_added_changes") && is_epic_branch(&self.root, name) && ahead_count(&self.root, r, onto) != 0 {
             return None;
         }
         reason
@@ -544,7 +544,7 @@ impl Tidy {
                 left.push(format!("{name} (dirty, untouched)"));
                 continue;
             }
-            let reason = if self.epic_flow && is_epic_key(&branch) {
+            let reason = if self.epic_flow && is_epic_branch(&self.root, &branch) {
                 // Another epic's worktree: gone only once origin's main has it, never landed here.
                 let reason = if rev(&root, &self.home_theirs).is_some() {
                     self.merged(&format!("refs/heads/{branch}"), &self.home_theirs)

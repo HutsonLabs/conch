@@ -11,14 +11,14 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::common::{flag, head, s, s_or_empty, splitlines, strip, R};
+use super::common::{flag, head, s, s_or_empty, strip, R};
 use crate::core::integration::lands_by_pr;
 use crate::core::jj;
 use crate::core::pyjson::{self, Py};
 use crate::core::repo::{common_state, git_dir, is_dirty, name_of, py_str, resolve, rev, root_of};
 use crate::core::run::git;
 use crate::core::state::short_hash;
-use crate::core::worktree::{ahead_count, integrated, owner_of, remove_worktree, ws_target, Worktree};
+use crate::core::worktree::{integrated, owner_of, remove_worktree, ws_target, Worktree};
 use crate::pyobj;
 use crate::ws::merge::{merge, MergeOpts};
 
@@ -109,24 +109,11 @@ pub fn last_reply(data: &Py) -> String {
     parts.join("\n\n")
 }
 
-/// The first non-blank line of the reply, `#`s and spaces stripped, cut to 72 characters: the
-/// message for work nobody named.
-fn first_line(data: &Py) -> Option<String> {
-    let reply = last_reply(data);
-    let first = splitlines(&reply)
-        .into_iter()
-        .find(|l| !strip(l).is_empty())
-        .map(|l| strip(l.trim_matches(|c| c == '#' || c == ' ')).to_string())
-        .unwrap_or_default();
-    (!first.is_empty()).then(|| head(&first, 72))
-}
-
-/// `kit merge [-m MSG] [--keep] NAME` from the main checkout, over before the hook's time is: (exit code,
+/// `kit merge [--keep] NAME` from the main checkout, over before the hook's time is: (exit code,
 /// `(stderr or stdout).strip()`).
-fn kit_merge(root: &Path, name: &str, message: Option<String>, keep: bool, until: Instant) -> (i32, String) {
+fn kit_merge(root: &Path, name: &str, keep: bool, until: Instant) -> (i32, String) {
     let opts = MergeOpts {
         branch: Some(name.to_string()),
-        message,
         keep,
         cwd: Some(root.to_path_buf()),
         until: Some(until),
@@ -423,9 +410,9 @@ fn note(msg: String) -> Py {
     pyobj! { "systemMessage" => msg }
 }
 
-/// Stop/SubagentStop for an agent worktree: its work always lands in the integration branch
-/// (`target`), once the agent it was made for is done. Uncommitted changes block once for a commit with a real message; then (or when
-/// clean) `kit merge` runs, removing the worktree when `remove` is set (a subagent that is done),
+/// Stop/SubagentStop for an agent worktree: its finished work lands in the integration branch
+/// (`target`), once the agent it was made for is done. Uncommitted changes block once for a commit with a real
+/// message; those still there after that stay, with a note: nobody said they are finished. When clean, `kit merge` runs, removing the worktree when `remove` is set (a subagent that is done),
 /// else keeping it (a session still running in it). A failed merge blocks, at most LAND_BLOCKS
 /// times; one that only had to wait for other landings, LAND_WAITS times. The worktree of someone who
 /// isn't done ([`owner`], [`unfinished`]) is left exactly as it is, with a note when it holds work, and
@@ -486,14 +473,19 @@ pub fn land_here(data: &Py, top: &Path, root: &Path, target: &str, subagent: boo
              and why); kit then lands {branch} in {target} with `kit merge` when you finish."
         ))));
     }
-    if !dirty && integrated(root, &branch, target).is_some() {
+    if dirty {
+        let how = how_to_land(root, top);
+        return Ok(Some(note(format!(
+            "kit: {branch} not landed: {tops} still has uncommitted changes. They are kept there; once they are committed, {how} lands them."
+        ))));
+    }
+    if integrated(root, &branch, target).is_some() {
         if remove {
             remove_worktree(root, top, &mut std::io::sink());
         }
         return Ok(None);
     }
-    let message = if ahead_count(root, &branch, target) == 0 { first_line(data) } else { None };
-    let (code, why) = kit_merge(root, &branch, message, !remove, until);
+    let (code, why) = kit_merge(root, &branch, !remove, until);
     if code == 0 {
         land_blocks(root, &key, &branch, false, true);
         if lands_by_pr(root) {
@@ -506,7 +498,8 @@ pub fn land_here(data: &Py, top: &Path, root: &Path, target: &str, subagent: boo
 }
 
 /// [`land_here`] for a jj workspace, on its own target (ws_target). Nothing is ever uncommitted in
-/// jj, so the one block is for changes with no description; then `kit merge` lands it.
+/// jj, so the one block is for changes with no description: a description says the work is meant to land. Without
+/// one it stays, with a note.
 fn land_workspace(data: &Py, root: &Path, target: &str, top: &Path, remove: bool, until: Instant) -> Option<Py> {
     let name = jj::workspace_name(top, Some(root)).unwrap_or_else(|| name_of(top));
     let key = s(data, "agent_id").or_else(|| s(data, "session_id")).unwrap_or_default();
@@ -531,7 +524,7 @@ fn land_workspace(data: &Py, root: &Path, target: &str, top: &Path, remove: bool
         }
         return None;
     }
-    // A PR carries the stack as it is; a landing would squash it. An error is kit merge's to report.
+    // A PR carries the stack as it is. An error is kit merge's to report.
     let held = if lands_by_pr(root) { None } else { hut_core::land::held(&jj::Tools, top, &name, &land_on).ok().flatten() };
     if let Some(why) = held {
         if !flag(data, "stop_hook_active") && land_blocks(root, &key, &format!("{name}\0held"), false, false) == 0 {
@@ -542,7 +535,14 @@ fn land_workspace(data: &Py, root: &Path, target: &str, top: &Path, remove: bool
         return Some(note(format!("kit: {name}@ not landed: {why}. Its worktree is kept.")));
     }
     let unnamed: Vec<&jj::Change> = work.iter().filter(|c| c.subject.is_empty()).collect();
-    if !unnamed.is_empty() && !flag(data, "stop_hook_active") && land_blocks(root, &key, &name, false, false) == 0 {
+    if !unnamed.is_empty() && (flag(data, "stop_hook_active") || land_blocks(root, &key, &name, false, false) > 0) {
+        let how = how_to_land(root, top);
+        return Some(note(format!(
+            "kit: {name}@ not landed: it still has changes with no description. They are kept in {tops}; once `jj describe` \
+             has named them, {how} lands them."
+        )));
+    }
+    if !unnamed.is_empty() {
         land_blocks(root, &key, &name, true, false);
         let last = work.last().expect("work");
         let which = if unnamed.len() == 1 && unnamed[0].change == last.change && !last.empty {
@@ -557,8 +557,7 @@ fn land_workspace(data: &Py, root: &Path, target: &str, top: &Path, remove: bool
              and why\"`{which}; kit then lands them in {target} with `kit merge` when you finish."
         )));
     }
-    let message = if unnamed.len() == work.len() { first_line(data) } else { None };
-    let (code, why) = kit_merge(root, &name, message, !remove, until);
+    let (code, why) = kit_merge(root, &name, !remove, until);
     if code == 0 {
         land_blocks(root, &key, &name, false, true);
         if lands_by_pr(root) {
@@ -644,15 +643,6 @@ mod tests {
         }
         let cut = say("m2", "stop_sequence").replacen('{', r#"{"isApiErrorMessage":true,"#, 1);
         assert_eq!(of(&[say("m1", "tool_use"), cut]), Ending::Working, "cut off by a limit");
-    }
-
-    #[test]
-    fn the_first_line_names_unnamed_work() {
-        let d = pyobj! { "last_assistant_message" => "\n  \n## Add the thing  \nmore" };
-        assert_eq!(first_line(&d).as_deref(), Some("Add the thing"));
-        let long = "x".repeat(100);
-        assert_eq!(first_line(&pyobj! { "last_assistant_message" => long.as_str() }).unwrap().len(), 72);
-        assert_eq!(first_line(&pyobj! { "last_assistant_message" => "" }), None);
     }
 
     #[test]

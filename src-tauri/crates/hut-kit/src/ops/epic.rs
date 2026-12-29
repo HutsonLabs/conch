@@ -11,7 +11,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use crate::Outcome;
@@ -23,7 +22,7 @@ use crate::core::kit::{secret_get, spawn as spawn_self};
 use crate::core::pyjson::{dumps_indent, loads_bytes, Py};
 use crate::core::repo::{rev, root_of, state_dir, toplevel};
 use crate::core::run::{git, git_check, git_out};
-use crate::core::sys::{eprintln as err, println as out, run_capture, splitlines, take, text};
+use crate::core::sys::{eprintln as err, println as out, splitlines, take, text};
 use crate::core::worktree::{ahead_count, git_worktrees};
 
 /// `kit epic`'s usage (epic.py's docstring).
@@ -290,6 +289,23 @@ impl Jira {
     }
 }
 
+/// The tracker epics live in, when this machine names one: `[jira]` in ~/.config/devkit/epics.toml. None: epics are
+/// just branches, named freely, and commits need no key.
+pub fn tracker() -> R<Option<Jira>> {
+    let named = user_config("epics.toml").at("jira").truthy() || std::env::var("KIT_JIRA_SITE").is_ok_and(|v| !v.is_empty());
+    named.then(Jira::new).transpose()
+}
+
+/// A branch name for an epic with no tracker, from its summary.
+fn slug(summary: &str) -> String {
+    let words: Vec<String> = summary
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    take(&words.join("-"), 50).trim_end_matches('-').to_string()
+}
+
 pub fn one_line(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -432,7 +448,10 @@ pub fn merge_rule(
     subjects: &[String],
     proposed: impl FnOnce() -> R<String>,
 ) -> R<Option<String>> {
-    merge_rule_with(&Jira::new()?, epic, squash, message, subjects, proposed)
+    match tracker()? {
+        Some(j) => merge_rule_with(&j, epic, squash, message, subjects, proposed),
+        None => Ok(message.map(str::to_string)),
+    }
 }
 
 /// [`merge_rule`] against a given Jira.
@@ -474,83 +493,10 @@ pub fn check_branch(j: &Jira, root: &Path, epic: &str, base: &str) -> R<usize> {
     Ok(subjects.len())
 }
 
-// ---------- git and gh ----------
+// ---------- git and the pull request ----------
 
-struct Gh {
-    code: i32,
-    stdout: String,
-    stderr: String,
-}
-
-fn gh(root: &Path, args: &[&str]) -> R<Gh> {
-    let mut c = Command::new("gh");
-    c.args(args).current_dir(root);
-    match run_capture(c, None, Some(Duration::from_secs(60))) {
-        Ok(Some(o)) => Ok(Gh {
-            code: crate::core::sys::code_of(o.status),
-            stdout: text(&o.stdout),
-            stderr: text(&o.stderr),
-        }),
-        Ok(None) => Err(format!(
-            "gh {} timed out",
-            args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err("`gh` isn't installed: https://cli.github.com, then `gh auth login`".into())
-        }
-        Err(e) => Err(format!("gh: {e}")),
-    }
-}
-
-fn either(r: &Gh) -> String {
-    if r.stderr.is_empty() {
-        r.stdout.trim().to_string()
-    } else {
-        r.stderr.trim().to_string()
-    }
-}
-
-fn find_pr(root: &Path, epic: &str) -> R<Option<String>> {
-    let r = gh(
-        root,
-        &[
-            "pr",
-            "list",
-            "--head",
-            epic,
-            "--state",
-            "open",
-            "--json",
-            "url,isDraft",
-            "--limit",
-            "1",
-        ],
-    )?;
-    if r.code != 0 {
-        return Err(format!("gh pr list: {}", either(&r)));
-    }
-    let prs = crate::core::pyjson::loads(if r.stdout.is_empty() { "[]" } else { &r.stdout })
-        .map_err(|e| format!("gh pr list: {e}"))?;
-    Ok(prs.arr().first().map(|p| p.at("url").py_str()))
-}
-
-/// The open PR for `head` (its URL), or a new draft PR of `head` into `base` with `title` and
-/// `body` (`gh pr create --draft`). Shared by the epic flow and `[land] pr` (ws/merge.rs).
-pub fn draft_pr(root: &Path, head: &str, base: &str, title: &str, body: &str) -> R<String> {
-    if let Some(url) = find_pr(root, head)? {
-        return Ok(url);
-    }
-    let r = gh(
-        root,
-        &["pr", "create", "--draft", "--base", base, "--head", head, "--title", title, "--body", body],
-    )?;
-    if r.code != 0 {
-        return Err(format!("gh pr create: {}", either(&r)));
-    }
-    Ok(r.stdout.trim().lines().last().unwrap_or("").to_string())
-}
-
-pub fn ensure_pr(j: &Jira, root: &Path, epic: &str, summary: Option<&str>) -> R<String> {
+/// The epic's draft pull request, opened when it has none (ops/pr.rs); its URL.
+pub fn ensure_pr(j: Option<&Jira>, root: &Path, epic: &str, summary: Option<&str>) -> R<String> {
     let url = {
         let home = home_branch(root);
         let summary = summary
@@ -564,13 +510,18 @@ pub fn ensure_pr(j: &Jira, root: &Path, epic: &str, summary: Option<&str>) -> R<
                 .filter(|s| !s.is_empty())
             })
             .unwrap_or_else(|| epic.to_string());
-        let body = format!(
-            "Jira epic: [{epic}]({})\n\nOpened by `kit epic start`. Each commit starts with the key of a Jira child issue of {epic}; \
-             `kit epic status` lists them.",
-            j.url(epic)
-        );
-        let title = format!("{epic}: {summary}");
-        draft_pr(root, epic, &home, &title, &body)?
+        let (title, body) = match j {
+            Some(j) => (
+                format!("{epic}: {summary}"),
+                format!(
+                    "Jira epic: [{epic}]({})\n\nOpened by `kit epic start`. Each commit starts with the key of a Jira child issue of {epic}; \
+                     `kit epic status` lists them.",
+                    j.url(epic)
+                ),
+            ),
+            None => (summary, "Opened by `kit epic start`.".to_string()),
+        };
+        crate::ops::pr::draft(root, epic, &home, &title, &body)?
     };
     let _ = git_out(
         root,
@@ -642,16 +593,24 @@ fn start(
     pr: bool,
 ) -> R<i32> {
     need_epic_flow(root)?;
-    let j = Jira::new()?;
+    let j = tracker()?;
     let home = home_branch(root);
-    let (key, summary) = match new {
-        Some(new) => {
+    let (key, summary) = match (&j, new) {
+        (None, _) => {
+            let summary = one_line(new.or(key).unwrap_or(""));
+            let key = new.map_or_else(|| summary.clone(), slug);
+            if key.is_empty() || key == home || git(root, &["check-ref-format", "--branch", &key]).is_none() {
+                return Err(format!("not a branch name for an epic: {}", py_repr(&key)));
+            }
+            (key, summary)
+        }
+        (Some(j), Some(new)) => {
             let key = j.create(new, "Epic", None, body)?;
             let summary = one_line(new);
             out(&format!("filed epic {key}: {summary} ({})", j.url(&key)));
             (key, summary)
         }
-        None => {
+        (Some(j), None) => {
             let key = key.unwrap_or("");
             if !epic_key(key) {
                 return Err(format!("not a Jira key: {} (like QF-123)", py_repr(key)));
@@ -749,7 +708,10 @@ fn start(
     };
     if ahead_count(root, &format!("refs/heads/{key}"), &base) == 0 {
         // GitHub opens no PR for a branch with no commits
-        let msg = format!("{key}: {START}: {summary}\n\n{}", j.url(&key));
+        let msg = match &j {
+            Some(j) => format!("{key}: {START}: {summary}\n\n{}", j.url(&key)),
+            None => format!("{START}: {summary}"),
+        };
         git_check(&path, &["commit", "-q", "--allow-empty", "-m", &msg])?;
     }
     git_check(root, &["config", "devkit.mainPinned", &key])?;
@@ -761,6 +723,7 @@ fn start(
             &summary,
         ],
     )?;
+    crate::ws::jj::follow(root);
     out(&format!(
         "epic {key}: {summary}\n  branch {key}, worktree {}\n  active: agent worktrees branch from {key}, \
          kit merge lands on it, kit push pushes it",
@@ -772,7 +735,7 @@ fn start(
     push_branch(root, &key)?;
     out(&format!(
         "  draft PR: {}",
-        ensure_pr(&j, root, &key, Some(&summary))?
+        ensure_pr(j.as_ref(), root, &key, Some(&summary))?
     ));
     Ok(0)
 }
@@ -782,7 +745,7 @@ fn task(root: &Path, summary: &str, body: Option<&str>, kind: Option<&str>) -> R
     let Some(epic) = active_epic(root) else {
         return Err("no active epic: `kit epic start KEY` first".into());
     };
-    let j = Jira::new()?;
+    let j = tracker()?.ok_or("no tracker to file it in ([jira] in ~/.config/devkit/epics.toml); commits on the epic need no key")?;
     let kind = kind
         .filter(|k| !k.is_empty())
         .unwrap_or(&j.child_type)
@@ -807,52 +770,28 @@ fn status(root: &Path) -> R<i32> {
         ));
         return Ok(0);
     };
-    let j = Jira::new()?;
-    let (summary, st) = match j.issue(&epic)? {
-        Some(i) => (i.summary, i.status),
-        None => (String::new(), "?".into()),
+    let j = tracker()?;
+    let heading = match &j {
+        Some(j) => {
+            let (summary, st) = j.issue(&epic)?.map_or((String::new(), "?".into()), |i| (i.summary, i.status));
+            format!("{summary} [{st}] {}", j.url(&epic))
+        }
+        None => git(root, &["config", &format!("branch.{epic}.devkitEpicSummary")]).unwrap_or_default(),
     };
     let base = format!("refs/remotes/origin/{home}");
-    out(&format!("epic {epic}: {summary} [{st}] {}", j.url(&epic)));
+    out(&format!("epic {epic}: {heading}"));
     out(&format!(
         "  branch {epic} at {}: ↑{} ↓{} origin/{home}",
         holder(root, &epic).map_or("(no worktree)".to_string(), |p| p.display().to_string()),
         ahead_count(root, &format!("refs/heads/{epic}"), &base),
         ahead_count(root, &base, &format!("refs/heads/{epic}"))
     ));
-    let r = gh(
-        root,
-        &[
-            "pr",
-            "list",
-            "--head",
-            &epic,
-            "--state",
-            "all",
-            "--json",
-            "url,state,isDraft",
-            "--limit",
-            "1",
-        ],
-    )?;
-    let prs = if r.code == 0 {
-        crate::core::pyjson::loads(if r.stdout.is_empty() { "[]" } else { &r.stdout })
-            .map_err(|e| format!("gh pr list: {e}"))?
-    } else {
-        Py::List(vec![])
-    };
-    match prs.arr().first() {
-        Some(p) => out(&format!(
-            "  PR: {} ({})",
-            p.at("url").py_str(),
-            if p.at("isDraft").truthy() {
-                "draft".into()
-            } else {
-                p.at("state").py_str().to_lowercase()
-            }
-        )),
-        None => out("  PR: none (kit push opens one)"),
+    match crate::ops::pr::find(root, &epic, false) {
+        Ok(Some(p)) => out(&format!("  PR: {} ({})", p.url, if p.draft { "draft" } else { p.state.as_str() })),
+        Ok(None) => out("  PR: none (kit push opens one)"),
+        Err(e) => out(&format!("  PR: unknown ({e})")),
     }
+    let Some(j) = j else { return Ok(0) };
     let kids = j.children(&epic)?;
     out(&format!("  {} child issue(s):", kids.len()));
     for (k, (summary, status)) in &kids {
@@ -872,13 +811,9 @@ fn ready(root: &Path) -> R<i32> {
     let Some(epic) = active_epic(root) else {
         return Err("no active epic".into());
     };
-    let Some(url) = find_pr(root, &epic)? else {
+    let Some(url) = crate::ops::pr::ready(root, &epic)? else {
         return Err(format!("{epic} has no open PR: `kit push` opens one"));
     };
-    let r = gh(root, &["pr", "ready", &url])?;
-    if r.code != 0 {
-        return Err(format!("gh pr ready: {}", either(&r)));
-    }
     out(&format!("{url} is ready for review"));
     Ok(0)
 }
@@ -886,6 +821,7 @@ fn ready(root: &Path) -> R<i32> {
 fn stop(root: &Path) -> R<i32> {
     let epic = active_epic(root);
     let _ = git_out(root, &["config", "--unset", "devkit.mainPinned"], &[], None);
+    crate::ws::jj::follow(root);
     out(&format!(
         "no active epic{}",
         epic.map_or(String::new(), |e| format!(

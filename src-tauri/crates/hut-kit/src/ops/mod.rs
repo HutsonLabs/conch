@@ -7,6 +7,7 @@ crate::group! {
     spaces => ["spaces"],
     issues => ["issues"],
     epic => ["epic"],
+    pr => [],
     ship => [],
     secret => ["secret"],
     sign => ["sign"],

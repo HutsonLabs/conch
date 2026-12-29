@@ -109,6 +109,14 @@ pub fn configure(root: &Path) -> String {
     target
 }
 
+/// The integration branch changed (`kit epic start|stop`, `kit main`): point `trunk()` at it. Nothing in a repo
+/// without jj.
+pub fn follow(root: &Path) {
+    if is_adopted(root) && binary().is_some() {
+        configure(root);
+    }
+}
+
 const SUBMODULES_NOTE: &str = "; submodules: gitlinks are kept, but jj ignores submodule checkouts (a workspace starts with them empty: `git submodule update --init`; bump a gitlink with git)";
 
 fn top_of(path: &Path) -> Option<PathBuf> {
@@ -155,9 +163,15 @@ pub fn adopt_one(path: &Path, dry_run: bool) -> Rec {
         return rec;
     }
     let branch = git(&root, &["symbolic-ref", "-q", "HEAD"]).filter(|b| !b.is_empty());
+    let had = root.join(".jj").symlink_metadata().is_ok();
     let r = jj(&root, &["git", "init", "--colocate"], true, &[]);
     if !r.ok() {
-        rec.reason = Some("not-a-repo");
+        // The .jj this call made, half done, would pass for an adopted repo; it holds no work yet. One that was
+        // there before is somebody's.
+        if !had {
+            let _ = std::fs::remove_dir_all(root.join(".jj"));
+        }
+        rec.reason = Some("jj-init-failed");
         rec.detail = format!("jj git init --colocate: {}", r.words().chars().take(300).collect::<String>());
         return rec;
     }

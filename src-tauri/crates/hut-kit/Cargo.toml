@@ -6,8 +6,7 @@ version = "261228.2035.333"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
-# kit, the devkit CLI (it was Python, kit/bin/kit; kit/PORT.md has the port's
-# history). Every command is native; kit/tests is its black-box CLI suite.
+# kit, the devkit CLI. kit/tests is its black-box CLI suite.
 #
 # kit runs on every Claude Code hook, so startup stays cheap: no async
 # runtime, no argument-parsing framework, few dependencies.

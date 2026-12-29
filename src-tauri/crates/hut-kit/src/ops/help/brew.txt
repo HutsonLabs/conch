@@ -1,10 +1,13 @@
-kit brew: keep the hutsonlabs/tap Homebrew casks current with each app's release.
+kit brew: keep a Homebrew tap's casks current with each app's release.
 
     kit brew status [CASK...] [--if-tapped]
     kit brew sync [CASK...] [--expect VERSION] [--wait SECONDS] [--if-tapped] [--dry-run] [--push]
 
-The tap's source of record is the Spaces repo HutsonLabs/homebrew-tap; Spaces push-mirrors every
-commit to github.com/HutsonLabs/homebrew-tap, which stays private until it is published (made public).
+The tap's source of record is a git repo, by default the Spaces repo HutsonLabs/homebrew-tap; Spaces
+push-mirrors every commit to github.com/HutsonLabs/homebrew-tap, which stays private until it is
+published (made public). Another tap: `[brew] tap = "GIT URL"` and `mirror = "github.com/OWNER/REPO"`
+in the app repo's .devkit.toml, or the same two keys in ~/.config/devkit/brew.toml for every repo.
+"Spaces" below is that source of record.
 kit brew clones the Spaces repo ($KIT_BREW_REMOTE overrides its ssh URL) into a fresh temp dir under
 the current git repo's .scratch/ (a system temp dir outside a repo), works there, pushes to Spaces'
 main and deletes the clone. $KIT_BREW_TAP names an existing checkout to use instead (tests, hand

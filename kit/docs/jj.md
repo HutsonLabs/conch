@@ -1,6 +1,6 @@
 # jj in devkit: design
 
-devkit is moving every repo from plain git to jj (Jujutsu) layered over git. git stays the
+devkit's repos run jj (Jujutsu) layered over git. git stays the
 storage and the remote format (Spaces and GitHub see ordinary commits and branches); jj is how
 agents and kit change history. This file is the design; the README has the short version, the
 `jj` skill (`claude/skills/jj/SKILL.md`) what an agent needs while working.
@@ -19,7 +19,7 @@ The Scion ideas the README opens with, made cheaper by jj:
 ## Colocation
 
 `kit jj adopt` runs `jj git init --colocate` in the main checkout: `.jj/` next to `.git/`, one
-repo. It points `trunk()` at the integration bookmark (repo config), tracks it on origin, and
+repo. It points `trunk()` at the integration bookmark (repo config; `kit main` and `kit epic` keep it there), tracks it on origin, and
 keeps `.worktrees/` out of jj's snapshots (`.git/info/exclude`); nothing is written into the tree.
 `jj git init` detaches git HEAD; kit reattaches it to the branch it was on. jj imports git refs on every command and exports its own, so git tools (status, diff, log,
 `kit` itself) keep working and `git status` shows jj's working copy. A repo is jj-adopted iff
@@ -62,10 +62,11 @@ workspace made itself, and its own `pr/<workspace>`, hold nothing.
 4. **Still conflicted:** kit stops with exit 1 and lists the changes and their paths. The agent
    fixes forward in its workspace (`jj new <change>`, edit the git-style markers, `jj squash -u`)
    and runs `kit merge` again. The bookmark hasn't moved, so there's nothing to clean up.
-5. **Squash** the stack into `@-` (unless `squash = false`): with one change its description
-   stays (or `-m` replaces it); with several, the first subject plus a `- subject` line for each.
-   On an epic, the Jira child key is checked or prefixed as for git. Then the commands
-   `kit-regen` recorded run, and the files they change are squashed in (`jj squash -u`).
+5. **Shape.** Each change lands as it is; empty ones with no description are dropped. The stack becomes one
+   change only when asked (`--squash`, `-m`, `squash = true`) or on an epic with a tracker, where each commit
+   would need an issue: then the message is `-m`, else the first subject plus a `- subject` line for each, and
+   the Jira child key is checked or prefixed as for git. Then the commands `kit-regen` recorded run, and
+   the files they change are folded into the last change (`jj squash -u`).
 6. **Advance** (`advance_with` in hut-core's land.rs): `jj bookmark move <target> --from OLD --to @-`,
    exported to git as the branch. OLD is the commit the stack was rebased onto and checked over; if the
    target has left it (someone outside the lock moved it), nothing moves and the landing starts again
@@ -75,13 +76,14 @@ workspace made itself, and its own `pr/<workspace>`, hold nothing.
    new one; a conflict there is kept and reported. jj detaches the main checkout's git HEAD when it
    moves the bookmark HEAD named, so kit reattaches it with `git symbolic-ref HEAD
    refs/heads/<target>` once HEAD is the new commit. A target the main checkout isn't on (a feature
-   bookmark) moves alone; default@ and HEAD stay as they are.
+   bookmark) moves alone; default@ and HEAD stay as they are. A git worktree that has the target checked out
+   (an epic's) is fast-forwarded with it; edits there that the landing touches stop it first.
 7. **Clean up**: the workspace is removed (`jj workspace forget` and the directory), unless
    `--keep` or the caller is inside it (then it goes at session end or with `kit prune`).
 
 SubagentStop does this when an agent finishes: it blocks once if a pending change has no
-description, then runs `kit merge` (`-m` from the reply's first line when nothing is described),
-blocking with kit's message if it fails. `kit land` runs the same `kit merge`; in a jj workspace it
+description; if one still has none, the work stays in its workspace with a note, since nobody said it is
+finished. Else it runs `kit merge`, blocking with kit's message if it fails. `kit land` runs the same `kit merge`; in a jj workspace it
 doesn't retry a conflict (it is recorded in the changes) but returns the conflicted paths.
 
 `kit push` pushes the integration bookmark; the epic flow's rules (main only by PR, Jira child
@@ -118,7 +120,7 @@ picked in Conch, which shares this layout). The contract, which Conch relies on:
   (`kit merge: <name>'s land target X is not a local bookmark in <repo> (kit never creates one)`);
   nothing is written or moved. kit never creates bookmarks.
 - **Landing** is the same steps against the target: rebase onto it, kit-* tool resolution, squash
-  per the repo's setting, the bookmark moved from the commit it was rebased onto; stdout says
+  only if asked, the bookmark moved from the commit it was rebased onto; stdout says
   `merged <name> into <target> @ <sha>`. main doesn't move, so `after_main_moved` (derive, verify)
   is skipped, and the main checkout stays where it is. The epic flow's Jira prefixing applies only
   when the target is the integration (epic) branch.

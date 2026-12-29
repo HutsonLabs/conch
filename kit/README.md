@@ -14,7 +14,7 @@ Oct 2026), scaled down to one person and many agents:
 
 ## Install
 
-    ~/code/term.hut/kit/install.sh
+    ~/code/conch/kit/install.sh
 
 macOS and Linux alike. kit is one Rust binary (`src-tauri/crates/hut-kit`), with no Python or other
 runtime behind it: install.sh builds it with cargo (`cargo build --profile kit -p hut-kit`, the
@@ -49,7 +49,7 @@ Every install records what it changed in `~/.config/devkit/installed.json`, merg
 value from before kit's first install is kept):
 
 ```json
-{"version": 1, "kit": "/Users/me/code/term.hut/kit",
+{"version": 1, "kit": "/Users/me/code/conch/kit",
  "profiles": ["generic", "ops"], "updated": "2026-12-13T10:00:00-0600",
  "items": {
   "generic": {"settings_file": "~/.claude/settings.json",
@@ -100,7 +100,7 @@ Every hook is a `kit hook <name>` subcommand of the binary (`src-tauri/crates/hu
 | WorktreeRemove | stop processes left running in it, remove it, and its branch once merged; a dirty worktree is kept | < 1 s |
 | Stop | merge gate: a session running in an agent worktree has it landed (`kit merge`, worktree kept); worktrees its subagents left unlanded block once, and again only when their work changes (one whose agent is still running doesn't); then the [reply cap](#replies-scratch-files-and-background-commands); marks the worktree idle | git only, < 1 s; a merge when there's work to land |
 | SubagentStart | kit's rules in short, for a subagent that doesn't get them from CLAUDE.md (`hooks/rules.rs`) | one file |
-| SubagentStop | a subagent in an agent worktree: uncommitted work blocks once for a commit, then kit lands it in main (`kit merge`) and removes the worktree; a failed merge blocks up to 3 times; an agent that is still working, or that ends in a worktree made for someone else, lands nothing (below) | a merge when there's work |
+| SubagentStop | a subagent in an agent worktree: uncommitted (jj: undescribed) work blocks once for a commit, and stays in the worktree with a note if it is still so; committed work lands in main (`kit merge`) and the worktree goes; a failed merge blocks up to 3 times; an agent that is still working, or that ends in a worktree made for someone else, lands nothing (below) | a merge when there's work |
 | PostToolUse (edits, Bash) | `kit sync` the edited checkout; if main moved, rebuild main's derived files and start `kit verify` | async, never blocks |
 | SessionStart | kit's rules in short when CLAUDE.md doesn't give them (the generic profile, or `CLAUDE_CODE_DISABLE_CLAUDE_MDS`); then a few lines, only those that apply: main is red; other live sessions in the repo, their worktree, branch and changed files ("don't edit these"); machines from `hosts.toml`; secret names from `secrets.toml`; the repo's `[release]`; its trace URL | local files and git, ~100 ms |
 | UserPromptSubmit | red main; other sessions again only if they changed; the same prompt sent to another session in the last 3 min; a one-line hint at the kit command for a release, cleanup, push or device install; marks the worktree's agent working | local files and git |
@@ -142,10 +142,10 @@ and nowhere else, so a lost `~/.cargo` is one command to rebuild:
 crate in the project's `Cargo.lock` (qaction-editor's), or it rejects the `.wasm`; bump both
 together. A wrong version counts as missing and is replaced.
 
-    ~/code/term.hut/kit/bin/rust-tools.sh                # install what's missing; skips what's there
-    ~/code/term.hut/kit/bin/rust-tools.sh --check        # list what's missing, exit 1 if anything is
-    ~/code/term.hut/kit/bin/rust-tools.sh --list         # print the set
-    ~/code/term.hut/kit/bin/rust-tools.sh --with-rustup  # no rustup yet: install it (minimal profile) first
+    ~/code/conch/kit/bin/rust-tools.sh                # install what's missing; skips what's there
+    ~/code/conch/kit/bin/rust-tools.sh --check        # list what's missing, exit 1 if anything is
+    ~/code/conch/kit/bin/rust-tools.sh --list         # print the set
+    ~/code/conch/kit/bin/rust-tools.sh --with-rustup  # no rustup yet: install it (minimal profile) first
 
 It honours `CARGO_HOME`/`RUSTUP_HOME` and never edits shell profiles (rustup is installed with
 `--no-modify-path`; it prints a note if `$CARGO_HOME/bin` isn't on `PATH`). install.sh only runs
@@ -156,7 +156,7 @@ installs the set, so it stays quick.
 
 ```toml
 main = "main"                      # integration branch (default main)
-squash = true                      # kit merge squashes a branch to one commit (false: keep them)
+squash = true                      # every landing is one commit (false: never; unset: see kit merge)
 
 [[value]]                          # one source, many pins (regex group 1 is rewritten)
 name = "version"
@@ -218,12 +218,14 @@ pr = true                                # kit merge opens a draft PR into main 
                         owning session, age; the header shows main's last verify
     kit jobs [--json]   what kit is doing here: landings (the stop hooks' too), releases, kit runs and
                         main's verify, running or ended in the last hour
-    kit merge [-m MSG]  land this worktree's branch: commit, squash (backup in
-                        refs/devkit-backup/<branch>), rebase onto local main, fast-forward main,
+    kit merge [-m MSG]  land this worktree's work on local main and
                         remove the worktree unless you're in it (--keep, --no-squash, or name a
                         BRANCH from elsewhere). No checks first (but `[land] check`): main is
                         verified after it lands. Landings in a repo take turns.
-                        Unsquashed (--no-squash, or `squash = false` in .devkit.toml), a branch whose
+                        A jj workspace's changes land as they are, each with its description; --squash, -m or
+                        `squash = true` makes them one, as does an epic whose commits each need an issue key.
+                        A git branch is committed, squashed to one commit (backup in
+                        refs/devkit-backup/<branch>) and rebased. Unsquashed (--no-squash, or `squash = false` in .devkit.toml), a branch whose
                         commits are already on a remote, or that has merges, lands as a merge commit:
                         rebasing would rewrite pushed SHAs and drop the merges. A jj workspace lands
                         on its land-target bookmark instead (--onto BOOKMARK sets it; see jj below);
@@ -338,7 +340,7 @@ and after (`--since`/`--until`). The categories are fixed in `kit agents`' sourc
 One line each; see `kit --help`:
 
     kit secret get|set|list|rm|import|run ...  secrets in the OS keychain, never in files or output
-    kit spaces issues|issue|milestone|release-check|latest|runs|api ...  Spaces API, token from kit secret
+    kit spaces issues|issue|milestone|release-check|latest|runs|api ...  the API of the repo's forge (below)
                                                (issue verify N [--tick]: run an issue's acceptance commands)
     kit sign unlock|identity KIND|status|path   Apple code signing for every repo: unlock the shared
                                                apple-signing keychain (password from kit secret), print an
@@ -349,7 +351,7 @@ One line each; see `kit --help`:
     kit hosts | kit host NAME | kit ssh NAME [CMD]   named machines (~/.config/devkit/hosts.toml)
     kit release [--dry-run]                    cut a release: run it, wait for Spaces + :latest, deploy devices
     kit deploy [TARGET...]                     install a build on a device or remote Mac ([[device]])
-    kit brew status|sync [CASK...]             Homebrew casks in hutsonlabs/tap (on Spaces) at each app's live release (below)
+    kit brew status|sync [CASK...]             a Homebrew tap's casks at each app's live release (below)
     kit tidy [--land] [--dry-run] [--local]    land/prune worktrees, sync main with origin, drop merged remote branches
     kit push                                   push the integration branch to origin, from any worktree
     kit epic start KEY|--new SUMMARY | task SUMMARY | status | ready | stop   the epic flow (below)
@@ -360,6 +362,29 @@ kit is tested by `cargo test -p hut-kit` (unit tests) and by a black-box CLI sui
 (Python's stdlib unittest, a test-time-only dependency) run against the binary:
 `scripts/kit-parity.sh` builds it and runs the suite with `KIT_BIN` set; on main after it lands like
 any repo (`.devkit.toml`), and on Spaces (Conch's `.workflows/kit.yml`): macOS, Debian and Alpine.
+
+### Your own commands
+
+`kit foo` runs a file when kit has no command `foo`: `.kit/commands/foo.ts` in the checkout, else
+`~/.config/devkit/commands/foo.ts`. TypeScript and JavaScript run with Bun; an executable without an
+extension runs as it is. It gets the arguments, `$KIT` (this kit) and `$KIT_ROOT` (the checkout), and its exit
+code is kit's. A built-in command can't be replaced. `kit --help` lists what it finds.
+
+### Forges: Spaces, GitHub, Codeberg, GitLab
+
+A repo is on the forge its origin names; `[forge] use = "NAME"` in `.devkit.toml` picks another. Spaces,
+GitHub, Codeberg and gitlab.com are known; others, or changes to those, go in `~/.config/devkit/forges.toml`:
+
+```toml
+[forge.work]
+kind = "forgejo"              # forgejo | github | gitlab
+host = "git.example.com"
+aliases = ["ssh.example.com"] # other host names its origins use
+secret = "[REDACTED]"               # `kit secret get work`; GitHub's default is gh's own login
+```
+
+A token goes only to its own forge, never to a host no forge names. `kit spaces` issue commands and draft PRs work on Forgejo and
+GitHub; `release-check` and `latest` on Forgejo only; GitLab isn't supported yet and says so.
 
 ### Homebrew casks: `kit brew`
 
@@ -373,6 +398,8 @@ push-mirrors every commit to github.com/HutsonLabs/homebrew-tap, which is privat
 published by making it public. Nothing bypasses Spaces, and there is no standing local checkout:
 each run clones the Spaces repo into a fresh temp dir under the current git repo's `.scratch/` (a
 system temp dir outside a repo), works there, pushes to Spaces' `main` and deletes the clone.
+Another tap is named in the app repo's `.devkit.toml` (`[brew] tap = "GIT URL"`, `mirror =
+"github.com/OWNER/REPO"`), or for every repo with the same two keys in `~/.config/devkit/brew.toml`.
 `$KIT_BREW_TAP` names an existing checkout to use instead (tests, hand work); it is refused when
 dirty, and its pushes also go to the Spaces remote.
 
@@ -404,8 +431,8 @@ repo goes public.
 ### Checks that must pass before main moves: `[land] check`
 
 `[[check]]` runs on main after a landing, so it can only report. `check` under `[land]` refuses:
-`kit merge`, the Stop and SubagentStop hooks and `kit land` run it in the worktree after the rebase,
-squash and regeneration, on the exact commit that would land, and main moves only if every command
+`kit merge`, the Stop and SubagentStop hooks and `kit land` run it in the worktree after the rebase
+and regeneration, on the exact commit that would land, and main moves only if every command
 exits 0. A failure, a missing command or a timeout leaves main where it is and the worktree with its
 work; `kit merge` exits 3 and says why (whole output in a log of its own, which it names, under
 `<git-common-dir>/devkit/land-check/`). If main moves while the check runs, the landing is rebased and
@@ -436,7 +463,7 @@ can continue there. Merging the PR on GitHub is what lands the work. `--squash` 
 commits go up as they are. `--onto BOOKMARK` (jj) still names the land target, and the PR goes into
 that bookmark. Off by default, and the epic flow doesn't use it.
 
-## The epic flow: main only by pull request, work on a Jira epic
+## The epic flow: main only by pull request
 
 Repos kit owns (HutsonLabs) take the main flow: work lands on main and `kit push` pushes it. A repo
 whose origin owner is listed in `owners` in `~/.config/devkit/epics.toml` (or whose `.devkit.toml`
@@ -447,8 +474,10 @@ says `flow = "epic"`) takes the epic flow instead:
 - `kit epic start QF-123` (an existing epic; `--new "Summary"` files one) fetches main, makes branch
   `QF-123` (from origin's if it exists, else from origin/main, opened with an empty
   `QF-123: start epic: …` commit), its worktree `.worktrees/QF-123`, pushes it, opens a draft PR
-  into main (`gh`), and makes it the clone's integration branch: agent worktrees branch from it,
+  into main (`gh`, or the Forgejo API), and makes it the clone's integration branch: agent worktrees branch from it,
   `kit merge` lands on it, `kit push` pushes it and reopens the PR if it is missing.
+- With no `[jira]` in epics.toml an epic is just a branch: `kit epic start NAME` (or `--new "Summary"`, which
+  names the branch after it), and commits need no key. The next point applies only with it.
 - Every commit on the epic starts with the key of a Jira child issue of the epic. `kit epic task
   "Summary"` files one and prints its key; `kit merge` files one (summary: the commit subject,
   description: its body) for a commit that names none, and refuses a key that is not the epic's
@@ -460,7 +489,7 @@ says `flow = "epic"`) takes the epic flow instead:
 ```toml
 # ~/.config/devkit/epics.toml
 owners = ["qflowsystems"]
-[jira]
+[jira]                        # optional
 site = "https://qflow.atlassian.net"
 email = "you@example.com"     # the account the API token belongs to; the token: `kit secret set jira`
 project = "QF"
@@ -469,7 +498,7 @@ child_type = "Task"           # default
 
 ## jj: Jujutsu over git
 
-Repos are moving to jj layered over git: git stays the storage and what remotes see; jj is how
+Repos run jj layered over git: git stays the storage and what remotes see; jj is how
 history changes. It takes the Scion table further: a change keeps its id across rewrites (store
 the change), a rebase always completes and stores conflicts to fix forward (no merge lock, nothing
 half-done), there is no branch per task and no staging (few refs, small steps), and `jj undo`
@@ -481,7 +510,7 @@ reverts any step. Design and landing details: [`docs/jj.md`](docs/jj.md).
 
 - **Workspaces.** In an adopted repo, agent worktrees are jj workspaces (`jj workspace add
   --colocate`, still at `.worktrees/<name>` and still git worktrees). `kit merge` lands one:
-  rebase onto the integration bookmark, resolve with kit's merge drivers, squash, move the
+  rebase onto the integration bookmark, resolve with kit's merge drivers, move the
   bookmark, bring the main checkout's working copy along and reattach its git HEAD to the branch.
   Conflicts it can't resolve come back to the agent to fix forward.
 - **Land target.** A workspace lands on another local bookmark when
@@ -669,9 +698,10 @@ agent ends says nothing. A worktree is an agent's own when it is `agent-<its id>
 worktree (`claude --worktree channels`) lands at that session's own Stop. A `claude` started inside an
 agent's worktree doesn't land it. When nothing says whose it is, it is kept, with the command that lands it.
 
-**Worktrees always land.** When a worktree subagent finishes, SubagentStop lands its branch in the
-integration branch with `kit merge` and removes the worktree. If there are uncommitted changes, it
-first blocks once and asks for a commit with a real message. If the merge conflicts, it blocks (at
+**Finished work always lands.** When a worktree subagent finishes, SubagentStop lands its work in the
+integration branch with `kit merge` and removes the worktree. If there are uncommitted changes (in jj: changes
+with no description), it first blocks once and asks for a commit with a real message; what is still unnamed
+after that isn't landed, but kept in the worktree with a note, since nobody said it is finished. If the merge conflicts, it blocks (at
 most 3 times) and asks the agent to resolve it. If other landings hold it up, it blocks (at most 10 times)
 and asks the agent only to finish again; after that the note says where the work is and how to land it. A session that runs in a worktree has it landed at
 each Stop and keeps it, since the session still needs it. `kit prune`/`kit reap` remove it once

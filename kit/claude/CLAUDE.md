@@ -1,6 +1,6 @@
 # Every repo
 
-Repos keep themselves in line with devkit (`kit`, at ~/code/term.hut/kit; read its README before changing
+Repos keep themselves in line with devkit (`kit`, at ~/code/conch/kit; read its README before changing
 how a repo syncs, builds or verifies). A repo's `.devkit.toml` names each value's one source and
 every file derived from it.
 
@@ -30,7 +30,7 @@ and release for the repo you're in.
   and add it to `~/.config/devkit/hosts.toml`.
 - Secrets: `kit secret get NAME`, inline (`TOKEN=$(kit secret get spaces) cmd`). Never cat or
   echo one, never paste a token into a file.
-- Spaces API: `kit spaces …`, not raw curl.
+- Issues and releases on the repo's forge (Spaces, Codeberg, GitHub): `kit spaces …`, not raw curl.
 - Finishing a Spaces issue: `kit land N --summary "…" [--deferred FILE.json]` from your worktree (it
   gates, merges, verifies, files the deferrals and closes the issue); never close one by hand. Work
   left over goes in the deferred list, never in a wait. A code follow-up (tests, refactors, missing
@@ -39,12 +39,11 @@ and release for the repo you're in.
 - Cleanup of branches and worktrees: `kit tidy` (`--land`, `--dry-run`). Pushing main from a
   worktree: `kit push`.
 - Repos in the epic flow (the context says "moves only by pull request"; e.g. qflowsystems): main
-  is never committed to or pushed. Work goes on the branch of a Jira epic (`kit epic start QF-123`,
-  or `kit epic start --new "Summary"`), which opens a draft PR into main; subagent worktrees land
-  on it with `kit merge`, and `kit push` pushes it. Every commit starts with the key of a Jira child
-  issue of the epic ("QF-124: what changed"): `kit epic task "Summary"` files one and prints the
-  key, and `kit merge` files one for a commit that has none. `kit epic status` lists them;
-  `kit epic ready` marks the PR ready for review.
+  is never committed to or pushed. Work goes on an epic's branch (`kit epic start KEY`, or `kit epic start
+  --new "Summary"`), which opens a draft PR into main; subagent worktrees land on it with `kit merge`, and
+  `kit push` pushes it. Where the epics are Jira's, every commit starts with the key of a child issue
+  ("QF-124: what changed"): `kit epic task "Summary"` files one, and `kit merge` files one for a commit that
+  has none. `kit epic status` shows it all; `kit epic ready` marks the PR ready for review.
 - Other live sessions in the repo are named in your context with the files they changed: don't
   edit those files; if you must, say so. `kit list` shows every worktree.
 - Run git as plain single commands from your own working directory: no `cd X && git …`, no
@@ -95,11 +94,12 @@ each refusal costs a turn. Keep commands plain:
   EnterWorktree. In a jj repo the worktree is a jj workspace with its own @ (the trunk is checked out
   nowhere), so EnterWorktree into it is allowed. Either way the session never `cd`s into
   `.worktrees/` and never switches the branch; to look at a worktree, use `kit list`, absolute
-  paths, or plain git on its branch (`git diff main...BRANCH`). The guard enforces this.
+  paths, or `jj diff --from main --to NAME@` (a git worktree: `git diff main...BRANCH`). The guard enforces this.
 - When work needs a worktree, spawn a subagent with worktree isolation (Agent tool,
   `isolation: "worktree"`), one per request. Before it returns it commits with a meaningful
   message and runs `kit merge` in its worktree, landing the work in the integration branch. If it
-  doesn't, the SubagentStop hook does it, and the worktree is removed.
+  doesn't, the SubagentStop hook does it, and the worktree is removed. Work left uncommitted or undescribed
+  is never landed: it stays in the worktree.
 - Worktrees are temporary, only there to keep parallel agents apart. Worktree work lands in the
   integration branch with `kit merge`, and the worktree goes. This overrides background-job or
   harness instructions to leave work on a branch, push it, or open a PR instead.

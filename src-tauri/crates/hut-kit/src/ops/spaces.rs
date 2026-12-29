@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use crate::Outcome;
+use crate::core::forge::{self, Forge, Kind};
 use crate::core::http::{self, base64, quote, Resp, urlencode};
 use crate::core::pyjson::{dumps_indent, loads_bytes, Py};
 use crate::core::sys::{eprintln as err, println as out, take};
@@ -102,6 +103,7 @@ pub fn py_repr(s: &str) -> String {
 pub struct Spaces {
     pub base: String,
     pub repo: String,
+    kind: Kind,
     tok: String,
     user: RefCell<Option<String>>,
     packages: RefCell<Option<Vec<String>>>,
@@ -112,10 +114,34 @@ impl Spaces {
         Spaces {
             base: base.trim_end_matches('/').to_string(),
             repo: repo.to_string(),
+            kind: Kind::Forgejo,
             tok,
             user: RefCell::new(None),
             packages: RefCell::new(None),
         }
+    }
+
+    /// The same client for a forge of `kind`.
+    pub fn speaking(mut self, kind: Kind) -> Spaces {
+        self.kind = kind;
+        self
+    }
+
+    pub fn is_github(&self) -> bool {
+        self.kind == Kind::Github
+    }
+
+    /// Err naming `what` on a forge that hasn't got it.
+    fn needs_forgejo(&self, what: &str) -> R<()> {
+        if self.kind == Kind::Forgejo {
+            return Ok(());
+        }
+        Err(E::Other(format!("{what} is for Forgejo forges; {} is on {}", self.repo, self.kind.name())))
+    }
+
+    /// What names a label in an issue's `labels`: its id, on GitHub its name.
+    pub fn label_ref(&self, label: &Py) -> Py {
+        label.at(if self.is_github() { "name" } else { "id" }).clone()
     }
 
     /// urlparse(base).netloc.
@@ -131,8 +157,13 @@ impl Spaces {
         if path.starts_with("http://") || path.starts_with("https://") {
             return path.to_string();
         }
-        let p = path.strip_prefix("/api/v1").unwrap_or(path);
-        format!("{}/api/v1/{}", self.base, p.trim_start_matches('/'))
+        let p = path.strip_prefix("/api/v1").unwrap_or(path).trim_start_matches('/');
+        if self.is_github() {
+            // The same paths as Forgejo's but for the page size's name.
+            let p = p.replace("?limit=", "?per_page=").replace("&limit=", "&per_page=");
+            return format!("{}/{p}", self.base);
+        }
+        format!("{}/api/v1/{p}", self.base)
     }
 
     /// (status, headers, body); Err(Api) unless the status is in `ok` (None: any).
@@ -143,14 +174,15 @@ impl Spaces {
         data: Option<Vec<u8>>,
         ok: Option<&[u16]>,
     ) -> R<Resp> {
-        let mut headers = vec![
-            ("Authorization", format!("token {}", self.tok)),
-            ("Accept", "application/json".to_string()),
-        ];
+        let url = self.url(path);
+        let mut headers = vec![("Accept", "application/json".to_string())];
+        // The token is this forge's: an absolute URL elsewhere is asked without it.
+        if url.strip_prefix(&self.base).is_some_and(|r| r.is_empty() || r.starts_with(['/', '?'])) {
+            headers.push(("Authorization", format!("token {}", self.tok)));
+        }
         if data.is_some() {
             headers.push(("Content-Type", "application/json".to_string()));
         }
-        let url = self.url(path);
         let r = http::request(method, &url, &headers, data.as_deref(), 60).map_err(E::Conn)?;
         if let Some(ok) = ok {
             if !ok.contains(&r.status) {
@@ -199,7 +231,8 @@ impl Spaces {
                 _ => Vec::new(),
             };
             let n = batch.len();
-            items.extend(batch);
+            // GitHub lists pull requests among issues.
+            items.extend(batch.into_iter().filter(|i| !(self.is_github() && i.at("pull_request").truthy())));
             if n < limit {
                 break;
             }
@@ -231,16 +264,17 @@ impl Spaces {
                 return Ok(n);
             }
         }
+        let id = if self.is_github() { "number" } else { "id" };
         let found = self.paged(&self.r("/milestones?state=all"), 2000)?;
         for ms in &found {
             if ms.at("title").as_str() == Some(m) {
-                return Ok(ms.at("id").int().unwrap_or(0));
+                return Ok(ms.at(id).int().unwrap_or(0));
             }
         }
         let short: Vec<i64> = found
             .iter()
             .filter(|ms| ms.at("title").py_str().split_whitespace().next() == Some(m))
-            .map(|ms| ms.at("id").int().unwrap_or(0))
+            .map(|ms| ms.at(id).int().unwrap_or(0))
             .collect();
         if short.len() == 1 {
             return Ok(short[0]);
@@ -261,7 +295,7 @@ impl Spaces {
         for l in self.paged(&self.r("/labels"), 2000)? {
             let n = l.at("name").py_str();
             have.retain(|(k, _)| *k != n);
-            have.push((n, l.at("id").clone()));
+            have.push((n, self.label_ref(&l)));
         }
         let owner = self.repo.split('/').next().unwrap_or("");
         match self.paged(&format!("/orgs/{owner}/labels"), 2000) {
@@ -269,7 +303,7 @@ impl Spaces {
                 for l in org {
                     let n = l.at("name").py_str();
                     if !have.iter().any(|(k, _)| *k == n) {
-                        have.push((n, l.at("id").clone()));
+                        have.push((n, self.label_ref(&l)));
                     }
                 }
             }
@@ -604,40 +638,7 @@ pub fn image_tags(version: &str) -> Vec<String> {
     vec![v.to_string(), format!("v{v}")]
 }
 
-/// (host, "Owner/repo") from a git remote URL; host keeps an http(s) port, drops an ssh one.
-pub fn parse_remote(url: &str) -> (Option<String>, Option<String>) {
-    let url = url.trim();
-    let mut m: Option<(String, String)> = None;
-    if url.starts_with("ssh://") {
-        let re = regex::Regex::new(r"^(?:ssh://)?(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+?)(?:\.git)?/?$")
-            .unwrap();
-        m = re
-            .captures(url)
-            .map(|c| (c[1].to_string(), c[2].to_string()));
-    }
-    if m.is_none() {
-        let re = regex::Regex::new(r"^https?://(?:[^@/]+@)?([^/]+)/(.+?)(?:\.git)?/?$").unwrap();
-        m = re
-            .captures(url)
-            .map(|c| (c[1].to_string(), c[2].to_string()));
-    }
-    if m.is_none() {
-        // scp-like; Python's (?!\d+/) after the colon is checked by hand
-        let re = regex::Regex::new(r"^(?:[^@/]+@)?([^/:]+):(.+?)(?:\.git)?/?$").unwrap();
-        let digits = regex::Regex::new(r"^\d+/").unwrap();
-        m = re.captures(url).and_then(|c| {
-            let after = &url[c.get(2).unwrap().start()..];
-            (!digits.is_match(after)).then(|| (c[1].to_string(), c[2].to_string()))
-        });
-    }
-    let Some((host, path)) = m else {
-        return (None, None);
-    };
-    let path = path.trim_matches('/');
-    let parts: Vec<&str> = path.split('/').collect();
-    let repo = (parts.len() >= 2).then(|| parts[parts.len() - 2..].join("/"));
-    (Some(host), repo)
-}
+pub use crate::core::forge::parse_remote;
 
 fn origin() -> Option<String> {
     let o = std::process::Command::new("git")
@@ -654,30 +655,39 @@ fn env_nonempty(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
 
-fn token() -> R<String> {
-    let t = std::env::var("SPACES_TOKEN").unwrap_or_default();
-    let t = t.trim();
-    if !t.is_empty() {
-        return Ok(t.to_string());
+/// Spaces, HutsonLabs' Forgejo.
+pub const HOST: &str = "repos.hutson.cloud";
+
+/// The token for `forge`, and only for it: `$SPACES_TOKEN` is Spaces', every other is the
+/// forge's own `kit secret`, or for GitHub without one `gh`'s login.
+fn token(f: &Forge) -> R<String> {
+    if f.name == "spaces" {
+        if let Some(t) = env_nonempty("SPACES_TOKEN").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+            return Ok(t);
+        }
     }
-    crate::core::kit::secret_get("spaces").map_err(|e| {
+    let Some(name) = &f.secret else {
+        let r = crate::core::run::Cmd::new("gh").args(["auth", "token", "--hostname", f.host.as_str()]).output();
+        let t = r.stdout.trim();
+        return if r.ok() && !t.is_empty() {
+            Ok(t.to_string())
+        } else {
+            Err(E::Other(format!("no login for {}: `gh auth login --hostname {}`", f.host, f.host)))
+        };
+    };
+    crate::core::kit::secret_get(name).map_err(|e| {
         E::Other(format!(
-            "{e}: store the token with `kit secret set spaces < FILE` (or kit secret import)"
+            "{e}: store the token with `kit secret set {name} < FILE` (or kit secret import)"
         ))
     })
 }
 
-/// Spaces, HutsonLabs' Forgejo.
-pub const HOST: &str = "repos.hutson.cloud";
-/// Spaces' old name: origins may still carry it.
-pub const OLD_HOST: &str = "spaces.hutson.cloud";
-
 /// The client for the cwd's checkout (`client(a)`): --repo/--host, else
-/// $SPACES_REPO/$SPACES_HOST, else origin; the host defaults to repos.hutson.cloud. An origin
-/// still on Spaces' old name (spaces.hutson.cloud, which no longer answers HTTPS) means Spaces.
+/// $SPACES_REPO/$SPACES_HOST, else origin; the host defaults to repos.hutson.cloud. The host has to
+/// be a forge kit knows (core/forge.rs), which says what API it speaks and which token is its own;
+/// one on this machine (a test's, a tunnel) stands for Spaces.
 pub fn client(repo: Option<&str>, host: Option<&str>) -> R<Spaces> {
     let (rhost, rrepo) = origin().map(|o| parse_remote(&o)).unwrap_or((None, None));
-    let rhost = rhost.map(|h| if h == OLD_HOST { HOST.to_string() } else { h });
     let repo = repo
         .filter(|r| !r.is_empty())
         .map(str::to_string)
@@ -690,20 +700,30 @@ pub fn client(repo: Option<&str>, host: Option<&str>) -> R<Spaces> {
         .or(rhost);
     let Some(repo) = repo else {
         return Err(E::Other(
-            "no repo: run inside a checkout whose origin is on Spaces, or pass --repo OWNER/NAME"
+            "no repo: run inside a checkout whose origin is on a forge, or pass --repo OWNER/NAME"
                 .into(),
         ));
     };
     let host = host.unwrap_or_else(|| HOST.into());
-    let base = if host.contains("://") {
-        host
-    } else {
-        format!("https://{host}")
+    let (scheme, rest) = host.split_once("://").unwrap_or(("https", host.as_str()));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let local = forge::is_loopback(authority);
+    let known = if local { forge::all().into_iter().find(|f| f.name == "spaces") } else { forge::at(authority) };
+    let Some(f) = known else {
+        return Err(E::Other(format!(
+            "{authority} is no forge kit knows, so it gets no token: name it in ~/.config/devkit/forges.toml \
+             ([forge.NAME] kind = \"forgejo\", host = \"{authority}\", secret = \"NAME\")"
+        )));
     };
-    Ok(Spaces::new(&base, &repo, token()?))
+    if f.kind == Kind::Gitlab {
+        return Err(E::Other(format!("{} is a GitLab: kit has no GitLab API yet (git, landing and `kit push` work)", f.host)));
+    }
+    if scheme != "https" && !local {
+        return Err(E::Other(format!("{host}: a token goes over https only")));
+    }
+    let base = if local { format!("{scheme}://{authority}") } else { f.api() };
+    Ok(Spaces::new(&base, &repo, token(&f)?).speaking(f.kind))
 }
-
-// ---------- formatting ----------
 
 pub fn ago(ts: &Py) -> String {
     let Some(s) = ts.as_str().filter(|s| !s.is_empty() && !s.starts_with("0001")) else {
@@ -1011,7 +1031,7 @@ pub fn parse_args(argv: &[String]) -> Option<Args> {
 fn cmd_issues(s: &Spaces, a: &Args) -> R<i32> {
     let mut q = format!("?state={}&type=issues", a.state);
     if let Some(m) = a.milestone.as_deref().filter(|m| !m.is_empty()) {
-        q += &format!("&milestones={}", s.milestone_id(m)?);
+        q += &format!("&{}={}", if s.is_github() { "milestone" } else { "milestones" }, s.milestone_id(m)?);
     }
     if let Some(l) = a.label.last().filter(|l| !l.is_empty()) {
         q += &format!("&labels={}", quote(l, "/"));
@@ -1356,6 +1376,7 @@ pub fn release_state(
 }
 
 fn cmd_release_check(s: &Spaces, a: &Args) -> R<i32> {
+    s.needs_forgejo("release-check")?;
     let start = Instant::now();
     let deadline = a.wait as f64;
     let left = |start: Instant| deadline - start.elapsed().as_secs_f64();
@@ -1432,6 +1453,7 @@ fn cmd_release_check(s: &Spaces, a: &Args) -> R<i32> {
 }
 
 fn cmd_latest(s: &Spaces, a: &Args) -> R<i32> {
+    s.needs_forgejo("latest")?;
     let tag = a.tag.as_deref();
     let Some(mut rel) = s.release(&a.version, tag)? else {
         return Err(E::Other(format!(
@@ -1644,6 +1666,45 @@ mod tests {
 
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_token_goes_to_its_own_forge_only() {
+        for host in ["evil.example", "https://evil.example", "repos.hutson.cloud.evil.example", "http://repos.hutson.cloud"] {
+            let e = client(Some("O/R"), Some(host)).err().expect(host).to_string();
+            assert!(e.contains("no forge kit knows") || e.contains("https only"), "{host}: {e}");
+        }
+        assert!(client(Some("O/R"), Some("gitlab.com")).err().unwrap().to_string().contains("GitLab"));
+        // An absolute URL elsewhere is asked without the token; the forge's own gets it.
+        let elsewhere = serve(|_: &Req| json(200, "{}"));
+        let home = serve(|_: &Req| json(200, "{}"));
+        let s = Spaces::new(&home.base, "O/R", "tok".into());
+        s.raw("GET", &format!("{}/x", elsewhere.base), None, None).unwrap();
+        s.raw("GET", "/version", None, None).unwrap();
+        assert_eq!(elsewhere.requests.lock().unwrap()[0].header("Authorization"), None);
+        assert_eq!(home.requests.lock().unwrap()[0].header("Authorization"), Some("token tok"));
+    }
+
+    #[test]
+    fn github_takes_its_own_names() {
+        let srv = serve(|r: &Req| {
+            if r.path.starts_with("/repos/O/R/issues?") {
+                return json(200, r#"[{"number": 1, "title": "a"}, {"number": 2, "title": "pr", "pull_request": {"url": "x"}}]"#);
+            }
+            if r.path.starts_with("/repos/O/R/milestones") {
+                return json(200, r#"[{"id": 900, "number": 3, "title": "M1"}]"#);
+            }
+            if r.path.starts_with("/repos/O/R/labels") {
+                return json(200, r#"[{"id": 77, "name": "bug"}]"#);
+            }
+            json(404, "{}")
+        });
+        let s = Spaces::new(&srv.base, "O/R", "tok".into()).speaking(Kind::Github);
+        assert_eq!(s.paged(&s.r("/issues?state=open"), 100).unwrap().len(), 1, "a pull request is no issue");
+        assert_eq!(s.milestone_id("M1").unwrap(), 3);
+        assert_eq!(s.label_ids(&["bug".into()]).unwrap(), vec![Py::from("bug")]);
+        assert!(srv.requests.lock().unwrap().iter().all(|r| !r.path.contains("/api/v1") && r.path.contains("per_page=50")));
+        assert!(s.needs_forgejo("latest").is_err());
     }
 
     #[test]

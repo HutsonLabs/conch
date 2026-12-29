@@ -261,6 +261,11 @@ pub fn flow(top: &str) -> R<String> {
     Ok(if !owners.is_empty() && owners.contains(&origin_owner(&root)) { "epic" } else { "main" }.into())
 }
 
+/// Whether epics are Jira's here (ops/epic.rs's `tracker`), so commits name a child issue.
+pub fn has_tracker() -> bool {
+    user_config("epics.toml").contains_key("jira") || std::env::var("KIT_JIRA_SITE").is_ok_and(|v| !v.is_empty())
+}
+
 /// kit's `home_branch(top)`.
 pub fn home_branch(top: &str) -> R<String> {
     let root = root_of(top)?;
@@ -290,7 +295,9 @@ pub fn active_epic(top: &str) -> R<Option<String>> {
         return Ok(None);
     }
     let pinned = git(&root, &["config", "devkit.mainPinned"]).unwrap_or_default();
-    let full = epic_key_match(&pinned).is_some_and(|k| k.len() == pinned.len());
+    let full = epic_key_match(&pinned).is_some_and(|k| k.len() == pinned.len())
+        || (!pinned.is_empty()
+            && git(&root, &["config", &format!("branch.{pinned}.devkitEpicSummary")]).is_some_and(|s| !s.is_empty()));
     Ok((full && rev(&root, &format!("refs/heads/{pinned}")).is_some()).then_some(pinned))
 }
 

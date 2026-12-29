@@ -30,6 +30,13 @@ pub fn is_epic_key(s: &str) -> bool {
         && num.iter().all(u8::is_ascii_digit)
 }
 
+/// Whether `branch` is an epic's: named for a Jira key, or marked by `kit epic start` (a repo with no
+/// tracker names its epics freely).
+pub fn is_epic_branch(root: &Path, branch: &str) -> bool {
+    is_epic_key(branch)
+        || (!branch.is_empty() && git(root, &["config", &format!("branch.{branch}.devkitEpicSummary")]).is_some_and(|s| !s.is_empty()))
+}
+
 /// The owner (org or user) in origin's URL, lowercased, or "".
 pub fn origin_owner(root: &Path) -> String {
     let url = git(root, &["remote", "get-url", "origin"]).unwrap_or_default();
@@ -91,7 +98,7 @@ pub fn active_epic(top: &Path) -> Option<String> {
         return None;
     }
     let pinned = git(&root, &["config", "devkit.mainPinned"]).filter(|p| !p.is_empty())?;
-    (is_epic_key(&pinned) && rev(&root, &format!("refs/heads/{pinned}")).is_some()).then_some(pinned)
+    (is_epic_branch(&root, &pinned) && rev(&root, &format!("refs/heads/{pinned}")).is_some()).then_some(pinned)
 }
 
 /// Whether worktree work lands as a draft PR (`[land] pr = true` in the main checkout's

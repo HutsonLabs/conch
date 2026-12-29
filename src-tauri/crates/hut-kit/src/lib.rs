@@ -1,5 +1,4 @@
-//! kit, the devkit CLI, in Rust (it was kit/bin/kit and kit/bin/*.py; kit/PORT.md has the port's
-//! history).
+//! kit, the devkit CLI, in Rust (it was Python: the names in "Python:" comments are its).
 //!
 //! Every command kit has, and every `kit hook <name>`, maps to one module under
 //! a group directory (hooks/, ws/, sync/, install/, ops/). A group's mod.rs
@@ -7,7 +6,8 @@
 //! line is the registry entry. A module's `run` handles the command and
 //! returns [`Outcome::Exit`].
 //!
-//! Adding a command adds its module file and one line in its group's mod.rs.
+//! Adding a command adds its module file and one line in its group's mod.rs. One that only scripts other tools
+//! needs no Rust: a TypeScript file in a commands folder ([`commands`]).
 
 /// What a command's module did with the command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,7 @@ macro_rules! group {
 }
 pub(crate) use group;
 
+pub mod commands;
 pub mod core;
 pub mod help;
 pub mod hooks;

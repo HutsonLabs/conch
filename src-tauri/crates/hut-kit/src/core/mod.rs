@@ -13,6 +13,7 @@
 //! | [`run`] | git and shell runners with kit's semantics | `git`, `run_git` |
 //! | [`jj`] | jj: the binary (`KIT_JJ`), workspaces, changes, kit's land tools | bin/jjvcs.py |
 //! | [`jobs`] | what kit is doing now (landings, releases, runs), for `kit jobs` | new here |
+//! | [`forge`] | the forges repos live on (forges.toml), their API kind and token | new here |
 //! | [`hosts`] | hosts.toml's named machines and resolving NAME to a reachable user@addr | bin/hosts.py |
 //! | [`http`] | HTTP through curl (the token in a config on its stdin), urllib's error words, URL encodings | `urllib.request`, `urllib.parse` |
 //! | [`notify`] | desktop notifications, off under `KIT_NO_NOTIFY` | `notify_cmd`, `notify` |
@@ -30,6 +31,7 @@
 
 pub mod config;
 pub mod drivers;
+pub mod forge;
 pub mod hosts;
 pub mod http;
 pub mod data;

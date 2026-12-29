@@ -231,7 +231,7 @@ class SubagentStopTest(KitCase):
         self.assertFalse(wt.exists())
         self.assertEqual(self.git(root, "branch", "--list", "worktree-feat"), "")
 
-    def test_uncommitted_work_blocks_once_then_lands(self):
+    def test_uncommitted_work_blocks_once_then_stays(self):
         root = self.repo()
         wt = self.worktree(root, "feat")
         self.write(wt / "wip", "x\n")
@@ -239,9 +239,9 @@ class SubagentStopTest(KitCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn("uncommitted changes", out["reason"])
         out = self.stop(wt, active=True, last_assistant_message="Add the wip file\n\nmore")
-        self.assertIn("landed", out["systemMessage"])
-        self.assertEqual(self.git(root, "log", "-1", "--format=%s", "main"), "Add the wip file")
-        self.assertFalse(wt.exists())
+        self.assertIn("worktree-feat not landed", out["systemMessage"])
+        self.assertEqual(self.git(root, "log", "-1", "--format=%s", "main"), "initial")
+        self.assertEqual((wt / "wip").read_text(), "x\n")
 
     def test_merged_clean_worktree_is_removed(self):
         root = self.repo()

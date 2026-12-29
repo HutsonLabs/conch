@@ -961,7 +961,7 @@ fn epic_flow_commit_and_push_on_main() {
     assert_eq!(
         t.denied("git commit -m 'x'"),
         "Don't commit on main in repo: it moves only by pull request. Work goes on an epic's branch: `kit epic start \
-         KEY` (an existing Jira epic) or `kit epic start --new \"Summary\"`; then hand the work to a subagent with \
+         KEY` (an existing epic) or `kit epic start --new \"Summary\"`; then hand the work to a subagent with \
          worktree isolation (it lands on the epic with `kit merge`)."
     );
     for cmd in ["git push origin main", "git push origin HEAD:refs/heads/main", "git push"] {
@@ -972,6 +972,8 @@ fn epic_flow_commit_and_push_on_main() {
     t.git(&t.root, &["config", "devkit.mainPinned", "QF-1"]);
     let wt = format!("{}/.worktrees/QF-1", t.root);
     t.git(&t.root, &["worktree", "add", "-q", &wt, "QF-1"]);
+    assert!(t.decide_at("git commit -m 'no key'", Some(&wt), None).is_none(), "no tracker, no key");
+    t.write(&format!("{}/.config/devkit/epics.toml", t.home), "[jira]\nsite = \"http://127.0.0.1:1\"\n");
     has(&t.denied_at("git commit -m 'no key'", Some(&wt), None), "Jira child issue", "no key");
     has(&t.denied_at("git commit -m 'QF-1: own key'", Some(&wt), None), "Jira child issue", "epic key");
     assert!(t.decide_at("git commit -m 'QF-100: keyed'", Some(&wt), None).is_none());

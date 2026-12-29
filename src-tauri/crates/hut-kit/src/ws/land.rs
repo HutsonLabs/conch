@@ -789,7 +789,7 @@ impl Spaces {
                 _ => Vec::new(),
             };
             let n = batch.len();
-            items.extend(batch);
+            items.extend(batch.into_iter().filter(|i| !(self.s.is_github() && i.get("pull_request").is_some_and(Py::truthy))));
             if n < 50 {
                 break;
             }
@@ -910,7 +910,7 @@ pub fn spaces_verify(args: &[String]) -> Option<i32> {
 fn ensure_labels(s: &Spaces, names: &[&str]) -> Result<Vec<Py>, Failure> {
     let mut have: Vec<(String, Py)> = Vec::new();
     for l in s.paged(&s.r("/labels"))? {
-        if let (Some(n), Some(id)) = (l.get("name").and_then(as_str), l.get("id")) {
+        if let (Some(n), id) = (l.get("name").and_then(as_str), &s.s.label_ref(&l)) {
             match have.iter_mut().find(|(x, _)| *x == n) {
                 Some(slot) => slot.1 = id.clone(),
                 None => have.push((n, id.clone())),
@@ -920,7 +920,7 @@ fn ensure_labels(s: &Spaces, names: &[&str]) -> Result<Vec<Py>, Failure> {
     let owner = s.repo.as_deref().unwrap_or("").split('/').next().unwrap_or("").to_string();
     if let Ok(org) = s.paged(&format!("/orgs/{owner}/labels")) {
         for l in org {
-            if let (Some(n), Some(id)) = (l.get("name").and_then(as_str), l.get("id")) {
+            if let (Some(n), id) = (l.get("name").and_then(as_str), &s.s.label_ref(&l)) {
                 if !have.iter().any(|(x, _)| *x == n) {
                     have.push((n, id.clone()));
                 }
@@ -936,9 +936,9 @@ fn ensure_labels(s: &Spaces, names: &[&str]) -> Result<Vec<Py>, Failure> {
         let made = s.call(
             "POST",
             &s.r("/labels"),
-            Some(&pyobj! { "name" => *n, "color" => "#8a8a8a", "description" => "kit land: deferred, never blocking" }),
+            Some(&pyobj! { "name" => *n, "color" => if s.s.is_github() { "8a8a8a" } else { "#8a8a8a" }, "description" => "kit land: deferred, never blocking" }),
         )?;
-        let id = made.get("id").cloned().unwrap_or(Py::Null);
+        let id = s.s.label_ref(&made);
         have.push((n.to_string(), id.clone()));
         ids.push(id);
     }

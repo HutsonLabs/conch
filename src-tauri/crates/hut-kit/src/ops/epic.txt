@@ -1,7 +1,11 @@
-kit epic: work on a Jira epic in a repo whose main moves only by pull request (the epic flow).
+kit epic: work on an epic in a repo whose main moves only by pull request (the epic flow).
+
+The tracker is optional. With [jira] in epics.toml, epics and their child issues are Jira's, and every commit
+names one. Without it an epic is just a branch: KEY is any branch name, --new names it after SUMMARY, commits
+need no key and `kit epic task` has nowhere to file.
 
   kit epic start KEY [--no-pr]                 an existing epic: its branch, worktree, draft PR; make it active
-  kit epic start --new SUMMARY [--body TEXT]   file a new epic in Jira first, then the same
+  kit epic start --new SUMMARY [--body TEXT]   a new epic (filed in Jira first), then the same
   kit epic task SUMMARY [--body TEXT] [--type T]   file a child issue under the active epic; prints its key
   kit epic status                              the active epic, its branch, PR and child issues
   kit epic ready                               mark the epic's draft PR ready for review
@@ -13,13 +17,13 @@ Work happens on a branch named for the epic (QF-123), in <repo>/.worktrees/QF-12
 PR into main. `kit epic start` makes that branch the clone's integration branch, so agent worktrees
 branch from it, `kit merge` lands on it and `kit push` pushes it (and opens the PR if it is missing).
 
-Every commit on the epic starts with the key of a Jira child issue of the epic ("QF-124: what
+With Jira, every commit on the epic starts with the key of a child issue of the epic ("QF-124: what
 changed"). `kit merge` files a child (summary: the commit subject) for a commit that names none and
 prefixes the message with its key; `kit push` refuses commits whose key is not a child of the epic.
 
 ~/.config/devkit/epics.toml:
   owners = ["qflowsystems"]           # origin owners whose repos take the epic flow
-  [jira]
+  [jira]                              # optional
   site = "https://example.atlassian.net"
   email = "you@example.com"           # the Atlassian account the API token belongs to
   project = "QF"                      # where new epics and child issues are filed
@@ -27,4 +31,4 @@ prefixes the message with its key; `kit push` refuses commits whose key is not a
 
 Token: $JIRA_API_TOKEN, else `kit secret get jira` (an Atlassian API token:
 https://id.atlassian.com/manage-profile/security/api-tokens; store it with `kit secret set jira`).
-PRs go through `gh`, authenticated for origin's host.
+PRs go through `gh` on GitHub, and the API with the forge's own token on Forgejo.

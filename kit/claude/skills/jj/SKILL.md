@@ -39,11 +39,11 @@ git HEAD detached at `@-`). `@` is yours; other agents have their own (`<name>@`
    `jj squash --into REV -u PATH...`, or `jj absorb` (sends each hunk to the change that last
    touched those lines).
 6. Land: `kit merge` (or `kit land N --summary …` for an issue). kit rebases your changes onto the
-   integration branch, resolves what its merge drivers can, squashes, moves the bookmark and
-   removes the workspace. Never move `main` (or the integration bookmark) yourself, never
+   integration branch, resolves what its merge drivers can, moves the bookmark and removes the workspace.
+   Your changes land as they are, so make each one a clean step (`--squash` or `-m MSG` lands them as one). Never move `main` (or the integration bookmark) yourself, never
    `jj git push`: `kit push` pushes.
 
-Before stopping, no change of yours may be left without a description (SubagentStop asks once).
+Before stopping, no change of yours may be left without a description (SubagentStop asks once, then leaves the work unlanded in its workspace).
 An empty `@` on top (from `jj new`) is fine; `jj abandon @` drops it.
 
 ## When kit reports conflicts
@@ -98,8 +98,8 @@ edits to files: `jj restore PATH...` (from `@-`; `--from REV` for another source
 | `git commit --fixup X` + autosquash | `jj squash --into X -u PATH` or `jj absorb` |
 | `git restore F` / `git checkout -- F` | `jj restore F` |
 | `git reset --hard` | `jj restore` (all files) or `jj abandon` |
-| `git stash` | `jj new` (the edits are already a change; return with `jj edit REV`) |
-| `git switch X` / `git checkout X` | `jj new X` (start on top) or `jj edit X` (edit X itself) |
+| `git stash` | `jj new` (the edits are already a change; return with `jj edit REV`; in the main checkout, `jj squash --from REV --into @ -u`) |
+| `git switch X` / `git checkout X` | `jj new X` (start on top) or `jj edit X` (edit X itself); not in the main checkout |
 | `git switch -c NAME` | `jj new`; a bookmark only if something needs the name |
 | `git rebase main` | `jj rebase -b @ -o 'trunk()'` |
 | `git rebase -i` (reorder) | `jj rebase -r REV -A AFTER` / `-B BEFORE` |

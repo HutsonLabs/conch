@@ -9,7 +9,7 @@
 //! used.
 //!
 //! ```toml
-//! main = "main"          # integration branch      squash = true   # kit merge squashes
+//! main = "main"          # integration branch      squash = true   # a landing is one commit
 //! flow = "main"          # or "epic" (bin/epic.py)
 //! [[value]] [[copy]] [[splice]] [[derive]] [[check]] [[merge]] [land] [release] [trace] [[device]]
 //! ```
@@ -52,7 +52,7 @@ impl OneOrMany {
 pub struct Manifest {
     /// The integration branch (`kit main`'s source ".devkit.toml").
     pub main: Option<String>,
-    /// kit merge squashes a branch to one commit (default true).
+    /// Whether a landing is one commit; unset, kit merge decides (`ws/merge.rs`).
     pub squash: Option<bool>,
     /// "main" (kit lands and pushes main) or "epic" (main moves only by PR).
     pub flow: Option<String>,
@@ -218,11 +218,6 @@ impl Manifest {
         let mut m: Manifest = toml::Value::Table(raw.clone()).try_into().map_err(|e: toml::de::Error| e.to_string())?;
         m.raw = raw;
         Ok(m)
-    }
-
-    /// `squash`, defaulting to true.
-    pub fn squash(&self) -> bool {
-        self.squash.unwrap_or(true)
     }
 
     /// `[land].ledger`, else `deferred.toml`.
@@ -445,7 +440,7 @@ relaunch = false
         )
         .unwrap();
         assert_eq!(m.main.as_deref(), Some("dev"));
-        assert!(!m.squash());
+        assert_eq!(m.squash, Some(false));
         assert_eq!(m.value[0].pins[1].files.as_deref(), Some(&["s/*.sh".to_string()][..]));
         assert_eq!(m.value[0].pins[1].required, Some(false));
         assert_eq!(m.derive[0].outputs.list(), vec!["index.html"]);
@@ -456,7 +451,7 @@ relaunch = false
         assert_eq!(m.trace.as_ref().unwrap().root.list(), vec!["site", "static"]);
         assert_eq!(m.device[0].relaunch, Some(false));
         assert_eq!(m.raw.get("mystery").and_then(|v| v.as_integer()), Some(3));
-        assert!(Manifest::parse("").unwrap().squash());
+        assert_eq!(Manifest::parse("").unwrap().squash, None);
         assert!(Manifest::parse("main = [").is_err());
     }
 

@@ -1010,7 +1010,7 @@ fn epic_check(root: &str, top: &str, sub: &str, rest: &[String]) -> R<Option<Val
     let home = kit::home_branch(root)?;
     let branch = kit::git(top, &["branch", "--show-current"]);
     let name = py::basename(root);
-    let start = "`kit epic start KEY` (an existing Jira epic) or `kit epic start --new \"Summary\"`";
+    let start = "`kit epic start KEY` (an existing epic) or `kit epic start --new \"Summary\"`";
     if sub == "push" {
         let pos: Vec<&String> = rest.iter().filter(|x| !x.starts_with('-')).collect();
         let refs = pos.get(1..).unwrap_or(&[]);
@@ -1041,7 +1041,7 @@ fn epic_check(root: &str, top: &str, sub: &str, rest: &[String]) -> R<Option<Val
     let epic = kit::active_epic(root)?;
     let msg = commit_message(rest);
     if let (Some(epic), Some(msg)) = (epic, msg) {
-        if branch.as_deref() == Some(epic.as_str()) {
+        if branch.as_deref() == Some(epic.as_str()) && kit::has_tracker() {
             let m = msg.trim_matches(py::is_space).trim_start_matches('[').to_string();
             let key = kit::epic_key_match(&m);
             if key.is_none() || key == Some(epic.as_str()) {

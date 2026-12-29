@@ -29,6 +29,9 @@ pub fn pin_main(top: &Path, branch: Option<&str>, unset: bool) -> i32 {
             return 1;
         }
     }
+    if unset || branch.is_some_and(|b| !b.is_empty()) {
+        crate::ws::jj::follow(&root);
+    }
     let (name, source) = integration_source(&root);
     println!("{name}  ({source})");
     0

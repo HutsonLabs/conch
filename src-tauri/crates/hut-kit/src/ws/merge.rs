@@ -33,7 +33,8 @@ use crate::core::pyrepr;
 use crate::core::repo::{self, current_branch, is_agent_worktree, is_dirty, resolve, rev, root_of, toplevel_here};
 use crate::core::run::{git, git_check, run_git, run_git_env};
 use crate::core::worktree::{ahead_count, land_target, land_target_file, remove_worktree, worktrees};
-use crate::ops::epic::{draft_pr, push_branch};
+use crate::ops::epic::push_branch;
+use crate::ops::pr::draft as draft_pr;
 use crate::ws::land_check::Checker;
 use crate::Outcome;
 
@@ -203,7 +204,9 @@ fn here(opts: &MergeOpts) -> PathBuf {
 
 fn merge_main_flow(top: &Path, root: &Path, opts: &MergeOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
     let target = integration(root);
-    let squash = opts.squash.unwrap_or_else(|| load_or_default(root).squash());
+    // One message is for one change; else the repo says. Unsaid: a jj stack lands as it is, unless each of its
+    // changes would need an issue of its own, and a git branch lands as one commit.
+    let said = opts.squash.or(opts.message.as_ref().filter(|m| !m.is_empty()).map(|_| true)).or(load_or_default(root).squash);
     // (path, name) of a jj workspace: it lands through jj, not git.
     let mut ws: Option<(PathBuf, String)> = None;
     let branch_arg = opts.branch.clone().filter(|b| !b.is_empty());
@@ -269,6 +272,7 @@ fn merge_main_flow(top: &Path, root: &Path, opts: &MergeOpts, out: &mut dyn Writ
             Err(code) => return Ok(code),
         };
         let main = land_on == target;
+        let squash = said.unwrap_or(epic.is_some() && crate::ops::epic::tracker()?.is_some());
         return Ok(merge_jj(root, &land_on, wpath, wname, opts, squash, main, epic.as_deref(), out, err));
     }
     let epic = match epic_for(root, &target, &target, err) {
@@ -279,7 +283,7 @@ fn merge_main_flow(top: &Path, root: &Path, opts: &MergeOpts, out: &mut dyn Writ
     if lands_by_pr(root) {
         return Ok(land_pr_git(root, &target, &branch, out, err));
     }
-    merge_git(root, &target, &branch, opts, squash, epic.as_deref(), out, err)
+    merge_git(root, &target, &branch, opts, said.unwrap_or(true), epic.as_deref(), out, err)
 }
 
 /// The body of a `[land] pr` draft PR.

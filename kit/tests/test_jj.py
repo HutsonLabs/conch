@@ -105,6 +105,19 @@ class AdoptTest(JjCase):
         self.assertEqual(json.loads(r.stdout)["reason"], "no-jj")
         self.assertFalse((self.root / ".jj").exists())
 
+    def test_a_failed_init_leaves_no_half_made_jj(self):
+        fake = self.write(self.tmp / "fakejj", f"""#!/bin/sh
+case "$*" in *"git init"*) mkdir -p .jj/repo; echo boom >&2; exit 1 ;; esac
+exec {JJ} "$@"
+""")
+        fake.chmod(0o755)
+        r = self.kit("jj", "adopt", "--json", self.root, env={"KIT_JJ": str(fake)})
+        rec = json.loads(r.stdout)
+        self.assertEqual((r.returncode, rec["reason"]), (1, "jj-init-failed"), r.stderr)
+        self.assertIn("boom", rec["detail"])
+        self.assertFalse((self.root / ".jj").exists())
+        self.adopt()
+
     def test_one_skip_among_several_exits_1(self):
         r = self.kit("jj", "adopt", self.root, self.tmp / "nowhere")
         self.assertEqual(r.returncode, 1)
@@ -215,11 +228,32 @@ class MergeTest(JjCase):
         self.assertTrue(self.a.exists())  # you're in it
         self.assertEqual(self.merge().stdout.strip(), "kit merge: nothing to merge from a")
 
-    def test_several_changes_squash_with_bullets(self):
+    def test_a_stack_lands_as_it_is(self):
+        self.change(self.a, "x", "1\n", "add x")
+        self.jj(self.a, "new")  # an empty change in the middle doesn't land
+        self.change(self.a, "y", "2\n", "add y")
+        r = self.merge()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.log(), ["add y", "add x", "initial"])
+
+    def test_the_repo_can_ask_for_one_commit(self):
+        self.write(self.root / ".devkit.toml", "squash = true\n")
+        self.change(self.a, "x", "1\n", "add x")
+        self.change(self.a, "y", "2\n", "add y")
+        self.assertEqual(self.merge().returncode, 0)
+        self.assertEqual(self.log(), ["add x", "initial"])
+
+    def test_a_message_makes_the_stack_one_change(self):
+        self.change(self.a, "x", "1\n", "add x")
+        self.change(self.a, "y", "2\n", "add y")
+        self.assertEqual(self.merge("-m", "add both").returncode, 0)
+        self.assertEqual(self.log(), ["add both", "initial"])
+
+    def test_squash_lands_one_change_with_bullets(self):
         self.change(self.a, "x", "1\n", "add x")
         self.change(self.a, "y", "2\n", "add y")
         self.write(self.a / "z", "3\n")  # the working copy lands too
-        r = self.merge()
+        r = self.merge("--squash")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.log(), ["add x", "initial"])
         body = self.git(self.root, "log", "-1", "--format=%B", "main")
@@ -368,15 +402,18 @@ class HookTest(JjCase):
         r = self.kit("hook", "subagent-stop", input=data, cwd=self.a)
         return json.loads(r.stdout) if r.stdout.strip() else {}
 
-    def test_undescribed_change_blocks_once_then_lands(self):
+    def test_undescribed_change_blocks_once_then_stays(self):
         self.write(self.a / "x", "1\n")
         out = self.stop()
         self.assertEqual(out.get("decision"), "block")
         self.assertIn("jj describe -m", out["reason"])
         out = self.stop(stop_hook_active=True)
-        self.assertIn("landed a@", out.get("systemMessage", ""))
-        self.assertEqual(self.log(), ["done", "initial"])
-        self.assertFalse(self.a.exists())
+        self.assertIn("a@ not landed", out.get("systemMessage", ""))
+        self.assertEqual(self.log(), ["initial"])
+        self.assertEqual((self.a / "x").read_text(), "1\n")
+        self.jj(self.a, "describe", "-m", "add x")
+        self.assertIn("landed a@", self.stop().get("systemMessage", ""))
+        self.assertEqual(self.log(), ["add x", "initial"])
 
     def test_a_landing_from_the_stop_hook_is_a_job(self):
         self.change(self.a, "x", "1\n", "add x")
@@ -525,7 +562,7 @@ class LandTargetTest(JjCase):
             self.assertEqual(code, 0, out + err)
         self.assertEqual(sorted("merged a into" in out for _, out, _ in outs), [False, True], outs)
         self.assertTrue(any("nothing to merge from a" in out for _, out, _ in outs), outs)
-        self.assertEqual(self.log("feat" if "--onto" in extra else "main"), ["add x", "initial"])
+        self.assertEqual(self.log("feat" if "--onto" in extra else "main"), ["add y", "add x", "initial"])
         self.assertEqual(self.jj(self.root, "log", "--no-graph", "-r", "divergent()", "-T", 'change_id ++ "\\n"'), "")
 
     def test_two_concurrent_merges_land_once(self):

@@ -14,8 +14,8 @@
 //   on `<git dir>/devkit/land.lock` (a second lander waits, then finds the
 //   work landed), the target file written first, the workspace's stack
 //   rebased onto the target, a conflict reported with the bookmark left
-//   where it was, the stack squashed when `.devkit.toml` says
-//   `squash = true` (the default), the bookmark moved only if it is still the
+//   where it was, the stack squashed only when `.devkit.toml` says
+//   `squash = true`, the bookmark moved only if it is still the
 //   commit the stack was rebased onto (else the stack is rebased again), and
 //   the main checkout carried along when it sat on the target. A missing
 //   bookmark is refused before anything is written: neither side ever
@@ -565,8 +565,8 @@ pub fn lock_repo(
     }
 }
 
-/// The repo's squash setting: `squash = false` at the top of the main
-/// checkout's `.devkit.toml` keeps every change; anything else squashes.
+/// The repo's squash setting: `squash = true` at the top of the main
+/// checkout's `.devkit.toml` lands a stack as one change; anything else keeps every change.
 pub fn manifest_squash(toml: &str) -> bool {
     for line in toml.lines() {
         let line = line.trim();
@@ -575,14 +575,14 @@ pub fn manifest_squash(toml: &str) -> bool {
         }
         let Some((key, value)) = line.split_once('=') else { continue };
         if key.trim() == "squash" {
-            return value.split('#').next().unwrap_or("").trim() != "false";
+            return value.split('#').next().unwrap_or("").trim() == "true";
         }
     }
-    true
+    false
 }
 
 fn squash_setting(repo: &Path) -> bool {
-    std::fs::read_to_string(repo.join(".devkit.toml")).map_or(true, |t| manifest_squash(&t))
+    std::fs::read_to_string(repo.join(".devkit.toml")).is_ok_and(|t| manifest_squash(&t))
 }
 
 /// Land natively, kit's steps (module comment). `squash`: None reads the
@@ -677,7 +677,7 @@ pub struct StackOptions<'a> {
     /// The landed change's message (kit merge `-m`): describes an undescribed
     /// working copy, and replaces the squashed (or single) change's.
     pub message: Option<&'a str>,
-    /// Squash the stack into one change (`squash = true`, the default).
+    /// Squash the stack into one change (`squash = true`); else each change lands as it is.
     pub squash: bool,
     /// Land other workspaces' bookmarked changes in the stack too ([`held`]).
     pub parked: bool,
@@ -846,8 +846,8 @@ fn maker(tools: &dyn Tools, ws_root: &Path, commit: &str) -> Option<String> {
 /// when undescribed; then `jj new`), undescribed changes become
 /// `<name>: work`, the stack is rebased onto the target unless it's already
 /// on it, conflicts stop it ([`StackHooks::resolve`]), the stack is squashed
-/// into one change (`squash`, more than one change: the first subject, then
-/// each as a bullet, unless a message is given), regenerated files are folded
+/// into one change when asked (`squash`, more than one change: the first subject, then
+/// each as a bullet, unless a message is given; else empty undescribed changes are dropped), regenerated files are folded
 /// in, [`StackHooks::check`] may still refuse, and the target advances ([`advance_with`]),
 /// provided it is still the commit the stack was rebased onto and checked over;
 /// when it isn't, the stack is rebased and checked again, up to [`TRIES`] times. An error is the failed
@@ -934,6 +934,13 @@ fn land_on(
     if work.is_empty() {
         return Ok(Some(Stacked::AlreadyIn));
     }
+    if !opts.squash {
+        // An empty change nobody described says nothing in the target's history.
+        let blank = format!("({old}..@-) & empty() & description(exact:\"\") ~ merges() ~ working_copies()");
+        if commit_with(tools, w, &format!("heads({blank})")).is_some() {
+            step(&["abandon", "-r", &blank], "jj abandon (empty changes)")?;
+        }
+    }
     let subjects: Vec<&str> = work.iter().map(|c| c.subject.as_str()).filter(|s| !s.is_empty()).collect();
     let full = read_with(tools, w, &["log", "--no-graph", "-r", "@-", "-T", "description"]);
     if opts.squash && work.len() > 1 {
@@ -1007,7 +1014,26 @@ pub fn advance_with(
         let _ = tools.jj(repo, &["status"]); // jj takes the commit in
     }
     let exact = format!("exact:{}", quote(target));
-    let set = tools.jj(repo, &["bookmark", "move", &exact, "--from", old, "--to", new]);
+    // A plain git worktree that has the target checked out (an epic's) is moved by git, which brings its files
+    // along and refuses to overwrite edits there; jj takes that in below. Moved by jj, the branch would leave the
+    // files behind, and the next commit there would undo what landed.
+    let holder = git_out(&["worktree", "list", "--porcelain"]).and_then(|l| git_holder(&l, &branch_ref));
+    let set = if let Some(h) = &holder {
+        if git_out(&["rev-parse", "-q", "--verify", &branch_ref]).as_deref() != Some(old) {
+            if let Some(t) = &temp {
+                git_out(&["update-ref", "-d", t]);
+            }
+            return Ok(false);
+        }
+        tools.git(h, &["merge", "--ff-only", "-q", new]).map(|mut o| {
+            if !o.success {
+                o.stderr = format!("{target} is checked out in {}, which couldn't be brought along: {}", h.display(), o.stderr.trim());
+            }
+            o
+        })
+    } else {
+        tools.jj(repo, &["bookmark", "move", &exact, "--from", old, "--to", new])
+    };
     if let Some(t) = &temp {
         git_out(&["update-ref", "-d", t]);
     }
@@ -1057,6 +1083,16 @@ pub fn advance_with(
         }
     }
     Ok(true)
+}
+
+/// The linked worktree of `git worktree list --porcelain` that has `branch_ref` checked out and is plain git's
+/// (a jj workspace is never on a branch); the first entry is the main checkout, which jj moves.
+fn git_holder(listing: &str, branch_ref: &str) -> Option<PathBuf> {
+    listing.split("\n\n").skip(1).find_map(|w| {
+        let field = |k: &str| w.lines().find_map(|l| l.strip_prefix(k));
+        let path = PathBuf::from(field("worktree ")?);
+        (field("branch ")? == branch_ref && path.is_dir() && !path.join(".jj").is_dir()).then_some(path)
+    })
 }
 
 // --- jj reads and writes ---------------------------------------------------------------
@@ -1377,14 +1413,14 @@ mod tests {
     }
 
     #[test]
-    fn the_squash_setting_defaults_on() {
-        assert!(manifest_squash(""));
-        assert!(manifest_squash("main = \"dev\"\n"));
+    fn the_squash_setting_defaults_off() {
+        assert!(!manifest_squash(""));
+        assert!(!manifest_squash("main = \"dev\"\n"));
         assert!(manifest_squash("squash = true\n"));
         assert!(!manifest_squash("squash = false\n"));
-        assert!(!manifest_squash("squash=false # keep every commit\n"));
+        assert!(manifest_squash("squash=true # one change\n"));
         // Only the top level counts.
-        assert!(manifest_squash("[jira]\nsquash = false\n"));
+        assert!(!manifest_squash("[jira]\nsquash = true\n"));
     }
 
     #[test]
@@ -1613,12 +1649,12 @@ mod tests {
     }
 
     #[test]
-    fn squash_off_keeps_every_change() {
+    fn every_change_is_kept_unless_the_repo_squashes() {
         let Some(r) = repo("land-nosquash") else { return };
-        std::fs::write(r.join(".devkit.toml"), "squash = false\n").unwrap();
         let ws = workspace(&r, "w");
         let old = id(&r, "main");
         change(&ws.root, "b.txt", "b\n", "feat: b");
+        jj_in(&ws.root, &["new"]); // an empty change left in the middle doesn't land
         change(&ws.root, "c.txt", "c\n", "feat: c");
         // None: the repo's setting.
         assert_eq!(land_native(&ws, "main", None).unwrap().outcome, Outcome::Landed);
@@ -1627,6 +1663,7 @@ mod tests {
         assert_eq!(desc(&r, "main-"), "feat: b");
         // The same stack with squash on is one change.
         let Some(r2) = repo("land-squash") else { return };
+        std::fs::write(r2.join(".devkit.toml"), "squash = true\n").unwrap();
         let ws2 = workspace(&r2, "w");
         let old2 = id(&r2, "main");
         change(&ws2.root, "b.txt", "b\n", "feat: b");

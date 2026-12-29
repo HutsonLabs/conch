@@ -22,10 +22,9 @@ use crate::core::pyjson::Py;
 use crate::help::ArgError;
 
 const HELP: &str = include_str!("help/brew.txt");
+/// Where the tap is when nothing says ([`Tap::of`]).
 const SPACES_REMOTE: &str = "ssh://git@repos.hutson.cloud:2222/HutsonLabs/homebrew-tap.git";
 const GITHUB_REPO: &str = "github.com/HutsonLabs/homebrew-tap";
-const GITHUB_URL: &str = "https://github.com/HutsonLabs/homebrew-tap.git";
-const GITHUB_API: &str = "https://api.github.com/repos/HutsonLabs/homebrew-tap";
 const UA: &str = "kit-brew";
 const POLL: f64 = 15.0;
 
@@ -76,6 +75,44 @@ fn sha_re() -> Regex {
 }
 fn url_re() -> Regex {
     re(r#"(?m)^\s*url\s+"([^"]+)""#)
+}
+
+/// The tap: its source of record, and its public mirror on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tap {
+    /// The git URL cloned from and pushed to.
+    pub remote: String,
+    /// `github.com/OWNER/REPO`.
+    pub mirror: String,
+}
+
+impl Default for Tap {
+    fn default() -> Tap {
+        Tap { remote: SPACES_REMOTE.into(), mirror: GITHUB_REPO.into() }
+    }
+}
+
+impl Tap {
+    /// `tap` and `mirror`, each from the first of these that has it: `[brew]` in the repo's `.devkit.toml`,
+    /// ~/.config/devkit/brew.toml (at its top level), the built-in tap.
+    pub fn of(repo: &Py, user: &Py) -> Tap {
+        let get = |k: &str| {
+            [repo.at("brew").at(k), user.at(k)].into_iter().find_map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+        };
+        let d = Tap::default();
+        let mirror = get("mirror").map_or(d.mirror, |m| {
+            m.trim_start_matches("https://").trim_end_matches('/').trim_end_matches(".git").to_string()
+        });
+        Tap { remote: get("tap").unwrap_or(d.remote), mirror }
+    }
+
+    fn mirror_url(&self) -> String {
+        format!("https://{}.git", self.mirror)
+    }
+
+    fn mirror_api(&self) -> String {
+        format!("https://api.github.com/repos/{}", self.mirror.trim_start_matches("github.com/"))
+    }
 }
 
 /// Python's repr of a str (brew's messages quote patterns and values with it).
@@ -227,8 +264,8 @@ pub fn rewrite(text: &str, version: &str, sha256: &str) -> Res<String> {
 
 // ---------------------------------------------------------------- the tap
 
-pub fn spaces_remote(env: &Env) -> String {
-    env_get(env, "KIT_BREW_REMOTE").unwrap_or(SPACES_REMOTE).to_string()
+pub fn spaces_remote(env: &Env, deps: &Deps) -> String {
+    env_get(env, "KIT_BREW_REMOTE").unwrap_or(&deps.tap.remote).to_string()
 }
 
 fn git_cmd(args: &[&str], deps: &Deps) -> sys::Ran {
@@ -315,7 +352,7 @@ fn with_tap<T>(env: &Env, cwd: &Path, deps: &Deps, f: impl FnOnce(&Path, bool) -
         }
         return f(&p, false);
     }
-    let remote = spaces_remote(env);
+    let remote = spaces_remote(env, deps);
     let dir = scratch_root(cwd, deps).unwrap_or_else(std::env::temp_dir);
     let tmp = mkdtemp("brew-tap-", &dir)?;
     let result = (|| {
@@ -424,8 +461,8 @@ pub fn team(tap: &Path) -> Res<String> {
 
 /// True if the GitHub mirror is public (unauthenticated API GET: 200, "private": false);
 /// false if not (404 or private); Fail when it can't tell.
-pub fn github_public(env: &Env, timeout: u32) -> Res<bool> {
-    let url = env_get(env, "KIT_BREW_GITHUB_API").unwrap_or(GITHUB_API).to_string();
+pub fn github_public(env: &Env, api: &str, timeout: u32) -> Res<bool> {
+    let url = env_get(env, "KIT_BREW_GITHUB_API").unwrap_or(api).to_string();
     let t = timeout.to_string();
     let r = http::curl(&[
         "-L", "-m", &t, "-A", UA, "-H", "Accept: application/vnd.github+json", "-w", "\n%{http_code}", &url,
@@ -585,6 +622,7 @@ pub struct Deps<'a> {
     pub err: &'a dyn Fn(&str),
     pub probe: &'a dyn Fn() -> Res<bool>,
     pub ls: &'a dyn Fn(&str) -> Res<String>,
+    pub tap: Tap,
     /// Extra environment for git (tests: an isolated identity and config).
     pub git_env: Vec<(String, String)>,
 }
@@ -637,13 +675,14 @@ pub fn mirror_status(remote: &str, deps: &Deps) -> i32 {
         }
         Ok(false) => {
             (deps.out)(&format!(
-                "github mirror: private (unpublished); {GITHUB_REPO} goes live when it is made public"
+                "github mirror: private (unpublished); {} goes live when it is made public",
+                deps.tap.mirror
             ));
             return 0;
         }
         Ok(true) => {}
     }
-    let (spaces, gh) = match (deps.ls)(remote).and_then(|s| Ok((s, (deps.ls)(GITHUB_URL)?))) {
+    let (spaces, gh) = match (deps.ls)(remote).and_then(|s| Ok((s, (deps.ls)(&deps.tap.mirror_url())?))) {
         Ok(x) => x,
         Err(e) => {
             (deps.out)(&format!("github mirror: public, can't compare mains ({})", e.msg));
@@ -794,10 +833,10 @@ pub fn sync(tap: &Path, names: &[String], expect: Option<&str>, wait: Wait, push
 fn published(deps: &Deps) -> bool {
     match (deps.probe)() {
         Ok(true) => return true,
-        Ok(false) => (deps.err)(&format!("kit brew: {GITHUB_REPO} is not public yet; skipping")),
+        Ok(false) => (deps.err)(&format!("kit brew: {} is not public yet; skipping", deps.tap.mirror)),
         Err(e) => (deps.err)(&format!(
-            "kit brew: can't tell whether {GITHUB_REPO} is public ({}); skipping",
-            e.msg
+            "kit brew: can't tell whether {} is public ({}); skipping",
+            deps.tap.mirror, e.msg
         )),
     }
     false
@@ -903,7 +942,7 @@ pub fn main(args: &Args, env: &Env, cwd: &Path, deps: &Deps) -> i32 {
     if args.if_tapped && !published(deps) {
         return 0;
     }
-    let remote = spaces_remote(env);
+    let remote = spaces_remote(env, deps);
     let result = (|| -> Res<i32> {
         if !args.sync {
             let rc = with_tap(env, cwd, deps, |tap, _| status(tap, &args.casks, deps))?;
@@ -947,6 +986,10 @@ pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let start = std::time::Instant::now();
     let probe_env = env.clone();
+    let repo = crate::core::repo::toplevel(&cwd).map(|t| t.join(".devkit.toml"));
+    let repo = repo.and_then(|f| fs::read_to_string(f).ok()).and_then(|t| config::parse_toml(&t).ok()).unwrap_or_else(Py::obj);
+    let tap = Tap::of(&repo, &config::user_toml("brew.toml"));
+    let api = tap.mirror_api();
     let deps = Deps {
         fetch: &fetch_location,
         fetch_dmg: &download,
@@ -957,8 +1000,9 @@ pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
         clock: &move || start.elapsed().as_secs_f64(),
         out: &sys::println,
         err: &sys::eprintln,
-        probe: &move || github_public(&probe_env, 15),
+        probe: &move || github_public(&probe_env, &api, 15),
         ls: &ls_remote,
+        tap,
         git_env: Vec::new(),
     };
     Outcome::Exit(main(&args, &env, &cwd, &deps))
@@ -1168,6 +1212,7 @@ mod tests {
             err: &out,
             probe: probe.unwrap_or(&|| Ok(true)),
             ls: ls.unwrap_or(&ls_remote),
+            tap: Tap::default(),
             git_env: w.genv.clone(),
         };
         f(&deps)
@@ -1232,7 +1277,7 @@ mod tests {
         assert!(e.msg.contains("uncommitted"));
         sh_git(&w.tap, &["checkout", "--", "."], &w.genv);
         let e = with_deps(&w, None, None, None, None, None, None, |d| {
-            let off = Deps { mac: false, git_env: d.git_env.clone(), ..*d };
+            let off = Deps { mac: false, git_env: d.git_env.clone(), tap: d.tap.clone(), ..*d };
             sync(&w.tap, &[], None, default_wait(), None, false, &off)
         })
         .unwrap_err();
@@ -1435,7 +1480,7 @@ mod tests {
         for (probe, gh, rc_want, line) in cases {
             w.lines.borrow_mut().clear();
             let ls = |url: &str| -> Res<String> {
-                if url == GITHUB_URL {
+                if url == Tap::default().mirror_url() {
                     return gh.clone().map_or_else(|| fail("can't reach"), Ok);
                 }
                 ls_remote(url)
@@ -1471,6 +1516,19 @@ mod tests {
     }
 
     #[test]
+    fn the_tap_is_the_repos_then_the_users_then_the_built_in_one() {
+        let toml = |t: &str| config::parse_toml(t).unwrap();
+        assert_eq!(Tap::of(&Py::obj(), &Py::obj()), Tap::default());
+        let user = toml("tap = \"ssh://git@codeberg.org/me/homebrew-tap.git\"\nmirror = \"https://github.com/me/homebrew-tap.git\"\n");
+        let t = Tap::of(&Py::obj(), &user);
+        assert_eq!(t.remote, "ssh://git@codeberg.org/me/homebrew-tap.git");
+        assert_eq!(t.mirror_url(), "https://github.com/me/homebrew-tap.git");
+        assert_eq!(t.mirror_api(), "https://api.github.com/repos/me/homebrew-tap");
+        let t = Tap::of(&toml("[brew]\ntap = \"/srv/tap.git\"\n"), &user);
+        assert_eq!((t.remote.as_str(), t.mirror.as_str()), ("/srv/tap.git", "github.com/me/homebrew-tap"));
+    }
+
+    #[test]
     fn github_public_probe() {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1493,7 +1551,7 @@ mod tests {
         });
         let probe = |p: &str| {
             let env: Env = [("KIT_BREW_GITHUB_API".to_string(), format!("http://127.0.0.1:{port}{p}"))].into();
-            github_public(&env, 5)
+            github_public(&env, "unused", 5)
         };
         assert_eq!(probe("/pub"), Ok(true));
         assert_eq!(probe("/priv"), Ok(false));
