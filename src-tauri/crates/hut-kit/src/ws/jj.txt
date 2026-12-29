@@ -4,18 +4,18 @@ kit jj: jj (Jujutsu) as the working layer over git, in colocated repos.
     kit jj status [PATH...|--all] [--json]              which repos are adopted, their workspaces
 
 git stays the storage and wire format: `jj git init --colocate` keeps both in sync, so kit's git
-push/fetch and every git tool keep working. A repo is adopted iff <root>/.jj is a directory. In an
-adopted repo new agent worktrees are jj workspaces (`.worktrees/<name>`, a .jj dir and a .git file:
-also a real git worktree, HEAD detached at @-); worktrees made before adoption stay git branches and
-land through kit's git path until they are gone (mixed mode, dispatched per worktree).
+push/fetch and every git tool keep working. A repo is adopted iff <root>/.jj is a directory. Agents
+work in jj workspaces (`.worktrees/<name>`: a .jj dir, and a .git file for read-only git, HEAD detached at
+@-), so kit adopts a repo by itself when it first needs one. Git workspaces and branches from before land with
+`kit merge` through a workspace made for the landing.
 
 adopt refuses a repo mid-rebase or mid-merge; it sets trunk() to the integration branch, tracks it
 on origin, and keeps .worktrees/ out of jj's snapshots (.git/info/exclude); nothing is written into
 the tree. Exit 0: every repo adopted (or already); 1: one or more skipped; 2: usage. A skip prints
-`kit jj adopt: <repo>: <slug>: <detail>` on stderr, slug one of mid-rebase, mid-merge, submodules,
+`kit jj adopt: <repo>: <slug>: <detail>` on stderr, slug one of mid-rebase, mid-merge, old-git,
 not-a-repo, no-jj; --json prints one object per repo on stdout:
 {"repo", "status": adopted|already|skipped (status: adopted|not-adopted), "reason": slug|null, "detail"}.
 
 Submodules: gitlinks survive describe, rebase, squash, bookmark moves and git push (tested), but jj
-ignores submodule working copies: a workspace starts with them empty (`git submodule update --init`
-works there) and a gitlink bump is recorded with git, not jj.
+ignores submodule working copies: kit checks them out in a new workspace, and a gitlink
+bump is recorded with git, not jj.

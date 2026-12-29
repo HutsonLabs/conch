@@ -490,6 +490,7 @@ fn cases() -> Vec<Case> {
         case("git_status_unwatch", |r| json!({ "root": p(r) })),
         case("git_status_poke", |r| json!({ "root": p(r) })),
         case("create_worktree", |r| json!({ "repoPath": p(r), "name": "made here" }))
+            .needs_jj()
             .check(|r, _| assert!(git_out(r, "worktree list --porcelain").contains("/.claude/worktrees/"))),
         case("remove_worktree", |r| {
             json!({ "repoPath": p(r), "worktreePath": p(&r.join(".claude/worktrees/gone")), "force": false })

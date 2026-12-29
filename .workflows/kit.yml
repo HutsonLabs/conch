@@ -6,9 +6,12 @@
 #   kit            the spacer host runner (label macos, the M4 mini): cargo test + clippy, then
 #                  scripts/kit-parity.sh (builds the binary, runs every module with KIT_BIN set) under
 #                  Homebrew's python3 (its /usr/bin/python3 is 3.9; the suite wants 3.11 for tomllib).
-#   linux-debian   rust:<toolchain>-bookworm (glibc, GNU coreutils), started with the runner's Docker
+#   linux-debian   rust:<toolchain>-trixie (glibc, GNU coreutils; jj needs git 2.42), started with the runner's Docker
 #                  engine: the binary built there and the suite run against it.
 #   linux-alpine   rust:<toolchain>-alpine (musl, BusyBox cp and ps), so the fallbacks run too.
+#
+# kit works through jj: the macOS runner has it (Homebrew's), the Linux containers get Conch's pinned build
+# (scripts/ci/install-jj.sh).
 #
 # Both Linux jobs use linux-arm64 (the mini's spacer container), which is always up. spacer runs only
 # `run:` steps plus checkout. Linux tests run as an unprivileged user (root sees every process and file)
@@ -24,6 +27,7 @@ on:
       - 'src-tauri/crates/hut-kit/**'
       - 'src-tauri/crates/hut-core/**'
       - 'scripts/kit-parity.sh'
+      - 'scripts/ci/install-jj.sh'
       - '.workflows/kit.yml'
   push:
     branches: [main]
@@ -32,6 +36,7 @@ on:
       - 'src-tauri/crates/hut-kit/**'
       - 'src-tauri/crates/hut-core/**'
       - 'scripts/kit-parity.sh'
+      - 'scripts/ci/install-jj.sh'
       - '.workflows/kit.yml'
   workflow_dispatch:
 
@@ -68,8 +73,9 @@ jobs:
       - name: CLI suite
         run: |
           rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          docker run --rm --init ${SPACES_JOB_NETWORK:+--network "$SPACES_JOB_NETWORK"} -v "$PWD:/src:ro" "rust:$rust-bookworm" sh -euc '
+          docker run --rm --init ${SPACES_JOB_NETWORK:+--network "$SPACES_JOB_NETWORK"} -v "$PWD:/src:ro" "rust:$rust-trixie" sh -euc '
             apt-get update -qq && apt-get install -y -qq python3 >/dev/null
+            sh /src/scripts/ci/install-jj.sh
             useradd -m dev
             cp -a /src /home/dev/src && chown -R dev /home/dev/src
             python3 --version; git --version; uname -a
@@ -88,6 +94,7 @@ jobs:
           rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           docker run --rm --init ${SPACES_JOB_NETWORK:+--network "$SPACES_JOB_NETWORK"} -v "$PWD:/src:ro" "rust:$rust-alpine" sh -euc '
             apk add --no-cache musl-dev git python3 bash curl >/dev/null
+            sh /src/scripts/ci/install-jj.sh
             adduser -D dev
             cp -a /src /home/dev/src && chown -R dev /home/dev/src
             python3 --version; git --version; uname -a

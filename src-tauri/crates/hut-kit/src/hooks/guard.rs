@@ -3,13 +3,13 @@
 //! Python: kit/bin/kit:hook_guard -> kit/bin/hygiene.py:guard_hook, guard (and rewrite.py, here
 //! hooks/rewrite.rs). The deny texts are hygiene.py's, byte for byte: agents and tests match on them.
 //!
-//! Denied: a build/test while the disk is low or too many builds run; git worktrees outside
-//! <repo>/.worktrees; a local `git clone` as a second checkout; deleting a branch whose work is
+//! Denied: a build/test while the disk is low or too many builds run; git worktrees (agents
+//! work in the jj workspaces kit makes); a local `git clone` as a second checkout; deleting a branch whose work is
 //! nowhere else; the main checkout moved off its home branch; writes outside the repo (Edit/Write/
 //! NotebookEdit paths, Bash redirects, tee, mkdir/touch, cp/mv/ln/install/rsync destinations,
 //! curl -o / wget -O, mktemp), with a pointer to <checkout>/.scratch/; the parent session (no
-//! agent_id) entering a worktree (EnterWorktree, `cd`); with site_from_main, the local site run from
-//! a worktree; and in a jj repo, git writes and jj commands that open an editor or TUI or that only
+//! agent_id) entering a workspace another agent is working in (EnterWorktree) or going into any with `cd`;
+//! with site_from_main, the local site run from a workspace; and in a jj repo, git writes and jj commands that open an editor or TUI or that only
 //! kit may run. Otherwise the Bash command may be rewritten (rewrite.rs). A write to /tmp or $TMPDIR
 //! is moved to <checkout>/.scratch/tmp/ rather than denied, when the whole call can be (redirect.rs).
 //!
@@ -804,14 +804,15 @@ fn git_args(argv: &[String], here: &str) -> (String, Option<String>, Vec<String>
 
 fn subagent_hint(root: &str, target: &str) -> String {
     format!(
-        "Stay in the main checkout ({root}) on {target}. Work that needs a worktree goes to a subagent \
-         with worktree isolation (Agent tool, isolation: \"worktree\"); it commits and lands it with \
+        "Stay in the main checkout ({root}) on {target}. Work that needs its own files goes to a subagent \
+         in its own workspace (Agent tool, isolation: \"worktree\"); it commits and lands it with \
          `kit merge`."
     )
 }
 
-/// The parent session (hook input without agent_id) never moves into a git worktree. It may
-/// EnterWorktree a jj repo's workspace (see below), but it never cds into any worktree.
+/// The parent session (hook input without agent_id) may EnterWorktree a workspace of its own (kit makes it:
+/// its @ is isolated, and the trunk is checked out nowhere), but not one another agent is working in, and it
+/// never cds into any.
 fn parent_hop(data: &Value, cwd: &str, cds: &[String]) -> R<Option<Value>> {
     if data.get("agent_id")?.is_some_and(Value::truthy) {
         return Ok(None);
@@ -820,14 +821,26 @@ fn parent_hop(data: &Value, cwd: &str, cds: &[String]) -> R<Option<Value>> {
     if tool_name(data)? == Some("EnterWorktree") {
         let Some(start) = start else { return Ok(None) };
         let root = kit::root_of(&start)?;
-        // A jj repo's worktree is a jj workspace (the WorktreeCreate hook makes it): its @ is
-        // isolated and the trunk is checked out nowhere, so the parent may enter it.
-        if py::isdir(&py::join(&root, ".jj")) {
+        let tin = tool_input(data)?;
+        let arg = |k: &str| tin.get(k).ok().flatten().and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let Some(to) = arg("path").map(|p| py::join(&start, &p)).or_else(|| arg("name").map(|n| py::join(&root, &format!(".worktrees/{n}"))))
+        else {
+            return Ok(None);
+        };
+        let to = py::realpath(&to);
+        let marks = crate::core::state::activity(std::path::Path::new(&root));
+        let session = data.get("session_id")?.and_then(Value::as_str);
+        let busy = marks
+            .values()
+            .any(|m| m.is_working() && py::realpath(&m.path) == to && m.session.is_some() && m.session.as_deref() != session);
+        if !busy {
             return Ok(None);
         }
         return Ok(Some(deny(&format!(
-            "Don't EnterWorktree from the main session. {}",
-            subagent_hint(&root, &kit::home_branch(&root)?)
+            "Another agent is working in {to}. Enter a workspace of your own (EnterWorktree with a new name), or look at \
+             that one with `kit list` and `jj diff --from {} --to {}@`.",
+            kit::home_branch(&root)?,
+            py::basename(&to)
         ))));
     }
     for t in cds {
@@ -835,7 +848,7 @@ fn parent_hop(data: &Value, cwd: &str, cds: &[String]) -> R<Option<Value>> {
         if Some(&top) != start.as_ref() && top != kit::root_of(&top)? {
             let root = kit::root_of(&top)?;
             return Ok(Some(deny(&format!(
-                "Don't cd into the worktree {top}; the main session stays put. Inspect it with \
+                "Don't cd into the workspace {top}; the main session stays put. Inspect it with \
                  `git -C {top} ...` or absolute paths. {}",
                 subagent_hint(&root, &kit::home_branch(&root)?)
             ))));
@@ -925,7 +938,7 @@ fn check_command(cfg: &Config, here: &str, argv: &[String]) -> R<Option<Value>> 
         if let Some(top) = top {
             if top == kit::root_of(&top)? {
                 return Ok(Some(deny(&format!(
-                    "Don't check out a PR in the main checkout. {} Its worktree: git -C {top} worktree add .worktrees/<name> <branch>",
+                    "Don't check out a PR in the main checkout. {} There, `jj git fetch`, then `jj new BRANCH@origin`.",
                     subagent_hint(&top, &kit::home_branch(&top)?)
                 ))));
             }
@@ -953,16 +966,7 @@ fn check_command(cfg: &Config, here: &str, argv: &[String]) -> R<Option<Value>> 
     };
     let root = kit::root_of(&top)?;
     if sub == "worktree" && rest.first().map(String::as_str) == Some("add") {
-        if let Some(path) = worktree_add_path(&rest[1..]) {
-            let p = py::realpath(&py::join(&d, &py::expanduser(&path)));
-            let want = py::realpath(&format!("{root}/.worktrees")) + "/";
-            if !p.starts_with(&want) {
-                return Ok(Some(deny(&format!(
-                    "Worktrees live inside the repo at {root}/.worktrees/<name> (got {p}). Use \
-                     a subagent with worktree isolation, or: git -C {root} worktree add .worktrees/<name> -b worktree-<name>"
-                ))));
-            }
-        }
+        return Ok(Some(deny(&format!("Don't add git worktrees: {JJ_WORKSPACE}."))));
     } else if sub == "branch"
         && rest.iter().any(|x| ["-D", "--delete", "-d"].contains(&x.as_str()) || re(&BRANCH_D).is_match(x))
     {
@@ -1034,8 +1038,8 @@ fn epic_check(root: &str, top: &str, sub: &str, rest: &[String]) -> R<Option<Val
     if branch.as_deref() == Some(home.as_str()) {
         return Ok(Some(deny(&format!(
             "Don't commit on {home} in {name}: it moves only by pull request. Work goes on an \
-             epic's branch: {start}; then hand the work to a subagent with worktree isolation (it \
-             lands on the epic with `kit merge`)."
+             epic's branch: {start}; then hand the work to a subagent in its own workspace (Agent tool, \
+             isolation: \"worktree\"; it lands on the epic with `kit merge`)."
         ))));
     }
     let epic = kit::active_epic(root)?;
@@ -1055,43 +1059,23 @@ fn epic_check(root: &str, top: &str, sub: &str, rest: &[String]) -> R<Option<Val
     Ok(None)
 }
 
-fn worktree_add_path(args: &[String]) -> Option<String> {
-    let mut i = 0;
-    while i < args.len() {
-        let x = &args[i];
-        if x == "--" {
-            return args.get(i + 1).cloned();
-        }
-        if ["-b", "-B", "--reason", "--orphan"].contains(&x.as_str()) {
-            i += 2;
-            continue;
-        }
-        if x.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        return Some(x.clone());
-    }
-    None
-}
-
 fn clone_check(rest: &[String], d: &str) -> Option<Value> {
     let src = rest.iter().find(|x| !x.starts_with('-'))?;
     if src.starts_with("file://") || py::isdir(&py::join(&py::join(d, &py::expanduser(src)), ".git")) {
         return Some(deny(
-            "Don't clone a local repo to get a second checkout; use a worktree at \
-             <repo>/.worktrees/<name> (a subagent with worktree isolation) instead.",
+            "Don't clone a local repo to get a second checkout; a subagent in its own workspace (Agent tool, \
+             isolation: \"worktree\") has one, at <repo>/.worktrees/<name>.",
         ));
     }
     None
 }
 
-/// The main checkout stays on its home branch: feature work goes in worktrees.
+/// The main checkout stays on its home branch: feature work goes in workspaces.
 fn switch_check(root: &str, sub: &str, rest: &[String]) -> R<Option<Value>> {
     let target = kit::home_branch(root)?;
     let hint = format!(
-        "The main checkout ({root}) stays on {target}. Hand work that needs a branch to a subagent with \
-         worktree isolation (Agent tool, isolation: \"worktree\"); it lands it with `kit merge`."
+        "The main checkout ({root}) stays on {target}. Hand work that needs a branch to a subagent in \
+         its own workspace (Agent tool, isolation: \"worktree\"); it lands it with `kit merge`."
     );
     if sub == "checkout" && rest.iter().any(|x| x == "--") {
         return Ok(None); // restoring paths
@@ -1386,7 +1370,7 @@ fn jj_check(here: &str, argv: &[String]) -> R<Option<Value>> {
     }
     let ws = if py::isdir(&d) { jj_workspace(&d) } else { None };
     if s == Some("workspace") && s1 == Some("add") {
-        return Ok(Some(deny("Don't add jj workspaces yourself. Work that needs one goes to a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); kit makes it a jj workspace under .worktrees/<name> and `kit merge` lands it.")));
+        return Ok(Some(deny("Don't add jj workspaces yourself. Work that needs one goes to a subagent (Agent tool, isolation: \"worktree\"); kit makes its workspace at .worktrees/<name> and `kit merge` lands it.")));
     }
     if s == Some("workspace") && matches!(s1, Some("forget" | "remove" | "rename")) {
         return Ok(Some(deny("Leave workspaces to kit: `kit merge` lands and removes yours, `kit tidy` cleans up the rest. Other agents' workspaces are their live work.")));
@@ -1429,7 +1413,7 @@ fn jj_check(here: &str, argv: &[String]) -> R<Option<Value>> {
             return Ok(None);
         }
         return Ok(Some(deny(&format!(
-            "The main checkout ({root}) stays on {home}: its working copy is a change on top of {home}. `jj new {home}` puts it back. Work on other changes goes to a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); it lands with `kit merge`."
+            "The main checkout ({root}) stays on {home}: its working copy is a change on top of {home}. `jj new {home}` puts it back. Work on other changes goes to a subagent in its own workspace (Agent tool, isolation: \"worktree\"); it lands with `kit merge`."
         ))));
     }
     Ok(None)
@@ -1460,7 +1444,7 @@ const JJ_GIT: &[(&str, &str)] = &[
 ];
 
 const JJ_BOOKMARK: &str = "`jj bookmark create|set|delete|rename NAME` (you rarely need one: changes have ids, and `kit merge` lands them)";
-const JJ_WORKSPACE: &str = "agent workspaces are jj workspaces kit makes: a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); `kit merge` lands and removes it, `kit tidy` cleans up";
+const JJ_WORKSPACE: &str = "agents work in jj workspaces, which kit makes: use a subagent (Agent tool, isolation: \"worktree\"); `kit merge` lands and removes it, `kit tidy` cleans up";
 
 fn jj_git_advice(sub: &str) -> Option<&'static str> {
     JJ_GIT.iter().find(|(s, _)| *s == sub).map(|(_, why)| *why)

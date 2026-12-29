@@ -10,9 +10,9 @@ from [`templates/`](templates/) without overwriting anything.
 
 | Item | Why |
 |---|---|
-| devkit's `kit` hooks + `kit reap` every 10 min | worktrees in `<repo>/.worktrees`, landed with `kit merge`; build guard; merged-worktree and build-dir cleanup |
+| devkit's `kit` hooks + `kit reap` every 10 min | jj workspaces in `<repo>/.worktrees`, landed with `kit merge`; build guard; merged-workspace and build-dir cleanup |
 | `~/.claude/settings.json` baseline: no attribution, deny `git push --force`/`-f`, `--no-verify` | gates can't be skipped by an agent |
-| managed block in `~/.claude/CLAUDE.md` | agents know the worktree/landing rules |
+| managed block in `~/.claude/CLAUDE.md` | agents know the workspace/landing rules |
 | global gitignore `.worktrees/`, `fetch.prune=true` | |
 | recommended tools: `gh`, `shellcheck`, `actionlint`, `gitleaks` | used by the repo gates |
 | Rust dev tools from `bin/rust-tools.sh` (install.sh only checks; run it to install) | one recorded set, so a lost `~/.cargo` is rebuilt the same |
@@ -30,7 +30,7 @@ no-op when the tool is absent (`[ -x "$tool" ] || exit 0`).
 | Agent gate | `scripts/gate [--affected] [--base REV] [--fix] [--json]`: the one command an agent runs before `kit merge` (contract below) | `repo-standard adopt` template |
 | Command index | `AGENTS.md` carries a generated commands block between `<!-- gen:run:begin -->` and `<!-- gen:run:end -->` (contract below) | — |
 | Git hooks | `.githooks/` with **relative** `core.hooksPath=.githooks`: pre-commit = attribution (staged) + `check.sh --fast`; commit-msg = attribution; pre-push = attribution (history). Nothing slow gates local work | excali-rust `.githooks/`, iceberg-design-system |
-| Version control | jj colocated over git (`kit jj adopt`; `.jj/` next to `.git/`): agents write with jj, git only reads; agent worktrees are jj workspaces landed by `kit merge`. jj runs no git hooks, so pre-commit and commit-msg don't fire on jj changes; pre-push still runs on `kit push`, and checks run on main after landing. See devkit `docs/jj.md` | devkit |
+| Version control | jj colocated over git (`kit jj adopt`; `.jj/` next to `.git/`): agents write with jj, git only reads; each agent has a jj workspace, landed by `kit merge`. jj runs no git hooks, so pre-commit and commit-msg don't fire on jj changes; pre-push still runs on `kit push`, and checks run on main after landing. See devkit `docs/jj.md` | devkit |
 | Setup | `scripts/bootstrap.sh`: identity from `GIT_NAME`/`GIT_EMAIL` or global (never a hardcoded email), hooksPath, toolchain check | excali-rust `scripts/bootstrap.sh` |
 | Attribution gate | `scripts/gates/attribution.py` + `attribution-allow.txt` | excali-rust `scripts/gates/attribution.py` |
 | Secrets | `scripts/gates/secrets.sh` (gitleaks; required in CI) | — (none existed) |
@@ -42,7 +42,7 @@ no-op when the tool is absent (`[ -x "$tool" ] || exit 0`).
 | Claude project settings | commit `.claude/settings.json`; never commit `settings.local.json`; hook commands use `$CLAUDE_PROJECT_DIR`, never `/Users/...` | iceberg `.claude/settings.json` |
 | Releases | CalVer `YY.M.N`; `scripts/release.sh` validates, commits, tags, **never pushes** | mediamoose `scripts/release.sh` |
 | Merge drivers | `.gitattributes` gives every committed generated file a driver: lockfiles and committed `[[derive]]` outputs `merge=kit-regen` (with a `[[merge]] path/run` entry in `.devkit.toml` when no `[[derive]]` owns it); append-mostly registries (CODEOWNERS, allowlists, the deferral ledger) kept sorted, one line or one TOML table per entry, `merge=kit-union-sorted`. `repo-standard audit` flags generated files without one | kodiak `Cargo.lock`, `UNSAFE_ALLOWLIST.toml` |
-| Closing issues | agents close with `kit land N --summary … [--deferred F.json]` from their worktree, never by hand: one comment shape (`Landed in <sha>: …` + `Deferred:`), deferrals routed (machine queue, ledger, labelled issues), never blocking. Code follow-ups (tests, refactors, missing features, docs, fixes) are kind `agent`: an open `deferred:agent` issue in the landed issue's milestone, depending on it, that the next `/land-issues` run lands. `human` is only for what needs a person's authority or credentials; a human must never slow development. `[land]` in `.devkit.toml` names the gate, the enqueue command and the ledger | kodiak audit D2 |
+| Closing issues | agents close with `kit land N --summary … [--deferred F.json]` from their workspace, never by hand: one comment shape (`Landed in <sha>: …` + `Deferred:`), deferrals routed (machine queue, ledger, labelled issues), never blocking. Code follow-ups (tests, refactors, missing features, docs, fixes) are kind `agent`: an open `deferred:agent` issue in the landed issue's milestone, depending on it, that the next `/land-issues` run lands. `human` is only for what needs a person's authority or credentials; a human must never slow development. `[land]` in `.devkit.toml` names the gate, the enqueue command and the ledger | kodiak audit D2 |
 
 ## Issues: acceptance that runs
 
@@ -132,7 +132,7 @@ it, or a `[[check]]` that fails when it is stale. `repo-standard audit` reports 
 
 | Hook | Purpose | Source |
 |---|---|---|
-| SessionStart: set `core.hooksPath .githooks` | gates active in every clone/worktree | mizzou `.claude/hooks/ensure-gates.sh` (in template) |
+| SessionStart: set `core.hooksPath .githooks` | gates active in every clone/workspace | mizzou `.claude/hooks/ensure-gates.sh` (in template) |
 | PreToolUse(Bash) guard returning `permissionDecision: deny`, with test cases | block main-branch commits, wrong package manager | mizzou `guard.sh` + `.claude/tests/guard-cases.sh`, iceberg `guard_bun.py` |
 | PostToolUse(Edit\|Write) formatter | keep diffs formatted | iceberg (swift-format) |
-| Stop: worktree work landed | handled globally by devkit (`kit hook stop`) | — |
+| Stop: agents' work landed | handled globally by devkit (`kit hook stop`) | — |

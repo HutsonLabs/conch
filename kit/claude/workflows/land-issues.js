@@ -1,6 +1,6 @@
 export const meta = {
   name: 'land-issues',
-  description: 'Land a Spaces milestone: one worktree agent per issue, 4 at a time, dependency-ordered, each landed with kit land',
+  description: 'Land a Spaces milestone: one agent per issue, in its own workspace, 4 at a time, dependency-ordered, each landed with kit land',
   whenToUse: 'When the user asks to land, implement or work through the open issues of a milestone. Get the args from `kit issues land --milestone M`.',
   phases: [{ title: 'Land', detail: 'scripts/context, implement, scripts/gate, kit land' }],
 }
@@ -46,7 +46,7 @@ const SCHEMA = {
 
 function prompt(i, slot, branch, prior) {
   return [
-    `Land issue #${i.num} [${i.key}] of this repo. You are in your own git worktree; your slot is ${slot} (KIT_SLOT).`,
+    `Land issue #${i.num} [${i.key}] of this repo. You are in your own jj workspace; your slot is ${slot} (KIT_SLOT).`,
     branch ? `\nAn earlier attempt committed work in progress to ${branch}. Start from it: \`git reset --hard ${branch}\`, then continue.` : '',
     prior ? `\nThe previous attempt failed: ${prior}` : '',
     `

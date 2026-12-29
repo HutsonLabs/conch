@@ -268,7 +268,7 @@ fn under_tasks(root: &Path, top: &Path, key: &str, tasks: &[Py], subagent: bool,
             "kit: {name} not landed: nothing lands under a running background task, and this session's still runs: {list}. \
              If the work is finished and the task is no longer needed (a dev server, a watcher), stop it ({}) and \
              finish again: kit then lands the work. If you are waiting for it, or it has to keep running, just finish: \
-             the worktree is kept, and kit lands it when you finish after the task has ended. kit says this once.",
+             the workspace is kept, and kit lands it when you finish after the task has ended. kit says this once.",
             stop.join(", ")
         ));
     }
@@ -277,7 +277,7 @@ fn under_tasks(root: &Path, top: &Path, key: &str, tasks: &[Py], subagent: bool,
     } else {
         "kit lands it when the session finishes a turn after that has ended".into()
     };
-    note(format!("kit: {name} not landed: a background task it started is still running: {list}. Its worktree is kept. {then}."))
+    note(format!("kit: {name} not landed: a background task it started is still running: {list}. Its workspace is kept. {then}."))
 }
 
 /// How a transcript ends.
@@ -434,15 +434,15 @@ pub fn land_here(data: &Py, top: &Path, root: &Path, target: &str, subagent: boo
                 None
             }
         },
-        Owner::Other(who) => Some(format!("the worktree is {who}'s, and lands when that is done")),
-        Owner::Unknown => Some("nothing says whether the agent that ended is the one the worktree was made for".into()),
+        Owner::Other(who) => Some(format!("the workspace is {who}'s, and lands when that is done")),
+        Owner::Unknown => Some("nothing says whether the agent that ended is the one the workspace was made for".into()),
     };
     if let Some(why) = why {
         if !has_work(top, root, target) {
             return Ok(None);
         }
         let how = how_to_land(root, top);
-        return Ok(Some(note(format!("kit: {name} not landed: {why}. Its worktree is kept. If its work is finished, {how} lands it."))));
+        return Ok(Some(note(format!("kit: {name} not landed: {why}. Its workspace is kept. If its work is finished, {how} lands it."))));
     }
     if top != root && jj::is_workspace(top) {
         return Ok(land_workspace(data, root, target, top, remove, until));
@@ -514,7 +514,7 @@ fn land_workspace(data: &Py, root: &Path, target: &str, top: &Path, remove: bool
         Err(e) => {
             let how = how_to_land(root, top);
             return Some(note(format!(
-                "kit: {name}@ not landed: jj can't compare it with {target} ({e}). Its worktree is kept; once that is settled, {how} lands it."
+                "kit: {name}@ not landed: jj can't compare it with {target} ({e}). Its workspace is kept; once that is settled, {how} lands it."
             )));
         }
     };
@@ -530,9 +530,9 @@ fn land_workspace(data: &Py, root: &Path, target: &str, top: &Path, remove: bool
         if !flag(data, "stop_hook_active") && land_blocks(root, &key, &format!("{name}\0held"), false, false) == 0 {
             land_blocks(root, &key, &format!("{name}\0held"), true, false);
             return Some(block(format!("kit: {name}@ can't land in {target}: {why}. Then finish again. If it can't be settled here, \
-                 say so and finish: the worktree is kept.")));
+                 say so and finish: the workspace is kept.")));
         }
-        return Some(note(format!("kit: {name}@ not landed: {why}. Its worktree is kept.")));
+        return Some(note(format!("kit: {name}@ not landed: {why}. Its workspace is kept.")));
     }
     let unnamed: Vec<&jj::Change> = work.iter().filter(|c| c.subject.is_empty()).collect();
     if !unnamed.is_empty() && (flag(data, "stop_hook_active") || land_blocks(root, &key, &name, false, false) > 0) {

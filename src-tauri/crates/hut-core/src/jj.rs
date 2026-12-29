@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::branches::grouped;
 use crate::git::Output;
+use crate::land::Tools;
 use crate::repo::{CreatedWorktree, Pushed, RemovedWorktree};
 use crate::vcs;
 use crate::CoreError;
@@ -561,13 +562,144 @@ pub fn workspace_base(repo: &Path) -> String {
     }
 }
 
-/// Make a jj workspace for a background agent at
-/// `<new_worktree_root>/<slug>`: `jj workspace add --colocate -r BASE
-/// --name <slug>`, BASE from [`workspace_base`], no branch. The slug is
-/// numbered until both the directory and the workspace name are free.
-/// git's exclude learns the workspace dirs first, and a repo with
-/// submodules gets them checked out in the new workspace.
+/// Why jj can't be set up in a repo now: a git operation its main checkout is in the middle of, as
+/// (slug, sentence). `git_dir` is the main checkout's.
+pub fn mid_operation(git_dir: &Path) -> Option<(&'static str, &'static str)> {
+    if git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir() {
+        return Some(("mid-rebase", "a rebase is in progress in the main checkout; finish or abort it first"));
+    }
+    [
+        ("MERGE_HEAD", "a merge is in progress in the main checkout; finish or abort it first"),
+        ("CHERRY_PICK_HEAD", "a cherry-pick is in progress in the main checkout; finish or abort it first"),
+        ("REVERT_HEAD", "a revert is in progress in the main checkout; finish or abort it first"),
+    ]
+    .into_iter()
+    .find(|(f, _)| git_dir.join(f).exists())
+    .map(|(_, what)| ("mid-merge", what))
+}
+
+/// The oldest git jj makes a colocated workspace with (`git worktree add --orphan`).
+const GIT_MIN: (u32, u32) = (2, 42);
+
+/// Why this host's git is too old for agents' workspaces: found out before a repo is changed for them.
+pub fn old_git(tools: &dyn Tools, dir: &Path) -> Option<String> {
+    let o = tools.git(dir, &["--version"]).ok().filter(|o| o.success)?;
+    let have = o.stdout.split_whitespace().nth(2)?;
+    (git_version(have)? < GIT_MIN)
+        .then(|| format!("jj needs git {}.{} or newer for agents' workspaces, and this host has {have}", GIT_MIN.0, GIT_MIN.1))
+}
+
+/// "2.39.5" or "2.50.1.windows.1" as (2, 39).
+fn git_version(text: &str) -> Option<(u32, u32)> {
+    let mut n = text.split('.').map(|p| p.parse().ok());
+    Some((n.next()??, n.next()??))
+}
+
+/// Colocate jj in the main checkout `root` (`jj git init --colocate`), keeping git on its branch and
+/// writing nothing into the tree. Where jj has no user.name or user.email, the repo's jj takes git's:
+/// jj would make commits without an author, and refuse to push them. Err: jj's words, nothing left behind.
+pub fn colocate(tools: &dyn Tools, root: &Path) -> Result<(), CoreError> {
+    let git = |args: &[&str]| tools.git(root, args).ok().filter(|o| o.success).map(|o| o.stdout.trim().to_string());
+    let mut identity: Vec<(&str, String)> = Vec::new();
+    for key in ["user.name", "user.email"] {
+        let have = tools
+            .jj(root, &["--ignore-working-copy", "config", "get", key])
+            .is_ok_and(|o| o.success && !o.stdout.trim().is_empty());
+        if let (false, Some(v)) = (have, git(&["config", key]).filter(|v| !v.is_empty())) {
+            identity.push((key, v));
+        }
+    }
+    let head = git(&["symbolic-ref", "-q", "HEAD"]).filter(|h| !h.is_empty()).zip(git(&["rev-parse", "-q", "--verify", "HEAD"]));
+    let had = root.join(".jj").symlink_metadata().is_ok();
+    let config: Vec<String> = identity.iter().map(|(k, v)| format!("{k}={}", quote(v))).collect();
+    let mut args: Vec<&str> = config.iter().flat_map(|c| ["--config", c.as_str()]).collect();
+    args.extend(["git", "init", "--colocate"]);
+    let made = tools.jj(root, &args).and_then(|o| if o.success { Ok(()) } else { Err(jj_error(&["git"], &o)) });
+    if let Err(e) = made {
+        // A half-made .jj would pass for a repo that uses jj. One that was there before is somebody's.
+        if !had {
+            let _ = std::fs::remove_dir_all(root.join(".jj"));
+        }
+        return Err(e);
+    }
+    for (k, v) in &identity {
+        let _ = tools.jj(root, &["config", "set", "--repo", k, &quote(v)]);
+    }
+    if let Some((branch, at)) = head {
+        crate::land::reattach(root, &branch, &at, true);
+    }
+    Ok(())
+}
+
+/// The main checkout of the repo `path` is in, with jj set up in it if it wasn't: agents work in jj
+/// workspaces, so a repo starts using jj when it first needs one. Refused, saying why, where that
+/// can't be done.
+pub fn ensure_adopted(path: &Path) -> Result<PathBuf, CoreError> {
+    let refuse = |why: String| Err(CoreError::Refused(why));
+    let Some(root) = vcs::main_checkout(path).filter(|r| r.join(".git").is_dir()) else {
+        return refuse(format!("{} is not in a git repo", path.display()));
+    };
+    if !vcs::jj_available() {
+        return refuse(
+            "agents work in jj workspaces, and jj 0.48 or newer isn't on this host's PATH: install it \
+             (brew install jj, or cargo install --locked --bin jj jj-cli)"
+                .into(),
+        );
+    }
+    if vcs::has_jj_dir(&root) {
+        return Ok(root);
+    }
+    if let Some((_, why)) = mid_operation(&root.join(".git")) {
+        return refuse(format!("can't set up jj in {}: {why}", root.display()));
+    }
+    if let Some(why) = old_git(&crate::land::Native, &root) {
+        return refuse(why);
+    }
+    colocate(&crate::land::Native, &root)?;
+    ensure_excludes(&root)?;
+    let trunk = format!("bookmarks(exact:{})", quote(&vcs::integration_branch(&root)));
+    jj(&root, &["config", "set", "--repo", "revset-aliases.\"trunk()\"", &trunk])?;
+    Ok(root)
+}
+
+/// `jj workspace add --colocate -r REV --name NAME DIR`: the one way Conch and kit make a workspace.
+/// `-r` is always given: without it jj starts at the last immutable commit, which can be `root()`. A
+/// workspace jj still lists under `name`, but whose directory is gone, makes way. A repo with
+/// submodules gets them checked out: jj leaves them empty.
+pub fn add_workspace(tools: &dyn Tools, repo: &Path, name: &str, dir: &Path, rev: &str) -> Result<(), CoreError> {
+    let list = tools
+        .jj(repo, &["--ignore-working-copy", "workspace", "list", "-T", r#"name ++ "\t" ++ if(root, root) ++ "\n""#])
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let stale = list.lines().filter_map(|l| l.split_once('\t')).any(|(n, at)| n == name && !Path::new(at).is_dir());
+    if stale {
+        let _ = tools.jj(repo, &["workspace", "forget", name]);
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let dir_s = dir.to_string_lossy();
+    let o = tools.jj(repo, &["workspace", "add", "--colocate", "-r", rev, "--name", name, &dir_s])?;
+    if !o.success {
+        if o.stderr.contains("--colocate") {
+            return Err(CoreError::Refused(
+                "this jj can't make a colocated workspace (`jj workspace add --colocate`); upgrade jj".into(),
+            ));
+        }
+        return Err(jj_error(&["workspace"], &o));
+    }
+    if dir.join(".gitmodules").is_file() {
+        // A read of the gitlinks the workspace's commit already holds.
+        let _ = crate::git::run_with(Path::new("git"), dir, &["submodule", "update", "--init"], NET_TIMEOUT);
+    }
+    Ok(())
+}
+
+/// Make a jj workspace for a background agent at `<new_worktree_root>/<slug>`, on
+/// [`workspace_base`], with no branch. The slug is numbered until both the directory and the
+/// workspace name are free. A repo that doesn't use jj yet starts to ([`ensure_adopted`]).
 pub fn create_workspace(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreError> {
+    let repo = &ensure_adopted(repo)?;
     let base = match crate::repo::slugify(name) {
         s if s.is_empty() => "task".to_string(),
         s => s,
@@ -579,26 +711,10 @@ pub fn create_workspace(repo: &Path, name: &str) -> Result<CreatedWorktree, Core
         .map(|slug| (root.join(&slug), slug))
         .find(|(dir, slug)| !dir.exists() && !taken.contains(slug))
         .map(|(dir, slug)| (slug, dir))
-        .ok_or_else(|| CoreError::Refused("too many worktrees with this name".into()))?;
+        .ok_or_else(|| CoreError::Refused("too many workspaces with this name".into()))?;
     ensure_excludes(repo)?;
-    std::fs::create_dir_all(&root)?;
-    let rev = workspace_base(repo);
-    let dir_s = dir.to_string_lossy().into_owned();
-    let o = vcs::run(repo, &["workspace", "add", "--colocate", "-r", &rev, "--name", &slug, &dir_s])?;
-    if !o.success {
-        if o.stderr.contains("--colocate") {
-            let v = vcs::jj_version().map(|(a, b, c)| format!("{a}.{b}.{c}")).unwrap_or_else(|| "?".into());
-            return Err(CoreError::Refused(format!(
-                "this jj ({v}) can't make a colocated workspace (`jj workspace add --colocate`); upgrade jj"
-            )));
-        }
-        return Err(jj_error(&["workspace"], &o));
-    }
-    if repo.join(".gitmodules").is_file() {
-        // A read of the gitlinks the workspace's commit already holds.
-        let _ = crate::git::run_with(Path::new("git"), &dir, &["submodule", "update", "--init"], NET_TIMEOUT);
-    }
-    Ok(CreatedWorktree { path: dir_s, name: slug, branch: String::new() })
+    add_workspace(&crate::land::Native, repo, &slug, &dir, &workspace_base(repo))?;
+    Ok(CreatedWorktree { path: dir.to_string_lossy().into_owned(), name: slug, branch: String::new() })
 }
 
 /// Remove a jj workspace: refused while it has uncommitted edits unless
@@ -669,6 +785,56 @@ mod tests {
 
     fn files(dir: &Path, rev: &str) -> String {
         jj_read(dir, &["diff", "-r", rev, "--name-only"])
+    }
+
+    #[test]
+    fn a_git_too_old_for_workspaces_is_named() {
+        struct Git(&'static str);
+        impl Tools for Git {
+            fn jj(&self, _: &Path, _: &[&str]) -> Result<Output, CoreError> {
+                unreachable!()
+            }
+            fn git(&self, _: &Path, _: &[&str]) -> Result<Output, CoreError> {
+                Ok(Output { stdout: format!("git version {}\n", self.0), stderr: String::new(), success: true })
+            }
+        }
+        let old = |v| old_git(&Git(v), Path::new("/"));
+        assert_eq!(old("2.39.5").unwrap(), "jj needs git 2.42 or newer for agents' workspaces, and this host has 2.39.5");
+        for v in ["2.42.0", "2.54.0 (Apple Git-157)", "2.50.1.windows.1", "3.0.0", "odd"] {
+            assert_eq!(old(v), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn a_plain_git_repo_starts_using_jj_when_it_needs_a_workspace() {
+        if !vcs::jj_available() {
+            eprintln!("jj not installed; skipped");
+            return;
+        }
+        let d = scratch("adopts");
+        git_in(&d, &["init", "-q", "-b", "main"]);
+        git_in(&d, &["config", "user.name", "Ann \"A\" Lee"]);
+        git_in(&d, &["config", "user.email", "ann@example.com"]);
+        std::fs::write(d.join("a.txt"), "a\n").unwrap();
+        git_in(&d, &["add", "-A"]);
+        git_in(&d, &["commit", "-q", "-m", "one"]);
+        std::fs::write(d.join("a.txt"), "edited\n").unwrap();
+
+        std::fs::write(d.join(".git/MERGE_HEAD"), "x").unwrap();
+        let e = create_workspace(&d, "fix it").unwrap_err().to_string();
+        assert!(e.contains("a merge is in progress"), "{e}");
+        assert!(!d.join(".jj").exists());
+        std::fs::remove_file(d.join(".git/MERGE_HEAD")).unwrap();
+
+        let made = create_workspace(&d, "fix it").unwrap();
+        assert_eq!((made.name.as_str(), made.branch.as_str()), ("fix-it", ""));
+        let ws = Path::new(&made.path);
+        assert!(ws.join(".jj").is_dir() && ws.join(".git").is_file());
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "a\n");
+        assert_eq!(git_in(&d, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(git_in(&d, &["status", "--porcelain"]), "M a.txt", "the edit stays, nothing is added");
+        assert_eq!(git_in(&d, &["branch", "--list"]), "* main", "no branch is made");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

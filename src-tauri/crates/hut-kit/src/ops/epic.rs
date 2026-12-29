@@ -1,5 +1,5 @@
 //! `kit epic`: work on a Jira epic in a repo whose main moves only by pull
-//! request (the epic flow): its branch, worktree and draft PR, and its child
+//! request (the epic flow): its bookmark and draft PR, and its child
 //! issues in Jira.
 //!
 //! Python: kit/bin/epic.py:main. The commit rule (`prefixed`, `check_subjects`,
@@ -9,8 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::Outcome;
@@ -18,12 +17,12 @@ use crate::core::{http, pyrepr as py_repr};
 use crate::core::config::user_toml as user_config;
 use crate::core::http::{base64, quote, urlencode};
 use crate::core::integration::{active_epic, flow, home_branch, integration, is_epic_key as epic_key};
-use crate::core::kit::{secret_get, spawn as spawn_self};
+use crate::core::kit::secret_get;
 use crate::core::pyjson::{dumps_indent, loads_bytes, Py};
-use crate::core::repo::{rev, root_of, state_dir, toplevel};
+use crate::core::repo::{rev, root_of, toplevel};
 use crate::core::run::{git, git_check, git_out};
 use crate::core::sys::{eprintln as err, println as out, splitlines, take, text};
-use crate::core::worktree::{ahead_count, git_worktrees};
+use crate::core::worktree::ahead_count;
 
 /// `kit epic`'s usage (epic.py's docstring).
 const USAGE: &str = include_str!("epic.txt");
@@ -558,13 +557,6 @@ pub fn push_branch(root: &Path, epic: &str) -> R<()> {
     }
 }
 
-fn holder(root: &Path, branch: &str) -> Option<PathBuf> {
-    git_worktrees(root)
-        .into_iter()
-        .find(|w| w.branch.as_deref() == Some(branch) && w.path.is_dir())
-        .map(|w| w.path)
-}
-
 // ---------- commands ----------
 
 fn name_of(root: &Path) -> String {
@@ -593,6 +585,7 @@ fn start(
     pr: bool,
 ) -> R<i32> {
     need_epic_flow(root)?;
+    crate::ws::jj::ensure(root)?;
     let j = tracker()?;
     let home = home_branch(root);
     let (key, summary) = match (&j, new) {
@@ -673,34 +666,6 @@ fn start(
             git_check(root, &["branch", "--no-track", &key, &base])?;
         }
     }
-    let path = match holder(root, &key) {
-        Some(p) => p,
-        None => {
-            let path = root.join(".worktrees").join(&key);
-            let o = git_out(
-                root,
-                &[
-                    OsStr::new("worktree"),
-                    OsStr::new("add"),
-                    path.as_os_str(),
-                    OsStr::new(&key),
-                ],
-                &[],
-                None,
-            );
-            if let Some(o) = o.filter(|o| !o.status.success()) {
-                let e = text(&o.stderr);
-                let e = if e.is_empty() { text(&o.stdout) } else { e };
-                return Err(format!("git worktree add {}: {}", path.display(), e.trim()));
-            }
-            let log = state_dir(root, true).ok_or("no git directory")?.join("setup.log");
-            spawn_self(
-                &["setup-worktree", &path.to_string_lossy()],
-                Some(&log),
-            );
-            path
-        }
-    };
     let base = if rev(root, &format!("refs/remotes/origin/{home}")).is_some() {
         format!("refs/remotes/origin/{home}")
     } else {
@@ -712,7 +677,11 @@ fn start(
             Some(j) => format!("{key}: {START}: {summary}\n\n{}", j.url(&key)),
             None => format!("{START}: {summary}"),
         };
-        git_check(&path, &["commit", "-q", "--allow-empty", "-m", &msg])?;
+        // Made on the branch itself: no checkout has it.
+        let tip = format!("refs/heads/{key}");
+        let was = git_check(root, &["rev-parse", &tip])?;
+        let new = git_check(root, &["commit-tree", &format!("{was}^{{tree}}"), "-p", &was, "-m", &msg])?;
+        git_check(root, &["update-ref", &tip, &new, &was])?;
     }
     git_check(root, &["config", "devkit.mainPinned", &key])?;
     git_check(
@@ -725,9 +694,7 @@ fn start(
     )?;
     crate::ws::jj::follow(root);
     out(&format!(
-        "epic {key}: {summary}\n  branch {key}, worktree {}\n  active: agent worktrees branch from {key}, \
-         kit merge lands on it, kit push pushes it",
-        path.display()
+        "epic {key}: {summary}\n  active: agent workspaces start from the bookmark {key}, kit merge lands on it, kit push pushes it"
     ));
     if !pr {
         return Ok(0);
@@ -781,8 +748,7 @@ fn status(root: &Path) -> R<i32> {
     let base = format!("refs/remotes/origin/{home}");
     out(&format!("epic {epic}: {heading}"));
     out(&format!(
-        "  branch {epic} at {}: ↑{} ↓{} origin/{home}",
-        holder(root, &epic).map_or("(no worktree)".to_string(), |p| p.display().to_string()),
+        "  bookmark {epic}: ↑{} ↓{} origin/{home}",
         ahead_count(root, &format!("refs/heads/{epic}"), &base),
         ahead_count(root, &base, &format!("refs/heads/{epic}"))
     ));
@@ -825,7 +791,7 @@ fn stop(root: &Path) -> R<i32> {
     out(&format!(
         "no active epic{}",
         epic.map_or(String::new(), |e| format!(
-            " (was {e}; its branch, worktree and PR stay)"
+            " (was {e}; its bookmark and PR stay)"
         ))
     ));
     Ok(0)

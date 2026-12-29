@@ -162,15 +162,15 @@ fn hook(data: &Py) -> R<()> {
         let where_ = where_();
         let lands = if onto.len() < 2 { where_.as_str() } else { "its target" };
         emit(&pyobj! { "decision" => "block", "reason" => format!(
-            "kit: your worktree work isn't in {where_} yet. Each worktree subagent's work lands in \
-             {lands} (and its worktree goes) when the agent finishes; otherwise commit, then run `kit merge` in the \
-             worktree — or, if the work isn't finished (waiting on the user, or its agents are still \
+            "kit: your agents' work isn't in {where_} yet. Each subagent's work lands in \
+             {lands} (and its workspace goes) when the agent finishes; otherwise commit, then run `kit merge` in the \
+             workspace — or, if the work isn't finished (waiting on the user, or its agents are still \
              running), say so in one line and stop:\n{}", pending.join("\n")) });
         return Ok(());
     }
     set_activity(&top, "idle", Some(&session)).map_err(|e| e.to_string())?;
     if !pending.is_empty() {
-        notes.push(format!("Worktree work not yet in {}:\n{}", where_(), pending.join("\n")));
+        notes.push(format!("Agents' work not yet in {}:\n{}", where_(), pending.join("\n")));
     }
     if let Some(out) = cap_reply(data, &root) {
         if out.get("decision").is_some() {

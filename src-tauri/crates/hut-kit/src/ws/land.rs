@@ -18,12 +18,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::core::config::load_or_default;
-use crate::core::drivers::{rebasing, resolve_open, unmerged};
 use crate::core::integration::integration;
 use crate::core::jj;
 use crate::core::pyjson::{self, dumps, loads, repr, Py};
-use crate::core::repo::{self, resolve, rev, root_of};
-use crate::core::run::{run_git, run_git_env, shell};
+use crate::core::repo::{self, is_dirty, resolve, rev, root_of};
+use crate::core::run::{run_git, shell};
+use crate::core::worktree::ahead_count;
 use crate::ops::spaces::{client as spaces_client, Spaces as SpacesClient, E as SpacesError};
 use crate::pyobj;
 use crate::ws::merge::{merge, MergeOpts};
@@ -192,68 +192,39 @@ fn steps(a: &Args, top: Option<PathBuf>, r: &mut Report) -> Result<i32, Failure>
     let issue = s.get(&s.r(&format!("/issues/{}", a.issue)))?;
     let key = issue_key(&issue, a.issue);
 
-    if rebasing(&top) {
-        // A rerun after resolving a conflict by hand.
-        let left = resolve_open(&top);
-        if !left.is_empty() {
-            err(&format!("kit land: the rebase still has conflicts:\n{}", indent(&left)));
-            return Ok(r.done(1, vec![("error", "conflict".into()), ("conflicts", left.into())]));
-        }
-        let c = run_git_env(&top, &["rebase", "--continue"], &[("GIT_EDITOR", "true")]);
-        if !c.ok() && unmerged(&top).is_empty() {
-            let msg = format!("git rebase --continue: {}", format!("{}{}", c.stdout, c.stderr).trim());
-            return Ok(r.done(1, vec![("error", Py::Str(msg))]));
-        }
-    } else if let Some(g) = &gate {
+    if let Some(g) = &gate {
         if !run_gate(&top, g, "before merge") {
             return Ok(r.done(1, vec![("error", "gate failed before merge".into())]));
         }
     }
 
     let later: Vec<Item> = items.iter().filter(|i| LATER.contains(&i.kind.as_str())).cloned().collect();
-    if !later.is_empty() && !rebasing(&top) {
+    if !later.is_empty() {
+        let clean = !is_dirty(&top);
         ledger_add(&top, &ledger, &key, a.issue, &later);
+        if clean {
+            fold_in(&top, &ledger);
+        }
     }
 
-    let mut landed = false;
-    for _ in 0..6 {
-        // A conflict a kit driver owns, or main moving under us, is retried.
-        if rebasing(&top) {
-            let left = resolve_open(&top);
-            if !left.is_empty() {
-                let onto = integration(&root_of(&top).unwrap_or_else(|| top.clone()));
-                err(&format!(
-                    "kit land: real conflicts rebasing onto {onto}; resolve them, `git add` them, then rerun kit land (it continues the rebase):\n{}",
-                    indent(&left)
-                ));
-                return Ok(r.done(1, vec![("error", "conflict".into()), ("conflicts", left.into())]));
-            }
-            run_git_env(&top, &["rebase", "--continue"], &[("GIT_EDITOR", "true")]);
-            continue;
-        }
-        let opts = MergeOpts { message: a.message.clone(), keep: true, cwd: Some(top.clone()), ..Default::default() };
-        let rc = merge(&top, &opts, &mut std::io::stderr(), &mut std::io::stderr());
-        if rc == 0 {
-            landed = true;
-            break;
-        }
-        if rc != 1 {
-            return Ok(r.done(rc, vec![("error", "kit merge failed".into())]));
-        }
-        if top.join(".jj").is_dir() {
-            // jj: conflicts stay recorded in the changes; retrying can't help.
-            let onto = integration(&root_of(&top).unwrap_or_else(|| top.clone()));
-            let mut paths: Vec<String> = jj::conflicts(&top, &onto).into_iter().flat_map(|c| c.paths).collect();
-            paths.sort();
-            paths.dedup();
-            if paths.is_empty() {
-                return Ok(r.done(1, vec![("error", "kit merge failed".into())]));
-            }
-            return Ok(r.done(1, vec![("error", "conflict".into()), ("conflicts", paths.into())]));
-        }
+    let opts = MergeOpts { message: a.message.clone(), keep: true, cwd: Some(top.clone()), ..Default::default() };
+    let mut said = Tee(Vec::new());
+    let rc = merge(&top, &opts, &mut std::io::stderr(), &mut said);
+    let mut paths: Vec<String> = Vec::new();
+    if rc == 1 && top.join(".jj").is_dir() {
+        // Conflicts are recorded in the changes, to fix there.
+        let onto = integration(&root_of(&top).unwrap_or_else(|| top.clone()));
+        paths = jj::conflicts(&top, &onto).into_iter().flat_map(|c| c.paths).collect();
+    } else if rc == 1 {
+        paths = hut_core::land::parse_kit_conflicts(&String::from_utf8_lossy(&said.0)).into_iter().flat_map(|c| c.paths).collect();
     }
-    if !landed {
-        return Ok(r.done(1, vec![("error", "kit merge kept failing".into())]));
+    paths.sort();
+    paths.dedup();
+    if !paths.is_empty() {
+        return Ok(r.done(1, vec![("error", "conflict".into()), ("conflicts", paths.into())]));
+    }
+    if rc != 0 {
+        return Ok(r.done(rc, vec![("error", "kit merge failed".into())]));
     }
     let root = root_of(&top).unwrap_or_else(|| top.clone());
     let sha = rev(&root, &integration(&root)).unwrap_or_default();
@@ -296,10 +267,6 @@ fn steps(a: &Args, top: Option<PathBuf>, r: &mut Report) -> Result<i32, Failure>
     r.closed = true;
     err(&format!("kit land: closed #{n} ({key}), landed in {sha10}"));
     Ok(r.done(0, vec![]))
-}
-
-fn indent(paths: &[String]) -> String {
-    paths.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n")
 }
 
 fn as_str(v: &Py) -> Option<String> {
@@ -545,6 +512,35 @@ fn today() -> String {
 fn ledger_entries(text: &str, key: &str) -> Result<Vec<toml::Table>, String> {
     let t: toml::Table = toml::from_str(text).map_err(|e| e.message().to_string())?;
     Ok(t.get(key).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_table().cloned()).collect()).unwrap_or_default())
+}
+
+/// What `merge` says, on stderr as it says it, and kept.
+struct Tee(Vec<u8>);
+
+impl Write for Tee {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(b);
+        std::io::stderr().write_all(b)?;
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stderr().flush()
+    }
+}
+
+/// The ledger's new entries go in the last commit of the work they are about, when there is one: on their own
+/// they would land as a commit nobody described.
+fn fold_in(top: &Path, ledger: &str) {
+    let onto = integration(&root_of(top).unwrap_or_else(|| top.to_path_buf()));
+    if top.join(".jj").is_dir() {
+        let has_work = !jj::changes(top, &format!("@- & {}..@- ~ empty()", jj::sym(&onto)), true).is_empty();
+        let undescribed = jj::changes(top, "@", false).iter().all(|c| c.subject.is_empty());
+        if has_work && undescribed {
+            jj::run(top, &["squash", "-u", "--from", "@", "--into", "@-", &format!("root:{}", jj::sym(ledger))], true, &[]);
+        }
+    } else if ahead_count(top, "HEAD", &onto) > 0 && run_git(top, &["add", "--", ledger]).ok() {
+        run_git(top, &["commit", "-q", "--amend", "--no-edit", "--no-verify"]);
+    }
 }
 
 /// Append items under `[[KEY]]` in the ledger, skipping ones already there; the new ones.

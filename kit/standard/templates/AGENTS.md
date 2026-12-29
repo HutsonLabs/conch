@@ -19,7 +19,7 @@ scripts/check.sh --fast             # quick subset (pre-commit)
 
 ## Landing work
 
-1. Work in a worktree at `.worktrees/<name>` on its own branch, never on `@DEFAULT_BRANCH@` directly.
+1. Work in a jj workspace at `.worktrees/<name>`, never on `@DEFAULT_BRANCH@` directly.
 2. Run the narrowest tests that cover the change. Before landing, `scripts/gate --affected --fix`
    exits 0 (one foreground call; never poll a background test run). Never bypass hooks (`--no-verify`).
 3. Commit with a meaningful message and `kit merge`; the full `scripts/check.sh` runs on

@@ -90,6 +90,9 @@ class KitCase(unittest.TestCase):
             "LANG": "C.UTF-8",
             "TMPDIR": str(self.tmp),
         }
+        # Work happens in jj workspaces, and a repo starts using jj when it first needs one.
+        self.env.update(JJ_CONFIG=str(self.write(self.tmp / "jjconfig.toml", "")), JJ_USER="kit test",
+                        JJ_EMAIL="kit@test.invalid")
         self._saved = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         self.addCleanup(self._restore_env)

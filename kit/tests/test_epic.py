@@ -102,6 +102,12 @@ esac
         out = self.git(self.origin, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/")
         return dict(l.split() for l in out.splitlines())
 
+    def epic_checkout(self, epic):
+        """A git worktree on the epic's branch, as kit made one before epics were only branches."""
+        wt = self.root / ".worktrees" / epic
+        self.git(self.root, "worktree", "add", "-q", str(wt), epic)
+        return wt
+
     def start(self, *args):
         return self.kit("epic", "start", *args, cwd=self.root, check=True)
 
@@ -126,12 +132,11 @@ class FlowTest(EpicCase):
 
 
 class StartTest(EpicCase):
-    def test_start_existing_epic_makes_branch_worktree_pr_and_pins_it(self):
+    def test_start_existing_epic_makes_branch_and_pr_and_pins_it(self):
         r = self.start("QF-1")
         self.assertIn("draft PR: https://github.test/pr/7", r.stdout)
-        wt = self.root / ".worktrees" / "QF-1"
-        self.assertTrue(wt.is_dir())
-        self.assertEqual(self.git(wt, "log", "-1", "--format=%s"), "QF-1: start epic: Big feature")
+        self.assertFalse((self.root / ".worktrees" / "QF-1").exists(), "an epic is a branch, checked out nowhere")
+        self.assertEqual(self.git(self.root, "log", "-1", "--format=%s", "QF-1"), "QF-1: start epic: Big feature")
         self.assertIn("QF-1", self.remote_heads())
         self.assertEqual(self.remote_heads()["main"], self.git(self.root, "rev-parse", "main"))
         self.assertIn("pr create --draft --base main --head QF-1 --title QF-1: Big feature", self.ghlog.read_text())
@@ -142,7 +147,7 @@ class StartTest(EpicCase):
         r = self.start("--new", "Brand new thing", "--no-pr")
         self.assertIn("filed epic QF-100", r.stdout)
         self.assertEqual(self.jira.issues["QF-100"]["type"], "Epic")
-        self.assertTrue((self.root / ".worktrees" / "QF-100").is_dir())
+        self.assertEqual(self.git(self.root, "log", "-1", "--format=%s", "QF-100"), "QF-100: start epic: Brand new thing")
 
     def test_start_refuses_a_non_epic(self):
         r = self.kit("epic", "start", "QF-9", cwd=self.root)
@@ -208,7 +213,7 @@ class PushTest(EpicCase):
 
     def test_push_refuses_an_unprefixed_commit_on_the_epic(self):
         self.start("QF-1")
-        self.commit(self.root / ".worktrees" / "QF-1", "q", "q\n", "sneaky")
+        self.commit(self.epic_checkout("QF-1"), "q", "q\n", "sneaky")
         r = self.kit("push", cwd=self.root)
         self.assertEqual(r.returncode, 1)
         self.assertIn("sneaky  (no child issue key)", r.stderr)
@@ -226,7 +231,7 @@ class PushTest(EpicCase):
         r = self.kit("tidy", cwd=self.root)
         self.assertIn("moves only by pull request", r.stdout)
         self.assertEqual(self.remote_heads(), before)
-        self.assertTrue((self.root / ".worktrees" / "QF-1").is_dir())
+        self.assertTrue(self.git(self.root, "rev-parse", "-q", "--verify", "refs/heads/QF-1"))
 
 
 class GuardTest(EpicCase):
@@ -239,13 +244,13 @@ class GuardTest(EpicCase):
 
     def test_commit_on_the_epic_needs_a_child_key(self):
         self.start("QF-1", "--no-pr")
-        wt = self.root / ".worktrees" / "QF-1"
+        wt = self.epic_checkout("QF-1")
         self.assertIn("Jira child issue", self.guard("git commit -m 'no key'", cwd=wt))
         self.assertIsNone(self.guard("git commit -m 'QF-100: keyed'", cwd=wt))
 
     def test_switching_the_main_checkout_to_the_epic_is_denied(self):
         self.start("QF-1", "--no-pr")
-        self.assertIn("stays on main", self.guard("git switch QF-1"))
+        self.assertIn("`git switch`", self.guard("git switch QF-1"))
 
 
 class NoTrackerTest(EpicCase):
@@ -257,8 +262,7 @@ class NoTrackerTest(EpicCase):
 
     def test_start_new_names_the_branch_after_the_summary(self):
         self.start("--new", "Faster, better search")
-        wt = self.root / ".worktrees" / "faster-better-search"
-        self.assertEqual(self.git(wt, "log", "-1", "--format=%s"), "start epic: Faster, better search")
+        self.assertEqual(self.git(self.root, "log", "-1", "--format=%s", "faster-better-search"), "start epic: Faster, better search")
         self.assertIn("--head faster-better-search --title Faster, better search", self.ghlog.read_text())
         self.assertIn("faster-better-search  (the active epic", self.kit("main", cwd=self.root, check=True).stdout)
         self.assertIn("epic faster-better-search: Faster, better search",
@@ -278,8 +282,8 @@ class NoTrackerTest(EpicCase):
 
     def test_guard_still_protects_main_but_asks_for_no_key(self):
         self.start("search", "--no-pr")
-        self.assertIsNone(self.guard("git commit -m 'no key'", cwd=self.root / ".worktrees" / "search"))
-        self.assertIn("moves only by pull request", self.guard("git push origin main"))
+        self.assertIsNone(self.guard("git commit -m 'no key'", cwd=self.epic_checkout("search")))
+        self.assertIn("`git push`", self.guard("git push origin main"))
 
     def test_task_says_there_is_no_tracker(self):
         self.start("search", "--no-pr")
@@ -325,7 +329,7 @@ class JjEpicTest(EpicCase):
 
     def test_landing_carries_the_epics_worktree_along(self):
         self.start("QF-1", "--no-pr")
-        epic = self.root / ".worktrees" / "QF-1"
+        epic = self.epic_checkout("QF-1")
         a = self.ws("a")
         self.write(a / "x", "x\n")
         self.jj(a, "describe", "-m", "Add x")
@@ -350,7 +354,7 @@ class JjEpicTest(EpicCase):
 
     def test_landing_never_overwrites_edits_in_the_epics_worktree(self):
         self.start("QF-1", "--no-pr")
-        epic = self.root / ".worktrees" / "QF-1"
+        epic = self.epic_checkout("QF-1")
         a = self.ws("a")
         self.write(a / "x", "theirs\n")
         self.jj(a, "describe", "-m", "Add x")

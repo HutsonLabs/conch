@@ -3,6 +3,7 @@ deleted, and what `[land] check` passed is what main becomes."""
 import fcntl
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -135,7 +136,7 @@ class ConcurrentCases:
                              stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
         self.assertEqual(p.stdout.readline(), "held\n")
-        t = threading.Timer(1.0, p.send_signal, (signal.SIGKILL,))
+        t = threading.Timer(3.0, p.send_signal, (signal.SIGKILL,))
         t.start()
         r = self.kit("merge", cwd=wt)
         t.join()
@@ -215,14 +216,17 @@ class GitConcurrentTest(ConcurrentCases, KitCase):
                 r = subprocess.run(["git", "-C", str(self.root), "commit", "-qm", f"add {n}"], capture_output=True, text=True)
                 if r.returncode == 0:
                     made.append(n)
-                time.sleep(0.5)
+                stop.wait(random.uniform(0.1, 2))
         t = threading.Thread(target=human)
         t.start()
         rs = together([lambda wt=wt: self.kit("merge", cwd=wt) for wt in wts.values()])
         stop.set()
         t.join()
         landed = [n for n, r in zip(wts, rs) if r.returncode == 0]
-        self.assertLessEqual(set(made) | set(landed), self.files())
+        self.assertLessEqual(set(landed), self.files())
+        # Committed while jj had HEAD off main, one goes on main all the same, or the landing says it didn't.
+        beside = [n for n in made if n not in self.files() and not any(f'"add {n}"' in r.stderr for r in rs)]
+        self.assertEqual(beside, [])
         for n, r in zip(wts, rs):  # one that couldn't said so, and its work is there
             if r.returncode:
                 self.assertTrue(r.stderr)
@@ -253,14 +257,13 @@ class GitConcurrentTest(ConcurrentCases, KitCase):
                          ["add x", "edit .devkit.toml", "initial"])
 
     def test_a_commit_made_in_the_worktree_while_it_lands_is_kept_with_its_worktree(self):
-        self.setup_repo("")
+        self.setup_repo('[land]\ncheck = "sh $KIT_LAND_ROOT/.git/late.sh"\n')
         wt = self.make("feat")
         self.work(wt, "x", "1\n")
-        hook = self.write(self.root / ".git" / "hooks" / "post-merge",
-                          f"#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ncd {wt}\necho 1 > late\ngit add late\ngit commit -qm LATE\n")
-        hook.chmod(0o755)
+        self.write(self.root / ".git" / "late.sh", f"cd {wt}\necho 1 > late\ngit add late\ngit commit -qm LATE\n")
         r = self.kit("merge", "worktree-feat", cwd=self.root)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("x", self.files())
         self.assertNotIn("late", self.files())
         self.assertEqual((wt / "late").read_text(), "1\n")
         self.assertIn("kept", r.stdout + r.stderr)

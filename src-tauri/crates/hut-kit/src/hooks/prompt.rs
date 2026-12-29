@@ -130,12 +130,12 @@ static INTENTS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
             "Use `kit release` — it runs the repo's release, waits for Spaces, sets :latest and deploys devices; don't hand-roll it or poll with sleep.",
         ),
         (
-            r"\b(clean\s*up|cleanup|purge|prune|delete|remove)\b[^.?!\n]{0,40}\b(branch(es)?|worktrees?)\b|\bmerge\s+and\s+(purge|prune|clean)",
+            r"\b(clean\s*up|cleanup|purge|prune|delete|remove)\b[^.?!\n]{0,40}\b(branch(es)?|worktrees?|workspaces?)\b|\bmerge\s+and\s+(purge|prune|clean)",
             "Use `kit tidy --land` (`--dry-run` first if unsure).",
         ),
         (
             r"\bpush\b[^.?!\n]{0,20}\bto\s+(main|origin)\b|\b(get|bring)\s+main\s+up\s+to\s+date\b|\bmain\s+and\s+origin\b|\bsync\s+(main|with\s+origin)\b",
-            "`kit push` pushes the integration branch from any worktree; `kit tidy` syncs main with origin.",
+            "`kit push` pushes the integration branch from any workspace; `kit tidy` syncs main with origin.",
         ),
         (
             r"\binstall\b[^.?!\n]{0,40}\b(on|to|onto)\s+(my\s+|the\s+)?(apple\s*tv|tv|iphone|ipad|phone|watch|mac|laptop)\b",

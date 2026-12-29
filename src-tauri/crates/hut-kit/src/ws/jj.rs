@@ -71,19 +71,24 @@ pub fn all_repos(base: Option<&Path>) -> Vec<PathBuf> {
 /// (slug, detail) when the repo can't be adopted now.
 pub fn blocked(root: &Path) -> Option<(&'static str, &'static str)> {
     let gd = git(root, &["rev-parse", "--absolute-git-dir"]).map(PathBuf::from).unwrap_or_else(|| root.join(".git"));
-    if gd.join("rebase-merge").is_dir() || gd.join("rebase-apply").is_dir() {
-        return Some(("mid-rebase", "a rebase is in progress in the main checkout; finish or abort it first"));
+    hut_core::jj::mid_operation(&gd)
+}
+
+/// Set jj up in the repo unless it is: agents work in jj workspaces, so a repo starts using jj when it
+/// first needs one. Err: why it can't.
+pub fn ensure(root: &Path) -> Result<(), String> {
+    if binary().is_none() {
+        return Err("jj is not installed (Conch installs it with kit: Settings > kit; or `brew install jj`)".into());
     }
-    for (f, what) in [
-        ("MERGE_HEAD", "a merge is in progress in the main checkout; finish or abort it first"),
-        ("CHERRY_PICK_HEAD", "a cherry-pick is in progress in the main checkout; finish or abort it first"),
-        ("REVERT_HEAD", "a revert is in progress in the main checkout; finish or abort it first"),
-    ] {
-        if gd.join(f).exists() {
-            return Some(("mid-merge", what));
-        }
+    if is_adopted(root) {
+        return Ok(());
     }
-    None
+    let rec = adopt_one(root, false);
+    if rec.status == "skipped" {
+        return Err(format!("can't set up jj in {}: {}", rec.repo, rec.detail));
+    }
+    crate::core::sys::eprintln(&format!("kit: {} uses jj now ({})", rec.repo, rec.detail));
+    Ok(())
 }
 
 /// Repo-level jj config and git excludes; safe to repeat. The integration branch.
@@ -157,31 +162,22 @@ pub fn adopt_one(path: &Path, dry_run: bool) -> Rec {
         rec.detail = detail.into();
         return rec;
     }
+    if let Some(why) = hut_core::jj::old_git(&crate::core::jj::Tools, &root) {
+        rec.reason = Some("old-git");
+        rec.detail = why;
+        return rec;
+    }
     if dry_run {
         rec.status = "adopted";
         rec.detail = format!("would colocate jj; trunk() = {}{note}", integration(&root));
         return rec;
     }
-    let branch = git(&root, &["symbolic-ref", "-q", "HEAD"]).filter(|b| !b.is_empty());
-    let had = root.join(".jj").symlink_metadata().is_ok();
-    let r = jj(&root, &["git", "init", "--colocate"], true, &[]);
-    if !r.ok() {
-        // The .jj this call made, half done, would pass for an adopted repo; it holds no work yet. One that was
-        // there before is somebody's.
-        if !had {
-            let _ = std::fs::remove_dir_all(root.join(".jj"));
-        }
+    if let Err(e) = hut_core::jj::colocate(&crate::core::jj::Tools, &root) {
         rec.reason = Some("jj-init-failed");
-        rec.detail = format!("jj git init --colocate: {}", r.words().chars().take(300).collect::<String>());
+        rec.detail = format!("jj git init --colocate: {}", e.to_string().chars().take(300).collect::<String>());
         return rec;
     }
     let target = configure(&root);
-    if let Some(b) = branch {
-        if git(&root, &["symbolic-ref", "-q", "HEAD"]).is_none_or(|h| h.is_empty()) {
-            // Keep the main checkout on its branch.
-            git(&root, &["symbolic-ref", "HEAD", &b]);
-        }
-    }
     rec.status = "adopted";
     rec.detail = format!("trunk() = {target}{note}");
     rec
@@ -218,7 +214,7 @@ pub fn status_one(path: &Path) -> Rec {
     let names = if ws.is_empty() { String::new() } else { format!(": {}", ws.join(", ")) };
     rec.status = "adopted";
     rec.detail = format!(
-        "trunk() = {} ({target}); {n} jj workspace(s){names}; {legacy} git worktree(s) (mixed mode)",
+        "trunk() = {} ({target}); {n} jj workspace(s){names}; {legacy} git worktree(s) from before jj",
         if trunk.is_empty() { "?" } else { &trunk }
     );
     rec

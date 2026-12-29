@@ -8,7 +8,7 @@ kit land and kit merge-driver: close an issue the same way every time; merge wha
                                                    the same, as jj merge tools (kit install defines them)
     kit merge-driver finish [DIR]                  run the regen commands recorded during a rebase, amend
 
-kit land, from an agent's worktree: run [land].gate (unless --no-gate; a failure stops it), `kit merge`
+kit land, from an agent's workspace: run [land].gate (unless --no-gate; a failure stops it), `kit merge`
 (retrying through rebase conflicts: paths with a kit driver are resolved here, a real conflict stops
 with the paths listed), the gate again on the merged result, the issue's runnable acceptance items
 (`kit spaces issue verify`; a failing one becomes a machine deferral), the deferrals, then

@@ -235,6 +235,8 @@ class JjConfigTest(InstallCase):
         jj = shutil.which("jj") or "/opt/homebrew/bin/jj"
         os.environ["KIT_JJ"] = jj
         self._saved.setdefault("KIT_JJ", None)
+        for k in ("JJ_USER", "JJ_EMAIL"):  # the harness's identity would hide the missing one
+            os.environ.pop(k, None)
         self.install("generic")
         g = self.record()["items"]["generic"]
         self.assertTrue(any(f["path"].endswith("conf.d/devkit.toml") for f in g["files"]))

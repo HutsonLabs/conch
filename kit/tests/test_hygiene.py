@@ -49,9 +49,9 @@ class GuardCase(KitCase):
 
 
 class GitGuardTest(GuardCase):
-    def test_worktree_outside_dot_worktrees(self):
-        self.assertIn(".worktrees/<name>", self.denied(f"git worktree add ../elsewhere -b x"))
-        self.assertIsNone(self.decide("git worktree add .worktrees/ok -b worktree-ok"))
+    def test_git_worktrees_are_for_nobody(self):
+        self.assertIn("jj workspaces", self.denied("git worktree add ../elsewhere -b x"))
+        self.assertIn("jj workspaces", self.denied("git worktree add .worktrees/ok -b worktree-ok"))
 
     def test_local_clone(self):
         self.assertIn("worktree", self.denied(f"cd {self.tmp} && git clone {self.root} copy"))
@@ -190,8 +190,8 @@ class JjGuardTest(GuardCase):
 
 
 class ParentStaysPutTest(GuardCase):
-    def test_enter_worktree_is_for_subagents(self):
-        self.assertIn("isolation", self.denied(None, tool="EnterWorktree"))
+    def test_a_session_may_enter_a_workspace_of_its_own(self):
+        self.assertIsNone(self.decide(None, tool="EnterWorktree"))
         self.assertIsNone(self.decide(None, tool="EnterWorktree", agent="a1"))
 
     def test_parent_cant_cd_into_a_worktree(self):
@@ -215,9 +215,6 @@ class ParentStaysPutTest(GuardCase):
         self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
         r = self.kit("hook", "guard", cwd=self.root, input={"tool_input": {"command": "ls"}, "cwd": str(self.root)})
         self.assertEqual(r.stdout, "")
-        r = self.kit("hook", "guard", cwd=self.root,
-                     input={"tool_name": "EnterWorktree", "tool_input": {}, "cwd": str(self.root)})
-        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
 
 class WritesStayInTheRepoTest(GuardCase):

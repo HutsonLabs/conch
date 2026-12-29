@@ -282,18 +282,17 @@ fn limits_come_from_config() {
 // ---------- GitGuardTest ----------
 
 #[test]
-fn worktree_outside_dot_worktrees() {
+fn git_worktrees_are_for_nobody() {
     let t = Case::new();
-    let r = t.denied("git worktree add ../elsewhere -b x");
-    assert_eq!(
-        r,
-        format!(
-            "Worktrees live inside the repo at {0}/.worktrees/<name> (got {1}/elsewhere). Use a subagent with \
-             worktree isolation, or: git -C {0} worktree add .worktrees/<name> -b worktree-<name>",
-            t.root, t.tmp
-        )
-    );
-    assert!(t.decide("git worktree add .worktrees/ok -b worktree-ok").is_none());
+    for cmd in ["git worktree add ../elsewhere -b x", "git worktree add .worktrees/ok -b worktree-ok"] {
+        assert_eq!(
+            t.denied(cmd),
+            "Don't add git worktrees: agents work in jj workspaces, which kit makes: use a subagent (Agent tool, \
+             isolation: \"worktree\"); `kit merge` lands and removes it, `kit tidy` cleans up.",
+            "{cmd}"
+        );
+    }
+    assert!(t.decide("git worktree list").is_none());
 }
 
 #[test]
@@ -347,8 +346,8 @@ fn main_checkout_stays_on_main() {
     assert_eq!(
         t.denied("git switch -c feature"),
         format!(
-            "The main checkout ({}) stays on main. Hand work that needs a branch to a subagent with worktree \
-             isolation (Agent tool, isolation: \"worktree\"); it lands it with `kit merge`.",
+            "The main checkout ({}) stays on main. Hand work that needs a branch to a subagent in its own \
+             workspace (Agent tool, isolation: \"worktree\"); it lands it with `kit merge`.",
             t.root
         )
     );
@@ -356,9 +355,9 @@ fn main_checkout_stays_on_main() {
     assert_eq!(
         t.denied("gh pr checkout 12"),
         format!(
-            "Don't check out a PR in the main checkout. Stay in the main checkout ({0}) on main. Work that needs a \
-             worktree goes to a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); it commits \
-             and lands it with `kit merge`. Its worktree: git -C {0} worktree add .worktrees/<name> <branch>",
+            "Don't check out a PR in the main checkout. Stay in the main checkout ({0}) on main. Work that needs its \
+             own files goes to a subagent in its own workspace (Agent tool, isolation: \"worktree\"); it commits \
+             and lands it with `kit merge`. There, `jj git fetch`, then `jj new BRANCH@origin`.",
             t.root
         )
     );
@@ -583,31 +582,40 @@ fn a_redirect_is_not_an_argument_of_the_command() {
 // ---------- ParentStaysPutTest ----------
 
 #[test]
-fn enter_worktree_is_for_subagents() {
-    let t = Case::new();
-    assert_eq!(
-        reason(&t.run(t.input("EnterWorktree", None, None, None), "", 500.0)),
-        format!(
-            "Don't EnterWorktree from the main session. Stay in the main checkout ({}) on main. Work that needs a \
-             worktree goes to a subagent with worktree isolation (Agent tool, isolation: \"worktree\"); it commits \
-             and lands it with `kit merge`.",
-            t.root
-        )
-    );
-    assert!(t.run(t.input("EnterWorktree", None, None, Some("a1")), "", 500.0).is_none());
-}
-
-#[test]
-fn enter_worktree_is_allowed_in_a_jj_repo() {
+fn a_session_enters_its_own_workspace_never_one_in_use() {
     let (t, ws, _) = jj_case();
-    // A jj repo's worktree is a jj workspace, so the parent may enter it.
-    assert!(t.run(t.input("EnterWorktree", None, None, None), "", 500.0).is_none());
-    // A git repo keeps the ban.
+    let enter = |arg: Option<(&str, &str)>, session: &str| {
+        let mut tin = Vec::new();
+        if let Some((k, v)) = arg {
+            tin.push((k.to_string(), Value::Str(v.into())));
+        }
+        t.run(
+            Value::Obj(vec![
+                ("tool_name".into(), Value::Str("EnterWorktree".into())),
+                ("tool_input".into(), Value::Obj(tin)),
+                ("cwd".into(), Value::Str(t.root.clone())),
+                ("session_id".into(), Value::Str(session.into())),
+            ]),
+            "",
+            500.0,
+        )
+    };
+    let name = ws.rsplit('/').next().unwrap();
+    assert!(enter(None, "me").is_none(), "a new one");
+    assert!(enter(Some(("name", "mine")), "me").is_none(), "a new one by name");
+    assert!(enter(Some(("path", &ws)), "me").is_none(), "nobody is working there");
+    crate::core::state::set_activity(std::path::Path::new(&ws), "working", Some("other")).unwrap();
+    for arg in [("path", ws.as_str()), ("name", name)] {
+        has(&reason(&enter(Some(arg), "me")), "Another agent is working in", arg.0);
+    }
+    assert!(enter(Some(("path", &ws)), "other").is_none(), "its own");
+    assert!(enter(Some(("name", "mine")), "me").is_none());
+    crate::core::state::set_activity(std::path::Path::new(&ws), "idle", Some("other")).unwrap();
+    assert!(enter(Some(("path", &ws)), "me").is_none(), "that session has stopped");
+    // A repo that doesn't use jj yet is adopted by the hook that makes the workspace.
     let g = t.repo("gitonly");
-    assert!(reason(&t.run(t.input("EnterWorktree", None, Some(&g), None), "", 500.0))
-        .starts_with("Don't EnterWorktree from the main session. Stay in the main checkout ("));
-    // The cd ban holds in jj repos too.
-    has(&t.denied(&format!("cd {ws} && ls")), "Don't cd into the worktree", "jj cd");
+    assert!(t.run(t.input("EnterWorktree", None, Some(&g), None), "", 500.0).is_none());
+    has(&t.denied(&format!("cd {ws} && ls")), "Don't cd into the workspace", "jj cd");
 }
 
 #[test]
@@ -616,7 +624,7 @@ fn parent_cant_cd_into_a_worktree() {
     let wt = t.worktree(&t.root, "x");
     has(&t.denied("cd .worktrees/x && ls"), "git -C", "cd");
     assert!(t.denied("cd .worktrees/x && ls").starts_with(&format!(
-        "Don't cd into the worktree {wt}; the main session stays put. Inspect it with `git -C {wt} ...` or absolute \
+        "Don't cd into the workspace {wt}; the main session stays put. Inspect it with `git -C {wt} ...` or absolute \
          paths. Stay in the main checkout ({}) on main.",
         t.root
     )));
@@ -641,9 +649,8 @@ fn hook_prints_the_decision_or_the_rewrite() {
     let ctx = Ctx { ps_out: Some(String::new()), free: Some(500.0), no_reap: true };
     let run = |text: String| hook(&json::loads(&text).unwrap(), &ctx).unwrap().map(|v| json::dumps(&v));
     let out = run(format!(r#"{{"tool_input": {{"command": "git worktree add /tmp/x"}}, "cwd": "{}"}}"#, t.root)).unwrap();
-    assert!(out.starts_with(r#"{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Worktrees live"#));
+    assert!(out.starts_with(r#"{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Don't add git worktrees"#));
     assert_eq!(run(format!(r#"{{"tool_input": {{"command": "ls"}}, "cwd": "{}"}}"#, t.root)), None);
-    assert!(run(format!(r#"{{"tool_name": "EnterWorktree", "tool_input": {{}}, "cwd": "{}"}}"#, t.root)).unwrap().contains("\"deny\""));
     // test_rewrite.GuardHookRewriteTest: the rewrite, and a deny wins over it
     let out = run(format!(r#"{{"tool_name": "Bash", "cwd": "{0}", "tool_input": {{"command": "cd {0} && git status"}}}}"#, t.root)).unwrap();
     assert_eq!(
@@ -961,8 +968,8 @@ fn epic_flow_commit_and_push_on_main() {
     assert_eq!(
         t.denied("git commit -m 'x'"),
         "Don't commit on main in repo: it moves only by pull request. Work goes on an epic's branch: `kit epic start \
-         KEY` (an existing epic) or `kit epic start --new \"Summary\"`; then hand the work to a subagent with \
-         worktree isolation (it lands on the epic with `kit merge`)."
+         KEY` (an existing epic) or `kit epic start --new \"Summary\"`; then hand the work to a subagent in \
+         its own workspace (Agent tool, isolation: \"worktree\"; it lands on the epic with `kit merge`)."
     );
     for cmd in ["git push origin main", "git push origin HEAD:refs/heads/main", "git push"] {
         has(&t.denied(cmd), "moves only by pull request", cmd);

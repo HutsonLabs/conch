@@ -3,7 +3,7 @@
 //!
 //! Python: kit/bin/land.py `pick3`, `set3`, `split_head`, `union_lines`, `toml_sections`,
 //! `merge_table`, `union_toml`, `union_sorted`, `regen_command`, `record_regen`, `finish_regen`,
-//! `run_regen`, `finish_regen_jj`, `attr_driver`, `unmerged`, `resolve_open`, `rebasing`.
+//! `run_regen`, `finish_regen_jj`, `attr_driver`, `rebasing`.
 //!
 //! The drivers themselves (`kit merge-driver union-sorted|regen|jj-...`, what git and jj run) are
 //! sync/merge_driver.rs's; they record regen work in `<git dir>/devkit/regen-pending.json`, which
@@ -14,7 +14,7 @@ use std::hash::Hash;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::config::{fnmatch, load_or_default, Manifest};
+use super::config::{fnmatch, Manifest};
 use super::pyjson::{dumps, Py};
 use super::run::{git, run_git, run_git_env, shell};
 
@@ -356,47 +356,6 @@ pub fn attr_driver(top: &Path, path: &str) -> Option<&'static str> {
     let out = git(top, &["check-attr", "merge", "--", path]).unwrap_or_default();
     let v = out.rsplit(": ").next().unwrap_or("");
     DRIVERS.into_iter().find(|d| *d == v)
-}
-
-/// Paths with unmerged entries.
-pub fn unmerged(top: &Path) -> Vec<String> {
-    git(top, &["diff", "--name-only", "--diff-filter=U", "-z"])
-        .unwrap_or_default()
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Resolve the open rebase's conflicts a kit driver owns; the paths left.
-pub fn resolve_open(top: &Path) -> Vec<String> {
-    let mut left = Vec::new();
-    for path in unmerged(top) {
-        let Some(name) = attr_driver(top, &path) else {
-            left.push(path);
-            continue;
-        };
-        let stage = |n: u8| run_git(top, &["show", &format!(":{n}:{path}")]).stdout;
-        let (o, a, b) = (stage(1), stage(2), stage(3));
-        let merged = if name == "kit-union-sorted" {
-            union_sorted(&o, &a, &b, &path)
-        } else {
-            match regen_command(&load_or_default(top), &path) {
-                Some(run) => {
-                    record_regen(top, &path, &run);
-                    Some(a)
-                }
-                None => None,
-            }
-        };
-        let Some(merged) = merged else {
-            left.push(path);
-            continue;
-        };
-        let _ = std::fs::write(top.join(&path), merged);
-        run_git(top, &["add", "--", &path]);
-    }
-    left
 }
 
 #[cfg(test)]

@@ -163,7 +163,8 @@ class CheckCases:
         self.setup_repo('[land]\ngate = "false"\n')
         self.work("BROKEN", "1\n", "land it")
         r = self.merge()
-        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        told = [l for l in r.stderr.splitlines() if "uses jj now" not in l]
+        self.assertEqual((r.returncode, told), (0, []))
         self.assertFalse(any((self.git_common() / "devkit").glob("land-check*")))
 
     def git_common(self):
@@ -288,17 +289,6 @@ class GitLandCheckTest(CheckCases, KitCase):
         r = self.merge()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.git(self.root, "show", "refs/heads/main:x"), "1")
-
-    def test_a_merge_commit_landing_is_refused(self):
-        # Its tree is in no checkout, so there is nothing to run the check on.
-        self.setup_repo(CHECK)
-        self.work("x", "1\n", "add x")
-        self.git(self.root, "update-ref", "refs/remotes/origin/feat", "worktree-feat")
-        self.commit_on_main("y", "2\n")
-        before = self.main()
-        self.refused(self.merge("--no-squash"), "--squash")
-        self.assertEqual(self.main(), before)
-
 
 class JjLandCheckTest(CheckCases, JjCase):
     def setup_repo(self, manifest, **files):

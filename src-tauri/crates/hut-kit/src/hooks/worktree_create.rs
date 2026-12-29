@@ -1,11 +1,9 @@
-//! `kit hook worktree-create`: WorktreeCreate. Creates `<main checkout>/.worktrees/<name>` on
-//! `worktree-<name>` (in a jj repo: a colocated jj workspace, no branch) and prints its path as the
-//! last stdout line; `kit setup-worktree` finishes it in the background.
-//!
-//! Python: kit/bin/kit:hook_worktree_create, create_workspace.
+//! `kit hook worktree-create`: Claude Code's WorktreeCreate. What Claude Code calls a worktree is a jj
+//! workspace here: this makes `<main checkout>/.worktrees/<name>` and prints its path as the last stdout
+//! line; `kit setup-worktree` finishes it in the background. A repo that doesn't use jj yet starts to.
 //!
 //! The base is the integration branch: local or origin's, whichever contains the other, so the new
-//! worktree sees work landed locally but not pushed and work pushed from elsewhere. Diverged: local.
+//! workspace sees work landed locally but not pushed and work pushed from elsewhere. Diverged: local.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +14,7 @@ use crate::core::jj;
 use crate::core::kit::spawn;
 use crate::core::pyjson::Py;
 use crate::core::repo::{common_state, is_ancestor, py_str, rev, toplevel};
-use crate::core::run::{git, git_check, git_cmd, run_git, Out};
+use crate::core::run::{git, git_check, git_cmd};
 use crate::Outcome;
 
 pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
@@ -41,10 +39,13 @@ fn hook(data: &Py) -> R<i32> {
     let root = super::land::root(&top)?;
     let target = integration(&root);
     let path = root.join(".worktrees").join(&name);
-    let branch = format!("worktree-{name}");
     if path.is_dir() {
         println!("{}", py_str(&path));
         return Ok(0);
+    }
+    if let Err(why) = crate::ws::jj::ensure(&root) {
+        eprintln!("kit hook worktree-create: {why}");
+        return Ok(1);
     }
     let f = git_cmd(&root, &["fetch", "--quiet", "origin", &target])
         .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=5")
@@ -62,36 +63,19 @@ fn hook(data: &Py) -> R<i32> {
         if is_ancestor(&root, &target, &remote) {
             base = remote;
         } else if !is_ancestor(&root, &remote, &target) {
-            eprintln!("kit: {target} and origin/{target} have diverged, branching from local {target}");
+            eprintln!("kit: {target} and origin/{target} have diverged, starting from local {target}");
         }
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    if jj::is_adopted(&root) && jj::binary().is_some() {
-        let base = rev(&root, &base).unwrap_or(base);
-        return create_workspace(&root, &name, &path, &base, data);
-    }
-    let p = py_str(&path);
-    let r = if rev(&root, &format!("refs/heads/{branch}")).is_some() {
-        run_git(&root, &["worktree", "add", &p, &branch])
-    } else {
-        run_git(&root, &["worktree", "add", "--no-track", "-b", &branch, &p, &base])
-    };
-    relay(&r);
-    if r.code != 0 {
+    let base = rev(&root, &base).unwrap_or(base);
+    if let Err(e) = hut_core::jj::add_workspace(&jj::Tools, &root, &name, &path, &base) {
+        eprintln!("kit hook worktree-create: {e}");
         return Ok(1);
     }
     if let Some(session) = s(data, "session_id") {
-        git_check(&root, &["config", &format!("branch.{branch}.claudeSession"), &session])?;
+        git_check(&root, &["config", &format!("devkitWorkspace.{name}.claudeSession"), &session])?;
     }
     finish(&root, &path);
     Ok(0)
-}
-
-/// `sys.stderr.write(r.stdout + r.stderr)`.
-fn relay(r: &Out) {
-    eprint!("{}{}", r.stdout, r.stderr);
 }
 
 /// `kit setup-worktree PATH` in the background (its output to the repo's setup.log), then the path
@@ -100,26 +84,4 @@ fn finish(root: &Path, path: &Path) {
     let log = common_state(root).join("setup.log");
     spawn(&["setup-worktree", &py_str(path)], Some(&log));
     println!("{}", py_str(path));
-}
-
-/// worktree-create in a jj repo: a colocated jj workspace (also a git worktree) on base, no branch.
-/// Always -r: without it jj starts the workspace at the last immutable commit, which can be root().
-fn create_workspace(root: &Path, name: &str, path: &Path, base: &str, data: &Py) -> R<i32> {
-    if let Some(stale) = jj::workspace(root, name) {
-        if !stale.path.is_dir() {
-            // its directory went without jj forgetting it
-            jj::run(root, &["workspace", "forget", name], false, &[]);
-        }
-    }
-    let p = py_str(path);
-    let r = jj::run(root, &["workspace", "add", "--colocate", "-r", base, "--name", name, &p], true, &[]);
-    relay(&r);
-    if r.code != 0 {
-        return Ok(1);
-    }
-    if let Some(session) = s(data, "session_id") {
-        git_check(root, &["config", &format!("devkitWorkspace.{name}.claudeSession"), &session])?;
-    }
-    finish(root, path);
-    Ok(0)
 }

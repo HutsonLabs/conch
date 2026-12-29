@@ -8,7 +8,7 @@ description: Watch and act on pin comments left on a repo's pages with kit trace
 People review a page by pressing C, clicking an element (the one under the pointer is outlined
 and labelled with its path; ⌥↑ while writing widens to its parent) and writing. Each comment is a
 pin, stored per page (path + hash) and per view (e.g. a device), in the repo's
-`<git-common-dir>/devkit/trace/comments.json`, shared by every worktree.
+`<git-common-dir>/devkit/trace/comments.json`, shared by every workspace.
 
 These are the user's standing defaults. Follow them without being told again.
 
@@ -23,7 +23,7 @@ the user that URL, which is the Tailscale `ip:port` when the repo's `[trace]` ha
 `host = "0.0.0.0"`. Never start a server by hand, with `&`, or by killing a port: the service
 keeps it running. If `status` says nothing answers, run `kit trace service install` again and
 read its log. Ports and what is served come from `[trace]` in `.devkit.toml`; without a `[trace]`
-block, add one in the same change. A one-off preview of a worktree: `kit trace serve --port $(kit port)`.
+block, add one in the same change. A one-off preview of a workspace: `kit trace serve --port $(kit port)`.
 
 "Is it still monitoring?" / "where were the latest comments?": answer with `kit trace status`
 (the watcher line) and `kit trace comments --open` (each has `page` and `view`).
@@ -52,9 +52,9 @@ The parent session (you) dispatches; it doesn't edit:
 3. Design first. If the repo has a design site / mockup and an app, the subagent changes the
    design (the page the comment is on) and lands that. Then, as a separate follow-up subagent,
    another lands the same change in the app. A comment on the app itself goes straight to step 4.
-4. In the worktree: TDD where it's code (failing test, change, green), the narrowest check,
+4. In the workspace: TDD where it's code (failing test, change, green), the narrowest check,
    commit with a meaningful message, `kit merge` (lands in local main; the service serves main
-   and reloads open pages). Its merged worktree is removed when it finishes; `kit prune`
+   and reloads open pages). Its merged workspace is removed when it finishes; `kit prune`
    catches any left behind.
 5. Only after it is in main: `kit trace done <id> --note "what changed"` (short, in the user's
    terms), then `kit trace rm <id>`. The user wants landed comments gone from the page; the note

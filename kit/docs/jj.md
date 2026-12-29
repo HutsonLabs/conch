@@ -9,10 +9,10 @@ agents and kit change history. This file is the design; the README has the short
 
 The Scion ideas the README opens with, made cheaper by jj:
 
-| Scion | git today | with jj |
+| Scion | with git | with jj |
 |---|---|---|
 | store the change; derive everything else | a branch is a moving pointer to commits; SHAs change on every rebase | a change has a stable id across rewrites; `jj evolog` keeps its history |
-| no global merge lock | a conflicting rebase stops mid-way, leaving a half-rebased worktree | rebases always complete; conflicts are stored in the commit and fixed forward |
+| no global merge lock | a conflicting rebase stops mid-way, leaving a half-rebased workspace | rebases always complete; conflicts are stored in the commit and fixed forward |
 | short-lived changes, few refs | a branch per worktree (`worktree-<name>`), cleaned up by `kit tidy` | no branch per task: a workspace's `@` is the change; bookmarks only where a remote needs a name |
 | cost scales with the change | staging, stash, amend, fixup are separate steps an agent can get wrong | the working copy is a commit; every command snapshots; `jj undo` reverts any step |
 
@@ -27,12 +27,17 @@ keeps `.worktrees/` out of jj's snapshots (`.git/info/exclude`); nothing is writ
 
 ## A workspace per agent
 
-An agent's worktree is a jj workspace made with `jj workspace add --colocate -r BASE --name <name>
-.worktrees/<name>`. BASE is chosen as for a git worktree: after a fetch, local or origin's
+Every agent works in a jj workspace, and kit has no other kind of checkout. "Workspace" is Claude Code's word
+for one (`isolation: "worktree"`, `EnterWorktree`, the `WorktreeCreate` and `WorktreeRemove` hooks, which kit
+answers), and it survives in the directory's name, `.worktrees/`. A repo that doesn't use jj is adopted when
+it first needs a workspace; where it can't be (jj isn't installed, a rebase or merge is open in the main
+checkout), the hook fails and says why. kit and Conch make workspaces with the same code (hut-core's
+`jj::create_workspace`): `jj workspace add --colocate -r BASE --name <name> .worktrees/<name>`.
+BASE is, after a fetch, local or origin's
 integration branch, whichever contains the other (diverged: local). `-r` is always passed: without
 it jj starts the workspace at the last immutable commit, which can be `root()`. The workspace is
-a `.jj/` whose `repo` file points at the main checkout's `.jj/repo`, and a `.git` file making it
-a real git worktree, with git HEAD detached at jj's `@-`. Each workspace has its own working-copy
+a `.jj/` whose `repo` file points at the main checkout's `.jj/repo`, and a `.git` file, with
+git HEAD detached at jj's `@-`, so that read-only git and Claude Code's isolation work there. Each workspace has its own working-copy
 change (`<name>@` in `jj log`); nothing is shared but the repo, so parallel agents never touch the
 same `@`. `jj undo` refuses operations from another workspace, so an agent's undo stays its own.
 
@@ -65,7 +70,7 @@ workspace made itself, and its own `pr/<workspace>`, hold nothing.
 5. **Shape.** Each change lands as it is; empty ones with no description are dropped. The stack becomes one
    change only when asked (`--squash`, `-m`, `squash = true`) or on an epic with a tracker, where each commit
    would need an issue: then the message is `-m`, else the first subject plus a `- subject` line for each, and
-   the Jira child key is checked or prefixed as for git. Then the commands `kit-regen` recorded run, and
+   the Jira child key is checked or prefixed. Then the commands `kit-regen` recorded run, and
    the files they change are folded into the last change (`jj squash -u`).
 6. **Advance** (`advance_with` in hut-core's land.rs): `jj bookmark move <target> --from OLD --to @-`,
    exported to git as the branch. OLD is the commit the stack was rebased onto and checked over; if the
@@ -74,8 +79,9 @@ workspace made itself, and its own `pr/<workspace>`, hold nothing.
    drops commits.) If the main checkout's `default@` sat on the target's old tip
    (and its git HEAD names the target, or no branch), it (with any edits there) is rebased onto the
    new one; a conflict there is kept and reported. jj detaches the main checkout's git HEAD when it
-   moves the bookmark HEAD named, so kit reattaches it with `git symbolic-ref HEAD
-   refs/heads/<target>` once HEAD is the new commit. A target the main checkout isn't on (a feature
+   moves the bookmark HEAD named, so kit reattaches it to the target, in one step with checking that
+   HEAD is still the new commit. A commit made there with plain git meanwhile is rebased onto the target and
+   takes it along; one that conflicts stays beside it, with a note. A target the main checkout isn't on (a feature
    bookmark) moves alone; default@ and HEAD stay as they are. A git worktree that has the target checked out
    (an epic's) is fast-forwarded with it; edits there that the landing touches stop it first.
 7. **Clean up**: the workspace is removed (`jj workspace forget` and the directory), unless
@@ -90,14 +96,14 @@ doesn't retry a conflict (it is recorded in the changes) but returns the conflic
 keys) are unchanged.
 
 kit takes one lander per workspace: `kit merge` holds an exclusive `fcntl.flock` on
-`<per-worktree git dir>/devkit/land.lock` from its first jj command to the end of clean-up. A second
+`<per-workspace git dir>/devkit/land.lock` from its first jj command to the end of clean-up. A second
 `kit merge` of the same workspace (SubagentStop and Conch at once) prints `kit merge: another kit
 merge is landing <name>; waiting` on stderr and waits up to 60 s. When it gets the lock it re-checks:
 the work already landed (or the workspace was removed with it) gives `kit merge: nothing to merge
 from <name>` and exit 0. Still locked after 60 s: exit 0 with the same line if nothing is pending
 any more, else exit 1. Two landers never squash the same changes into divergent commits.
 
-Landings from different worktrees, git's too, take turns as well: one holds `<common git
+Landings from different workspaces take turns as well: one holds `<common git
 dir>/devkit/landing.lock` from the rebase until the target has moved. The next prints `kit merge: another
 landing is under way (<name>, pid N); waiting` and waits up to 60 s, then exits 1 (`rerun when it is
 done`). The kernel drops both locks when their holder dies, so a crash leaves nothing to clean up; a holder
@@ -109,13 +115,13 @@ A jj workspace can land on a local bookmark other than the integration branch (a
 picked in Conch, which shares this layout). The contract, which Conch relies on:
 
 - **File.** `$(git -C <workspace> rev-parse --path-format=absolute --git-dir)/devkit/land-target`:
-  the workspace's own git dir (`.git/worktrees/<name>/` of the main checkout), so it goes when the
-  worktree goes. One line, a local bookmark name (trailing newline optional; only the first line
+  the workspace's own git dir (`.git/workspaces/<name>/` of the main checkout), so it goes when the
+  workspace goes. One line, a local bookmark name (trailing newline optional; only the first line
   counts, surrounding whitespace is stripped). Missing or empty: the target is the integration
-  branch (`kit main`). Only jj workspaces read it; a git worktree that has one ignores it.
+  branch (`kit main`).
 - **`kit merge --onto BOOKMARK [NAME]`** (also `--onto=BOOKMARK`) lands onto BOOKMARK and writes
   the file (before landing, so a rerun after a conflict keeps the target). Plain `kit merge` uses
-  the file. `--onto` on a git worktree: exit 2.
+  the file.
 - **Missing bookmark.** A target that isn't a local bookmark exits 2 with one line on stderr
   (`kit merge: <name>'s land target X is not a local bookmark in <repo> (kit never creates one)`);
   nothing is written or moved. kit never creates bookmarks.
@@ -174,19 +180,18 @@ Detection is a few `stat`s; only a bookmark command asks git for the integration
 
 ## Migration
 
-- `kit jj adopt [PATH...|--all] [--dry-run]` adopts the named repos (default: the current one;
+- `kit jj adopt [PATH...|--all] [--dry-run]` adopts the named repos ahead of need (default: the current one;
   `--all`: every repo under ~/code with a `.devkit.toml`). It is idempotent and skips a repo
   mid-rebase or mid-merge. `kit jj status` shows which repos are adopted, their `trunk()` and
   jj workspaces.
-- Mixed mode: worktrees made before adoption are plain git worktrees (a `.git` file, no `.jj`).
-  They keep the git rules and land with `kit merge` as before (git rebase, or a merge commit for
-  published history), except the last step: main moves through jj's `advance()` (bookmark set,
-  `default@` rebased, HEAD reattached), since a git fast-forward would leave jj a stray copy of the
-  main checkout's edits. New worktrees are jj workspaces. The
-  guard looks at the nearest checkout, so both kinds coexist in one repo until the old ones land.
-- Submodules: a repo with `.gitmodules` is adopted; its gitlinks survive, but jj ignores
-  submodule checkouts. A new workspace starts with empty submodule directories (`git submodule
-  update --init` there), and bumping a gitlink needs git (jj can't record one).
+- Git worktrees and branches from before: `kit merge` makes a temporary workspace on the branch and lands that
+  as above (uncommitted work is committed first). When it lands, the worktree and the branch go; when it
+  doesn't (a conflict, `[land] check`), the worktree is put back on its branch as it was. A branch checked out
+  nowhere lands too, and keeps the workspace if it doesn't, since there is nowhere else to fix it. `kit list`,
+  `kit prune` and `kit tidy` still see old git worktrees, so nobody's work is stranded.
+- Submodules: a repo with `.gitmodules` is adopted; its gitlinks survive, and a new workspace has its
+  submodules checked out with git, but jj ignores what is in them, and bumping a gitlink needs git (jj can't
+  record one).
 - Git hooks: jj runs none on its own commits (no pre-commit, commit-msg). `.githooks/pre-push`
   still runs on `kit push`, and the full checks run on main after landing, as before.
 - Back out: land or remove the jj workspaces, `rm -rf .jj` in the main checkout and

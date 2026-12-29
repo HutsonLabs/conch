@@ -997,6 +997,28 @@ pub fn advance_with(
     new: &str,
     note: &mut dyn FnMut(&str),
 ) -> Result<bool, String> {
+    let git_out = |args: &[&str]| tools.git(repo, args).ok().filter(|o| o.success).map(|o| o.stdout.trim().to_string());
+    let branch_ref = format!("refs/heads/{target}");
+    let was_on = git_out(&["symbolic-ref", "-q", "HEAD"]).as_deref() == Some(branch_ref.as_str());
+    let moved = advance_to(tools, repo, target, old, new, note);
+    if was_on && !matches!(moved, Ok(true)) {
+        // jj may have had HEAD off the target before it turned out that nothing moves.
+        if let Some(at) = git_out(&["rev-parse", "-q", "--verify", &branch_ref]) {
+            reattach(repo, &branch_ref, &at, true);
+        }
+    }
+    moved
+}
+
+/// [`advance_with`], which puts HEAD back where this leaves it off a target that didn't move.
+fn advance_to(
+    tools: &dyn Tools,
+    repo: &Path,
+    target: &str,
+    old: &str,
+    new: &str,
+    note: &mut dyn FnMut(&str),
+) -> Result<bool, String> {
     let git_out = |args: &[&str]| {
         tools.git(repo, args).ok().filter(|o| o.success).map(|o| o.stdout.trim().to_string())
     };
@@ -1006,8 +1028,11 @@ pub fn advance_with(
     }
     let head = git_out(&["symbolic-ref", "-q", "HEAD"]).filter(|h| !h.is_empty());
     let branch_ref = format!("refs/heads/{target}");
-    let on_target = commit_with(tools, repo, "default@-").as_deref() == Some(old)
-        && head.as_deref().is_none_or(|h| h == branch_ref);
+    // A HEAD that names the target is on it, whatever jj last saw: a commit just made with git isn't in jj yet.
+    let on_target = match &head {
+        Some(h) => *h == branch_ref,
+        None => commit_with(tools, repo, "default@-").as_deref() == Some(old),
+    };
     let temp = commit_with(tools, repo, new).is_none().then(|| format!("refs/heads/devkit-landing-{}", std::process::id()));
     if let Some(t) = &temp {
         git_out(&["update-ref", t, new]);
@@ -1042,23 +1067,8 @@ pub fn advance_with(
         Ok(o) => return Err(if o.stderr.is_empty() { o.stdout } else { o.stderr }.trim().to_string()),
         Err(e) => return Err(e.to_string()),
     }
-    let _ = tools.jj(repo, &["status"]); // merges a jj operation, and imports a git move, made meanwhile
-    let at: Vec<String> = try_changes(tools, repo, &format!("bookmarks(exact:{})", quote(target)))?
-        .into_iter()
-        .map(|c| c.commit)
-        .collect();
-    let others: Vec<&String> = at.iter().filter(|c| !is_in(new, c)).collect();
-    match (at.len(), others.as_slice()) {
-        (1, []) => {}
-        (1, _) => return Ok(false),
-        (_, [other]) => {
-            let o = tools.jj(repo, &["bookmark", "set", "--allow-backwards", target, "-r", other]).map_err(|e| e.to_string())?;
-            if !o.success {
-                return Err(o.stderr.trim().to_string());
-            }
-            return Ok(false);
-        }
-        _ => return tip_with(tools, repo, target).map(|_| false),
+    if !settle(tools, repo, target, new)? {
+        return Ok(false);
     }
     if on_target {
         // A failure here leaves the main checkout where it was; the land stands.
@@ -1078,11 +1088,156 @@ pub fn advance_with(
                 }
             }
         }
-        if git_out(&["rev-parse", "HEAD"]).as_deref() == Some(new) {
-            git_out(&["symbolic-ref", "HEAD", &branch_ref]);
+        reattach(repo, &branch_ref, new, head.is_some());
+        if head.is_some() {
+            take_strays(tools, repo, target, old, new, note);
         }
     }
     Ok(true)
+}
+
+/// [`reattach`] where git can't compare and write at once: HEAD goes on `branch_ref`, and its reflog says
+/// what it was then. A commit made since `now` was read is put on the branch after all.
+fn reattach_old_git(repo: &Path, branch_ref: &str, now: &str, at: &str) {
+    let git = |args: &[&str]| crate::git::run(repo, args).ok().filter(|o| o.success).map(|o| o.stdout.trim().to_string());
+    if now != at && git(&["update-ref", branch_ref, now, at]).is_none() {
+        return;
+    }
+    git(&["symbolic-ref", "-m", "kit: back on the branch", "HEAD", branch_ref]);
+    let was = git(&["rev-parse", "-q", "--verify", "HEAD@{1}"]).unwrap_or_default();
+    if was != now && git(&["merge-base", "--is-ancestor", now, &was]).is_some() {
+        git(&["update-ref", branch_ref, &was, now]);
+    }
+}
+
+/// Whether `target`, just moved to `new`, is there or past it. Two writers that start from one operation both
+/// succeed, and jj then holds the bookmark conflicted: that is settled for the other one.
+fn settle(tools: &dyn Tools, repo: &Path, target: &str, new: &str) -> Result<bool, String> {
+    let is_in = |a: &str, b: &str| tools.git(repo, &["merge-base", "--is-ancestor", a, b]).is_ok_and(|o| o.success);
+    let _ = tools.jj(repo, &["status"]); // merges a jj operation, and imports a git move, made meanwhile
+    let at: Vec<String> = try_changes(tools, repo, &format!("bookmarks(exact:{})", quote(target)))?
+        .into_iter()
+        .map(|c| c.commit)
+        .collect();
+    let others: Vec<&String> = at.iter().filter(|c| !is_in(new, c)).collect();
+    match (at.len(), others.as_slice()) {
+        (1, []) => Ok(true),
+        (1, _) => Ok(false),
+        (_, [other]) => {
+            let o = tools.jj(repo, &["bookmark", "set", "--allow-backwards", target, "-r", other]).map_err(|e| e.to_string())?;
+            if !o.success {
+                return Err(o.stderr.trim().to_string());
+            }
+            Ok(false)
+        }
+        _ => tip_with(tools, repo, target).map(|_| false),
+    }
+}
+
+/// Commits made with git in the main checkout while jj had its HEAD off `target`, which went from `old` to
+/// `new` meanwhile: whoever made them was on `target`, so they go on top of it, and the checkout with them.
+/// Those that conflict there, or that amend what was landed on, stay beside it, and `note` says so.
+fn take_strays(tools: &dyn Tools, repo: &Path, target: &str, old: &str, new: &str, note: &mut dyn FnMut(&str)) {
+    let branch_ref = format!("refs/heads/{target}");
+    let exact = format!("exact:{}", quote(target));
+    let is_in = |a: &str, b: &str| tools.git(repo, &["merge-base", "--is-ancestor", a, b]).is_ok_and(|o| o.success);
+    let jj = |args: &[&str]| tools.jj(repo, args).is_ok_and(|o| o.success);
+    let (mut from, mut to) = (old.to_string(), new.to_string());
+    for _ in 0..5 {
+        let strays = stray_commits(repo, &from, &branch_ref);
+        let Some((tip, _)) = strays.last().cloned() else { return };
+        let _ = tools.jj(repo, &["status"]); // jj takes them in
+        let made = changes_with(tools, repo, &format!("{from}..{tip}"));
+        let movable = is_in(&from, &tip) && strays.iter().all(|(c, _)| is_in(c, &tip));
+        let mut landed = None;
+        let (first, last) = (made.first().map(|c| c.change.clone()), made.last().map(|c| c.change.clone()));
+        if let (true, Some(first), Some(last)) = (movable, first, last) {
+            for _ in 0..5 {
+                if !jj(&["rebase", "-s", &first, "-o", &to]) {
+                    break;
+                }
+                let Some(n) = commit_with(tools, repo, &last).filter(|n| is_in(&to, n)) else { break };
+                if !changes_with(tools, repo, &format!("conflicts() & {to}..{n}")).is_empty() {
+                    break;
+                }
+                // It says it succeeded when `target` wasn't at `to` and nothing moved.
+                jj(&["bookmark", "move", &exact, "--from", &to, "--to", &n]);
+                let there = settle(tools, repo, target, &n);
+                match commit_with(tools, repo, &format!("bookmarks({exact})")) {
+                    Some(at) if there == Ok(true) => {
+                        landed = Some(at);
+                        break;
+                    }
+                    Some(at) if at != to && is_in(&to, &at) => to = at, // a commit made on it meanwhile
+                    _ => break,
+                }
+            }
+        }
+        // Moving `target` detached HEAD again, so another commit may have slipped in: round again for it.
+        let Some(landed) = landed else {
+            for (commit, subject) in strays {
+                note(&format!(
+                    "kit: \"{subject}\" ({}) was committed with git in {} while this landed, and couldn't be put on {target}: it is \
+                     beside it (`jj log`), to rebase there",
+                    &commit[..commit.len().min(8)],
+                    repo.display(),
+                ));
+            }
+            return;
+        };
+        if commit_with(tools, repo, "default@-").as_deref() != Some(landed.as_str()) {
+            jj(&["rebase", "-r", "default@", "-o", &landed]);
+        }
+        reattach(repo, &branch_ref, &landed, true);
+        (from, to) = (to, landed);
+    }
+}
+
+/// Put the main checkout's git HEAD, which jj leaves detached at `at`, back on `branch_ref`. The two are
+/// compared and written in one step: a commit someone makes with git in between is never let go of. When
+/// `follow` (HEAD was on the branch before jj detached it), such a commit takes the branch along; else, and
+/// for anything not on top of `at`, HEAD stays where it is.
+pub(crate) fn reattach(repo: &Path, branch_ref: &str, at: &str, follow: bool) {
+    let git = |args: &[&str]| crate::git::run(repo, args).ok().filter(|o| o.success).map(|o| o.stdout.trim().to_string());
+    for _ in 0..5 {
+        if git(&["symbolic-ref", "-q", "HEAD"]).is_some_and(|h| !h.is_empty()) {
+            return;
+        }
+        let Some(now) = git(&["rev-parse", "HEAD"]) else { return };
+        let mut steps = String::new();
+        if now != at {
+            if !follow || git(&["merge-base", "--is-ancestor", at, &now]).is_none() {
+                return;
+            }
+            steps = format!("update {branch_ref} {now} {at}\n");
+        }
+        steps.push_str(&format!("symref-update HEAD {branch_ref} oid {now}\n"));
+        match crate::git::run_input(repo, &["update-ref", "--no-deref", "--stdin"], steps.as_bytes()) {
+            Ok(o) if o.success => return,
+            // git before 2.46 has no symref-update.
+            Ok(o) if o.stderr.contains("unknown command") => return reattach_old_git(repo, branch_ref, &now, at),
+            _ => {}
+        }
+    }
+}
+
+/// Commits made with git in the main checkout since its HEAD was at `old` that `branch_ref` doesn't have, as
+/// (commit, subject), oldest first: jj had HEAD off the branch while they were made.
+fn stray_commits(repo: &Path, old: &str, branch_ref: &str) -> Vec<(String, String)> {
+    let git = |args: &[&str]| crate::git::run(repo, args).ok().filter(|o| o.success).map(|o| o.stdout);
+    let log = git(&["log", "-g", "-n", "50", "--format=%H%x09%gs%x09%s", "HEAD"]).unwrap_or_default();
+    let mut found: Vec<(String, String)> = log
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .take_while(|(c, _)| *c != old)
+        .filter_map(|(c, rest)| {
+            let (how, subject) = rest.split_once('\t')?;
+            (how.starts_with("commit") && git(&["merge-base", "--is-ancestor", c, branch_ref]).is_none())
+                .then(|| (c.to_string(), subject.to_string()))
+        })
+        .collect();
+    found.reverse();
+    found
 }
 
 /// The linked worktree of `git worktree list --porcelain` that has `branch_ref` checked out and is plain git's
@@ -1592,6 +1747,83 @@ mod tests {
         assert_eq!(land_native(&ws, "main", Some(true)).unwrap().outcome, Outcome::Nothing);
         assert!(ws.root.is_dir(), "the workspace stays");
         let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn head_goes_back_on_the_branch_with_an_older_git_too() {
+        let Some(r) = repo("old-git") else { return };
+        let at = git_in(&r, &["rev-parse", "main"]);
+        let commit = |name: &str| {
+            std::fs::write(r.join(name), name).unwrap();
+            git_in(&r, &["add", name]);
+            git_in(&r, &["commit", "-q", "-m", name]);
+            git_in(&r, &["rev-parse", "HEAD"])
+        };
+        git_in(&r, &["checkout", "-q", "--detach", "main"]);
+        reattach_old_git(&r, "refs/heads/main", &at, &at);
+        assert_eq!(git_in(&r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        // One made on the detached HEAD before it was read, and one after.
+        git_in(&r, &["checkout", "-q", "--detach", "main"]);
+        let one = commit("one");
+        reattach_old_git(&r, "refs/heads/main", &one, &at);
+        assert_eq!(git_in(&r, &["rev-parse", "main"]), one);
+        git_in(&r, &["checkout", "-q", "--detach", "main"]);
+        let two = commit("two");
+        reattach_old_git(&r, "refs/heads/main", &one, &one);
+        assert_eq!(git_in(&r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(git_in(&r, &["rev-parse", "main"]), two);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    /// [`Native`], with a person who commits `text` to `file` with git in the main checkout just before jj
+    /// carries it along: jj has HEAD off main then.
+    struct Interloper {
+        repo: PathBuf,
+        text: &'static str,
+        done: std::cell::Cell<bool>,
+    }
+
+    impl Tools for Interloper {
+        fn jj(&self, dir: &Path, args: &[&str]) -> Result<Output, CoreError> {
+            if args.starts_with(&["rebase", "-r", "default@"]) && !self.done.replace(true) {
+                assert!(!git_in(&self.repo, &["rev-parse", "HEAD"]).is_empty());
+                std::fs::write(self.repo.join("late.txt"), self.text).unwrap();
+                git_in(&self.repo, &["add", "late.txt"]);
+                git_in(&self.repo, &["commit", "-q", "-m", "late"]);
+            }
+            Native.jj(dir, args)
+        }
+        fn git(&self, dir: &Path, args: &[&str]) -> Result<Output, CoreError> {
+            Native.git(dir, args)
+        }
+    }
+
+    #[test]
+    fn a_git_commit_made_while_the_main_checkout_moves_goes_on_main_or_is_named() {
+        for (landed, on_main) in [("b.txt", true), ("late.txt", false)] {
+            let Some(r) = repo(if on_main { "late-fits" } else { "late-conflicts" }) else { return };
+            git_in(&r, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+            let ws = workspace(&r, "w");
+            let old = id(&r, "main");
+            change(&ws.root, landed, "landed\n", "feat: b");
+            let new = id(&ws.root, "heads(@ ~ empty() | @-)");
+            let mut notes = Vec::new();
+            let tools = Interloper { repo: r.clone(), text: "late\n", done: Default::default() };
+            assert_eq!(advance_with(&tools, &r, "main", &old, &new, &mut |l| notes.push(l.to_string())), Ok(true));
+            assert!(tools.done.get());
+            jj_in(&r, &["status"]);
+            assert!(count(&r, &new, "main") == usize::from(on_main), "{notes:?}");
+            assert_eq!(id(&r, "description(exact:\"late\\n\")").len(), 40, "never gone");
+            if on_main {
+                assert_eq!(desc(&r, "main").trim(), "late");
+                assert_eq!(git_in(&r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+                assert!(notes.is_empty(), "{notes:?}");
+            } else {
+                assert_eq!(id(&r, "main"), new);
+                assert!(notes.iter().any(|n| n.contains("\"late\"") && n.contains("beside it")), "{notes:?}");
+            }
+            let _ = std::fs::remove_dir_all(&r);
+        }
     }
 
     #[test]

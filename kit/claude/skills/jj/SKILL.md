@@ -1,6 +1,6 @@
 ---
 name: jj
-description: Work in a jj (Jujutsu) repo managed by devkit. Use whenever the repo or worktree has a .jj directory (the session context says "jj repo"), and before committing, describing, splitting or squashing changes, rebasing, resolving conflicts, creating or moving branches/bookmarks, undoing, or any git command that writes (commit, add, reset, rebase, stash, checkout, push) in such a repo; also when the user mentions jj, jujutsu, change ids, revsets or the op log.
+description: Work in a jj (Jujutsu) repo managed by devkit. Use whenever the repo or workspace has a .jj directory (the session context says "jj repo"), and before committing, describing, splitting or squashing changes, rebasing, resolving conflicts, creating or moving branches/bookmarks, undoing, or any git command that writes (commit, add, reset, rebase, stash, checkout, push) in such a repo; also when the user mentions jj, jujutsu, change ids, revsets or the op log.
 ---
 
 # jj in devkit repos
@@ -24,10 +24,10 @@ fine (status, diff, log, show, blame, grep, fetch); git writes are denied by the
 - **Every operation is logged.** `jj op log` lists them; `jj undo` reverts your workspace's last
   one (repeat to go further back).
 
-## Your worktree is a jj workspace
+## Your workspace
 
-A subagent with worktree isolation gets `.worktrees/<name>`, a jj workspace (and a git worktree,
-git HEAD detached at `@-`). `@` is yours; other agents have their own (`<name>@` in `jj log`).
+A subagent started with `isolation: "worktree"` (Claude Code's word) gets a jj workspace at
+`.worktrees/<name>`, with git HEAD detached at `@-` for read-only git. `@` is yours; other agents have their own (`<name>@` in `jj log`).
 
 1. Edit files. They are already in `@`.
 2. Describe the work, in the repo's commit style: `jj describe -m "area: what changed"`
@@ -142,4 +142,4 @@ edits to files: `jj restore PATH...` (from `@-`; `--from REV` for another source
   `--ignore-immutable`: only `kit merge` and `kit push` move or publish main.
 - `jj workspace add/forget/remove`: kit makes and removes workspaces; others' are their live work.
 - In the main checkout, moving `@` off main (`jj edit`, `jj new OTHER`): the main checkout's
-  working copy stays a change on top of main; work goes to a subagent with worktree isolation.
+  working copy stays a change on top of main; work goes to a subagent in its own workspace.

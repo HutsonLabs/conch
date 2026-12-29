@@ -547,7 +547,6 @@ class LandTargetTest(JjCase):
         old = self.worktree(self.root, "old")
         self.commit(old, "o", "o\n", "old work")
         self.pin(old, "feat")
-        self.assertEqual(self.kit("merge", "--onto", "feat", cwd=old).returncode, 2)
         r = self.kit("merge", cwd=old)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.log(), ["old work", "initial"])

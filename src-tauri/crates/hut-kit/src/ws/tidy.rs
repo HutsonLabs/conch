@@ -592,7 +592,7 @@ impl Tidy {
             }
         }
         let all: Vec<String> = done.into_iter().chain(left).collect();
-        say("worktrees", if all.is_empty() { "none".into() } else { all.join(" · ") }.as_str());
+        say("workspaces", if all.is_empty() { "none".into() } else { all.join(" · ") }.as_str());
     }
 
     fn workspace(&mut self, w: &Worktree, marks: &HashMap<String, Activity>, done: &mut Vec<String>, left: &mut Vec<String>) {
@@ -682,17 +682,10 @@ impl Tidy {
         done.push(format!("removed {branch} ({reason})"));
     }
 
-    /// kit merge, abandoned cleanly on a conflict: the branch is put back exactly as it was.
+    /// A git worktree from before the repo used jj lands, or is left as it was (ws/merge.rs's `settle`).
     fn land_one(&mut self, path: &Path, branch: &str, n: i64, done: &mut Vec<String>, left: &mut Vec<String>) {
         let opts = MergeOpts { branch: Some(branch.into()), cwd: Some(self.here.clone()), ..Default::default() };
-        let root = self.root.clone();
-        self.land_with(path, branch, n, done, left, || run_merge_captured(&root, &opts));
-    }
-
-    /// [`Tidy::land_one`] with the merge given: (exit code, its output).
-    fn land_with(&mut self, path: &Path, branch: &str, n: i64, done: &mut Vec<String>, left: &mut Vec<String>, merge: impl FnOnce() -> (i32, String)) {
-        let orig = rev(path, "HEAD").unwrap_or_default();
-        let (code, text) = merge();
+        let (code, text) = run_merge_captured(&self.root, &opts);
         if code == 0 {
             self.landed.push(branch.into());
             if !path.exists() {
@@ -703,11 +696,6 @@ impl Tidy {
             }
             done.push(format!("landed {branch} (↑{n})"));
             return;
-        }
-        run_git(path, &["rebase", "--abort"]); // kit merge leaves a conflicted rebase open
-        let tree = |r: &str| git(path, &["rev-parse", &format!("{r}^{{tree}}")]);
-        if rev(path, "HEAD").as_deref() != Some(orig.as_str()) && tree("HEAD") == tree(&orig) && !is_dirty(path) {
-            run_git(path, &["reset", "-q", "--keep", &orig]); // undo the squash: same files, original commits
         }
         self.unmerged.push(branch.into());
         self.attention = true;
@@ -887,7 +875,7 @@ impl Tidy {
             first,
             format!(
                 "{w} {}, {}, {} remote",
-                plural(self.removed_wt.len(), "worktree"),
+                plural(self.removed_wt.len(), "workspace"),
                 plural(self.removed_br.len(), "branch"),
                 self.removed_remote.len()
             ),
@@ -964,7 +952,7 @@ fn help(cmd: &str) -> String {
     let opts = if cmd == "push" {
         "  --tags           also push tags on main that the remote lacks\n  --dry-run"
     } else {
-        "  --dry-run          show what it would do; change nothing\n  --land             land clean unmerged worktrees (kit merge) first\n  --local            don't fetch, push or touch the remote\n  --min-age MIN_AGE  keep merged worktrees younger than this (30m, 2h, 1d)"
+        "  --dry-run          show what it would do; change nothing\n  --land             land clean unmerged workspaces (kit merge) first\n  --local            don't fetch, push or touch the remote\n  --min-age MIN_AGE  keep merged workspaces younger than this (30m, 2h, 1d)"
     };
     format!(
         "{}\n\nkit tidy, kit push: land and clear finished work, keep main and origin in step, from any checkout.\n\noptions:\n  -h, --help         show this help message and exit\n  --remote REMOTE\n{opts}",
@@ -1047,57 +1035,6 @@ mod tests {
         assert_eq!(short(Some("0123456789")), "0123456");
         assert_eq!(short(None), "");
         assert!(protected("release-1.2") && protected("dev") && !protected("feature") && !protected("mainline"));
-    }
-
-    fn git_ok(dir: &Path, args: &[&str]) -> String {
-        let o = std::process::Command::new("git")
-            .args(["-c", "user.name=kit test", "-c", "user.email=kit@test.invalid", "-c", "advice.detachedHead=false"])
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
-    }
-
-    fn commit(dir: &Path, file: &str, text: &str, msg: &str) -> String {
-        std::fs::write(dir.join(file), text).unwrap();
-        git_ok(dir, &["add", file]);
-        git_ok(dir, &["commit", "-q", "-m", msg]);
-        git_ok(dir, &["rev-parse", "HEAD"])
-    }
-
-    /// merge-tree is clean but kit merge's rebase still stops (its squash then rebase conflicts):
-    /// tidy aborts the rebase and puts the branch back on its own commits.
-    #[test]
-    fn a_hidden_rebase_conflict_puts_the_branch_back() {
-        let t = crate::core::sys::TempDir::new("kit-tidy-").unwrap();
-        let root = std::fs::canonicalize(&t.0).unwrap().join("repo");
-        std::fs::create_dir_all(&root).unwrap();
-        git_ok(&root, &["init", "-q", "-b", "main"]);
-        commit(&root, "f", "a\n", "initial");
-        let bad = root.join(".worktrees/bad");
-        git_ok(&root, &["worktree", "add", "-q", "-b", "worktree-bad", &bad.to_string_lossy(), "main"]);
-        commit(&bad, "bad.txt", "bad\n", "add bad");
-        let tip = commit(&bad, "f", "theirs\n", "edit f");
-        let mut tidy = Tidy::new(&root, "origin", false, true, true, 0.0);
-        let (mut done, mut left) = (Vec::new(), Vec::new());
-        let mut calls = 0;
-        tidy.land_with(&bad, "worktree-bad", 2, &mut done, &mut left, || {
-            calls += 1;
-            git_ok(&bad, &["reset", "-q", "--soft", "HEAD~2"]);
-            git_ok(&bad, &["commit", "-q", "-m", "squashed"]);
-            commit(&root, "f", "ours\n", "main moves");
-            git_ok(&bad, &["rebase", "-q", "main"]);
-            (1, "kit merge: conflict in f".into())
-        });
-        assert_eq!(calls, 1);
-        assert_eq!(git_ok(&bad, &["rev-parse", "HEAD"]), tip, "the branch is on its own commits again");
-        assert!(!git_ok(&bad, &["status"]).contains("rebase"));
-        assert_eq!(tidy.unmerged, ["worktree-bad"]);
-        assert!(done.is_empty());
-        assert_eq!(left, ["worktree-bad (↑2; landing failed, left as it was: kit merge: conflict in f)"]);
     }
 
     /// kit push fast-forwarding main in a jj main checkout whose HEAD jj detached (its `@` on top of

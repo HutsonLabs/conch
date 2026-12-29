@@ -1,4 +1,4 @@
-//! `kit prune [--min-age 1d] [--dry-run]`: remove merged, clean, idle agent worktrees.
+//! `kit prune [--min-age 1d] [--dry-run]`: remove merged, clean, idle agent workspaces.
 //!
 //! Python: kit/bin/kit:main (arg parsing), `prune`.
 
@@ -41,7 +41,8 @@ pub fn prune(top: &Path, min_age: f64, dry_run: bool, here: &Path) -> Vec<(Strin
             }
             continue;
         }
-        let Some(branch) = w.branch.clone() else { continue };
+        // A git worktree from before the repo used jj: on its branch, or detached once that landed.
+        let Some(branch) = w.branch.clone().or_else(|| w.head.clone()) else { continue };
         if branch == target || w.locked || !path.is_dir() || !is_agent_worktree(&root, &path) || here.starts_with(&path) {
             continue;
         }
@@ -50,7 +51,7 @@ pub fn prune(top: &Path, min_age: f64, dry_run: bool, here: &Path) -> Vec<(Strin
         }
         let Some(reason) = integrated(&root, &branch, &target) else { continue };
         if dry_run || remove_worktree(&root, &path, &mut log) {
-            pruned.push((branch, shown, reason.to_string()));
+            pruned.push((w.branch.clone().unwrap_or_else(|| crate::core::repo::name_of(&path)), shown, reason.to_string()));
         }
     }
     pruned

@@ -9,7 +9,8 @@
 # rust-tools.sh --cargo-config), notes missing Rust dev tools (rust-tools.sh --check) and schedules kit
 # reap, recording all of it in ~/.config/devkit/installed.json for `kit uninstall`. Idempotent: rerun
 # after changing devkit; earlier kit entries (from any checkout, the retired Python kit's included)
-# are replaced, other hooks are left alone. Nothing else is needed at run time (git; jj optional).
+# are replaced, other hooks are left alone. At run time kit needs git, and jj 0.48 or newer
+# for agents' workspaces (Conch installs it with kit; else `brew install jj`).
 #
 # $KIT_BIN names a kit binary to install instead of building one (the test suite's).
 set -euo pipefail

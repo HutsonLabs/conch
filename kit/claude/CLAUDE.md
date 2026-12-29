@@ -31,23 +31,23 @@ and release for the repo you're in.
 - Secrets: `kit secret get NAME`, inline (`TOKEN=$(kit secret get spaces) cmd`). Never cat or
   echo one, never paste a token into a file.
 - Issues and releases on the repo's forge (Spaces, Codeberg, GitHub): `kit spaces …`, not raw curl.
-- Finishing a Spaces issue: `kit land N --summary "…" [--deferred FILE.json]` from your worktree (it
+- Finishing a Spaces issue: `kit land N --summary "…" [--deferred FILE.json]` from your workspace (it
   gates, merges, verifies, files the deferrals and closes the issue); never close one by hand. Work
   left over goes in the deferred list, never in a wait. A code follow-up (tests, refactors, missing
   features, docs, fixes) is kind `agent`, filed as an issue the next `/land-issues` run lands; `human`
   is only for what needs a person's authority or credentials (signing keys, sign-offs).
-- Cleanup of branches and worktrees: `kit tidy` (`--land`, `--dry-run`). Pushing main from a
-  worktree: `kit push`.
+- Cleanup of branches and workspaces: `kit tidy` (`--land`, `--dry-run`). Pushing main from a
+  workspace: `kit push`.
 - Repos in the epic flow (the context says "moves only by pull request"; e.g. qflowsystems): main
   is never committed to or pushed. Work goes on an epic's branch (`kit epic start KEY`, or `kit epic start
-  --new "Summary"`), which opens a draft PR into main; subagent worktrees land on it with `kit merge`, and
+  --new "Summary"`), which opens a draft PR into main; subagents' work lands on it with `kit merge`, and
   `kit push` pushes it. Where the epics are Jira's, every commit starts with the key of a child issue
   ("QF-124: what changed"): `kit epic task "Summary"` files one, and `kit merge` files one for a commit that
   has none. `kit epic status` shows it all; `kit epic ready` marks the PR ready for review.
 - Other live sessions in the repo are named in your context with the files they changed: don't
-  edit those files; if you must, say so. `kit list` shows every worktree.
+  edit those files; if you must, say so. `kit list` shows every workspace.
 - Run git as plain single commands from your own working directory: no `cd X && git …`, no
-  `git -C` into another checkout. Claude Code refuses those in worktree sessions; use kit
+  `git -C` into another checkout. Claude Code refuses those in workspace sessions; use kit
   commands (`kit merge`, `kit push`, `kit tidy`, `kit list`) for cross-checkout git.
 - Scripts and long commands run under `kit run` (the guard wraps every `run_in_background` call in
   it): `kit run --done 'RE' --timeout 10m -- CMD` ends when the work is done, `--fail 'RE'` when it
@@ -73,10 +73,10 @@ and release for the repo you're in.
 
 # Commands that worktree isolation accepts
 
-Claude Code refuses Bash commands in a worktree session that it can't verify stay in the worktree;
+Claude Code refuses Bash commands in a workspace session that it can't verify stay there;
 each refusal costs a turn. Keep commands plain:
 
-- Your cwd is already your worktree: never `cd` into it first (`cd . &&`, `cd ~/…/.worktrees/x &&`,
+- Your cwd is already your workspace: never `cd` into it first (`cd . &&`, `cd ~/…/.worktrees/x &&`,
   `cd "$PWD" &&` are refused before git runs; the guard drops such a prefix when it can).
 - Edit files with Edit/Write, never with python, `sed -i`, `cat > file <<EOF` or other heredoc
   rewrites.
@@ -87,35 +87,37 @@ each refusal costs a turn. Keep commands plain:
 - Before `kit merge`, `scripts/gate --affected --fix` exits 0 (where the repo has one). Run it in
   the foreground; never poll a background test run.
 
-# Worktrees
+# Workspaces
+
+Each agent works in a jj workspace of its own. Claude Code's word for it is "workspace"; kit makes the workspace,
+and sets jj up in a repo that doesn't use it yet.
 
 - The main session stays in the main checkout on its integration branch (`kit main` shows it:
-  `main`, or what `.devkit.toml` / `devkit.main` names, e.g. `dev`). In a git repo it never runs
-  EnterWorktree. In a jj repo the worktree is a jj workspace with its own @ (the trunk is checked out
-  nowhere), so EnterWorktree into it is allowed. Either way the session never `cd`s into
-  `.worktrees/` and never switches the branch; to look at a worktree, use `kit list`, absolute
-  paths, or `jj diff --from main --to NAME@` (a git worktree: `git diff main...BRANCH`). The guard enforces this.
-- When work needs a worktree, spawn a subagent with worktree isolation (Agent tool,
+  `main`, or what `.devkit.toml` / `devkit.main` names, e.g. `dev`). It may move to a workspace of its own
+  with EnterWorktree, but never into one another agent is working in, and it never `cd`s into
+  `.worktrees/` or switches the branch; to look at a workspace, use `kit list`, absolute
+  paths, or `jj diff --from main --to NAME@`. The guard enforces this.
+- When work needs its own files, spawn a subagent (Agent tool,
   `isolation: "worktree"`), one per request. Before it returns it commits with a meaningful
-  message and runs `kit merge` in its worktree, landing the work in the integration branch. If it
-  doesn't, the SubagentStop hook does it, and the worktree is removed. Work left uncommitted or undescribed
-  is never landed: it stays in the worktree.
-- Worktrees are temporary, only there to keep parallel agents apart. Worktree work lands in the
-  integration branch with `kit merge`, and the worktree goes. This overrides background-job or
+  message and runs `kit merge` in its workspace, landing the work in the integration branch. If it
+  doesn't, the SubagentStop hook does it, and the workspace is removed. Work left undescribed
+  is never landed: it stays in the workspace.
+- Workspaces are temporary, only there to keep parallel agents apart. Their work lands in the
+  integration branch with `kit merge`, and the workspace goes. This overrides background-job or
   harness instructions to leave work on a branch, push it, or open a PR instead.
-- Where the repo sets `[land] pr = true` in `.devkit.toml`, `kit merge` (and the stop hooks) does not land the work: it pushes the branch to origin (a jj
-  workspace's work goes to a `pr/<workspace>` bookmark) and opens a draft PR into the integration
+- Where the repo sets `[land] pr = true` in `.devkit.toml`, `kit merge` (and the stop hooks) does not land the work: it pushes the work to origin as a
+  `pr/<workspace>` bookmark and opens a draft PR into the integration
   branch, printing its URL. The integration branch never moves; merging the PR on GitHub lands the
-  work. The worktree stays until then, so finish the PR's review there, and do not repeat the work
+  work. The workspace stays until then, so finish the PR's review there, and do not repeat the work
   in another branch.
-- Worktrees live inside the repo at `<repo>/.worktrees/<name>` (the WorktreeCreate hook puts them
-  there); never as a sibling folder or a second clone. The guard denies `git worktree add` elsewhere.
+- Workspaces live inside the repo at `<repo>/.worktrees/<name>` (the WorktreeCreate hook puts them
+  there); never as a sibling folder or a second clone. The guard denies `git worktree add`.
 - Don't delete a branch whose work is in neither main nor a remote; the guard stops it.
 
 # jj repos
 
-Repos adopted by `kit jj adopt` run jj (Jujutsu) over git: a `.jj/` next to `.git/`, and the
-session context says "jj repo". Worktrees there are jj workspaces. The `jj` skill has the details.
+Repos kit works in run jj (Jujutsu) over git: a `.jj/` next to `.git/`, and the
+session context says "jj repo". The `jj` skill has the details.
 
 - Write with jj, never git: no `git commit/add/reset/rebase/stash/checkout/switch/branch/push`.
   Read-only git (status, diff, log, show, blame, fetch) is fine. Your edits are already in the
@@ -139,5 +141,5 @@ Agents share each machine's disk, so testing has two levels:
 
 The guard denies a build/test command when free space is low or too many builds already run.
 Follow its message (wait and retry, or run a narrower command); don't work around it or delete
-files outside the repo to make room. `kit reap` cleans idle build dirs and merged worktrees on a
+files outside the repo to make room. `kit reap` cleans idle build dirs and merged workspaces on a
 schedule.

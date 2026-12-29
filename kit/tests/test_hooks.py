@@ -13,14 +13,27 @@ class CreateTest(KitCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
-    def test_creates_worktree_on_its_own_branch_and_prints_path_last(self):
+    def test_a_repo_without_jj_starts_using_it_and_gets_a_workspace(self):
         root = self.repo()
+        self.assertFalse((root / ".jj").exists())
         r = self.create(root, "feat")
         path = root / ".worktrees" / "feat"
         self.assertEqual(r.stdout.strip().splitlines()[-1], str(path))
-        self.assertEqual(self.git(path, "branch", "--show-current"), "worktree-feat")
-        self.assertEqual(self.git(root, "config", "branch.worktree-feat.claudeSession"), "s1")
+        self.assertIn("uses jj now", r.stderr)
+        self.assertTrue((root / ".jj").is_dir() and (path / ".jj").is_dir())
+        self.assertEqual(self.git(root, "branch", "--show-current"), "main")
+        self.assertEqual(self.git(root, "branch", "--list", "worktree-*"), "")
+        self.assertEqual(self.git(root, "config", "devkitWorkspace.feat.claudeSession"), "s1")
         self.assertEqual(self.git(path, "rev-parse", "HEAD"), self.git(root, "rev-parse", "main"))
+
+    def test_without_jj_it_fails_and_says_why(self):
+        root = self.repo()
+        r = self.kit("hook", "worktree-create", input={"cwd": str(root), "name": "feat", "session_id": "s1"},
+                     env={"KIT_JJ": str(self.tmp / "none"), "PATH": "/usr/bin:/bin"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("jj", r.stderr)
+        self.assertFalse((root / ".jj").exists())
+        self.assertFalse((root / ".worktrees" / "feat").exists())
 
     def test_only_the_path_goes_to_stdout(self):
         root = self.repo()

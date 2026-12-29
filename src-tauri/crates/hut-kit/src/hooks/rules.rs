@@ -28,14 +28,14 @@ or narrow it; don't work around it.
 - Don't delete a branch whose work is nowhere else.";
 
 const SESSION: &str = "\
-- Stay in the main checkout on its branch. Work that needs a worktree goes to a subagent (Agent tool, \
-isolation: \"worktree\"), one per request; its work lands when it finishes.
-- `kit list` shows every worktree, `kit merge` lands one, `kit push` pushes, `kit release` releases.";
+- Stay in the main checkout on its branch. Work that needs its own files goes to a subagent (Agent tool, \
+isolation: \"worktree\", which kit makes a jj workspace), one per request; its work lands when it finishes.
+- `kit list` shows every workspace, `kit merge` lands one, `kit push` pushes, `kit release` releases.";
 
 const SUBAGENT: &str = "\
-- In a worktree of your own, commit with a meaningful message, then run `kit merge` there before you return: \
-work lands in the main checkout's branch, not in a pull request, and kit removes the worktree.
-- Don't edit files in the main checkout or another worktree.";
+- In a workspace of your own (Claude Code calls it a worktree), commit with a meaningful message, then run `kit merge` there before you return: \
+work lands in the main checkout's branch, not in a pull request, and kit removes the workspace.
+- Don't edit files in the main checkout or another workspace.";
 
 const JJ: &str = "\
 - This is a jj repo: write with jj, never git (reading with git is fine). `jj describe -m \"...\"` names your \

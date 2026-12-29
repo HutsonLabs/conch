@@ -135,7 +135,7 @@ class RulesTest(ContextCase):
     def test_jj_rules_only_in_a_jj_repo(self):
         self.claude_md.unlink()
         root = self.repo()
-        self.assertNotIn("jj ", self.context(root) + self.subagent(root))
+        self.assertNotIn("jj describe", self.context(root) + self.subagent(root))
         (root / ".jj").mkdir()
         self.assertIn("jj describe -m", self.context(root))
         self.assertIn("jj describe -m", self.subagent(root))

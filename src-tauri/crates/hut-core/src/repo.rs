@@ -1279,48 +1279,14 @@ pub(crate) fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
 pub struct CreatedWorktree {
     pub path: String,
     pub name: String,
+    /// Always empty: a workspace has no branch.
     pub branch: String,
 }
 
-/// Make a worktree for a background agent at
-/// `<new_worktree_root>/<slug>` on a new `hut/<slug>` branch off HEAD,
-/// the slug taken from `name` and numbered until both the directory and
-/// the branch are free.
-///
-/// In a jj repo it's a jj workspace instead (`crate::jj::create_workspace`),
-/// with no branch.
+/// Make a jj workspace for a background agent (`crate::jj::create_workspace`). The command and
+/// this keep the name Claude Code has for it.
 pub fn create_worktree(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreError> {
-    if is_jj(repo) {
-        return crate::jj::create_workspace(repo, name);
-    }
-    vcs::not_missing_jj(repo)?;
-    let base = match slugify(name) {
-        s if s.is_empty() => "task".to_string(),
-        s => s,
-    };
-    let root = new_worktree_root(repo);
-    std::fs::create_dir_all(&root)?;
-    let (slug, dir, branch) = (0..100)
-        .map(|n| {
-            if n == 0 {
-                base.clone()
-            } else {
-                format!("{base}-{n}")
-            }
-        })
-        .map(|slug| (root.join(&slug), format!("hut/{slug}"), slug))
-        .find(|(dir, branch, _)| {
-            !dir.exists() && !rev_exists(repo, &format!("refs/heads/{branch}"))
-        })
-        .map(|(dir, branch, slug)| (slug, dir, branch))
-        .ok_or_else(|| CoreError::Refused("too many worktrees with this name".into()))?;
-    let dir_s = dir.to_string_lossy().into_owned();
-    git_out(repo, &["worktree", "add", "-b", &branch, &dir_s, "HEAD"])?;
-    Ok(CreatedWorktree {
-        path: dir_s,
-        name: slug,
-        branch,
-    })
+    crate::jj::create_workspace(repo, name)
 }
 
 /// Lowercase alphanumeric slug, runs of anything else collapsed to one
@@ -1352,8 +1318,9 @@ pub struct RemovedWorktree {
     pub branch_deleted: bool,
 }
 
-/// `worktree remove` (`--force` only when asked), `worktree prune`, then
-/// `branch -d` of its branch when that's a merged `hut/` one.
+/// Remove a workspace: jj forgets it and the directory goes. A git worktree from before the repo used
+/// jj goes git's way: `worktree remove` (`--force` only when asked), then `branch -d` of its branch
+/// when that's a merged `hut/` one.
 pub fn remove_worktree(
     repo: &Path,
     worktree: &str,

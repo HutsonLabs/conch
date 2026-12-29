@@ -18,16 +18,15 @@ in the next prompt) so it is fixed forward, never gated up front.
   kit sync [--check] [--derive-only] [DIR]   bring DIR's checkout in line (or report drift)
   kit verify [DIR]                           run checks on main now, in the foreground
   kit status [--json] [--all] [PATH...]      per repo: main's verify (red/green/running), integration branch,
-                                             jj, worktrees with land target and pending count, trace URL
-  kit list [--json]                          every worktree: changes, ahead/behind main, merged, agent
+                                             jj, workspaces with land target and pending count, trace URL
+  kit list [--json]                          every workspace: changes, ahead/behind main, merged, agent
   kit jobs [--json]                          landings, releases, kit runs and main's verify: running, or just ended
-  kit merge [-m MSG] [--[no-]squash] [--keep] [--onto BOOKMARK] [BRANCH]   land a worktree's work in local main:
-                                             a jj workspace's changes as they are (on --onto / its land-target
-                                             bookmark), a git branch as one commit
+  kit merge [-m MSG] [--[no-]squash] [--keep] [--onto BOOKMARK] [BRANCH]   land a workspace's work in local main (or on
+                                             --onto / its land-target bookmark), each change as it is
   kit main [BRANCH | --unset]                show the integration branch; pin it for this clone
-  kit prune [--min-age 1d] [--dry-run]       remove merged, clean, idle agent worktrees
-  kit copy-ignored [--from DIR] [DIR]        clone gitignored caches (.worktreeinclude) into a worktree
-  kit reap [--disk] [--now] [--dry-run]      free disk: idle build dirs, merged worktrees, runner/temp/Docker
+  kit prune [--min-age 1d] [--dry-run]       remove merged, clean, idle agent workspaces
+  kit copy-ignored [--from DIR] [DIR]        clone gitignored caches (.worktreeinclude) into a workspace
+  kit reap [--disk] [--now] [--dry-run]      free disk: idle build dirs, merged workspaces, runner/temp/Docker
   kit port [BRANCH]                          a stable port (10000-19999) for a branch
   kit statusline                             Claude Code status line (JSON on stdin)
   kit trace [serve|service|status|url|watch|wait|comments|claim|done|note] ...  pin comments on a repo's pages
@@ -43,14 +42,14 @@ in the next prompt) so it is fixed forward, never gated up front.
                                              keep a Homebrew tap's casks at each app's live release
   kit issues land --milestone M [--max-land N] [--json] [--dry-run]   pack a milestone for /land-issues
   kit agents audit [REPO] [--session ID] [--since DATE] [--json]   agents' time, reruns, refusals
-  kit tidy [--land] [--dry-run] [--local]    land/prune worktrees, sync main with origin, drop merged remote branches
-  kit push                                   push the integration branch to origin, from any worktree
+  kit tidy [--land] [--dry-run] [--local]    land/prune workspaces, sync main with origin, drop merged remote branches
+  kit push                                   push the integration branch to origin, from any workspace
   kit epic start KEY|--new SUMMARY | task SUMMARY | status | ready | stop   an epic's branch and draft PR,
                                              for repos whose main moves only by PR (tracker optional)
   kit land N --summary TEXT [--deferred F]   gate, merge, gate, verify, defer, close the Spaces issue
   kit merge-driver install|union-sorted|regen|finish   git merge drivers kit-union-sorted, kit-regen
-  kit jj adopt [PATH...|--all] [--dry-run] [--json] | status   colocate jj (Jujutsu) in a repo: new agent
-                                             worktrees become jj workspaces, landed through jj
+  kit jj adopt [PATH...|--all] [--dry-run] [--json] | status   colocate jj (Jujutsu) in a repo (done for you
+                                             when it first needs a workspace)
   kit run [--timeout 20m] [--idle 5m] [--done RE] [--fail RE] [--ready RE] -- CMD   run a script so it ends when its work does
   kit install [--profile generic|ops]        wire kit in (hooks, wrapper, skills...; ops, the default, adds
                                              HutsonLabs setup); recorded in ~/.config/devkit/installed.json

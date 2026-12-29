@@ -164,7 +164,7 @@ pub fn print_status(st: &Py) -> String {
         out.push_str(&format!("  {}  {}\n", s(w.get("name")), bits.join("  ")));
     }
     if rows.is_empty() {
-        out.push_str("  no agent worktrees\n");
+        out.push_str("  no agent workspaces\n");
     }
     out
 }

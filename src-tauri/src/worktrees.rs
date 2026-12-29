@@ -96,11 +96,9 @@ pub fn list_worktrees(
         .collect()
 }
 
-/// Remove a worktree via `git worktree remove` (never `--force` unless the
-/// caller asked), then `git worktree prune`, then delete its `hut/<slug>`
-/// branch — but only when merged (`branch -d`, which refuses otherwise) and
-/// only for hut/-namespaced branches, so user branches are never touched.
-/// Returns { branch, branchDeleted }.
+/// Remove a workspace (`hut_core::repo::remove_worktree`): refused while it holds uncommitted edits
+/// unless `force`. Returns { branch, branchDeleted }, set only for a git worktree from before the
+/// repo used jj.
 #[tauri::command(async)]
 pub fn remove_worktree(
     repo_path: String,
@@ -109,68 +107,16 @@ pub fn remove_worktree(
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     crate::remote::local_only(conn.as_ref())?;
-    // A jj workspace is forgotten (jj workspace forget), not git-removed.
-    if std::path::Path::new(&worktree_path).join(".jj").is_dir() && jj_here(&worktree_path) {
-        let r = hut_core::jj::remove_workspace(std::path::Path::new(&repo_path), &worktree_path, force.unwrap_or(false));
-        return core(r).map(|r| serde_json::json!({ "branch": r.branch, "branchDeleted": r.branch_deleted }));
-    }
-    core(hut_core::vcs::not_missing_jj(std::path::Path::new(&worktree_path)))?;
-    // Capture the branch before removal; afterwards git no longer knows it.
-    let branch = git_raw(&repo_path, &["worktree", "list", "--porcelain"])
-        .ok()
-        .filter(|(_, _, ok)| *ok)
-        .and_then(|(o, _, _)| {
-            parse_worktree_list(&o)
-                .into_iter()
-                .find(|(p, _)| *p == worktree_path)
-                .and_then(|(_, b)| b)
-        });
-    let mut args = vec!["worktree", "remove"];
-    if force.unwrap_or(false) {
-        args.push("--force");
-    }
-    args.push("--");
-    args.push(&worktree_path);
-    git_out(&repo_path, &args)?;
-    let _ = git_raw(&repo_path, &["worktree", "prune"]);
-    let branch_deleted = match &branch {
-        Some(b) if b.starts_with("hut/") => {
-            git_raw(&repo_path, &["branch", "-d", "--", b])
-                .map(|(_, _, ok)| ok)
-                .unwrap_or(false)
-        }
-        _ => false,
-    };
-    Ok(serde_json::json!({ "branch": branch, "branchDeleted": branch_deleted }))
+    let r = hut_core::repo::remove_worktree(std::path::Path::new(&repo_path), &worktree_path, force.unwrap_or(false));
+    core(r).map(|r| serde_json::json!({ "branch": r.branch, "branchDeleted": r.branch_deleted }))
 }
 
-/// Lowercase alnum slug (non-alnum runs collapse to a single dash), capped so a
-/// long task prompt still yields a tidy worktree/branch name.
-fn slugify(s: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for c in s.chars() {
-        if c.is_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-        if out.len() >= 40 {
-            break;
-        }
-    }
-    out.trim_matches('-').to_string()
-}
-
-/// Create a git worktree under `<new_worktree_root>/<slug>` on a fresh
-/// `hut/<slug>` branch off HEAD, for an autonomous background agent to work in
-/// isolation. Returns { path, name, branch }. This is the one place the app
-/// *creates* a worktree (elsewhere it only follows Claude's); the caller
-/// registers it eagerly as a child anchor so it can key a session to it, and the
-/// existing watcher de-dupes by path.
-/// An SSH workspace's worktree is its conch-server's to create.
+/// Make a jj workspace under `<new_worktree_root>/<slug>` for a background agent to work in
+/// (`hut_core::repo::create_worktree`); a repo that doesn't use jj yet starts to. Returns
+/// { path, name, branch }, the branch always empty. This is the one place the app *creates* a
+/// workspace (elsewhere it only follows Claude's); the caller registers it eagerly as a child
+/// anchor so it can key a session to it, and the existing watcher de-dupes by path.
+/// An SSH workspace's is its conch-server's to create.
 #[tauri::command(async)]
 pub fn create_worktree(
     repo_path: String,
@@ -178,56 +124,8 @@ pub fn create_worktree(
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     crate::remote::local_only(conn.as_ref())?;
-    // A jj repo gets a jj workspace (no hut/ branch).
-    if jj_here(&repo_path) {
-        let made = core(hut_core::jj::create_workspace(std::path::Path::new(&repo_path), &name))?;
-        return Ok(serde_json::json!({ "path": made.path, "name": made.name, "branch": made.branch }));
-    }
-    core(hut_core::vcs::not_missing_jj(std::path::Path::new(&repo_path)))?;
-    let base = {
-        let s = slugify(&name);
-        if s.is_empty() { "task".to_string() } else { s }
-    };
-    let wt_root = hut_core::repo::new_worktree_root(std::path::Path::new(&repo_path));
-    std::fs::create_dir_all(&wt_root).map_err(|e| e.to_string())?;
-
-    // Find a slug whose worktree dir AND branch are both free.
-    let (slug, dir, branch) = {
-        let mut n = 0;
-        loop {
-            let slug = if n == 0 { base.clone() } else { format!("{base}-{n}") };
-            let dir = wt_root.join(&slug);
-            let branch = format!("hut/{slug}");
-            let branch_taken = std::process::Command::new("git")
-                .args(["-C", &repo_path, "rev-parse", "--verify", "--quiet"])
-                .arg(format!("refs/heads/{branch}"))
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if !dir.exists() && !branch_taken {
-                break (slug, dir, branch);
-            }
-            n += 1;
-            if n > 99 {
-                return Err("too many worktrees with this name".into());
-            }
-        }
-    };
-
-    let out = std::process::Command::new("git")
-        .args(["-C", &repo_path, "worktree", "add", "-b", &branch])
-        .arg(&dir)
-        .arg("HEAD")
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(serde_json::json!({
-        "path": dir.to_string_lossy().into_owned(),
-        "name": slug,
-        "branch": branch,
-    }))
+    let made = core(hut_core::repo::create_worktree(std::path::Path::new(&repo_path), &name))?;
+    Ok(serde_json::json!({ "path": made.path, "name": made.name, "branch": made.branch }))
 }
 
 /// Whether `path` is a jj workspace: then the git view's writes run jj,
