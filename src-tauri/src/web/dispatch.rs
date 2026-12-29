@@ -795,6 +795,13 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "jj_change" => j(crate::worktrees::jj_change(arg(&a, "path")?, arg(&a, "action")?, arg(&a, "conn")?)?),
+        "jj_review" => j(crate::worktrees::jj_review(arg(&a, "path")?, arg(&a, "change")?, arg(&a, "conn")?)?),
+        "jj_review_edit" => j(crate::worktrees::jj_review_edit(
+            arg(&a, "path")?,
+            arg(&a, "change")?,
+            arg(&a, "edit")?,
+            arg(&a, "conn")?,
+        )?),
         "jj_land_info" => j(crate::worktrees::jj_land_info(arg(&a, "path")?, arg(&a, "conn")?)?),
         "jj_land_target_set" => j(crate::worktrees::jj_land_target_set(
             arg(&a, "path")?,

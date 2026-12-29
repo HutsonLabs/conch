@@ -329,7 +329,7 @@ pub fn parse() -> Launch {
     // directly (conch_server::ctl); `conch api` lists that daemon's methods (#60).
     // `conch open split` opens a file named so. Desktop only: a phone has no
     // conch-server (Cargo.toml's non-mobile dependencies) and no shell to run th.
-    // Every verb th has (split, send, read, wait, status, panes, api), read
+    // Every verb th has (split, send, read, wait, status, panes, review, api), read
     // off its parser: `status` and `panes`, which the Claude mods call, once
     // fell through to opening the app.
     // `agent` stays the app's own (`agent_run` below: it finds `claude` where
@@ -2162,7 +2162,7 @@ mod tests {
     /// the app's own commands don't.
     #[test]
     fn every_pane_verb_goes_to_th() {
-        for v in ["split", "send", "read", "wait", "status", "panes", "api"] {
+        for v in ["split", "send", "read", "wait", "status", "panes", "review", "api"] {
             assert!(conch_server::ctl::is_verb(v), "{v}");
         }
         for v in ["web", "install-cli", "open", "agent", "remote", "sessions", "--help", "-V", "", "help"] {

@@ -59,6 +59,7 @@ pub mod opener;
 pub mod paths;
 pub mod pid_file;
 pub mod proxy;
+pub mod review_cli;
 pub mod service;
 pub mod status;
 pub mod tailnet;

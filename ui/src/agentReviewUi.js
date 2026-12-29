@@ -316,7 +316,9 @@ class Num extends GutterMarker {
   }
 }
 
-const rowGutter = gutter({
+/// The gutter over excerpts whose `data.hunk.rows` are agentReview.js rows
+/// (the commit review, commitReview.js, draws its lines the same way).
+export const rowGutter = gutter({
   class: "cm-rv-nums",
   lineMarker(view, line) {
     const at = stateLocate(view.state, line.from);
@@ -890,7 +892,7 @@ html:not(.mobile):not([data-glass="solid"]) .rv-list{background:color-mix(in srg
 html.mobile .mb.rv .mb-hints{display:none}
 `;
 
-function ensureStyles() {
+export function ensureStyles() {
   if (document.getElementById?.("agent-review-style")) return;
   const s = document.createElement("style");
   s.id = "agent-review-style";

@@ -35,9 +35,12 @@
 // `claude_mods` is Conch's Claude Code mods on a host: the bundled
 // marketplace copied and registered with the host's Claude Code, and each
 // mod switched on or off, for the app's Mac and every conch-server host.
+// `commit_diff` is one commit of a jj repo as hunks with fingerprints, and
+// `review` the marks and notes on them, kept under the app dir by change id.
 
 pub mod branches;
 pub mod changes;
+pub mod commit_diff;
 pub mod agent_context;
 pub mod app_dir;
 pub mod atomic;
@@ -65,6 +68,7 @@ pub mod lsp_install;
 pub mod pane_io;
 pub mod pty;
 pub mod repo;
+pub mod review;
 pub mod rlimit;
 pub mod screen;
 pub mod search;

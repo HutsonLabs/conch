@@ -36,6 +36,10 @@ pub const MAX_OPS: usize = 30;
 /// snapshot of file edits: the UI matches it, asks, and sends `edits: true`.
 pub const UNDO_EDITS: &str = "Undo would take back file edits";
 
+/// The refusal of a write drawn from a version of a commit that isn't its
+/// newest any more. The UI matches it and shows the new one.
+pub const MOVED: &str = "This commit changed; showing the new version";
+
 // --- what the panel shows ------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -67,6 +71,9 @@ pub struct Change {
     pub bookmarks: Vec<String>,
     /// Some remote branch has it.
     pub pushed: bool,
+    /// How far its review has got, once it has marks or notes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::review::Summary>,
 }
 
 /// One operation of the log.
@@ -175,6 +182,7 @@ fn parse_stack(out: &str) -> Result<Vec<Change>, CoreError> {
                 conflicts: r.10,
                 bookmarks: r.11,
                 pushed: r.12,
+                review: None,
             })
         })
         .collect()
@@ -198,7 +206,7 @@ fn parse_ops(out: &str) -> Vec<Operation> {
 }
 
 /// The jj workspace root `path` is in.
-fn root_of(path: &Path) -> Result<std::path::PathBuf, CoreError> {
+pub(crate) fn root_of(path: &Path) -> Result<std::path::PathBuf, CoreError> {
     match vcs::access(path) {
         vcs::Access::Jj => vcs::workspace_root(path).ok_or_else(|| CoreError::Refused("not a jj workspace".into())),
         vcs::Access::NeedsJj => Err(CoreError::Refused(vcs::NEEDS_JJ.into())),
@@ -247,6 +255,11 @@ pub fn list(path: &Path) -> Result<Changes, CoreError> {
     let mut stack = parse_stack(&stack.map_err(|_| gone())??)?;
     let truncated = stack.len() > MAX_STACK;
     stack.truncate(MAX_STACK);
+    let ids: Vec<(&str, &str)> = stack.iter().map(|c| (c.change.as_str(), c.commit.as_str())).collect();
+    let mut reviews = crate::review::summaries(&root, &ids);
+    for c in &mut stack {
+        c.review = reviews.remove(&c.change);
+    }
     let (workspace, workspaces) = lanes?;
     let (branches, under) = branches::describe(&root, &stack, &label);
     Ok(Changes {
@@ -419,7 +432,7 @@ pub enum Action {
 
 /// A change id as a revset. Only jj's own alphabet passes, at least eight
 /// letters of it.
-fn change_rev(id: &str) -> Result<String, CoreError> {
+pub(crate) fn change_rev(id: &str) -> Result<String, CoreError> {
     if (8..=64).contains(&id.len()) && id.bytes().all(|b| (b'k'..=b'z').contains(&b)) {
         Ok(format!("change_id({})", quote(id)))
     } else {
@@ -483,7 +496,7 @@ impl Stack {
     }
 }
 
-fn short(id: &str) -> &str {
+pub(crate) fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 

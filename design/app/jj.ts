@@ -129,8 +129,71 @@ function act(a: any): string {
   throw `unknown op ${a.op}`;
 }
 
+// --- the commit review (hut_core::review), kept in memory --------------------------------
+
+type Mark = "you" | "agent";
+type Note = {
+  id: string; path: string; side: "old" | "new"; line: number; placed: boolean; text: string; body: string;
+  author: Mark; time: string; state: string; resolvedBy?: Mark;
+};
+type Kept = { marks: Record<string, Mark>; notes: Note[] };
+const reviews = new Map<string, Kept>();
+let wrote = 0;
+
+const unitsOf = (f: File) => [
+  { oldStart: 1, newStart: 1, lines: [" # demo", "+a line from this commit", " end"] },
+  { oldStart: 20, newStart: 21, lines: [" before", `-the old line of ${f.path}`, `+the new line of ${f.path}`, " after"] },
+].map((u, i) => ({ id: `${f.path}#${i}`, ...u }));
+
+const keptOf = (id: string) => reviews.get(id) ?? { marks: {}, notes: [] };
+
+function reviewOf(id: string) {
+  const c = state.stack[at(id)];
+  const kept = keptOf(id);
+  const files = c.files.map((f) => {
+    const units = unitsOf(f).map((u) => ({ ...u, mark: kept.marks[u.id] }));
+    return { path: f.path, status: f.status, linesPickable: true, units, reviewed: units.every((u) => u.mark), changed: false };
+  });
+  const done = files.filter((f) => f.reviewed);
+  return {
+    change: id, commit: c.change, description: c.description, current: c.current, immutable: false, files, notes: kept.notes,
+    summary: {
+      reviewed: done.length, total: files.length, byAgent: done.filter((f) => f.units.some((u) => u.mark === "agent")).length,
+      notes: kept.notes.filter((n) => n.state !== "resolved").length,
+    },
+  };
+}
+
+function editReview(id: string, e: any) {
+  const kept = structuredClone(keptOf(id));
+  const note = kept.notes.find((n) => n.id === e.id);
+  const files = state.stack[at(id)].files;
+  if (e.op === "mark" || e.op === "unmark") {
+    for (const pick of e.files) {
+      unitsOf(files.find((f) => f.path === pick.path)!).forEach((u, i) => {
+        if (pick.units && !pick.units.includes(i)) return;
+        if (e.op === "mark") kept.marks[u.id] = "you";
+        else delete kept.marks[u.id];
+      });
+    }
+  } else if (e.op === "note") {
+    kept.notes.push({
+      id: `n${++wrote}`, path: e.path, side: e.side, line: e.line, placed: true, text: "", body: e.body, author: "you",
+      time: new Date().toISOString(), state: "open",
+    });
+  } else if (e.op === "editNote") note!.body = e.body;
+  else if (e.op === "deleteNote") kept.notes = kept.notes.filter((n) => n !== note);
+  else if (e.op === "resolve") Object.assign(note!, { state: "resolved", resolvedBy: "you" });
+  else if (e.op === "reopen") Object.assign(note!, { state: "open", resolvedBy: undefined });
+  if (e.op !== "refresh") {
+    wrote++;
+    reviews.set(id, kept);
+  }
+  return reviewOf(id);
+}
+
 /// The fields a jj workspace's snapshot adds.
-export const jjSnapshot = () => ({ vcs: "jj", access: "jj", jjReady: true, jjOp: `${past.length}.${made}` });
+export const jjSnapshot = () => ({ vcs: "jj", access: "jj", jjReady: true, jjOp: `${past.length}.${made}.${wrote}` });
 
 export const jjCommands = {
   jj_changes: () => {
@@ -144,7 +207,8 @@ export const jjCommands = {
       if (!c.pushed) branches.at(-1).ahead++;
     }
     return {
-      workspace: "default", base: "main", truncated: false, stack: link(state.stack), ops: [],
+      workspace: "default", base: "main", truncated: false, ops: [],
+      stack: link(state.stack).map((c) => (reviews.has(c.change) ? { ...c, review: reviewOf(c.change).summary } : c)),
       branches, under: { name: "main", incoming: 0 }, remote: "github.com",
       undo: [state, ...[...past].reverse()].map((s) => s.op).filter(Boolean),
       workspaces: [
@@ -157,5 +221,7 @@ export const jjCommands = {
     const f = file ?? "README.md";
     return `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1,2 +1,3 @@\n # demo\n+a line from this change\n end\n`;
   },
+  jj_review: ({ change }: { change: string }) => reviewOf(change),
+  jj_review_edit: ({ change, edit }: { change: string; edit: any }) => editReview(change, edit),
   jj_change: ({ action }: { action: any }) => act(action),
 };

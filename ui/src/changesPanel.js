@@ -21,6 +21,8 @@ import { toast, confirmDialog, choiceDialog, promptDialog } from "./toast.js";
 import { asButton, asDialog } from "./a11y.js";
 import { workspaceOf } from "./autoLand.js";
 import { landWorkspace } from "./autoLandUi.js";
+import { openCommitReview, REVIEWED_EVENT } from "./commitReview.js";
+import { reviewBadge } from "./commitReviewModel.js";
 import { connKey } from "./anchors.js";
 import { filterMatch } from "./treeFilter.js";
 import { needsBookmark, pushNameProblem } from "./gitSnapshot.js";
@@ -352,6 +354,7 @@ export function createChangesPanel(ctx) {
     const at = all.findIndex((c) => c.current);
     showMenu(r.left, r.bottom + 4, [
       { label: "Amend the last commit", disabled: all.length < 2, run: () => amend() },
+      { label: "Review these edits", disabled: at < 0, run: () => review(all[at]) },
       { label: "Sort edits into the commits they fix", disabled: at < 0 || !changeCan(all, at).absorb, run: () => act({ op: "absorb", change: all[at].change }) },
     ]);
   }, "More ways to commit");
@@ -445,6 +448,8 @@ export function createChangesPanel(ctx) {
     const below = b.rows[at + 1]?.c;
     const r = ev.currentTarget.getBoundingClientRect();
     showMenu(ev.clientX || r.left, ev.clientY || r.bottom, [
+      { label: "Review", disabled: !canReview(c), run: () => review(c) },
+      "-",
       { label: "Squash into the one below", disabled: !can.squash || !below, run: () => squashInto(c, below) },
       { label: "Split…", disabled: !can.split, run: () => splitDialog(c) },
       { label: "Move up", disabled: !can.up || at < 1, run: () => act({ op: "reorder", change: c.change, dir: "up" }) },
@@ -504,6 +509,8 @@ export function createChangesPanel(ctx) {
     if (ok) git("git_branch_delete", { name: b.name, force: false }, `Deleted ${b.name}`);
   }
 
+  const canReview = (c) => !c.divergent && (!c.empty || !!c.review);
+
   const canDiscard = (c, f) => c.current && !f.conflicted;
 
   function fileMenu(ev, c, f) {
@@ -529,6 +536,10 @@ export function createChangesPanel(ctx) {
       toast(e, "err");
     }
   }
+
+  const review = (c) => openCommitReview({ root: ctx.root(), conn: ctx.conn(), change: c.change, description: c.description });
+  // A mark or a note adds no operation, so the review says when it wrote one.
+  window.addEventListener(REVIEWED_EVENT, () => { if (key === projectKey() && data) load(op); });
 
   const showFile = (c, f) => (c.current ? ctx.showLive(f.path) : showDiff(c, f.path));
 
@@ -635,6 +646,8 @@ export function createChangesPanel(ctx) {
     line.setAttribute("aria-expanded", String(open));
     line.append(el("span", `jjc-text${title.missing ? " missing" : ""}`, title.text));
     const badge = changeBadge(c);
+    const read = reviewBadge(c.review);
+    if (read) line.append(hint(read.text, `Review: ${read.title}`, ` read${read.done ? " done" : ""}`));
     if (badge) line.append(hint(badge.text, badge.title, ` ${badge.kind}`));
     line.addEventListener("contextmenu", (ev) => commitMenu(ev, c, i, b));
     row.append(line);
@@ -663,6 +676,7 @@ export function createChangesPanel(ctx) {
     const more = button("jjc-btn small", "⋯", `m:${c.change}`, (ev) => commitMenu(ev, c, i, b), "More actions");
     more.setAttribute("aria-label", `More actions for ${changeTitle(c).text}`);
     more.setAttribute("aria-haspopup", "menu");
+    if (canReview(c)) acts.append(button("jjc-btn small", "Review", `r:${c.change}`, () => review(c), "Mark what you've read and leave notes"));
     acts.append(add, word, more);
     box.append(acts);
     return box;

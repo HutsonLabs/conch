@@ -3319,6 +3319,8 @@ pub fn run() {
             worktrees::jj_changes,
             worktrees::jj_change_diff,
             worktrees::jj_change,
+            worktrees::jj_review,
+            worktrees::jj_review_edit,
             worktrees::jj_land_info,
             worktrees::jj_land_target_set,
             worktrees::jj_land,

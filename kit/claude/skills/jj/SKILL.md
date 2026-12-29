@@ -81,6 +81,22 @@ Revsets: `@` (working copy), `@-` (its parent), `trunk()` (the integration bookm
 adopt` points it there; `kit main` names it), `trunk()..@` (your stack), `conflicts()`,
 `mine()` (authored by you), `mutable()`, `description(substring:"text")`, `REV::` (REV and descendants), `::REV` (ancestors).
 
+## Review notes
+
+In a Conch shell, `conch review` reads and answers the review of a commit (`-r REV`, default `@`):
+
+```sh
+conch review notes                # what the person asked: id, file:line, the line, the text
+conch review resolve NOTE         # after doing what the note asks, one at a time
+conch review status               # files left to review, and the commit id the writes below need
+conch review note --file P --line N -m TEXT --commit ID    # answer, or ask
+conch review mark --file P --commit ID                     # reviewed, by an agent
+```
+
+Fix a note in the commit it is on (`jj edit REV`, or `jj squash --into REV -u PATH`), then resolve
+it. Mark only mechanical edits (a rename's call sites, generated files); leave the rest to the
+person. A write refused with "This commit changed" wants a new `status`.
+
 ## Undo
 
 `jj undo` undoes your workspace's last operation; `jj redo` re-applies it. It refuses an operation

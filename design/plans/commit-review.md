@@ -26,7 +26,9 @@ Build in this order. Each slice is useful alone and is one described change with
   `worktrees.rs`, `lib.rs`, `web/dispatch.rs`, conch-server's handlers, `hut-proto` `api.rs` and
   `caps.rs` (read or mutation), and the demo backend (`design/app/jj.ts`). An older server without
   a command gives a plain message, never a broken view.
-- **Reads never snapshot** (`--ignore-working-copy`; see the head of `changes.rs`).
+- **Reads never snapshot** (`--ignore-working-copy`; see the head of `changes.rs`). One exception,
+  each time by the user's or agent's own act: opening or refreshing the review of the working copy,
+  and `review status`/`notes` on `@`, record the files first, or they'd show an old version of them.
 - **Writes** reuse `changes.rs`'s checks: change ids through `change_rev`, paths through
   `checked_fileset`, the change must be in this stack, immutable is jj's refusal, never
   `--ignore-immutable`. A write that depends on what was on screen carries the commit id it was
@@ -51,10 +53,12 @@ newline) and up to 3 unchanged lines each side. No line numbers, no hunk index. 
 only if its fingerprint is unique in both the stored and the current diff. Otherwise the hunk is
 unreviewed, shown as "Changed since review" when the file had marks. A reviewed hunk that vanished
 makes its file "Changed since review" until the file is marked again. Binary files, renames without
-edits and files too large to diff are marked whole, by content.
+edits and files too large to diff are marked whole, by content. So is text that isn't UTF-8, since
+its lines can't be shown exactly. A file with hunks that is also renamed or changes its executable
+bit has one more part to mark for that.
 
 **Marks** have an owner, `you` or `agent`. An agent's mark never replaces or removes yours, and is
-always labelled. Marking stores the reviewed commit id too, for S2.
+always labelled; it counts as progress ("2 of 4 reviewed (1 by an agent)"). Marking stores the reviewed commit id too, for S2.
 
 **Notes** anchor to path, side, line, the line's text and nearby context. States: `open`;
 `outdated` (the line or its surroundings changed); `lost` (the file is no longer in the commit);
@@ -67,6 +71,9 @@ same. File list with progress ("2 of 4 reviewed"), mark by hunk or file, add a n
 line, filter to what's left. The row in the panel shows progress and the count of open notes.
 "Copy notes for Claude" copies a short prompt naming the CLI command; it sends nothing.
 The working copy can be reviewed too; its marks and notes stay with that change once it is committed.
+
+A mark or a note is no jj operation, so the status watch's token (`jjOp`) also carries the time the
+store last changed: that is how a mark made from the CLI reaches an open review and the panel.
 
 **CLI**, on the binary agents already have in a Conch shell (`ctl.rs`; local and SSH hosts):
 

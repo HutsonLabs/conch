@@ -1,0 +1,197 @@
+// The commit review (ui/src/commitReview.js) against a fake backend: it opens
+// from a commit's menu in the panel, hunks and files are marked by key and
+// button with the commit's id on every write, notes sit under their line and
+// in the list, and a commit that moved shows its new version instead.
+import { test, expect, describe } from "bun:test";
+import { browserPath, openUi, playwright } from "./harness.js";
+
+const pw = await playwright();
+const ready = !!pw && !!browserPath();
+if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing — skipping (run `bun install` in ui/e2e)");
+
+const T = 60_000;
+const ROOT = "/home/me/proj";
+const AT = "kkkkkkkkkkkk";
+const TWO = "llllllllllll";
+const MOVED = "This commit changed; showing the new version";
+
+const hunk = (id, at, lines) => ({ id, oldStart: at, newStart: at, lines });
+const filesOf = () => [
+  { path: "src/one.js", status: "M", linesPickable: true, units: [
+    hunk("a", 1, [" top", "-was", "+now", "+more"]), hunk("b", 30, [" x", "+y"]),
+  ] },
+  { path: "logo.png", status: "A", linesPickable: false, units: [{ id: "w", whole: "Binary file", oldStart: 0, newStart: 0, lines: [] }] },
+];
+
+/// hut_core::review in miniature: one commit, `marks` by path and unit.
+function fakeReview() {
+  const s = { commit: "c1", marks: {}, notes: [], edits: [], files: filesOf(), refuse: null };
+  s.view = () => {
+    const files = s.files.map((f) => {
+      const units = f.units.map((u, i) => ({ ...u, mark: s.marks[`${f.path}#${i}`] }));
+      return { ...f, units, reviewed: units.every((u) => u.mark), changed: false };
+    });
+    const done = files.filter((f) => f.reviewed);
+    return {
+      change: TWO, commit: s.commit, description: "Second commit", current: false, immutable: false, files, notes: s.notes,
+      summary: {
+        reviewed: done.length, total: files.length, byAgent: done.filter((f) => f.units.some((u) => u.mark === "agent")).length,
+        notes: s.notes.filter((n) => n.state !== "resolved").length,
+      },
+    };
+  };
+  s.edit = (e) => {
+    s.edits.push(e);
+    if (e.commit && e.commit !== s.commit) throw MOVED;
+    for (const p of e.files ?? []) {
+      s.files.find((f) => f.path === p.path).units.forEach((_, i) => {
+        if (!p.units || p.units.includes(i)) s.marks[`${p.path}#${i}`] = e.op === "mark" ? "you" : undefined;
+      });
+    }
+    if (e.op === "note") {
+      s.notes.push({ id: `n${s.notes.length + 1}`, path: e.path, side: e.side, line: e.line, placed: true, text: "now", body: e.body,
+        author: "you", time: "2026-12-29T10:00:00Z", state: "open" });
+    }
+    const n = s.notes.find((x) => x.id === e.id);
+    if (e.op === "resolve") Object.assign(n, { state: "resolved", resolvedBy: "you" });
+    if (e.op === "deleteNote") s.notes = s.notes.filter((x) => x !== n);
+    return s.view();
+  };
+  return s;
+}
+
+async function boot({ old = false } = {}) {
+  const r = fakeReview();
+  const change = (id, description, more) => ({
+    change: id, commit: "c", description, parents: [], empty: false, conflict: false, immutable: false, divergent: false,
+    current: false, files: [], moreFiles: 0, conflicts: [], bookmarks: [], pushed: false, ...more,
+  });
+  const ui = await openUi(pw, (b) => {
+    b.on("font_families", () => []);
+    b.on("anchors_load", () => ({ anchors: [{ id: "a1", name: "proj", path: ROOT }], activeAnchorId: "a1", rev: 1 }));
+    b.on("fs_list", () => ({ entries: [{ name: "live.js", isDir: false, size: 1, mtime: 0 }], capped: false, total: 1 }));
+    b.on("git_branches", () => ({ local: [{ name: "main", current: true }], remote: [] }));
+    b.on("jj_changes", () => {
+      const s = r.view().summary;
+      return {
+        workspace: "default", base: "main", truncated: false, ops: [], workspaces: [],
+        branches: [{ name: "feat", integration: false, changes: [TWO], published: true, ahead: 1, incoming: 0, replaced: 0 }],
+        under: { name: "main", incoming: 0 }, remote: "github.com", undo: [],
+        stack: [
+          change(AT, "", { current: true, empty: true }),
+          change(TWO, "Second commit", { files: [{ status: "M", path: "src/one.js" }], review: s.reviewed || s.notes ? s : undefined }),
+        ],
+      };
+    });
+    if (old) b.on("jj_review", () => { throw "unknown command: jj_review"; });
+    else {
+      b.on("jj_review", () => r.view());
+      b.on("jj_review_edit", ({ edit }) => r.edit(edit));
+    }
+  });
+  const { page } = ui;
+  await page.waitForSelector(`#tree-root .tree-item[data-path="${ROOT}/live.js"]`);
+  const status = (jjOp) => ui.backend.emit("git://status", {
+    root: ROOT, snapshot: { branch: "main", entries: [{ path: "live.js", status: "M", work: "M" }], vcs: "jj", access: "jj", jjReady: true, jjOp },
+  });
+  status("1");
+  await page.waitForSelector("#git-count:not([hidden])");
+  await page.click("#git-toggle");
+  await page.waitForSelector(row(TWO));
+  await page.click(`${row(TWO)} .jjc-title`, { button: "right" });
+  await page.locator(".tree-menu button", { hasText: /^Review$/ }).click();
+  return { ui, page, r, status };
+}
+const row = (id) => `.jjc-change[data-change="${id}"]`;
+const text = (page, sel, want) => page.waitForFunction(([s, w]) => document.querySelector(s)?.textContent.includes(w), [sel, want]);
+
+describe.skipIf(!ready)("the commit review", () => {
+  test("marks by key and by button, walks to what is left, and shows progress in the panel", async () => {
+    const { ui, page, r } = await boot();
+    try {
+      await text(page, ".cr .rv-where", "0 of 2 reviewed");
+      expect(await page.locator(".cr .rv-hunk").count()).toBe(3);
+      await text(page, ".cr .cm-content", "Binary file");
+      await page.locator(".cr .cm-content").focus();
+      await page.keyboard.press("Alt+Enter");
+      await text(page, ".cr .rv-row", "1 of 2 parts");
+      expect(r.edits.at(-1)).toEqual({ op: "mark", commit: "c1", files: [{ path: "src/one.js", units: [0] }] });
+      // The caret moved to the next hunk, so the same key finishes the file.
+      await page.keyboard.press("Alt+Enter");
+      await text(page, ".cr .rv-where", "1 of 2 reviewed");
+      await text(page, `${row(TWO)} .jjc-hint.read`, "1/2");
+      await page.getByRole("button", { name: "Only what's left" }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".cr .rv-hunk").length === 1);
+      await page.locator(".cr .rv-file").getByRole("button", { name: "Mark file" }).click();
+      await text(page, ".cr .rv-empty", "Everything here is reviewed.");
+      expect(await page.locator(".cr .rv-empty").isVisible()).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a note sits under its line, is copied as a prompt, and resolves", async () => {
+    const { ui, page, r } = await boot();
+    try {
+      await page.waitForSelector(".cr .rv-hunk");
+      await page.evaluate(() => {
+        navigator.clipboard ??= {};
+        Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t) => { window.copied = t; } }, configurable: true });
+      });
+      await page.locator(".cr .cm-content").focus();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown"); // "+now", line 2 of the new file
+      await page.keyboard.press("n");
+      const box = page.getByRole("textbox", { name: "Note", exact: true });
+      await box.fill("Why now?");
+      expect(await page.locator(".confirm-modal .cr-quote").textContent()).toBe("now");
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await text(page, ".cr .cr-note", "Why now?");
+      expect(r.edits.at(-1)).toEqual({ op: "note", commit: "c1", path: "src/one.js", side: "new", line: 2, body: "Why now?" });
+      const under = await page.evaluate(() => document.querySelector(".cr .cr-note").previousElementSibling?.textContent);
+      expect(under).toBe("now");
+      await text(page, `${row(TWO)} .jjc-hint.read`, "1 note");
+      await page.getByRole("button", { name: "Copy notes for Claude" }).click();
+      await page.waitForFunction(() => window.copied);
+      expect(await page.evaluate(() => window.copied)).toContain(`conch review notes -r ${TWO}`);
+      await page.locator(".cr .cr-note").getByRole("button", { name: "Resolve" }).click();
+      await text(page, ".cr .cr-row", "Resolved by you");
+      expect(await page.getByRole("button", { name: "Copy notes for Claude" }).isVisible()).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a commit that moved shows its new version and marks nothing", async () => {
+    const { ui, page, r, status } = await boot();
+    try {
+      await page.waitForSelector(".cr .rv-hunk");
+      r.commit = "c2";
+      r.files[0].units[1] = hunk("b2", 30, [" x", "+edited since"]);
+      await page.locator(".cr .cm-content").focus();
+      await page.keyboard.press("Alt+Enter");
+      await text(page, ".cr .cm-content", "edited since");
+      await page.getByText(MOVED).first().waitFor();
+      expect(r.marks).toEqual({});
+      // An agent's mark arrives with the status watch, labelled.
+      r.marks["logo.png#0"] = "agent";
+      status("2");
+      await text(page, ".cr .rv-where", "1 of 2 reviewed (1 by an agent)");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("an older server gives a plain message", async () => {
+    const { ui, page } = await boot({ old: true });
+    try {
+      await text(page, ".cr .rv-empty", "older than this Conch");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+});

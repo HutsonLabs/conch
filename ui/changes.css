@@ -19,6 +19,8 @@ html body #sidebar:is([data-access="jj"], [data-access="read-only"], [data-acces
 .jjc-err { color: var(--red); font-size: 0.75rem; padding: 0.25rem 0.5rem; white-space: pre-wrap; }
 .jjc-err.quiet { color: var(--ctp-overlay1); }
 .jjc-hint { flex: none; font-size: 0.6875rem; color: var(--ctp-overlay1); }
+.jjc-hint.read { font-variant-numeric: tabular-nums; }
+.jjc-hint.read.done { color: var(--green); }
 .jjc-hint.in { color: var(--ctp-blue); }
 .jjc-hint.conflict { color: var(--ctp-peach); }
 

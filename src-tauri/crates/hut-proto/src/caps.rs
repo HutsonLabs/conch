@@ -299,6 +299,10 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("jj_changes", On(Git)),
     read("jj_change_diff", On(Git)),
     mutation("jj_change", On(Git)),
+    // Commit review (hut_core::review): a commit's hunks with their marks
+    // and notes, and one edit of them (`edit.op`).
+    read("jj_review", On(Git)),
+    mutation("jj_review_edit", On(Git)),
     // Landing a jj workspace (`.worktrees/<name>`) on the bookmark its
     // breadcrumb picks (hut_core::land): what it lands on, choosing that,
     // and the land itself (by hand, or as its agent goes idle).

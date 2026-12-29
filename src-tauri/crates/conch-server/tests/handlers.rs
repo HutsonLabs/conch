@@ -258,6 +258,11 @@ fn change(r: &Path, rev: &str) -> String {
     sh(r, &format!("jj --ignore-working-copy log -r {rev} --no-graph -T change_id")).trim().to_string()
 }
 
+/// The commit id of `rev`.
+fn commit(r: &Path, rev: &str) -> String {
+    sh(r, &format!("jj --ignore-working-copy log -r '{rev}' --no-graph -T commit_id")).trim().to_string()
+}
+
 /// A case for every command the cap table routes to fs, search or git.
 /// Each succeeds on the seeded repo; mutations are checked on the host.
 fn cases() -> Vec<Case> {
@@ -382,6 +387,20 @@ fn cases() -> Vec<Case> {
         .setup(JJ_STACK)
         .needs_jj()
         .check(|r, _| assert_eq!(sh(r, "jj --ignore-working-copy log -r @- --no-graph -T description").trim(), "both")),
+        case("jj_review", |r| json!({ "path": p(r), "change": change(r, "@-") })).setup(JJ_STACK).needs_jj().check(|r, v| {
+            assert_eq!(v["commit"].as_str(), Some(commit(r, "@-").as_str()), "{v}");
+            assert_eq!((v["files"][0]["path"].as_str(), v["files"][0]["units"][0]["lines"][0].as_str()), (Some("2.txt"), Some("+two")), "{v}");
+        }),
+        case("jj_review_edit", |r| {
+            let edit = json!({ "op": "mark", "commit": commit(r, "@-"), "files": [{ "path": "2.txt" }] });
+            json!({ "path": p(r), "change": change(r, "@-"), "edit": edit })
+        })
+        .setup(JJ_STACK)
+        .needs_jj()
+        .check(|_, v| {
+            assert_eq!(v["summary"], json!({ "reviewed": 1, "total": 1, "byAgent": 0, "notes": 0 }), "{v}");
+            assert_eq!(v["files"][0]["units"][0]["mark"], "you", "{v}");
+        }),
         case("jj_land_info", |r| json!({ "path": p(&r.join(".worktrees/w")) }))
             .setup(JJ_WORKSPACE)
             .needs_jj()

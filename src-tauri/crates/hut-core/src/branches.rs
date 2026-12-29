@@ -694,6 +694,7 @@ mod tests {
             conflicts: vec![],
             bookmarks: bookmarks.iter().map(|b| b.to_string()).collect(),
             pushed: false,
+            review: None,
         }
     }
 

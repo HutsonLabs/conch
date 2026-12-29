@@ -61,6 +61,8 @@
 //   `/detach` and a host's new-agent launch work where only conch-server's
 //   `conch` is on PATH (every Conch pane: hold puts ~/.conch/bin first). The
 //   app's own `conch` keeps its own `agent` (cli.rs) and forwards the rest.
+// - `conch review …` (likewise no ctl.sock request): the marks and notes on a
+//   commit of the repo in the current directory (review_cli.rs).
 // - `conch mod link <mod>` (likewise no ctl.sock request, and hidden): a
 //   Claude Code mod's line to Conch's own chrome, held open while its
 //   session runs (mods.rs). `conch panes --json`'s `mods: 1`, beside `here`,
@@ -1001,6 +1003,12 @@ enum Verb {
         #[arg(long)]
         json: bool,
     },
+    /// The review of a commit in this directory's jj repo: read the notes left
+    /// on its lines and resolve them, leave notes, mark mechanical edits.
+    Review {
+        #[command(subcommand)]
+        verb: crate::review_cli::ReviewVerb,
+    },
     /// A Claude Code mod's line to Conch's own chrome (mods.rs). Hidden: only
     /// the mods run it, once `conch panes --json` says `mods` of their pane.
     #[command(hide = true)]
@@ -1223,7 +1231,7 @@ pub fn main_from(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 }
 
 /// Whether `name` is one of `th`'s verbs (split, send, read, wait, status,
-/// panes, api): what the app's `conch` hands to [`th_status`] rather than
+/// panes, review, api): what the app's `conch` hands to [`th_status`] rather than
 /// its own CLI, read off the parser so a new verb can't be left out.
 pub fn is_verb(name: &str) -> bool {
     use clap::CommandFactory;
@@ -1340,6 +1348,10 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
                 let mut v = call(PANES, json!({}))?;
                 mark_here(&mut v, &holders::ancestry(std::process::id()));
                 Ok(Some(if json { v.to_string() } else { panes_table(&v) }))
+            }
+            Verb::Review { verb } => {
+                let cwd = std::env::current_dir().map_err(|e| failed(e.to_string()))?;
+                crate::review_cli::run(&cwd, verb).map_err(|e| failed(e.to_string()))
             }
             Verb::Mod { verb: ModVerb::Link { name, job } } => {
                 crate::mods::link(&holders, &name, job.as_deref(), std::io::stdin(), std::io::stdout())

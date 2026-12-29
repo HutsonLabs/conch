@@ -662,7 +662,7 @@ fn compute_snapshot(root: &str) -> serde_json::Value {
         "vcs": backend.name(),
         "access": hut_core::vcs::access(std::path::Path::new(root)).name(),
         "jjReady": hut_core::vcs::jj_available(),
-        "jjOp": hut_core::vcs::op_token(std::path::Path::new(root)),
+        "jjOp": hut_core::review::op_token(std::path::Path::new(root)),
     })
 }
 
@@ -1831,6 +1831,26 @@ pub fn jj_change(
 ) -> Result<String, String> {
     crate::remote::local_only(conn.as_ref())?;
     core(hut_core::changes::act(std::path::Path::new(&path), &action))
+}
+
+/// One commit's review (hut_core::review): its hunks with who marked them,
+/// and the notes on it.
+#[tauri::command(async)]
+pub fn jj_review(path: String, change: String, conn: Option<SshConn>) -> Result<hut_core::review::Review, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::review::view(std::path::Path::new(&path), &change))
+}
+
+/// One edit of a review: marks, notes. What the app marks is yours.
+#[tauri::command(async)]
+pub fn jj_review_edit(
+    path: String,
+    change: String,
+    edit: hut_core::review::Edit,
+    conn: Option<SshConn>,
+) -> Result<hut_core::review::Review, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::review::edit(std::path::Path::new(&path), &change, &edit, hut_core::review::Owner::You))
 }
 
 /// A jj workspace's land settings (hut_core::land::info): where it lands,
