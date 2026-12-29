@@ -810,7 +810,7 @@ class SettingsModal {
     this.panel.focus();
     this.traceView();
 
-    // The Gogh catalog (ui/themes/gogh.json, ~80 KB gzipped) loads now, not at
+    // The Gogh catalog (ui/themes/gogh.json) loads now, not at
     // boot: the theme cards fill in when it lands, and a search typed before
     // then is asked again, so a theme name can find the theme row.
     loadCatalog()

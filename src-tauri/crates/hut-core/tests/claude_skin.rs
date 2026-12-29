@@ -193,7 +193,7 @@ fn every_catalog_theme_maps_readably() {
     let rows: Vec<Vec<String>> =
         serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../ui/themes/gogh.json")).unwrap())
             .unwrap();
-    assert!(rows.len() > 1000);
+    assert_eq!(rows.len(), 57);
     let mut omitted = 0;
     for row in &rows {
         let row: Vec<&str> = row.iter().map(String::as_str).collect();
@@ -206,6 +206,27 @@ fn every_catalog_theme_maps_readably() {
         }
     }
     assert!(omitted > 0, "the catalog has low-contrast themes to fall back on");
+}
+
+/// Gogh themes Conch no longer ships, whose text can't hold 3:1. Whoever
+/// chose one keeps it, so they must still map.
+#[test]
+fn unreadable_text_is_left_to_the_base() {
+    let rows: [&[&str]; 3] = [
+        &["Aperture Science", "d", "", "6f3d00", "a66900", "a66900", "a66900", "a66900", "a66900", "a66900", "a66900", "a66900",
+          "a66900", "a66900", "a66900", "a66900", "a66900", "a66900", "a66900", "a66900", "a66900", "a66900"],
+        &["base16-icy", "d", "", "021012", "095b67", "16c2d9", "021012", "16c2d9", "4dd0e1", "80deea", "00bcd4", "00adc1",
+          "26c6d6", "095b67", "052e34", "b3ebf2", "4dd0e1", "80deea", "00bcd4", "00adc1", "26c6d6", "0c7c7c"],
+        &["Bluish", "d", "", "2c3640", "297dd3", "297dd3", "0b0b0c", "377fc4", "2691e7", "2090c1", "2c5e87", "436280",
+          "547aa2", "536679", "23272c", "66a5cc", "59b0f2", "4bb0d3", "487092", "50829e", "658795", "4d676b"],
+    ];
+    for row in rows {
+        let src = gogh(row);
+        assert!(contrast_hex(&src.foreground, &src.background) < 3.0, "{}", src.name);
+        let t = claude_skin::skin(&src, None).unwrap();
+        check_readable(&src, &t);
+        assert!(t["overrides"].get("text").is_none(), "{}: unreadable text is left to the base", src.name);
+    }
 }
 
 #[test]

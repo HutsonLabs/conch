@@ -220,7 +220,8 @@ Revisit libghostty if this ever moves to a fully native (non-webview) shell.
   (xterm.js and its addons, a prebuilt CodeMirror 6 bundle, bpmn-js, the
   Catppuccin icon set, and excali-rust's drawing editor — each with its own
   README or source record naming the version and the refresh command), and
-  `themes/gogh.json`, Gogh's terminal themes (`node scripts/sync-gogh.mjs`).
+  `themes/gogh.json`, the Gogh terminal themes picked in `scripts/sync-gogh.mjs`
+  (run it with node to refresh them).
   No package manager, no bundler, no node_modules — Tauri's API comes in via
   `withGlobalTauri` (`window.__TAURI__`). To upgrade xterm, replace the files
   in `ui/vendor/xterm/` with the `lib/*.js` + `css/xterm.css` from the new

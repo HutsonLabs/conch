@@ -8,8 +8,10 @@ import {
   FAMILIES, countLabel, familyOf, filterThemes, hueFamily, previewGate, themeFamily, themeMatches, toggleFamily,
 } from "../src/themePicker.js";
 
+import { GOGH_ROWS } from "./support/goghRows.js";
+
 const catalog = JSON.parse(readFileSync(new URL("../themes/gogh.json", import.meta.url), "utf8")).map(fromGogh);
-const named = (n) => catalog.find((s) => s.name === n);
+const named = (n) => [...catalog, ...GOGH_ROWS.map(fromGogh)].find((s) => s.name === n);
 const src = (background, foreground = "#e0e0e0", extra = {}) =>
   ({ id: "t", name: "T", variant: "dark", background, foreground, cursor: foreground, ansi: [], ...extra });
 
@@ -40,21 +42,16 @@ describe("themeFamily", () => {
       Dracula: "purple", "Rose Pine": "purple", "Catppuccin Mocha": "purple", "Synthwave 84": "purple",
       "Gruvbox Dark": "brown", "Gruvbox Light": "brown", "Solarized Light": "brown",
       "Github Light": "neutral", "Monokai Pro": "neutral", Material: "neutral",
-      "Green Phosphor CRT": "green", "Red Alert": "red",
+      "Green Phosphor CRT": "green", "Red Alert": "red", "Aperture Science": "orange",
     };
     const got = Object.fromEntries(Object.keys(want).map((n) => [n, themeFamily(named(n))]));
     expect(got).toEqual(want);
+    expect(new Set(Object.values(got))).toEqual(new Set(FAMILIES.map((f) => f.id))); // no family goes untested
   });
 
-  test("every catalog theme gets a known family, and every family has themes", () => {
+  test("every catalog theme gets a known family", () => {
     const ids = new Set(FAMILIES.map((f) => f.id));
-    const counts = {};
-    for (const s of catalog) {
-      const f = themeFamily(s);
-      expect(ids.has(f)).toBe(true);
-      counts[f] = (counts[f] ?? 0) + 1;
-    }
-    for (const f of ids) expect(counts[f]).toBeGreaterThan(5);
+    for (const s of catalog) expect(ids.has(themeFamily(s))).toBe(true);
   });
 
   test("hue buckets: red wraps past 360, cyan goes with blue", () => {

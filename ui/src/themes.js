@@ -11,11 +11,12 @@
 // setProperty pass plus a "theme-changed" event for the canvas surfaces.
 //
 // One theme is built in: Default (Neutral Dark's greys with real brights and
-// a violet accent). The rest are Gogh's 1,250 (https://github.com/Gogh-Co/Gogh,
-// MIT; scripts/sync-gogh.mjs pins the commit), shipped as ui/themes/gogh.json
+// a violet accent). The rest are a short pick of Gogh's (https://github.com/Gogh-Co/Gogh,
+// MIT; scripts/sync-gogh.mjs lists them and pins the commit), ui/themes/gogh.json,
 // and loaded only when the picker opens (loadCatalog). The setting stores the
 // chosen theme's id and its source (settings.js themeSource), so startup
-// never loads the catalog and an upstream rename can't strand anyone.
+// never loads the catalog, and neither an upstream rename nor a theme dropped
+// from the pick strands anyone.
 //
 // Pure at import (no DOM until applyTheme, no fetch until loadCatalog) so bun
 // can test the derivation directly. The palette and semantic tokens come out
@@ -262,7 +263,7 @@ export const autoAccent = (src) =>
   src.accent ?? (contrast(src.ansi[4], src.background) >= 3 ? src.ansi[4] : src.ansi[12]);
 
 /// The colors a picker card draws for a source without deriving the whole
-/// theme (1,250 cards): the base, the accent, green, text and blue.
+/// theme: the base, the accent, green, text and blue.
 export const cardColors = (src) => ({
   base: src.background, accent: autoAccent(src), green: src.ansi[2], text: src.foreground, blue: src.ansi[4],
 });
@@ -318,8 +319,8 @@ export function resolveTheme(id, source = null) {
 
 // The four hand-made Catppuccin palettes left with 26.10's themes; anyone on
 // one moves to Gogh's port of the same flavour. Their rows are embedded (and
-// pinned against ui/themes/gogh.json by themes.test.js) so the migration needs
-// no catalog at boot.
+// pinned by themes.test.js) so the migration needs no catalog at boot; of the
+// four, Latte and Mocha are still in ui/themes/gogh.json.
 export const LEGACY_CATPPUCCIN = {
   "catppuccin-frappe": ["Catppuccin Frappe", "d", "Catppuccin", "303446", "c6d0f5", "f2d5cf", "51576d", "e78284", "a6d189", "e5c890", "8caaee", "f4b8e4", "81c8be", "a5adce", "626880", "e67172", "8ec772", "d9ba73", "7b9ef0", "f2a4db", "5abfb5", "b5bfe2"],
   "catppuccin-latte": ["Catppuccin Latte", "l", "Catppuccin", "eff1f5", "4c4f69", "dc8a78", "5c5f77", "d20f39", "40a02b", "df8e1d", "1e66f5", "ea76cb", "179299", "acb0be", "6c6f85", "de293e", "49af3d", "eea02d", "456eff", "fe85d8", "2d9fa8", "bcc0cc"],
@@ -347,7 +348,7 @@ const CATALOG_URL = new URL("../themes/gogh.json", import.meta.url);
 let catalog = null; // the fetch, once asked
 let loaded = null; // its answer, once it lands
 
-/// Every Gogh theme as a source, A–Z — fetched the first time something asks
+/// Every shipped Gogh theme as a source, A–Z — fetched the first time something asks
 /// (the settings modal opening), then kept. A failed fetch is forgotten so
 /// the next ask retries.
 export function loadCatalog() {

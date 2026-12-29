@@ -675,13 +675,13 @@ test("there is no footer: Done sits in the header, and the resets only in the �
 
 // ---- controls -----------------------------------------------------------------
 
-test("the theme is a grid of cards — Default, then every Gogh theme — that switch it", async () => {
+test("the theme is a grid of cards — Default, then the Gogh themes — that switch it", async () => {
   const { loadCatalog } = await import("../src/themes.js");
   await withModalAsync("appearance", async () => {
     await loadCatalog();
     await settle();
     const cards = openPane().querySelectorAll(".settings-theme");
-    expect(cards.length).toBe(1251);
+    expect(cards.length).toBe(58);
     expect(cards[0].dataset.theme).toBe("default");
     expect(cards[0].title).toBe("Default");
     expect(cards[0].getAttribute("aria-checked")).toBe("true");
@@ -714,20 +714,23 @@ test("the theme grid has its own search, light/dark and family chips, a count an
     const shown = () => wrap.querySelectorAll(".settings-theme").filter((c) => !c.hidden).map((c) => c.dataset.theme);
     const chip = (id) => wrap.querySelectorAll(".settings-themes-chip").find((b) => b.dataset.family === id);
     const variant = (v) => wrap.querySelectorAll(".settings-seg-btn").find((b) => b.dataset.value === v);
-    expect(count()).toBe("1,251 themes");
-    // One tab stop for 1,251 cards: the kept one.
+    expect(count()).toBe("58 themes");
+    // One tab stop for 58 cards: the kept one.
     expect(wrap.querySelectorAll(".settings-theme").filter((c) => c.tabIndex === 0).map((c) => c.dataset.theme)).toEqual(["default"]);
 
-    box.value = "gruvbox";
+    box.value = "ar";
     fire(box, "input");
-    expect(shown().length).toBeGreaterThan(10);
-    expect(shown().every((id) => id.startsWith("gogh:gruvbox"))).toBe(true);
-    expect(count()).toMatch(/^\d+ of 1,251 themes$/);
+    expect(shown()).toEqual([
+      "gogh:aizen-dark", "gogh:astrodark", "gogh:atlas-ragnarok", "gogh:clear-dark", "gogh:datum-dark",
+      "gogh:default-dark", "gogh:jetbrains-islands-dark", "gogh:monospace-dark", "gogh:ocean-dark",
+      "gogh:one-dark", "gogh:solarized-light", "gogh:tokyo-city-terminal-dark", "gogh:tokyo-night-terminal-dark",
+      "gogh:ultra-dark", "gogh:zenbones-dark",
+    ]);
+    expect(count()).toBe("15 of 58 themes");
 
     variant("light").click();
     expect(variant("light").getAttribute("aria-checked")).toBe("true");
-    expect(shown()).toContain("gogh:gruvbox-light");
-    expect(shown()).not.toContain("gogh:gruvbox-dark");
+    expect(shown()).toEqual(["gogh:solarized-light"]);
 
     // Families: plain dots, named for screen readers and the tooltip.
     expect(chip("brown").textContent).toBe("");
@@ -735,24 +738,24 @@ test("the theme grid has its own search, light/dark and family chips, a count an
     expect(chip("brown").title).toBe("Brown & beige");
     expect(chip("all").textContent).toBe("");
     expect(chip("all").getAttribute("aria-label")).toBe("All colors");
-    // Gruvbox's beige.
+    // Solarized's beige.
     chip("brown").click();
     expect(chip("brown").getAttribute("aria-pressed")).toBe("true");
     expect(chip("all").getAttribute("aria-pressed")).toBe("false");
-    expect(shown()).toContain("gogh:gruvbox-light");
+    expect(shown()).toContain("gogh:solarized-light");
     const brownOnly = shown().length;
     // Multi-select: blue joins brown (any of them), it doesn't replace it.
     chip("blue").click();
     expect(chip("brown").getAttribute("aria-pressed")).toBe("true");
     expect(chip("blue").getAttribute("aria-pressed")).toBe("true");
-    expect(shown()).toContain("gogh:gruvbox-light");
+    expect(shown()).toContain("gogh:solarized-light");
     expect(shown().length).toBeGreaterThanOrEqual(brownOnly);
-    // Brown off leaves blue alone: no Gruvbox.
+    // Brown off leaves blue alone: no Solarized.
     chip("brown").click();
     expect(chip("brown").getAttribute("aria-pressed")).toBe("false");
     expect(shown()).toEqual([]);
     expect(wrap.querySelector(".settings-themes-empty").hidden).toBe(false);
-    expect(wrap.querySelector(".settings-themes-empty").textContent).toContain("No themes match “gruvbox”.");
+    expect(wrap.querySelector(".settings-themes-empty").textContent).toContain("No themes match “ar”.");
     // The last dot off is all colors again.
     chip("blue").click();
     expect(chip("blue").getAttribute("aria-pressed")).toBe("false");
@@ -773,7 +776,7 @@ test("the theme grid has its own search, light/dark and family chips, a count an
     expect(box.value).toBe("");
     expect(chip("all").getAttribute("aria-pressed")).toBe("true");
     expect(chip("green").getAttribute("aria-pressed")).toBe("false");
-    expect(count()).toBe("1,251 themes");
+    expect(count()).toBe("58 themes");
     expect(variant("all").getAttribute("aria-checked")).toBe("true");
   });
 });
@@ -784,13 +787,13 @@ test("Esc in the theme search clears it; with nothing in it, Esc closes Settings
   const wrap = openPane().querySelector(".settings-themes-wrap");
   box.value = "nord";
   fire(box, "input");
-  expect(wrap.querySelector(".settings-themes-count").textContent).not.toMatch(/^1,251/);
+  expect(wrap.querySelector(".settings-themes-count").textContent).not.toBe("58 themes");
   box.dispatchEvent = (ev) => fire(box, ev.type);
   const esc = () => (docListeners.keydown ?? []).forEach((fn) =>
     fn({ key: "Escape", target: box, stopPropagation() {}, preventDefault() {} }));
   esc();
   expect(box.value).toBe("");
-  expect(wrap.querySelector(".settings-themes-count").textContent).toMatch(/^1,251 themes$/);
+  expect(wrap.querySelector(".settings-themes-count").textContent).toMatch(/^58 themes$/);
   expect(panel()).not.toBe(null);
   esc();
   expect(panel()).toBe(null);
@@ -800,18 +803,19 @@ test("the settings search matches theme names, and shows just those cards", asyn
   const { loadCatalog } = await import("../src/themes.js");
   await loadCatalog();
   await withModalAsync("appearance", async () => {
-    search().value = "gruv";
+    search().value = "night";
     fire(search(), "input");
     const wrap = results().querySelector(".settings-themes-wrap");
     expect(wrap).not.toBe(null);
     const names = wrap.querySelectorAll(".settings-theme").map((c) => c.dataset.theme);
-    expect(names.length).toBeGreaterThan(10);
-    expect(names.every((id) => id.startsWith("gogh:gruvbox"))).toBe(true);
-    expect(names).toContain("gogh:gruvbox-dark");
+    expect(names).toEqual([
+      "gogh:cherry-midnight", "gogh:grok-night", "gogh:midnight-haze", "gogh:nightfox",
+      "gogh:tokyo-night-terminal-dark", "gogh:tomorrow-night",
+    ]);
     // A word the row itself answers to keeps the whole grid.
     search().value = "theme";
     fire(search(), "input");
-    expect(results().querySelector(".settings-themes-wrap").querySelectorAll(".settings-theme")).toHaveLength(1251);
+    expect(results().querySelector(".settings-themes-wrap").querySelectorAll(".settings-theme")).toHaveLength(58);
   });
 });
 

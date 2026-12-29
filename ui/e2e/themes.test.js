@@ -2,7 +2,7 @@
 // what a fresh install paints, a stored Gogh theme paints from its stored
 // colors with no catalog fetch at boot, a retired id is migrated, and
 // Settings › Appearance ends with the Transparency slider over a scrolling
-// grid of every theme — a rested hover previews the whole app (a scroll
+// grid of the themes — a rested hover previews the whole app (a scroll
 // never does), a click keeps it, leaving the grid reverts, the grid's own
 // search, light/dark and color dots filter it, and the settings search finds
 // themes by name.
@@ -41,7 +41,7 @@ async function openAppearance(ui) {
   await ui.page.click("#settings-btn");
   await ui.page.waitForSelector(".settings-themes-wrap");
   // The catalog lands while the modal is up; the cards fill in behind it.
-  await ui.page.waitForFunction(() => document.querySelectorAll(".settings-theme").length === 1251);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".settings-theme").length === 58);
 }
 
 describe.skipIf(!ready)("themes", () => {
@@ -100,28 +100,28 @@ describe.skipIf(!ready)("themes", () => {
       expect(await p.$(".settings-preview")).toBe(null);
       // The grid scrolls in place rather than pushing the page.
       expect(await p.$eval(".settings-themes", (g) => g.scrollHeight > g.clientHeight * 3)).toBe(true);
-      const nord = '.settings-theme[data-theme="gogh:nord"]';
-      expect(await p.getAttribute(nord, "title")).toMatch(/^Nord — /);
-      await p.$eval(nord, (c) => c.scrollIntoView({ block: "center" }));
-      await p.hover(nord);
-      await p.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--ansi-4").trim() === "#81a1c1");
+      const night = '.settings-theme[data-theme="gogh:tomorrow-night"]';
+      expect(await p.getAttribute(night, "title")).toMatch(/^Tomorrow Night — /);
+      await p.$eval(night, (c) => c.scrollIntoView({ block: "center" }));
+      await p.hover(night);
+      await p.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--ansi-4").trim() === "#81a2be");
       expect(await ui.setting("theme")).toBe("default"); // previewed, not kept
       // Off the grid: back to the kept theme.
       await p.mouse.move(5, 5);
       await p.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() === "#b297d8");
       // A click keeps it.
-      await p.hover(nord);
-      await p.click(nord);
-      expect(await ui.setting("theme")).toBe("gogh:nord");
-      expect((await ui.setting("themeSource")).ansi[4]).toBe("#81a1c1");
-      expect(await p.getAttribute(nord, "aria-checked")).toBe("true");
+      await p.hover(night);
+      await p.click(night);
+      expect(await ui.setting("theme")).toBe("gogh:tomorrow-night");
+      expect((await ui.setting("themeSource")).ansi[4]).toBe("#81a2be");
+      expect(await p.getAttribute(night, "aria-checked")).toBe("true");
       await p.mouse.move(5, 5);
       await new Promise((r) => setTimeout(r, 100));
-      expect(await ui.token("--ansi-4")).toBe("#81a1c1");
+      expect(await ui.token("--ansi-4")).toBe("#81a2be");
       // Stored in the blob a reload reads.
       const blob = await p.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1")).settings);
-      expect(blob.theme).toBe("gogh:nord");
-      expect(blob.themeSource.id).toBe("gogh:nord");
+      expect(blob.theme).toBe("gogh:tomorrow-night");
+      expect(blob.themeSource.id).toBe("gogh:tomorrow-night");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -132,9 +132,9 @@ describe.skipIf(!ready)("themes", () => {
     const ui = await boot();
     try {
       await openAppearance(ui);
-      const gruv = '.settings-theme[data-theme="gogh:gruvbox-dark"]';
-      await ui.page.$eval(gruv, (c) => c.scrollIntoView({ block: "center" }));
-      await ui.page.hover(gruv);
+      const card = '.settings-theme[data-theme="gogh:kanagawa-dragon"]';
+      await ui.page.$eval(card, (c) => c.scrollIntoView({ block: "center" }));
+      await ui.page.hover(card);
       await ui.page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() !== "#b297d8");
       await ui.page.keyboard.press("Escape");
       await ui.page.waitForFunction(() => !document.querySelector(".settings-modal"));
@@ -188,32 +188,35 @@ describe.skipIf(!ready)("themes", () => {
       await openAppearance(ui);
       const p = ui.page;
       const shown = () => p.$$eval(".settings-theme", (cs) => cs.filter((c) => !c.hidden).map((c) => c.dataset.theme));
-      expect(await p.textContent(".settings-themes-count")).toBe("1,251 themes");
-      await p.fill(".settings-theme-search", "nord");
-      const nords = await shown();
-      expect(nords).toContain("gogh:nord");
-      expect(nords.every((id) => id.includes("nord"))).toBe(true);
-      expect(await p.textContent(".settings-themes-count")).toBe(`${nords.length} of 1,251 themes`);
+      expect(await p.textContent(".settings-themes-count")).toBe("58 themes");
+      await p.fill(".settings-theme-search", "ar");
+      expect(await shown()).toEqual([
+        "gogh:aizen-dark", "gogh:astrodark", "gogh:atlas-ragnarok", "gogh:clear-dark", "gogh:datum-dark",
+        "gogh:default-dark", "gogh:jetbrains-islands-dark", "gogh:monospace-dark", "gogh:ocean-dark",
+        "gogh:one-dark", "gogh:solarized-light", "gogh:tokyo-city-terminal-dark", "gogh:tokyo-night-terminal-dark",
+        "gogh:ultra-dark", "gogh:zenbones-dark",
+      ]);
+      expect(await p.textContent(".settings-themes-count")).toBe("15 of 58 themes");
       await p.click('.settings-themes-variant .settings-seg-btn[data-value="light"]');
-      expect((await shown()).every((id) => id !== "gogh:nord")).toBe(true);
+      expect(await shown()).toEqual(["gogh:solarized-light"]);
       await p.click('.settings-themes-variant .settings-seg-btn[data-value="dark"]');
-      await p.click('.settings-themes-chip[data-family="blue"]');
-      expect(await shown()).toContain("gogh:nord");
-      // Multi-select: red joins blue, Nord stays; blue off leaves red alone.
+      await p.click('.settings-themes-chip[data-family="neutral"]');
+      expect(await shown()).toContain("gogh:default-dark");
+      // Multi-select: red joins neutral, Default Dark stays; neutral off leaves red alone.
       await p.click('.settings-themes-chip[data-family="red"]');
-      expect(await shown()).toContain("gogh:nord");
-      await p.click('.settings-themes-chip[data-family="blue"]');
+      expect(await shown()).toContain("gogh:default-dark");
+      await p.click('.settings-themes-chip[data-family="neutral"]');
       expect(await shown()).toEqual([]);
       expect(await p.getAttribute('.settings-themes-chip[data-family="red"]', "aria-label")).toBe("Red & pink");
       expect(await p.textContent('.settings-themes-chip[data-family="red"]')).toBe("");
       expect(await p.isVisible(".settings-themes-empty")).toBe(true);
       await p.click(".settings-themes-clear");
-      expect(await p.textContent(".settings-themes-count")).toBe("1,251 themes");
+      expect(await p.textContent(".settings-themes-count")).toBe("58 themes");
       // ↓ from the box lands on the kept card; arrows walk; Enter keeps.
-      await p.fill(".settings-theme-search", "gruvbox dark");
+      await p.fill(".settings-theme-search", "dark");
       await p.press(".settings-theme-search", "ArrowDown");
       const first = await p.evaluate(() => document.activeElement.dataset.theme);
-      expect(first.startsWith("gogh:gruvbox")).toBe(true);
+      expect(first).toBe("gogh:aizen-dark");
       await p.keyboard.press("ArrowRight");
       const second = await p.evaluate(() => document.activeElement.dataset.theme);
       expect(second).not.toBe(first);
@@ -234,11 +237,13 @@ describe.skipIf(!ready)("themes", () => {
     const ui = await boot();
     try {
       await openAppearance(ui);
-      await ui.page.fill(".settings-search", "gruv");
+      await ui.page.fill(".settings-search", "night");
       await ui.page.waitForSelector(".settings-results .settings-theme");
       const ids = await ui.page.$$eval(".settings-results .settings-theme", (cs) => cs.map((c) => c.dataset.theme));
-      expect(ids.length).toBeGreaterThan(10);
-      expect(ids.every((id) => id.startsWith("gogh:gruvbox"))).toBe(true);
+      expect(ids).toEqual([
+        "gogh:cherry-midnight", "gogh:grok-night", "gogh:midnight-haze", "gogh:nightfox",
+        "gogh:tokyo-night-terminal-dark", "gogh:tomorrow-night",
+      ]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

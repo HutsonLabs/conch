@@ -153,7 +153,7 @@ describe.skipIf(!ready)("the iPhone's Settings tab", () => {
       await openAppearance(ui);
       // On the current theme's appearance: Dark, Default selected (ring + check + bold).
       expect(await ui.page.getAttribute('.m-sseg [data-appearance="dark"]', "aria-pressed")).toBe("true");
-      expect(await texts(ui, ".m-theme-name")).toEqual(["Default", "Catppuccin Mocha", "Dracula"]);
+      expect(await texts(ui, ".m-theme-name")).toEqual(["Default", "Catppuccin Mocha", "Afterglow"]);
       expect(await ui.page.getAttribute('.m-theme[data-theme="default"]', "aria-label")).toBe("Default, selected");
       expect(await ui.page.getAttribute('.m-theme[data-theme="default"]', "aria-pressed")).toBe("true");
       expect(await ui.page.textContent('[data-row="allThemes"] .m-sval')).toMatch(/^[\d,]+ dark$/);

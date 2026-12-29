@@ -9,7 +9,7 @@
 // (⌘F5). Anywhere that can't say — Linux, iOS, a browser — "auto" is off,
 // and "on" is the switch.
 //
-// Contrast. Any of 1,250 themes can put dim text on its background at 2:1;
+// Contrast. A theme can put dim text on its background at 2:1;
 // xterm's `minimumContrastRatio` lifts each cell's foreground until it
 // clears the ratio against its own background (1 = draw as the theme says).
 // 4.5 is WCAG AA for body text. The OS's Increase contrast

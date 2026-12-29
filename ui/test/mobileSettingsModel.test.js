@@ -4,6 +4,7 @@
 // stepper's bounds, the theme grid filtered by appearance, and the "more"
 // rows that open today's settings sections.
 import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   TERM_TEXT, clampTermText, stepTermText, termText, serverRow, deviceKeyGroup, MORE_ROWS,
   themeGrid, FEATURED, appearanceOf, settingsRoot, keyCount, aboutValue,
@@ -118,9 +119,9 @@ test("the theme grid: three themes of the appearance picked, the featured first,
   expect(light.totalLabel).toBe("4 light");
   // Every swatch is drawn from the theme's own colors.
   expect(light.themes[0].swatch).toEqual({ bg: LATTE.background, bars: [expect.any(String), LATTE.ansi[2], LATTE.ansi[4]] });
-  // Dark: Default leads.
+  // Dark: Default leads, the catalog's order fills in.
   const dark = themeGrid(SOURCES, { appearance: "dark", current: "default" });
-  expect(dark.themes.map((t) => t.name)).toEqual(["Default", "Catppuccin Mocha", "Dracula"]);
+  expect(dark.themes.map((t) => t.name)).toEqual(["Default", "Catppuccin Mocha", "Afterglow"]);
   expect(dark.totalLabel).toBe("5 dark");
   // The current theme, not featured, takes the last place.
   const nord = SOURCES.find((s) => s.name === "Nord");
@@ -130,6 +131,9 @@ test("the theme grid: three themes of the appearance picked, the featured first,
   // Without the catalog yet: what there is (Default).
   expect(themeGrid([DEFAULT_SOURCE], { appearance: "light", current: "default" }).themes).toEqual([]);
   expect(FEATURED.dark[0]).toBe("default");
+  // Every featured theme ships.
+  const shipped = JSON.parse(readFileSync(new URL("../themes/gogh.json", import.meta.url), "utf8")).map((r) => fromGogh(r).id);
+  for (const id of [...FEATURED.dark, ...FEATURED.light]) expect(["default", ...shipped]).toContain(id);
 });
 
 test("a theme card's VoiceOver label says which is selected", () => {

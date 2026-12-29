@@ -59,8 +59,8 @@ export const DEFAULTS = {
   // Appearance
   theme: "default", // a themes.js id: "default", or a Gogh theme's "gogh:<slug>"
   // The chosen theme's 19 colors (a themes.js source) beside its id, so boot
-  // paints a Gogh theme without loading the 1,250-theme catalog, and a theme
-  // Gogh later renames or drops still paints as it did. null for Default.
+  // paints a Gogh theme without loading the catalog, and a theme Gogh
+  // renames or Conch no longer ships still paints as it did. null for Default.
   themeSource: null,
   // Set once Omarchy's theme has been offered (omarchyTheme.js): the first
   // launch under Omarchy moves Default to it, and never again after, so a

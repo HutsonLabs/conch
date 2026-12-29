@@ -113,9 +113,10 @@ export function settingsRoot({ servers = [], device = "this iPhone", key = null,
 export const appearanceOf = (src) => (src?.variant === "light" ? "light" : "dark");
 
 /// The themes the grid leads with, per appearance (Gogh ids, themes.js
-/// fromGogh). There is no built-in light theme (Q30).
+/// fromGogh); the catalog's order fills the rest. There is no built-in light
+/// theme (Q30).
 export const FEATURED = Object.freeze({
-  dark: ["default", "gogh:catppuccin-mocha", "gogh:dracula"],
+  dark: ["default", "gogh:catppuccin-mocha"],
   light: ["gogh:catppuccin-latte", "gogh:solarized-light", "gogh:one-light"],
 });
 

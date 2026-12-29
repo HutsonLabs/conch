@@ -2,7 +2,7 @@
 // is unit-tested (ui/test/themePicker.test.js):
 //
 //   * themeFamily — a color family for every theme, computed from its colors
-//     rather than hand-labelled over 1,250 Gogh themes: the background's hue
+//     rather than hand-labelled per theme: the background's hue
 //     in OKLCH when the background is tinted, else the foreground's (Gruvbox's
 //     grey base under cream text reads brown), else neutral;
 //   * filterThemes — the quick search (name, as you type), Light/Dark and the
@@ -87,7 +87,7 @@ export function toggleFamily(selected, id) {
 
 export const filterThemes = (sources, filter) => sources.filter((s) => themeMatches(s, filter));
 
-/// "1,251 themes", "12 of 1,251 themes", "1 of 1,251 themes".
+/// "58 themes", "12 of 58 themes", "1 of 1,251 themes".
 export function countLabel(shown, total) {
   const n = (x) => x.toLocaleString("en-US");
   const noun = total === 1 ? "theme" : "themes";

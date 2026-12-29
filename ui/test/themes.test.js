@@ -34,6 +34,8 @@ import {
   luminance,
 } from "../src/themes.js";
 
+import { goghRow, GOGH_ROWS } from "./support/goghRows.js";
+
 const CATALOG = JSON.parse(readFileSync(new URL("../themes/gogh.json", import.meta.url), "utf8"));
 const def = resolveTheme(DEFAULT_THEME_ID);
 
@@ -91,7 +93,7 @@ describe("registry", () => {
     expect(resolveTheme("no-such-theme").id).toBe(DEFAULT_THEME_ID);
     expect(resolveTheme("imported:x").id).toBe(DEFAULT_THEME_ID);
     expect(resolveTheme("gogh:nord").id).toBe(DEFAULT_THEME_ID);
-    const nord = fromGogh(CATALOG.find((r) => r[0] === "Nord"));
+    const nord = fromGogh(goghRow("Nord")); // no longer shipped: its stored colors are enough
     expect(resolveTheme("gogh:nord", nord).id).toBe("gogh:nord");
     expect(resolveTheme("gogh:dracula", nord).id).toBe(DEFAULT_THEME_ID); // a source for another id
     expect(resolveTheme("gogh:nord", { ...nord, ansi: nord.ansi.slice(1) }).id).toBe(DEFAULT_THEME_ID);
@@ -149,8 +151,7 @@ describe("Default", () => {
 });
 
 describe("the Gogh catalog (ui/themes/gogh.json)", () => {
-  test("is every Gogh theme as a compact row, A–Z", () => {
-    expect(CATALOG.length).toBe(1250);
+  test("is Conch's picks as compact rows, A–Z", () => {
     for (const row of CATALOG) {
       expect(row).toHaveLength(22);
       const [name, v, author, ...colors] = row;
@@ -160,6 +161,16 @@ describe("the Gogh catalog (ui/themes/gogh.json)", () => {
       for (const c of colors) expect([name, c]).toEqual([name, expect.stringMatching(/^[0-9a-f]{6}$/)]);
     }
     const names = CATALOG.map((r) => r[0]);
+    expect(names).toEqual([
+      "Afterglow", "Aizen Dark", "Astrodark", "Atlas Ragnarok", "Berlin", "Black Metal", "Bloody", "Bogota",
+      "Calamity", "Catppuccin Latte", "Catppuccin Mocha", "Cherry Midnight", "Clear Dark", "datum (dark)",
+      "Default Dark", "Dot Gov", "Duskfox", "Eclipse", "Firewatch", "Grok Night", "Hybrid Lost", "Jellybeans",
+      "JetBrains Islands Dark", "Kanagawa Dragon", "Kanso Ink", "Lucy", "Midnight Haze", "Monospace Dark",
+      "Nachtschicht", "Neutron", "Nightfox", "Noche", "Ocean Dark", "One Dark", "One Light", "Oxblood", "Phd",
+      "Rouge 2", "Shel", "Solarized Light", "Spacegray", "Subliminal", "Substrata", "Terafox", "Tinta",
+      "Tokyo City Terminal Dark", "Tokyo Night Terminal Dark", "Tomorrow Night", "Ultra Dark", "Vague", "Venom",
+      "Whimsy", "Wizzy Bright", "Wombat", "Yesterday", "Yorumi Abyss", "Zenbones Dark",
+    ]);
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })));
   });
 
@@ -170,7 +181,7 @@ describe("the Gogh catalog (ui/themes/gogh.json)", () => {
   });
 
   test("every theme derives a complete token set, its ANSI verbatim", () => {
-    for (const row of CATALOG) {
+    for (const row of [...CATALOG, ...GOGH_ROWS]) {
       const src = fromGogh(row);
       expect(isSource(src)).toBe(true);
       const t = fromSource(src);
@@ -183,7 +194,7 @@ describe("the Gogh catalog (ui/themes/gogh.json)", () => {
 
   test("the accent is the theme's blue, or its bright blue when blue can't hold 3:1", () => {
     let brights = 0;
-    for (const row of CATALOG) {
+    for (const row of [...CATALOG, ...GOGH_ROWS]) {
       const src = fromGogh(row);
       const a = autoAccent(src);
       if (contrast(src.ansi[4], src.background) >= 3) expect(a).toBe(src.ansi[4]);
@@ -197,22 +208,28 @@ describe("the Gogh catalog (ui/themes/gogh.json)", () => {
   });
 
   test("the cards draw from the source alone", () => {
-    const src = fromGogh(CATALOG.find((r) => r[0] === "Gruvbox Dark"));
+    const src = fromGogh(goghRow("Gruvbox Dark"));
     expect(cardColors(src)).toEqual({
       base: src.background, accent: autoAccent(src), green: src.ansi[2], text: src.foreground, blue: src.ansi[4],
     });
   });
 
-  test("the four Catppuccin rows themes.js embeds for the migration match the catalog's", () => {
-    for (const row of Object.values(LEGACY_CATPPUCCIN)) {
-      expect(CATALOG.find((r) => r[0] === row[0])).toEqual(row);
-    }
+  test("the four Catppuccin rows themes.js embeds for the migration are Gogh's", () => {
+    // Latte and Mocha still ship; the other two are pinned here, verbatim.
+    const rows = [
+      CATALOG.find((r) => r[0] === "Catppuccin Latte"),
+      CATALOG.find((r) => r[0] === "Catppuccin Mocha"),
+      ["Catppuccin Macchiato", "d", "Catppuccin", "24273a", "cad3f5", "f4dbd6", "494d64", "ed8796", "a6da95", "eed49f", "8aadf4", "f5bde6", "8bd5ca", "a5adcb", "5b6078", "ec7486", "8ccf7f", "e1c682", "78a1f6", "f2a9dd", "63cbc0", "b8c0e0"],
+      ["Catppuccin Frappe", "d", "Catppuccin", "303446", "c6d0f5", "f2d5cf", "51576d", "e78284", "a6d189", "e5c890", "8caaee", "f4b8e4", "81c8be", "a5adce", "626880", "e67172", "8ec772", "d9ba73", "7b9ef0", "f2a4db", "5abfb5", "b5bfe2"],
+    ];
+    expect(Object.values(LEGACY_CATPPUCCIN)).toHaveLength(rows.length);
+    for (const row of rows) expect(LEGACY_CATPPUCCIN[slug(row[0])]).toEqual(row);
   });
 
   test("a name's slug drops accents and punctuation", () => {
     expect(slug("Catppuccin Frappé")).toBe("catppuccin-frappe");
     expect(slug("Tokyo Night (Storm)")).toBe("tokyo-night-storm");
-    expect(fromGogh(CATALOG.find((r) => r[0] === "TokyoNight")).id).toBe("gogh:tokyonight");
+    expect(fromGogh(goghRow("TokyoNight")).id).toBe("gogh:tokyonight");
   });
 });
 
@@ -231,7 +248,8 @@ describe("migrating retired theme ids", () => {
     ]) {
       const { theme, themeSource } = migrateThemeId(old);
       expect(theme).toBe(`gogh:${old}`);
-      expect(themeSource).toEqual(fromGogh(CATALOG.find((r) => r[0] === name)));
+      expect(themeSource).toEqual(fromGogh(LEGACY_CATPPUCCIN[old]));
+      expect(themeSource.name).toBe(name);
       const t = resolveTheme(theme, themeSource);
       expect([old, t.id, t.appearance]).toEqual([old, theme, appearance]);
     }
@@ -345,7 +363,7 @@ describe("state text tokens", () => {
 
   test("a sample of Gogh light themes, by name", () => {
     for (const name of SAMPLE) {
-      const row = CATALOG.find((r) => r[0] === name);
+      const row = CATALOG.find((r) => r[0] === name) ?? goghRow(name);
       expect([name, row?.[1]]).toEqual([name, "l"]);
       const t = fromSource(fromGogh(row));
       for (const s of Object.keys(STATES)) {

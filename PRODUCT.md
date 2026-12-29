@@ -136,7 +136,7 @@ Durable constraints — future design work must not violate these:
   in `index.html`'s `:root` (Catppuccin's slot names, kept as generic slots)
   is the single color identity across terminal, editor, and chrome. Default —
   Neutral Dark's greys with a violet accent — is the one built-in theme; every
-  other theme is one of Gogh's 1,250 (`ui/themes/gogh.json`, MIT), and
+  other theme is one of 57 picked from Gogh's (`ui/themes/gogh.json`, MIT), and
   `ui/src/themes.js` derives the whole token set from any theme's 19 colors,
   so every surface — the embedded diagram and drawing editors included —
   follows it rather than assuming a dark appearance. Chrome colors are
