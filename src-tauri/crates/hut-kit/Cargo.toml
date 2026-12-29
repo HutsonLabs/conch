@@ -2,7 +2,7 @@
 name = "hut-kit"
 # Lockstep with the app version; scripts/release.sh bumps it. `kit --version`
 # reports it.
-version = "261229.701.343"
+version = "261229.1956.349"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
