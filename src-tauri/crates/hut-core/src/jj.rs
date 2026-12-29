@@ -61,6 +61,61 @@ pub(crate) fn jj(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
     }
 }
 
+/// A file's exact content in `rev` (a revset), without a snapshot. `at`: in
+/// the repo as a [`Trial`] would leave it.
+pub(crate) fn file_bytes(path: &Path, rev: &str, file: &str, at: Option<&Trial>) -> Result<Vec<u8>, CoreError> {
+    let mut args = vec!["--ignore-working-copy"];
+    if let Some(t) = at {
+        args.extend(["--at-operation", &t.op]);
+    }
+    let fs = exact_file(file);
+    args.extend(["file", "show", "-r", rev, "--", &fs]);
+    let (bytes, o) = vcs::run_bytes(path, &args)?;
+    if o.success {
+        Ok(bytes)
+    } else {
+        Err(jj_error(&args, &o))
+    }
+}
+
+/// One file as a fileset, and nothing under it if it is a directory.
+pub(crate) fn exact_file(rel: &str) -> String {
+    format!("root-file:{}", quote(rel))
+}
+
+/// `--config` for a tool of Conch's own, for this one call: `program` run
+/// with `args` as the merge-tool's `kind` (`edit-args`, `merge-args`).
+pub(crate) fn tool_config(name: &str, program: &str, kind: &str, args: &[&str]) -> [String; 2] {
+    // JSON's strings and arrays of them are TOML's too.
+    let json = |v: serde_json::Value| v.to_string();
+    [
+        format!("merge-tools.{name}.program={}", json(program.into())),
+        format!("merge-tools.{name}.{kind}={}", json(args.into())),
+    ]
+}
+
+/// A private directory that goes away with this value.
+pub(crate) struct Stage(pub(crate) std::path::PathBuf);
+
+impl Stage {
+    pub(crate) fn new() -> Result<Stage, CoreError> {
+        use std::os::unix::fs::DirBuilderExt;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("conch-stage-{}-{nanos}-{n}", std::process::id()));
+        // `create` fails on a directory that is already there.
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        Ok(Stage(dir))
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// What a command would do ([`try_out`]).
 pub(crate) enum Tried {
     /// It changes nothing.

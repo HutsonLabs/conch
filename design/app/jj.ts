@@ -51,6 +51,14 @@ function edit(op: string, next: Change[]) {
   state = { op, stack: next };
 }
 
+/// What a split or a move takes and what it leaves, by file: the demo's files
+/// have no lines of their own, so a partly chosen one is on both sides.
+function chosen(files: File[], a: any): { take: File[]; leave: File[] } {
+  const picks: any[] = a.picks ?? a.files.map((path: string) => ({ path }));
+  const of = (f: File) => picks.find((p) => p.path === f.path);
+  return { take: files.filter(of), leave: files.filter((f) => !of(f) || of(f).units) };
+}
+
 function act(a: any): string {
   const s = state.stack.map((c) => ({ ...c, files: [...c.files] }));
   switch (a.op) {
@@ -74,16 +82,17 @@ function act(a: any): string {
     }
     case "move": {
       const [from, to] = [s[at(a.change)], s[at(a.into)]];
-      to.files = union(to.files, from.files.filter((f) => a.files.includes(f.path)));
-      from.files = from.files.filter((f) => !a.files.includes(f.path));
+      const { take, leave } = chosen(from.files, a);
+      to.files = union(to.files, take);
+      from.files = leave;
       edit("Moved files between commits", s);
-      return a.files.length === 1 ? `Moved ${a.files[0]}` : `Moved ${a.files.length} files`;
+      return "Moved";
     }
     case "split": {
       const i = at(a.change);
-      const files = s[i].files.filter((f) => a.files.includes(f.path));
-      s[i].files = s[i].files.filter((f) => !a.files.includes(f.path));
-      s.splice(i + 1, 0, { ...make(a.message), files });
+      const { take, leave } = chosen(s[i].files, a);
+      s[i].files = leave;
+      s.splice(i + 1, 0, { ...make(a.message), files: take });
       edit("Split a commit", s);
       return "Split";
     }

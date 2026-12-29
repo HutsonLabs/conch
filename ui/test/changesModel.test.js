@@ -51,9 +51,9 @@ describe("what a change can do", () => {
     expect(changeCan(s, 2).squash).toBe(false);
     expect(targetsFor(s, "at").map((c) => c.change)).toEqual(["b"]);
   });
-  test("a split needs two files, and one empty change has nothing to give", () => {
+  test("a split needs a file, and one empty change has nothing to give", () => {
     const s = line({ b: { files: [{ path: "1" }, { path: "2" }] }, c: { files: [], empty: true } });
-    expect([changeCan(s, 1).split, changeCan(s, 2).split, changeCan(s, 3).split]).toEqual([false, true, false]);
+    expect([changeCan(s, 1).split, changeCan(s, 2).split, changeCan(s, 3).split]).toEqual([false, true, true]);
     expect([changeCan(s, 1).move, changeCan(s, 1).absorb]).toEqual([false, false]);
     expect(changeCan([change("at", { current: true })], 0)).toMatchObject({ squash: false, squashInto: false, move: false, absorb: false, abandon: true });
   });

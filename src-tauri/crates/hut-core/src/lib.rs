@@ -38,6 +38,7 @@
 // `commit_diff` is one commit of a jj repo as hunks with fingerprints, and
 // `review` the marks and notes on them, kept under the app dir by change id.
 // `versions` is a commit's earlier versions, compared and put back.
+// `pick` splits off or moves some of a commit's files, hunks or lines.
 
 pub mod branches;
 pub mod changes;
@@ -67,6 +68,7 @@ pub mod layout;
 pub mod lsp;
 pub mod lsp_install;
 pub mod pane_io;
+pub mod pick;
 pub mod pty;
 pub mod repo;
 pub mod review;

@@ -19,6 +19,11 @@
 // never dropped because they moved: it turns `outdated`, or `lost` when the
 // commit no longer has the file.
 //
+// When a part of a commit moves to another (a split, a move, a squash), what
+// was marked and noted there is copied along ([`follow`]) and both keep it,
+// each naming the other as its twin: an Undo brings the first commit back
+// whole. Only the one where the line still is shows it.
+//
 // Reads never snapshot the working copy.
 
 use std::collections::BTreeMap;
@@ -63,6 +68,9 @@ struct Mark {
     commit: String,
     nth: usize,
     of: usize,
+    /// The commit (by change id) it was copied to or from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    twin: Option<String>,
     #[serde(flatten)]
     more: Map<String, Value>,
 }
@@ -97,9 +105,12 @@ struct Note {
     time: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resolved: Option<Resolved>,
-    /// Copied from the commit this one was split from.
+    /// The commit (by change id) with the same note, and whether this is the
+    /// copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    twin: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    carried: bool,
+    copy: bool,
     #[serde(flatten)]
     more: Map<String, Value>,
 }
@@ -382,7 +393,7 @@ fn marked_unit(m: &Mark, file: &FileDiff, commit: &str) -> Option<usize> {
     }
 }
 
-fn file_views(record: &Record, files: &[FileDiff], commit: &str) -> Vec<FileView> {
+fn file_views(record: &Record, files: &[FileDiff], commit: &str, twins: &Twins) -> Vec<FileView> {
     files
         .iter()
         .map(|f| {
@@ -391,6 +402,8 @@ fn file_views(record: &Record, files: &[FileDiff], commit: &str) -> Vec<FileView
             for m in record.marks.iter().filter(|m| m.path == f.path) {
                 match marked_unit(m, f, commit) {
                     Some(i) => marks[i] = Some(marks[i].map_or(m.owner, |o| o.min(m.owner))),
+                    // It went to another commit, not away.
+                    None if m.twin.as_deref().is_some_and(|t| twins.get(t).is_some()) => {}
                     None => changed = true,
                 }
             }
@@ -438,6 +451,7 @@ fn mark(record: &mut Record, files: &[FileDiff], commit: &str, owner: Owner, pic
                 commit: commit.to_string(),
                 nth,
                 of,
+                twin: None,
                 more: Map::new(),
             });
         }
@@ -515,14 +529,31 @@ fn place(n: &Note, files: &[FileDiff], commit: &str) -> (NoteState, usize, bool)
     }
 }
 
-fn note_views(record: &Record, files: &[FileDiff], commit: &str) -> Vec<NoteView> {
+/// Whether the twin of `n`, which stands at `state` here, is the one to
+/// show: it is still on its line and this isn't, or, both being off theirs,
+/// this is the copy.
+fn shown_by_twin(n: &Note, state: NoteState, twins: &Twins) -> bool {
+    let rank = |s: NoteState| match s {
+        NoteState::Open => 0,
+        NoteState::Outdated => 1,
+        _ => 2,
+    };
+    if state == NoteState::Open {
+        return false;
+    }
+    let Some(t) = n.twin.as_deref().and_then(|t| twins.get(t)) else { return false };
+    let Some(other) = t.record.notes.iter().find(|o| o.id == n.id) else { return false };
+    let there = rank(place(other, &t.files, &t.commit).0);
+    there < rank(state) || (there == rank(state) && n.copy)
+}
+
+fn note_views(record: &Record, files: &[FileDiff], commit: &str, twins: &Twins) -> Vec<NoteView> {
     record
         .notes
         .iter()
         .filter_map(|n| {
             let (state, line, placed) = place(n, files, commit);
-            // The commit this one was split from still has it.
-            if n.carried && state == NoteState::Lost {
+            if shown_by_twin(n, state, twins) {
                 return None;
             }
             Some(NoteView {
@@ -589,9 +620,101 @@ pub(crate) fn commit_of(root: &Path, id: &str) -> Result<Commit, CoreError> {
     }
 }
 
-fn build(c: &Commit, files: &[FileDiff], record: &Record, problem: Option<String>) -> Review {
-    let views = file_views(record, files, &c.commit);
-    let notes = note_views(record, files, &c.commit);
+/// Another commit a mark or a note was copied to or from, as it is now.
+struct Twin {
+    commit: String,
+    record: Record,
+    files: Arc<Vec<FileDiff>>,
+}
+
+/// The twins one answer needs, each read once.
+struct Twins<'a> {
+    root: &'a Path,
+    store: &'a Store,
+    read: std::cell::RefCell<BTreeMap<String, Option<std::rc::Rc<Twin>>>>,
+}
+
+impl<'a> Twins<'a> {
+    fn new(root: &'a Path, store: &'a Store) -> Twins<'a> {
+        Twins { root, store, read: Default::default() }
+    }
+
+    /// None when that commit is gone (undone, or squashed away).
+    fn get(&self, change: &str) -> Option<std::rc::Rc<Twin>> {
+        if let Some(t) = self.read.borrow().get(change) {
+            return t.clone();
+        }
+        let read = || {
+            let c = commit_of(self.root, change).ok()?;
+            let Loaded::Record(record) = self.store.load(change) else { return None };
+            let files = commit_diff::of_commit(self.root, &c.commit).ok()?;
+            Some(std::rc::Rc::new(Twin { commit: c.commit, record, files }))
+        };
+        let t = read();
+        self.read.borrow_mut().insert(change.to_string(), t.clone());
+        t
+    }
+}
+
+/// Copy the marks and notes whose lines moved from commit `from` to commit
+/// `to` (change ids) along with them; all the notes, when `from` is gone.
+/// Best effort: the move itself is done, and a review can't fail it.
+pub(crate) fn follow(root: &Path, from: &str, to: &str) {
+    if let Ok(home) = home() {
+        let _ = follow_at(&home, root, from, to);
+    }
+}
+
+fn follow_at(home: &Path, root: &Path, from: &str, to: &str) -> Result<(), CoreError> {
+    let store = Store::of(home, root)?;
+    if !store.file(from).is_file() {
+        return Ok(());
+    }
+    let into = commit_of(root, to)?;
+    let there = commit_diff::of_commit(root, &into.commit)?;
+    let here = match commit_of(root, from) {
+        Ok(c) => Some((commit_diff::of_commit(root, &c.commit)?, c.commit)),
+        Err(CoreError::Refused(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let on = |m: &Mark, files: &[FileDiff], commit: &str| files.iter().any(|f| marked_unit(m, f, commit).is_some());
+    let open = |n: &Note, files: &[FileDiff], commit: &str| place(n, files, commit).0 == NoteState::Open;
+    let ((marks, notes), _) = store.update(from, |r| {
+        let (mut marks, mut notes) = (Vec::new(), Vec::new());
+        for m in &mut r.marks {
+            if on(m, &there, &into.commit) && !here.as_ref().is_some_and(|(f, c)| on(m, f, c)) {
+                marks.push(Mark { twin: Some(from.to_string()), ..m.clone() });
+                m.twin = Some(to.to_string());
+            }
+        }
+        for n in &mut r.notes {
+            if here.as_ref().is_none_or(|(f, c)| !open(n, f, c) && open(n, &there, &into.commit)) {
+                notes.push(Note { twin: Some(from.to_string()), copy: true, ..n.clone() });
+                n.twin = Some(to.to_string());
+            }
+        }
+        Ok((marks, notes))
+    })?;
+    if marks.is_empty() && notes.is_empty() {
+        return Ok(());
+    }
+    store.update(to, |r| {
+        for m in marks {
+            let same = |o: &Mark| o.owner == m.owner && o.path == m.path && o.unit == m.unit;
+            if !r.marks.iter().any(same) {
+                r.marks.push(m);
+            }
+        }
+        r.notes.retain(|o| !notes.iter().any(|n| n.id == o.id));
+        r.notes.extend(notes);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn build(c: &Commit, files: &[FileDiff], record: &Record, problem: Option<String>, twins: &Twins) -> Review {
+    let views = file_views(record, files, &c.commit, twins);
+    let notes = note_views(record, files, &c.commit, twins);
     let summary = Summary {
         reviewed: views.iter().filter(|f| f.reviewed).count(),
         total: views.len(),
@@ -621,8 +744,9 @@ fn view_at(home: &Path, path: &Path, change: &str) -> Result<Review, CoreError> 
     let root = root_of(path)?;
     let c = commit_of(&root, change)?;
     let files = commit_diff::of_commit(&root, &c.commit)?;
-    let (record, problem) = Store::of(home, &root)?.show(&c.change);
-    Ok(build(&c, &files, &record, problem))
+    let store = Store::of(home, &root)?;
+    let (record, problem) = store.show(&c.change);
+    Ok(build(&c, &files, &record, problem, &Twins::new(&root, &store)))
 }
 
 /// One [`Edit`] by `owner`; the review as it is after it.
@@ -640,6 +764,14 @@ fn edit_at(home: &Path, path: &Path, change: &str, e: &Edit, owner: Owner) -> Re
     let files = commit_diff::of_commit(&root, &c.commit)?;
     let current = |commit: &str| if commit == c.commit { Ok(()) } else { Err(refused(MOVED)) };
     let store = Store::of(home, &root)?;
+    // A note's words and whether it is resolved are one with its twin's.
+    let twin = match e {
+        Edit::EditNote { id, .. } | Edit::DeleteNote { id } | Edit::Resolve { id } | Edit::Reopen { id } => {
+            let (r, _) = store.show(&c.change);
+            note_at(&r, id).ok().and_then(|i| Some((r.notes[i].id.clone(), r.notes[i].twin.clone()?)))
+        }
+        _ => None,
+    };
     let ((), problem) = store.update(&c.change, |r| {
         match e {
             Edit::Mark { commit, files: picks } => {
@@ -672,36 +804,42 @@ fn edit_at(home: &Path, path: &Path, change: &str, e: &Edit, owner: Owner) -> Re
                     commit: c.commit.clone(),
                     time: now(),
                     resolved: None,
-                    carried: false,
+                    twin: None,
+                    copy: false,
                     more: Map::new(),
                 };
                 r.notes.push(note);
             }
-            Edit::EditNote { id, body } => {
-                let body = checked_body(body)?;
-                let i = note_at(r, id)?;
-                r.notes[i].body = body;
-            }
-            Edit::DeleteNote { id } => {
-                let i = note_at(r, id)?;
-                r.notes.remove(i);
-            }
-            Edit::Resolve { id } => {
-                let i = note_at(r, id)?;
-                if r.notes[i].resolved.is_none() {
-                    r.notes[i].resolved = Some(Resolved { by: owner, time: now(), more: Map::new() });
-                }
-            }
-            Edit::Reopen { id } => {
-                let i = note_at(r, id)?;
-                r.notes[i].resolved = None;
+            Edit::EditNote { id, .. } | Edit::DeleteNote { id } | Edit::Resolve { id } | Edit::Reopen { id } => {
+                edit_note(r, id, e, owner)?;
             }
             Edit::Refresh => {}
         }
         Ok(())
     })?;
+    if let Some((id, change)) = twin {
+        // It may have lost the note, or be unreadable: this one is written.
+        let _ = store.update(&change, |r| edit_note(r, &id, e, owner));
+    }
     let (record, unreadable) = store.show(&c.change);
-    Ok(build(&c, &files, &record, problem.or(unreadable)))
+    Ok(build(&c, &files, &record, problem.or(unreadable), &Twins::new(&root, &store)))
+}
+
+/// An edit of note `id` itself.
+fn edit_note(r: &mut Record, id: &str, e: &Edit, owner: Owner) -> Result<(), CoreError> {
+    let i = note_at(r, id)?;
+    match e {
+        Edit::EditNote { body, .. } => r.notes[i].body = checked_body(body)?,
+        Edit::DeleteNote { .. } => {
+            r.notes.remove(i);
+        }
+        Edit::Resolve { .. } if r.notes[i].resolved.is_none() => {
+            r.notes[i].resolved = Some(Resolved { by: owner, time: now(), more: Map::new() });
+        }
+        Edit::Reopen { .. } => r.notes[i].resolved = None,
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Each change's progress, for those with anything saved; `(change, commit)`
@@ -712,6 +850,7 @@ pub fn summaries(root: &Path, stack: &[(&str, &str)]) -> BTreeMap<String, Summar
 
 fn summaries_at(home: &Path, root: &Path, stack: &[(&str, &str)]) -> BTreeMap<String, Summary> {
     let Ok(store) = Store::of(home, root) else { return BTreeMap::new() };
+    let twins = Twins::new(root, &store);
     let one = |change: &str, commit: &str| -> Option<Summary> {
         if !store.file(change).is_file() {
             return None;
@@ -730,7 +869,7 @@ fn summaries_at(home: &Path, root: &Path, stack: &[(&str, &str)]) -> BTreeMap<St
             divergent: false,
             current: false,
         };
-        Some(build(&c, &files, &record, None).summary)
+        Some(build(&c, &files, &record, None, &twins).summary)
     };
     stack.iter().filter_map(|(change, commit)| Some((change.to_string(), one(change, commit)?))).collect()
 }
@@ -996,6 +1135,53 @@ mod tests {
             let e = Edit::Note { commit: now.clone(), path: path.into(), side: Side::New, line, body: "x".into() };
             assert!(edit_at(&t.home, &t.d, &t.id, &e, Owner::You).is_err());
         }
+    }
+
+    /// Splitting a commit takes the marks and notes of the part along, an
+    /// undo brings them back, and a note is always shown somewhere.
+    #[test]
+    fn marks_and_notes_go_with_a_part_that_moves_and_come_back_with_undo() {
+        let Some(t) = T::new("rv-follow") else { return };
+        t.mark(all_of("f.txt"), Owner::You);
+        t.note(5, "on five");
+        t.note(25, "on twentyfive");
+        let whole = t.see();
+        let pick = crate::pick::Pick { path: "f.txt".into(), units: Some(vec![crate::pick::PickUnit { unit: 0, lines: None }]) };
+        let split = crate::changes::Action::Split {
+            change: t.id.clone(),
+            files: vec![],
+            message: "part".into(),
+            picks: Some(vec![pick]),
+            commit: Some(whole.commit.clone()),
+        };
+        crate::changes::act(&t.d, &split).unwrap();
+        // The app's own store is under the real home; this is the test's.
+        let rest = change(&t.d, "@-");
+        assert_ne!(rest, t.id);
+        follow_at(&t.home, &t.d, &t.id, &rest).unwrap();
+        let bodies = |id: &str| view_at(&t.home, &t.d, id).unwrap().notes.iter().map(|n| (n.body.clone(), n.state)).collect::<Vec<_>>();
+        assert_eq!(bodies(&t.id), [("on five".to_string(), NoteState::Open)]);
+        assert_eq!(bodies(&rest), [("on twentyfive".to_string(), NoteState::Open)]);
+        assert!(t.file("f.txt").reviewed && !t.file("f.txt").changed);
+        let there = view_at(&t.home, &t.d, &rest).unwrap();
+        assert!(there.files.iter().find(|f| f.path == "f.txt").unwrap().reviewed);
+        // Resolved there, it is resolved here too once the split is undone.
+        let id = there.notes[0].id.clone();
+        edit_at(&t.home, &t.d, &rest, &Edit::Resolve { id }, Owner::Agent).unwrap();
+        jj_in(&t.d, &["undo"]);
+        let back = t.see();
+        assert_eq!(back.commit, whole.commit);
+        assert_eq!(back.notes.iter().map(|n| n.state).collect::<Vec<_>>(), [NoteState::Open, NoteState::Resolved]);
+        assert_eq!(t.marks(), [YOU, YOU]);
+        // Squashed into its parent, all of them go along, even one whose
+        // line isn't there; undone, the parent has none.
+        let below = commit_diff::commits(&t.d, "@--").unwrap()[0].change.clone();
+        jj_in(&t.d, &["config", "set", "--repo", "revset-aliases.\"immutable_heads()\"", "none()"]);
+        jj_in(&t.d, &["squash", "-u", "--from", &t.id, "--into", &below]);
+        follow_at(&t.home, &t.d, &t.id, &below).unwrap();
+        assert_eq!(bodies(&below).len(), 2);
+        jj_in(&t.d, &["undo"]);
+        assert_eq!((bodies(&below).len(), bodies(&t.id).len()), (0, 2));
     }
 
     #[test]

@@ -145,7 +145,7 @@ export function changeCan(stack, i) {
     squashInto: free && stack.some((x) => x !== c && !x.immutable),
     move: free && c.files.length > 0 && stack.some((x) => x !== c && !x.immutable),
     absorb: free && !c.empty && i < stack.length - 1,
-    split: free && c.files.length > 1,
+    split: free && c.files.length > 0,
     up: free && !c.current && linear(above, c) && !above.current,
     down: free && !c.current && linear(c, below) && !below.immutable,
     abandon: free,

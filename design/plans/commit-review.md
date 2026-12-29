@@ -124,6 +124,14 @@ Undo; restore is refused when the parents' trees differ, with a test that would 
   executable files, CRLF, no final newline, and odd file names must round-trip. Binary files,
   symlinks and renames are whole-file only.
 - Choosing nothing or everything is refused with a reason.
+- jj's split keeps the change id with the chosen part, which sits below, and gives the rest a new
+  one. So marks and notes on lines that went to another commit are copied along (a split, a move, a
+  squash). Both records keep them and name each other, so an Undo brings the first one back whole,
+  and only the commit where the line still is shows it.
+- Each split or move is tried first without taking effect (`--no-integrate-operation`). It is refused
+  if the stack would add up to other files, or if it would leave a conflict that wasn't there: a line
+  can build on another that stays behind.
+- Copied files are whole-file only too, like renames, and so is any file of a merge.
 
 **Accept when:** the final tree of the stack is byte for byte the same before and after any split or
 move; two hunks of one file land in two commits; one line of a hunk can move; each is one Undo.

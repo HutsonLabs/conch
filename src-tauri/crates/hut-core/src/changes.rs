@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::branches::{self, Base, Branch};
 use crate::jj::{fileset, first_line, jj, quote};
+use crate::pick::{self, Pick};
 use crate::vcs;
 use crate::CoreError;
 
@@ -410,12 +411,33 @@ pub enum Action {
     /// with none takes the folded change's.
     Squash { change: String, #[serde(default)] into: Option<String>, #[serde(default)] message: Option<String> },
     /// Move files between changes; both keep their descriptions, and the
-    /// source stays even when nothing is left in it.
-    Move { change: String, into: String, files: Vec<String> },
+    /// source stays even when nothing is left in it. With `picks`, some of
+    /// its hunks or lines instead ([`crate::pick`]), as they were in the
+    /// version `commit`.
+    Move {
+        change: String,
+        into: String,
+        #[serde(default)]
+        files: Vec<String>,
+        #[serde(default)]
+        picks: Option<Vec<Pick>>,
+        #[serde(default)]
+        commit: Option<String>,
+    },
     /// Move each of `change`'s hunks into the change that last touched it.
     Absorb { change: String },
-    /// Put `files` in a change of their own, described `message`, below the rest.
-    Split { change: String, files: Vec<String>, message: String },
+    /// Put `files` in a change of their own, described `message`, below the
+    /// rest; or `picks`, as in `Move`.
+    Split {
+        change: String,
+        #[serde(default)]
+        files: Vec<String>,
+        message: String,
+        #[serde(default)]
+        picks: Option<Vec<Pick>>,
+        #[serde(default)]
+        commit: Option<String>,
+    },
     Reorder { change: String, dir: Dir },
     /// Put the files of an earlier version of `change` back into it
     /// ([`crate::versions`]); `commit` is the version that was on screen.
@@ -494,6 +516,25 @@ impl Stack {
         Err(CoreError::Refused(format!("change {} is not in this workspace's stack", short(id))))
     }
 
+    /// After a part of `from` went to `to`: its marks and notes go too.
+    fn follow(&self, from: &str, to: &str) {
+        if let (Some(from), Some(to)) = (self.get(from), self.get(to)) {
+            crate::review::follow(&self.root, &from.change, &to.change);
+        }
+    }
+
+    /// [`Stack::follow`] after a split: the rest of `id` is the one commit
+    /// this stack didn't have.
+    fn follow_split(&self, id: &str) {
+        let (base, _) = base_of(&self.root);
+        let args = ["log", "--no-graph", "-r", &format!("{base}..@"), "-T", r#"change_id ++ "\n""#];
+        let Ok(now) = read(&self.root, &args) else { return };
+        let new: Vec<&str> = now.lines().filter(|c| self.get(c).is_none()).collect();
+        if let (Some(from), [rest]) = (self.get(id), new.as_slice()) {
+            crate::review::follow(&self.root, &from.change, rest);
+        }
+    }
+
     fn get(&self, id: &str) -> Option<&Change> {
         self.rows.iter().find(|c| c.change.starts_with(id))
     }
@@ -561,20 +602,31 @@ fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
             let msg = message.clone().or_else(|| described(&into).is_empty().then(|| described(change)));
             let msg = msg.map(|m| format!("--message={}", m.trim()));
             let how = msg.as_deref().unwrap_or("--use-destination-message");
-            run(&["squash", "--from", &from, "--into", &to, how], "Squashed")
-                .map(|_| format!("Squashed into {}", short(&into)))
+            run(&["squash", "--from", &from, "--into", &to, how], "Squashed")?;
+            stack.follow(change, &into);
+            Ok(format!("Squashed into {}", short(&into)))
         }
-        Action::Move { change, into, files } => {
-            let sets = checked_filesets(files)?;
+        Action::Move { change, into, files, picks, commit } => {
             if same(change, into) {
                 return Err(CoreError::Refused("those files are already in that change".into()));
             }
+            if let Some(picks) = picks {
+                let stack = Stack::load(root)?;
+                let (from, to) = (stack.rev(change)?, stack.rev(into)?);
+                let ready = pick::prepare(root, change, commit.as_deref(), picks)?;
+                ready.run(root, &["squash", "--from", &from, "--into", &to, "--use-destination-message", "--keep-emptied"], None)?;
+                stack.follow(change, into);
+                return Ok("Moved".into());
+            }
+            let sets = checked_filesets(files)?;
             let stack = Stack::load(root)?;
             let (from, to) = (stack.rev(change)?, stack.rev(into)?);
             let mut args =
                 vec!["squash", "--from", &from, "--into", &to, "--use-destination-message", "--keep-emptied", "--"];
             args.extend(sets.iter().map(String::as_str));
-            run(&args, "Moved").map(|_| match files.as_slice() {
+            run(&args, "Moved")?;
+            stack.follow(change, into);
+            Ok(match files.as_slice() {
                 [one] => format!("Moved {one} to {}", short(into)),
                 many => format!("Moved {} files to {}", many.len(), short(into)),
             })
@@ -583,7 +635,16 @@ fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
             let rev = Stack::load(root)?.rev(change)?;
             run(&["absorb", "--from", &rev], "Nothing to absorb")
         }
-        Action::Split { change, files, message } => {
+        Action::Split { change, message, picks: Some(picks), commit, .. } => {
+            let stack = Stack::load(root)?;
+            let rev = stack.rev(change)?;
+            let ready = pick::prepare(root, change, commit.as_deref(), picks)?;
+            // The chosen part keeps the change id.
+            ready.run(root, &["split", "-r", &rev, &format!("--message={}", message.trim())], Some(&rev))?;
+            stack.follow_split(change);
+            Ok("Split".into())
+        }
+        Action::Split { change, files, message, .. } => {
             let sets = checked_filesets(files)?;
             let stack = Stack::load(root)?;
             let rev = stack.rev(change)?;
@@ -599,7 +660,9 @@ fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
             let msg = format!("--message={}", message.trim());
             let mut args = vec!["split", "-r", &rev, &msg, "--"];
             args.extend(sets.iter().map(String::as_str));
-            run(&args, "Split").map(|_| "Split".into())
+            run(&args, "Split")?;
+            stack.follow_split(change);
+            Ok("Split".into())
         }
         Action::Reorder { change, dir } => {
             let stack = Stack::load(root)?;
@@ -842,6 +905,16 @@ mod tests {
         assert_eq!(a, Action::Amend { into: None, files: vec![] });
         let a: Action = serde_json::from_str(r#"{"op":"commit","message":"m","files":["a"]}"#).unwrap();
         assert_eq!(a, Action::Commit { message: s("m"), files: vec![s("a")] });
+        let a: Action = serde_json::from_str(r#"{"op":"split","change":"kxyzkxyz","files":["a"],"message":"m"}"#).unwrap();
+        assert_eq!(a, Action::Split { change: s("kxyzkxyz"), files: vec![s("a")], message: s("m"), picks: None, commit: None });
+        let a: Action = serde_json::from_str(
+            r#"{"op":"move","change":"kxyzkxyz","into":"lxyzlxyz","message":"","commit":"c","picks":[{"path":"a","units":[{"unit":0,"lines":[1]},{"unit":1}]},{"path":"b"}]}"#,
+        )
+        .unwrap();
+        let Action::Move { files, picks: Some(p), commit: Some(_), .. } = a else { panic!("{a:?}") };
+        assert!(files.is_empty() && p[1].units.is_none());
+        let units = p[0].units.as_ref().unwrap();
+        assert_eq!((units[0].lines.as_deref(), units[1].lines.as_deref()), (Some(&[1usize][..]), None));
         assert!(serde_json::from_str::<Action>(r#"{"op":"nuke"}"#).is_err());
     }
 
@@ -895,15 +968,15 @@ mod tests {
     fn move_split_and_absorb() {
         let Some(d) = stacked("ch-move") else { return };
         let (two, three) = (id(&d, "two"), id(&d, "three"));
-        go(&d, Action::Move { change: three.clone(), into: two.clone(), files: vec![s("d d.txt")] });
+        go(&d, Action::Move { change: three.clone(), into: two.clone(), files: vec![s("d d.txt")], picks: None, commit: None });
         assert_eq!((files(&d, "two"), files(&d, "three")), (vec![s("b.txt"), s("d d.txt")], vec![s("c.txt")]));
         // The last file out leaves an empty change, still described.
-        go(&d, Action::Move { change: three, into: two.clone(), files: vec![s("c.txt")] });
+        go(&d, Action::Move { change: three, into: two.clone(), files: vec![s("c.txt")], picks: None, commit: None });
         assert_eq!(files(&d, "three"), Vec::<String>::new());
         let all = vec![s("b.txt"), s("c.txt"), s("d d.txt")];
-        assert!(refusal(&d, Action::Split { change: two.clone(), files: all, message: s("x") }).contains("at least one"));
-        assert!(refusal(&d, Action::Split { change: two.clone(), files: vec![s("zz")], message: s("x") }).contains("doesn't touch"));
-        go(&d, Action::Split { change: two, files: vec![s("c.txt")], message: s("just c") });
+        assert!(refusal(&d, Action::Split { change: two.clone(), files: all, message: s("x"), picks: None, commit: None }).contains("at least one"));
+        assert!(refusal(&d, Action::Split { change: two.clone(), files: vec![s("zz")], message: s("x"), picks: None, commit: None }).contains("doesn't touch"));
+        go(&d, Action::Split { change: two, files: vec![s("c.txt")], message: s("just c"), picks: None, commit: None });
         assert_eq!(subjects(&d), ["", "three", "two", "just c"]);
         assert_eq!((files(&d, "just c"), files(&d, "two")), (vec![s("c.txt")], vec![s("b.txt"), s("d d.txt")]));
         // An edit to c.txt goes back to the change that wrote it.
@@ -942,7 +1015,7 @@ mod tests {
             Action::Describe { change: one.clone(), message: s("x") },
             Action::Abandon { change: one.clone() },
             Action::Squash { change: id(&d, "two"), into: None, message: None },
-            Action::Move { change: id(&d, "two"), into: one.clone(), files: vec![s("b.txt")] },
+            Action::Move { change: id(&d, "two"), into: one.clone(), files: vec![s("b.txt")], picks: None, commit: None },
         ] {
             let e = refusal(&d, a);
             assert!(e.contains("immutable"), "{e}");

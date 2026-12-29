@@ -18,12 +18,13 @@ import { invoke } from "./tauri.js";
 import { el } from "./dom.js";
 import { showMenu } from "./menu.js";
 import { toast, confirmDialog, choiceDialog, promptDialog } from "./toast.js";
-import { asButton, asDialog } from "./a11y.js";
+import { asButton } from "./a11y.js";
 import { workspaceOf } from "./autoLand.js";
 import { landWorkspace } from "./autoLandUi.js";
 import { openCommitReview, REVIEWED_EVENT } from "./commitReview.js";
-import { reviewBadge } from "./commitReviewModel.js";
+import { commitMoved, reviewBadge } from "./commitReviewModel.js";
 import { openCommitVersions } from "./commitVersions.js";
+import { pickParts } from "./pickParts.js";
 import { connKey } from "./anchors.js";
 import { filterMatch } from "./treeFilter.js";
 import { needsBookmark, pushNameProblem } from "./gitSnapshot.js";
@@ -119,8 +120,9 @@ export function createChangesPanel(ctx) {
   // --- acting --------------------------------------------------------------------------
 
   /// Run one thing at a time. Resolves with what `fn` does, or null when it
-  /// failed (its own words are toasted) or another is still running.
-  async function doing(fn) {
+  /// failed (its own words are toasted) or another is still running. `moved`:
+  /// what to do when a commit it was drawn from changed meanwhile.
+  async function doing(fn, { moved = null } = {}) {
     if (busy) return null;
     busy = true;
     for (const e of [head, host, foot]) e.classList.add("busy");
@@ -128,6 +130,7 @@ export function createChangesPanel(ctx) {
       return await fn(ctx.root(), ctx.conn());
     } catch (e) {
       toast(e, "err");
+      if (moved && commitMoved(e)) setTimeout(moved);
       return null;
     } finally {
       busy = false;
@@ -140,11 +143,11 @@ export function createChangesPanel(ctx) {
   }
 
   /// One edit of the stack (hut_core::changes::Action).
-  const act = (action, { quiet = false } = {}) => doing(async (path, conn) => {
+  const act = (action, { quiet = false, moved = null } = {}) => doing(async (path, conn) => {
     const said = await run(path, conn, action);
     if (said != null && !quiet) toast(said, "ok");
     return said;
-  });
+  }, { moved });
 
   async function run(path, conn, action) {
     try {
@@ -356,6 +359,8 @@ export function createChangesPanel(ctx) {
     showMenu(r.left, r.bottom + 4, [
       { label: "Amend the last commit", disabled: all.length < 2, run: () => amend() },
       { label: "Review these edits", disabled: at < 0, run: () => review(all[at]) },
+      { label: "Commit part of these edits…", disabled: at < 0 || !changeCan(all, at).split, run: () => commitPart(all[at]) },
+      { label: "Move part of these edits to…", disabled: at < 0 || all.length < 2, run: () => pickTarget(r.left, r.bottom + 4, all[at], (to) => moveDialog(all[at], to)) },
       { label: "Sort edits into the commits they fix", disabled: at < 0 || !changeCan(all, at).absorb, run: () => act({ op: "absorb", change: all[at].change }) },
     ]);
   }, "More ways to commit");
@@ -432,12 +437,32 @@ export function createChangesPanel(ctx) {
 
   const move = (from, into, files) => act({ op: "move", change: from.change, into: into.change, files: files.map(noSlash) });
 
-  async function splitDialog(c) {
-    const r = await pickFiles({
-      title: "Split commit", body: "The chosen files go into a commit of their own, below the rest.",
-      files: c.files, message: "Commit message", confirmLabel: "Split", leaveOne: true,
-    });
-    if (r) act({ op: "split", change: c.change, files: r.files, message: r.message });
+  /// Ask for a part of `c` and act on it; asked again when the commit moved
+  /// on in the meantime.
+  async function part(c, words, action) {
+    const r = await pickParts({ ...commitArgs(c), files: c.files, ...words });
+    if (r) await act({ ...action, change: c.change, ...r }, { moved: () => part(c, words, action) });
+  }
+
+  const splitDialog = (c) => part(c, {
+    title: "Split commit", body: "What you choose goes into a commit of its own, below the rest.",
+    message: "Message for the new commit", confirmLabel: "Split",
+  }, { op: "split" });
+
+  const commitPart = (c) => part(c, {
+    title: "Commit part of your edits", body: "What you choose is committed; the rest stays here.",
+    message: "Commit message", confirmLabel: "Commit",
+  }, { op: "split" });
+
+  const moveDialog = (c, into) => part(c, {
+    title: `Move part of this to “${changeTitle(into).text}”`, confirmLabel: "Move",
+  }, { op: "move", into: into.change });
+
+  /// A second menu at the first one's place: the commit to act on.
+  function pickTarget(x, y, from, run) {
+    const to = targetsFor(stack(), from.change).filter((t) => !t.current);
+    // After the click that chose the first menu's row has finished closing it.
+    setTimeout(() => showMenu(x, y, to.map((t) => ({ label: changeTitle(t).text, run: () => run(t) }))));
   }
 
   function commitMenu(ev, c, i, b) {
@@ -448,12 +473,15 @@ export function createChangesPanel(ctx) {
     const at = b.rows.findIndex((r) => r.c.change === c.change);
     const below = b.rows[at + 1]?.c;
     const r = ev.currentTarget.getBoundingClientRect();
-    showMenu(ev.clientX || r.left, ev.clientY || r.bottom, [
+    const x = ev.clientX || r.left;
+    const y = ev.clientY || r.bottom;
+    showMenu(x, y, [
       { label: "Review", disabled: !canReview(c), run: () => review(c) },
       { label: "Earlier versions", disabled: c.divergent, run: () => openCommitVersions(commitArgs(c)) },
       "-",
       { label: "Squash into the one below", disabled: !can.squash || !below, run: () => squashInto(c, below) },
       { label: "Split…", disabled: !can.split, run: () => splitDialog(c) },
+      { label: "Move part of this to…", disabled: !can.move || !targetsFor(all, c.change).some((t) => !t.current), run: () => pickTarget(x, y, c, (to) => moveDialog(c, to)) },
       { label: "Move up", disabled: !can.up || at < 1, run: () => act({ op: "reorder", change: c.change, dir: "up" }) },
       { label: "Move down", disabled: !can.down || !below, run: () => act({ op: "reorder", change: c.change, dir: "down" }) },
       "-",
@@ -880,73 +908,4 @@ export function createChangesPanel(ctx) {
   }
 
   return { head, el: host, foot, update, undo, leave };
-}
-
-/// Choose some of a commit's files, and maybe give them a message. Resolves
-/// `{files, message}` or null. `leaveOne`: not all of them.
-function pickFiles({ title, body, files, message, confirmLabel, leaveOne = false }) {
-  return new Promise((resolve) => {
-    const overlay = el("div", "modal-overlay confirm-overlay");
-    const panel = el("div", "modal confirm-modal");
-    panel.append(el("h2", "modal-title", title));
-    if (body) panel.append(el("p", "confirm-body", body));
-    let text = null;
-    if (message) {
-      text = document.createElement("input");
-      text.type = "text";
-      text.className = "prompt-input";
-      text.placeholder = message;
-      text.setAttribute("aria-label", message);
-      panel.append(text);
-    }
-    const list = el("div", "jjc-pick");
-    const boxes = files.map((f) => {
-      const lab = el("label", "jjc-pick-row");
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      lab.append(cb, el("span", null, f.path));
-      list.append(lab);
-      return cb;
-    });
-    panel.append(list);
-    const actions = el("div", "modal-actions");
-    const cancel = el("button", "modal-btn", "Cancel");
-    const ok = el("button", "modal-btn primary", confirmLabel);
-    actions.append(cancel, ok);
-    panel.append(actions);
-    overlay.append(panel);
-    const chosen = () => files.filter((_, i) => boxes[i].checked).map((f) => f.path);
-    const check = () => {
-      const n = chosen().length;
-      ok.disabled = !n || (leaveOne && n === files.length);
-      ok.title = leaveOne && n === files.length ? "Leave at least one file behind" : "";
-    };
-    let release = null;
-    const finish = (v) => {
-      document.removeEventListener("keydown", onKey, true);
-      release?.();
-      overlay.remove();
-      resolve(v);
-    };
-    const answer = () => ({ files: chosen(), message: text?.value.trim() ?? "" });
-    const onKey = (e) => {
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        e.preventDefault();
-        finish(null);
-      } else if (e.key === "Enter" && e.target !== cancel) {
-        e.preventDefault();
-        if (!ok.disabled) finish(answer());
-      }
-    };
-    list.addEventListener("change", check);
-    cancel.addEventListener("click", () => finish(null));
-    ok.addEventListener("click", () => finish(answer()));
-    overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) finish(null); });
-    document.addEventListener("keydown", onKey, true);
-    document.body.append(overlay);
-    release = asDialog(overlay, panel);
-    check();
-    (text ?? boxes[0])?.focus();
-  });
 }

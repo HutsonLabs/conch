@@ -249,6 +249,47 @@ describe.skipIf(!ready)("the commit review", () => {
     }
   }, T);
 
+  test("a split takes lines and hunks, and asks again when the commit moved", async () => {
+    const acts = [];
+    const { ui, page, r } = await boot({ item: "Split…", script: (b, r) => {
+      b.on("jj_change", ({ action }) => {
+        acts.push(action);
+        if (action.commit !== r.commit) throw MOVED;
+        return "Split";
+      });
+    } });
+    try {
+      const modal = page.locator(".pp-modal");
+      const split = modal.getByRole("button", { name: "Split", exact: true });
+      await modal.waitFor();
+      expect(await split.isDisabled()).toBe(true);
+      await modal.getByRole("button", { name: "Parts of src/one.js" }).click();
+      await modal.getByRole("checkbox", { name: "Added: more" }).check();
+      const file = modal.getByRole("checkbox", { name: "src/one.js", exact: true });
+      const hunks = modal.locator(".pp-hunk input");
+      expect(await file.evaluate((c) => [c.checked, c.indeterminate])).toEqual([false, true]);
+      expect(await hunks.evaluateAll((all) => all.map((c) => [c.checked, c.indeterminate]))).toEqual([[false, true], [false, false]]);
+      await hunks.nth(1).check();
+      await text(page, ".pp-said", "1 file, 2 lines");
+      await modal.locator(".prompt-input").fill("just those");
+      r.commit = "c2";
+      await split.click();
+      // Refused: the new version is there to choose from, nothing chosen yet.
+      await page.getByText(MOVED).first().waitFor();
+      await text(page, ".pp-said", "Choose something first");
+      await modal.getByRole("checkbox", { name: "logo.png" }).check();
+      await split.click();
+      await modal.waitFor({ state: "detached" });
+      expect(acts).toEqual([
+        { op: "split", change: TWO, commit: "c1", message: "just those", picks: [{ path: "src/one.js", units: [{ unit: 0, lines: [3] }, { unit: 1 }] }] },
+        { op: "split", change: TWO, commit: "c2", message: "", picks: [{ path: "logo.png" }] },
+      ]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("an older server gives a plain message", async () => {
     const { ui, page } = await boot({ old: true });
     try {

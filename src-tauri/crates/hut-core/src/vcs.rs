@@ -269,6 +269,11 @@ pub fn run(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
     spawn(Some(path), args, JJ_TIMEOUT)
 }
 
+/// [`run`], with stdout as the bytes jj wrote: a file's exact content.
+pub fn run_bytes(path: &Path, args: &[&str]) -> Result<(Vec<u8>, Output), CoreError> {
+    spawn_bytes(Path::new("jj"), &["--no-pager", "--color=never"], Some(path), args, JJ_TIMEOUT)
+}
+
 /// [`run`] under `limit` instead of [`JJ_TIMEOUT`]: for the commands that
 /// reach a remote (`jj git fetch`, `jj git push`).
 pub fn run_for(path: &Path, args: &[&str], limit: Duration) -> Result<Output, CoreError> {
@@ -298,6 +303,19 @@ fn spawn_program(
     args: &[&str],
     limit: Duration,
 ) -> Result<Output, CoreError> {
+    let (stdout, o) = spawn_bytes(program, fixed, dir, args, limit)?;
+    Ok(Output { stdout: String::from_utf8_lossy(&stdout).into_owned(), ..o })
+}
+
+/// [`spawn_program`]'s body: stdout as bytes, and the rest with its `stdout`
+/// left empty.
+fn spawn_bytes(
+    program: &Path,
+    fixed: &[&str],
+    dir: Option<&Path>,
+    args: &[&str],
+    limit: Duration,
+) -> Result<(Vec<u8>, Output), CoreError> {
     let name = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut cmd = Command::new(program);
     if let Some(p) = crate::toolpath::own_path() {
@@ -329,11 +347,8 @@ fn spawn_program(
     };
     let stdout = out_h.join().unwrap_or_default();
     let stderr = err_h.join().unwrap_or_default();
-    Ok(Output {
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        success: status.success(),
-    })
+    let o = Output { stdout: String::new(), stderr: String::from_utf8_lossy(&stderr).into_owned(), success: status.success() };
+    Ok((stdout, o))
 }
 
 // --- where you are -------------------------------------------------------------------

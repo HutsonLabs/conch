@@ -372,12 +372,19 @@ pub fn pushed(root: &Path) {
 }
 
 /// Put each branch back on its newest commit, after an edit moved, split or
-/// dropped the one it was on. `rows`: the stack before the edit.
+/// dropped the one it was on. `rows`: the stack before the edit. The other
+/// half of a split newest commit is the branch's too, and so is what was
+/// split off the working copy: that is a commit made on it.
 pub fn settle(root: &Path, rows: &[Change], before: &[Segment]) -> Result<(), CoreError> {
     let now = changes::stack_rows(root)?;
     for s in before {
         let Some(name) = s.name.as_ref().filter(|n| rows.iter().any(|r| r.bookmarks.contains(n))) else { continue };
-        let Some(top) = now.iter().find(|r| s.changes.contains(&r.change)) else { continue };
+        let Some(mut at) = now.iter().position(|r| s.changes.contains(&r.change)) else { continue };
+        let old = |id: &str| rows.iter().any(|r| !r.current && r.change == id);
+        while at > 0 && !now[at - 1].current && !old(&now[at - 1].change) {
+            at -= 1;
+        }
+        let top = &now[at];
         if !top.bookmarks.contains(name) && !top.divergent {
             jj(root, &["bookmark", "set", name, "-r", &top.commit, "--allow-backwards"])?;
         }
@@ -1011,6 +1018,31 @@ mod tests {
         undo(&r);
         assert_eq!(git(&r.d, &["log", "--format=%s", "main"]).lines().next(), Some("one"));
         assert_eq!(r.shape(), ["top(1,0,0): top", "low(1,0,0): low"]);
+    }
+
+    #[test]
+    fn a_split_commit_stays_whole_on_its_branch() {
+        let Some(r) = Repo::new("br-split") else { return };
+        crate::jj::branch_create(&r.d, "low").unwrap();
+        r.write("a", "a\n");
+        r.write("b", "b\n");
+        r.go(Action::Commit { message: "both".into(), files: vec![] });
+        crate::jj::branch_create(&r.d, "feat").unwrap();
+        r.commit("c", "top");
+        let split = |of: usize, file: &str, message: &str| {
+            let change = r.list().stack[of].change.clone();
+            r.go(Action::Split { change, files: vec![file.into()], message: message.into(), picks: None, commit: None });
+        };
+        split(2, "a", "a only");
+        assert_eq!(r.shape(), ["feat(1,0,0): top", "low(2,0,0): both, a only"]);
+        // From the working copy it is a commit on the branch you're on.
+        r.write("d", "d\n");
+        r.write("e", "e\n");
+        split(0, "d", "d only");
+        assert_eq!(r.shape(), ["feat(2,0,0): d only, top", "low(2,0,0): both, a only"]);
+        assert_eq!(r.list().stack[1].bookmarks, ["feat"]);
+        undo(&r);
+        assert_eq!(r.shape(), ["feat(1,0,0): top", "low(2,0,0): both, a only"]);
     }
 
     #[test]

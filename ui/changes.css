@@ -135,9 +135,30 @@ body.jjc-dragging, body.jjc-dragging * { cursor: grabbing !important; user-selec
   white-space: normal; }
 
 /* File choice in the split and move dialogs. */
-.jjc-pick { max-height: 40vh; overflow-y: auto; margin: 0.5rem 0; }
+.jjc-pick { max-height: 50vh; overflow: auto; margin: 0.5rem 0; }
 .jjc-pick-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.1875rem 0; font-size: 0.75rem; overflow-wrap: anywhere; }
-.jjc-pick-row input { accent-color: var(--accent); margin: 0; flex: none; }
+.jjc-pick input { accent-color: var(--accent); margin: 0; flex: none; }
+/* The picker of a commit's parts (pickParts.js): files, hunks, lines. */
+.pp-modal { width: min(46rem, 92vw); max-width: none; }
+.pp-name { display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 0; }
+.pp-more { flex: none; width: 1.125rem; height: 1.125rem; padding: 0; border: 0; border-radius: 0.25rem; background: none;
+  color: var(--subtext); cursor: pointer; }
+.pp-more[aria-expanded="true"] { transform: rotate(90deg); }
+.pp-more:disabled { visibility: hidden; }
+.pp-stat, .pp-whole { flex: none; color: var(--subtext); font: 0.625rem var(--font-mono); }
+.pp-units { margin: 0 0 0.5rem 1.625rem; border: 1px solid var(--border); border-radius: 0.375rem; overflow-x: auto;
+  font: 0.6875rem/1.6 var(--font-mono); }
+.pp-units[hidden] { display: none; }
+.pp-unit { min-width: max-content; }
+.pp-hunk { display: flex; align-items: center; gap: 0.5rem; padding: 0.125rem 0.5rem; color: var(--subtext);
+  background: color-mix(in srgb, var(--text) 6%, transparent); }
+.pp-line { display: flex; align-items: center; gap: 0.5rem; padding: 0 0.5rem; }
+.pp-line.ctx { padding-left: calc(1rem + 13px); color: var(--subtext); }
+.pp-line.add { background: color-mix(in srgb, var(--green) 10%, transparent); }
+.pp-line.del { background: color-mix(in srgb, var(--red) 10%, transparent); }
+.pp-sign { flex: none; width: 1ch; }
+.pp-text { white-space: pre; }
+.pp-said { flex: 1; align-self: center; font-size: 0.6875rem; color: var(--subtext); }
 
 /* A finger needs more than a pointer does. */
 html.mobile :is(.jjc-title, .jjc-seg-head, .jjc-item) { height: 42px; font-size: 15px; }
