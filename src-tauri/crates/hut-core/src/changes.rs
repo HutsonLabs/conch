@@ -417,6 +417,9 @@ pub enum Action {
     /// Put `files` in a change of their own, described `message`, below the rest.
     Split { change: String, files: Vec<String>, message: String },
     Reorder { change: String, dir: Dir },
+    /// Put the files of an earlier version of `change` back into it
+    /// ([`crate::versions`]); `commit` is the version that was on screen.
+    RestoreVersion { change: String, commit: String, version: String },
     Abandon { change: String },
     /// Commit the working copy, or only `files` of it, on the branch you're on.
     Commit { message: String, #[serde(default)] files: Vec<String> },
@@ -515,6 +518,7 @@ pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
         Action::Split { .. } => "Split a commit",
         Action::Reorder { .. } => "Moved a commit",
         Action::Abandon { .. } => "Dropped a commit",
+        Action::RestoreVersion { .. } => "Put an earlier version of a commit back",
         Action::Amend { into: None, .. } => "Amended the last commit",
         Action::Amend { .. } => "Added edits to a commit",
     };
@@ -631,6 +635,10 @@ fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
             run(&args, "Amended").map(|_| "Amended".into())
         }
         Action::Merge { branch } => branches::merge(root, branch),
+        Action::RestoreVersion { change, commit, version } => {
+            let rev = Stack::load(root)?.rev(change)?;
+            crate::versions::restore(root, change, &rev, commit, version)
+        }
         Action::Abandon { change } => {
             let rev = Stack::load(root)?.rev(change)?;
             run(&["abandon", "--retain-bookmarks", &rev], "Abandoned").map(|_| format!("Abandoned {}", short(change)))

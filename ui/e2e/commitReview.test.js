@@ -26,6 +26,7 @@ const filesOf = () => [
 /// hut_core::review in miniature: one commit, `marks` by path and unit.
 function fakeReview() {
   const s = { commit: "c1", marks: {}, notes: [], edits: [], files: filesOf(), refuse: null };
+  s.since = undefined;
   s.view = () => {
     const files = s.files.map((f) => {
       const units = f.units.map((u, i) => ({ ...u, mark: s.marks[`${f.path}#${i}`] }));
@@ -33,7 +34,7 @@ function fakeReview() {
     });
     const done = files.filter((f) => f.reviewed);
     return {
-      change: TWO, commit: s.commit, description: "Second commit", current: false, immutable: false, files, notes: s.notes,
+      change: TWO, commit: s.commit, description: "Second commit", current: false, immutable: false, files, notes: s.notes, since: s.since,
       summary: {
         reviewed: done.length, total: files.length, byAgent: done.filter((f) => f.units.some((u) => u.mark === "agent")).length,
         notes: s.notes.filter((n) => n.state !== "resolved").length,
@@ -60,7 +61,7 @@ function fakeReview() {
   return s;
 }
 
-async function boot({ old = false } = {}) {
+async function boot({ old = false, item = "Review", script } = {}) {
   const r = fakeReview();
   const change = (id, description, more) => ({
     change: id, commit: "c", description, parents: [], empty: false, conflict: false, immutable: false, divergent: false,
@@ -88,6 +89,7 @@ async function boot({ old = false } = {}) {
       b.on("jj_review", () => r.view());
       b.on("jj_review_edit", ({ edit }) => r.edit(edit));
     }
+    script?.(b, r);
   });
   const { page } = ui;
   await page.waitForSelector(`#tree-root .tree-item[data-path="${ROOT}/live.js"]`);
@@ -99,7 +101,7 @@ async function boot({ old = false } = {}) {
   await page.click("#git-toggle");
   await page.waitForSelector(row(TWO));
   await page.click(`${row(TWO)} .jjc-title`, { button: "right" });
-  await page.locator(".tree-menu button", { hasText: /^Review$/ }).click();
+  await page.locator(".tree-menu button", { hasText: new RegExp(`^${item}$`) }).click();
   return { ui, page, r, status };
 }
 const row = (id) => `.jjc-change[data-change="${id}"]`;
@@ -179,6 +181,68 @@ describe.skipIf(!ready)("the commit review", () => {
       r.marks["logo.png#0"] = "agent";
       status("2");
       await text(page, ".cr .rv-where", "1 of 2 reviewed (1 by an agent)");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("since your last review shows only what changed, and marks the file as it is now", async () => {
+    const asked = [];
+    const { ui, page, r } = await boot({ script: (b, r) => {
+      r.since = "a1";
+      b.on("jj_compare", (a) => {
+        asked.push(a);
+        return { to: "c1", files: [{ path: "src/one.js", status: "M", linesPickable: true, units: [hunk("s", 30, [" x", "-y", "+why"])] }], message: true, gone: false };
+      });
+    } });
+    try {
+      await page.getByRole("button", { name: "Since your last review" }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".cr .rv-hunk").length === 1);
+      expect(asked[0]).toMatchObject({ change: TWO, from: "a1", to: "c1", restore: false });
+      await text(page, ".cr .cr-problem", "The commit message changed too.");
+      r.since = undefined; // as the backend answers once something is marked on this version
+      await page.locator(".cr .cm-content").focus();
+      await page.keyboard.press("Alt+Enter");
+      await text(page, ".cr .rv-where", "1 of 2 reviewed");
+      expect(r.edits.at(-1)).toEqual({ op: "mark", commit: "c1", files: [{ path: "src/one.js", units: null }] });
+      // Marking moved the review on; the comparison stays until it is turned off.
+      expect(await page.locator(".cr .rv-hunk").count()).toBe(1);
+      await page.getByRole("button", { name: "Since your last review" }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".cr .rv-hunk").length === 3);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("an earlier version shows what changed since, and goes back after a confirm", async () => {
+    const acts = [];
+    const version = (commit, what, more) => ({ commit, title: "Second commit", time: "2026-12-29T10:00:00Z", what, snapshot: !what, count: 1, ...more });
+    const { ui, page } = await boot({ item: "Earlier versions", script: (b) => {
+      b.on("jj_versions", ({ limit }) => ({
+        change: TWO, description: "Second commit", more: limit < 60,
+        versions: [version("c1", "describe commit x"), version("v2", "", { count: 3 }), version("v1", "commit x")],
+      }));
+      b.on("jj_compare", ({ from }) => ({
+        to: "c1", message: false, gone: false, files: [{ path: "src/one.js", status: "M", units: [hunk("s", 3, ["-was", "+is"])] }],
+        restore: from === "v1" ? { ok: false, why: "The commits below have changed since this version", disk: [] } : { ok: true, disk: ["src/one.js"] },
+      }));
+      b.on("jj_change", ({ action }) => { acts.push(action); return "Restored"; });
+    } });
+    try {
+      await text(page, ".cr .cv-row:nth-child(2)", "Edited files (3 times)");
+      const restore = page.getByRole("button", { name: "Restore this version" });
+      await page.click(".cr .cv-row:nth-child(3)");
+      await text(page, ".cr .cv-why", "The commits below have changed");
+      expect(await restore.isDisabled()).toBe(true);
+      await page.click(".cr .cv-row:nth-child(2)");
+      await page.waitForFunction(() => !document.querySelector(".cv-why").textContent && document.querySelector(".cr .cm-content").textContent.includes("is"));
+      await restore.click();
+      await text(page, ".confirm-modal", "This changes files on disk: src/one.js.");
+      await page.locator(".confirm-modal").getByRole("button", { name: "Restore", exact: true }).click();
+      await page.getByText("Restored. Undo takes it back.").first().waitFor();
+      expect(acts).toEqual([{ op: "restoreVersion", change: TWO, commit: "c1", version: "v2" }]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

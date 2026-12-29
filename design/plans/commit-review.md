@@ -98,9 +98,12 @@ at once lose nothing; it all works through conch-server.
 - **Since your last review.** When you marked something at commit A and it is now B, the review
   offers this toggle: `jj interdiff --from A --to B --git`, so a rebase alone shows nothing. If A is
   no longer in the repo, show the whole commit and say why. Only your marks set A, not the agent's.
+  Its hunks are the difference between two versions, not the commit's own, so there a file is marked
+  whole. Marking makes the current version the last reviewed; an open tab keeps comparing with A
+  until the toggle is turned off, so the first mark doesn't end it.
 - **Earlier versions**, in a commit's menu: `jj evolog`, newest first, with the time and what made
-  it. Runs of file-edit snapshots are folded. Capped, with a "Show more". Pick one to see its
-  difference from now.
+  it. Runs of file-edit snapshots are folded, except the version it is now, so the one before the
+  last edit can be picked. Capped, with a "Show more". Pick one to see its difference from now.
 - **Restore this version**, after a confirm: `jj restore --from OLD --into CHANGE`. That copies a
   whole tree, so with different parents it would also revert the commits below. Offer it only when
   the old and current parents have the same tree; otherwise it is disabled and says "The commits

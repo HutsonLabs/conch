@@ -2,7 +2,7 @@
 import { test, expect } from "bun:test";
 import {
   commitMoved, commitTitle, fileState, notePlace, noteLine, notesPrompt, noteTarget, plainError, progressText, reviewBadge,
-  shownUnits, sortNotes, unitExcerpt, unitHeader, unitRows, unitStat,
+  shownUnits, sinceShown, sinceText, sortNotes, unitExcerpt, unitHeader, unitRows, unitStat,
 } from "../src/commitReviewModel.js";
 
 const hunk = (lines, oldStart = 5, newStart = 7, more = {}) => ({ id: "h", oldStart, newStart, lines, ...more });
@@ -83,4 +83,15 @@ test("errors read plainly", () => {
   expect(plainError(new Error("no"))).toBe("no");
   expect(commitMoved("This commit changed; showing the new version")).toBe(true);
   expect(commitTitle("")).toBe("No commit message");
+});
+
+test("since your last review: only what changed, marked by file", () => {
+  const review = { files: [file("a", ["you", null]), file("b", ["you"])] };
+  const cmp = { files: [{ path: "a", status: "M", units: [hunk(["+x"])] }, { path: "b", units: [hunk(["+x"])] }, { path: "z", units: [hunk(["-x"])] }] };
+  const at = (left) => sinceShown(review, cmp, left).map(({ file: f, units }) => [f.path, f.reviewed, f.gone, units]);
+  expect(at(false)).toEqual([["a", false, false, [0]], ["b", true, false, [0]], ["z", false, true, [0]]]);
+  expect(at(true).map((x) => x[0])).toEqual(["a", "z"]);
+  expect(sinceText({ files: [], message: false }).empty).toContain("Nothing changed");
+  expect(sinceText({ files: [], message: true }).empty).toContain("Only the commit message");
+  expect(sinceText({ files: [], gone: true }).note).toContain("no longer in this repo");
 });

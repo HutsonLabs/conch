@@ -37,6 +37,7 @@
 // mod switched on or off, for the app's Mac and every conch-server host.
 // `commit_diff` is one commit of a jj repo as hunks with fingerprints, and
 // `review` the marks and notes on them, kept under the app dir by change id.
+// `versions` is a commit's earlier versions, compared and put back.
 
 pub mod branches;
 pub mod changes;
@@ -77,6 +78,7 @@ pub mod sync;
 pub mod toolpath;
 pub mod transcript;
 pub mod vcs;
+pub mod versions;
 pub mod watch;
 
 pub use error::CoreError;

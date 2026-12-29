@@ -102,6 +102,9 @@ function act(a: any): string {
       edit("Dropped a commit", s);
       return "Abandoned";
     }
+    case "restoreVersion":
+      edit("restore into commit", s);
+      return "Restored";
     case "absorb":
       return "Nothing changed.";
     case "commit": {
@@ -192,6 +195,27 @@ function editReview(id: string, e: any) {
   return reviewOf(id);
 }
 
+// --- a commit's earlier versions (hut_core::versions): made up ---------------------------
+
+const demoVersions = (id: string) => {
+  const c = state.stack[at(id)];
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const row = (n: number, what: string, min: number, count = 1) => ({
+    commit: n ? `${c.change}-v${n}` : c.change, title: c.description, time: ago(min), what, snapshot: what === "", count,
+  });
+  return {
+    change: id, description: c.description, more: false,
+    versions: [row(0, "describe commit", 4), row(3, "", 12, 5), row(2, "rebase commit", 50), row(1, "commit", 95)],
+  };
+};
+
+const demoCompare = (id: string, from: string, restore: boolean) => {
+  const files = state.stack[at(id)].files.slice(0, 1).map((f) => ({ path: f.path, status: "M", linesPickable: true, units: unitsOf(f).slice(1) }));
+  const ok = !from.endsWith("-v1");
+  const why = ok ? undefined : "The commits below have changed since this version";
+  return { to: id, files, message: true, gone: false, restore: restore ? { ok, why, disk: ok ? files.map((f) => f.path) : [] } : undefined };
+};
+
 /// The fields a jj workspace's snapshot adds.
 export const jjSnapshot = () => ({ vcs: "jj", access: "jj", jjReady: true, jjOp: `${past.length}.${made}.${wrote}` });
 
@@ -223,5 +247,7 @@ export const jjCommands = {
   },
   jj_review: ({ change }: { change: string }) => reviewOf(change),
   jj_review_edit: ({ change, edit }: { change: string; edit: any }) => editReview(change, edit),
+  jj_versions: ({ change }: { change: string }) => demoVersions(change),
+  jj_compare: ({ change, from, restore }: { change: string; from: string; restore: boolean }) => demoCompare(change, from, restore),
   jj_change: ({ action }: { action: any }) => act(action),
 };

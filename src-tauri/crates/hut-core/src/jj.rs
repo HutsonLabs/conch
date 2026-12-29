@@ -61,6 +61,52 @@ pub(crate) fn jj(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
     }
 }
 
+/// What a command would do ([`try_out`]).
+pub(crate) enum Tried {
+    /// It changes nothing.
+    Nothing,
+    Would(Trial),
+}
+
+/// The operation a command would have been: written, but in no operation log.
+pub(crate) struct Trial {
+    op: String,
+}
+
+/// Run a write without it taking effect: jj computes the result and leaves
+/// the repo and the disk as they are. The working copy is taken as last
+/// recorded, so record it first where the answer decides a write.
+pub(crate) fn try_out(path: &Path, args: &[&str]) -> Result<Tried, CoreError> {
+    let mut all = vec!["--ignore-working-copy", "--no-integrate-operation"];
+    all.extend_from_slice(args);
+    let o = jj(path, &all)?;
+    let op = o.stderr.lines().find_map(|l| l.split_once("--no-integrate-operation was requested: ")).map(|(_, id)| id.trim());
+    Ok(match op {
+        Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => Tried::Would(Trial { op: id.into() }),
+        _ => Tried::Nothing,
+    })
+}
+
+impl Trial {
+    /// A read of the repo as it would be.
+    pub(crate) fn read(&self, path: &Path, args: &[&str]) -> Result<String, CoreError> {
+        let mut all = vec!["--ignore-working-copy", "--at-operation", &self.op];
+        all.extend_from_slice(args);
+        jj(path, &all).map(|o| o.stdout)
+    }
+
+    /// The files it would change on this workspace's disk.
+    pub(crate) fn disk(&self, path: &Path) -> Result<Vec<String>, CoreError> {
+        let at = ["log", "--no-graph", "-r", "@", "-T", "commit_id"];
+        let mut now = vec!["--ignore-working-copy"];
+        now.extend(at);
+        let (old, new) = (jj(path, &now)?.stdout, self.read(path, &at)?);
+        let (old, new) = (format!("commit_id({})", old.trim()), format!("commit_id({})", new.trim()));
+        let out = self.read(path, &["diff", "--from", &old, "--to", &new, "-T", r#"stringify(path) ++ "\n""#])?;
+        Ok(out.lines().map(str::to_string).collect())
+    }
+}
+
 /// [`jj`] under [`NET_TIMEOUT`].
 pub(crate) fn jj_net(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
     let o = vcs::run_for(path, args, NET_TIMEOUT)?;

@@ -3321,6 +3321,8 @@ pub fn run() {
             worktrees::jj_change,
             worktrees::jj_review,
             worktrees::jj_review_edit,
+            worktrees::jj_versions,
+            worktrees::jj_compare,
             worktrees::jj_land_info,
             worktrees::jj_land_target_set,
             worktrees::jj_land,

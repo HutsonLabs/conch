@@ -543,6 +543,18 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let edit: hut_core::review::Edit = a.get("edit")?;
             reply(hut_core::review::edit(&a.path("path")?, &a.get::<String>("change")?, &edit, hut_core::review::Owner::You))
         }
+        "jj_versions" => reply(hut_core::versions::list(
+            &a.path("path")?,
+            &a.get::<String>("change")?,
+            a.get("limit")?,
+        )),
+        "jj_compare" => reply(hut_core::versions::compare(
+            &a.path("path")?,
+            &a.get::<String>("change")?,
+            &a.get::<String>("from")?,
+            a.get::<Option<String>>("to")?.as_deref(),
+            a.get("restore")?,
+        )),
         "jj_land_info" => reply(hut_core::land::info(&a.path("path")?)),
         "jj_land_target_set" => reply(hut_core::land::set_target(&a.path("path")?, &a.get::<String>("target")?)),
         "jj_land" => {

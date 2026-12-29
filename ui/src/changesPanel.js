@@ -23,6 +23,7 @@ import { workspaceOf } from "./autoLand.js";
 import { landWorkspace } from "./autoLandUi.js";
 import { openCommitReview, REVIEWED_EVENT } from "./commitReview.js";
 import { reviewBadge } from "./commitReviewModel.js";
+import { openCommitVersions } from "./commitVersions.js";
 import { connKey } from "./anchors.js";
 import { filterMatch } from "./treeFilter.js";
 import { needsBookmark, pushNameProblem } from "./gitSnapshot.js";
@@ -449,6 +450,7 @@ export function createChangesPanel(ctx) {
     const r = ev.currentTarget.getBoundingClientRect();
     showMenu(ev.clientX || r.left, ev.clientY || r.bottom, [
       { label: "Review", disabled: !canReview(c), run: () => review(c) },
+      { label: "Earlier versions", disabled: c.divergent, run: () => openCommitVersions(commitArgs(c)) },
       "-",
       { label: "Squash into the one below", disabled: !can.squash || !below, run: () => squashInto(c, below) },
       { label: "Split…", disabled: !can.split, run: () => splitDialog(c) },
@@ -537,8 +539,9 @@ export function createChangesPanel(ctx) {
     }
   }
 
-  const review = (c) => openCommitReview({ root: ctx.root(), conn: ctx.conn(), change: c.change, description: c.description });
-  // A mark or a note adds no operation, so the review says when it wrote one.
+  const commitArgs = (c) => ({ root: ctx.root(), conn: ctx.conn(), change: c.change, description: c.description });
+  const review = (c) => openCommitReview(commitArgs(c));
+  // The review and the other commit tabs say when they wrote something.
   window.addEventListener(REVIEWED_EVENT, () => { if (key === projectKey() && data) load(op); });
 
   const showFile = (c, f) => (c.current ? ctx.showLive(f.path) : showDiff(c, f.path));

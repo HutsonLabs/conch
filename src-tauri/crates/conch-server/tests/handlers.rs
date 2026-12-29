@@ -401,6 +401,21 @@ fn cases() -> Vec<Case> {
             assert_eq!(v["summary"], json!({ "reviewed": 1, "total": 1, "byAgent": 0, "notes": 0 }), "{v}");
             assert_eq!(v["files"][0]["units"][0]["mark"], "you", "{v}");
         }),
+        case("jj_versions", |r| json!({ "path": p(r), "change": change(r, "@-"), "limit": null })).setup(JJ_STACK).needs_jj().check(|r, v| {
+            assert_eq!(v["versions"][0]["commit"].as_str(), Some(commit(r, "@-").as_str()), "{v}");
+            assert_eq!(v["more"], false, "{v}");
+        }),
+        case("jj_compare", |r| {
+            let from = commit(r, "@-");
+            sh(r, "jj describe -m again @- >/dev/null 2>&1");
+            json!({ "path": p(r), "change": change(r, "@-"), "from": from, "to": null, "restore": true })
+        })
+        .setup(JJ_STACK)
+        .needs_jj()
+        .check(|r, v| {
+            assert_eq!((&v["message"], &v["files"], &v["to"]), (&json!(true), &json!([]), &json!(commit(r, "@-"))), "{v}");
+            assert_eq!(v["restore"]["ok"], false, "its files are the same: {v}");
+        }),
         case("jj_land_info", |r| json!({ "path": p(&r.join(".worktrees/w")) }))
             .setup(JJ_WORKSPACE)
             .needs_jj()

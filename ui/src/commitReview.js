@@ -22,17 +22,13 @@ import { toast, confirmDialog } from "./toast.js";
 import { announce, asButton, asDialog, setPressed } from "./a11y.js";
 import { showMenu } from "./menu.js";
 import { copyText } from "./clipboard.js";
-import { openViewTab, findViewTab, updateViewTab, openInEditor, editorLook } from "./editor.js";
-import { createExcerptView } from "./excerptView.js";
-import { ensureStyles as ensureReviewStyles, rowGutter } from "./agentReviewUi.js";
-import { stepTo } from "./agentReview.js";
+import { openViewTab, findViewTab, updateViewTab } from "./editor.js";
+import { actButton, createUnitsView } from "./unitsView.js";
 import {
   commitMoved, commitTitle, fileState, markWord, noteLine, notePlace, notesPrompt, noteTarget, plainError, progressText,
-  shownUnits, sortNotes, unitExcerpt, unitHeader, unitStat,
+  shownUnits, sinceShown, sinceText, sortNotes,
 } from "./commitReviewModel.js";
-import {
-  Decoration, EditorView, keymap, Prec, StateEffect, StateField, WidgetType,
-} from "../vendor/codemirror/codemirror.js";
+import { Decoration, EditorView, StateEffect, StateField, WidgetType } from "../vendor/codemirror/codemirror.js";
 
 /// Sent on the window after a review was written, for the panel's row.
 export const REVIEWED_EVENT = "commit-review-changed";
@@ -50,7 +46,6 @@ export async function openCommitReview({ root, conn, change, description = "" })
     await openViewTab({ key });
     return open.get(key)?.refresh();
   }
-  ensureReviewStyles();
   ensureStyles();
   const r = createReview({ root, conn, change });
   open.set(key, r);
@@ -107,6 +102,9 @@ function createReview({ root, conn, change }) {
   let op = null; // the status snapshot's token it was read at
   let files = null; // the status snapshot's files then
   let onlyLeft = false;
+  let sinceOn = false; // showing only what changed since `base`
+  let base = null; // the version you last marked something on, for as long as the tab is open
+  let compared = null; // jj_compare's answer for `base`, with the commit it is for
   let shown = [];
   let destroyed = false;
   let stale = false; // the working copy's files changed since it was read
@@ -128,9 +126,14 @@ function createReview({ root, conn, change }) {
     onlyLeft = !onlyLeft;
     draw();
   });
+  const sinceBtn = tool("Since your last review", "Show only what changed since the version you last marked", async () => {
+    sinceOn = !sinceOn;
+    if (sinceOn) await compare();
+    draw();
+  });
   const copyBtn = tool("Copy notes for Claude", "Copy a prompt that says how to read and resolve these notes", copyNotes);
   const refreshBtn = tool("Refresh", "Read the commit again", () => refresh());
-  bar.append(title, where, leftBtn, copyBtn, refreshBtn);
+  bar.append(title, where, sinceBtn, leftBtn, copyBtn, refreshBtn);
   const problem = div("cr-problem");
   problem.setAttribute("role", "status");
   problem.hidden = true;
@@ -149,66 +152,47 @@ function createReview({ root, conn, change }) {
 
   // --- the multibuffer ---
 
-  const btn = (label, hint, run, cls = "") => {
-    const b = el("button", `rv-act ${cls}`.trim(), label);
-    b.type = "button";
-    if (hint) b.title = hint;
-    b.addEventListener("mousedown", (e) => {
-      e.preventDefault(); // the caret stays where it is
-      e.stopPropagation();
-    });
-    b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      run();
-    });
-    return b;
-  };
-
-  function renderHeader(spec) {
-    const f = spec.data.file;
-    const wrap = div("rv-head");
-    const h = div("cm-mb-header rv-file");
-    const st = fileState(f);
-    h.append(el("span", `rv-glyph ${st.key}`, GLYPH[st.key]));
-    const cut = f.path.lastIndexOf("/");
-    const name = el("span", "cm-mb-name", f.path.slice(cut + 1));
-    name.title = `Open ${f.path}`;
-    name.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      openAt(f, null);
-    });
-    h.append(name);
-    if (cut > 0) h.append(el("span", "cm-mb-dir", f.path.slice(0, cut)));
-    if (f.status === "A") h.append(el("span", "rv-chip new", "new file"));
-    if (f.status === "D") h.append(el("span", "rv-chip del", "deleted"));
-    const stat = f.units.map(unitStat).reduce((a, b) => ({ added: a.added + b.added, deleted: a.deleted + b.deleted }));
-    const meta = el("span", "cm-mb-meta");
-    meta.append(el("span", "rv-add", `+${stat.added}`), " ", el("span", "rv-del", `−${stat.deleted}`));
-    if (st.text) meta.append(` · ${st.text}`);
-    h.append(meta);
-    h.append(f.reviewed
-      ? btn("Unmark file", "Take the file's marks back", () => mark(f, null, false))
-      : btn("Mark file", "⌥⇧↩ — the whole file is reviewed", () => mark(f, null, true), "keep"));
-    wrap.append(h);
-    return wrap;
-  }
-
-  function renderExcerptBar(spec, ex) {
-    const { unit, index } = ex.data;
-    const b = div(`rv-hunk${unit.mark ? " kept" : ""}`);
-    b.append(el("span", "rv-hunk-h", unitHeader(unit)));
-    if (unit.mark) b.append(el("span", `rv-verdict${unit.mark === "agent" ? " agent" : ""}`, markWord(unit.mark)));
-    b.append(unit.mark
-      ? btn("Unmark", "⌥↩ — take the mark back", () => mark(spec.data.file, [index], false))
-      : btn("Mark", "⌥↩ — this hunk is reviewed", () => mark(spec.data.file, [index], true), "keep"));
-    return b;
-  }
+  const view = createUnitsView({
+    parent: host,
+    root,
+    label: "The commit's changes",
+    keys: (onCaret) => [
+      { key: "Alt-Enter", run: onCaret((c) => (c.file.since ? markFile(c.file) : mark(c.file, [c.index], !c.unit.mark))) },
+      { key: "Shift-Alt-Enter", run: onCaret((c) => markFile(c.file)) },
+      { key: "n", run: onCaret((c) => addNote(c.file, c.row)) },
+    ],
+    extensions: [notesField],
+    head: (f) => {
+      const st = fileState(f);
+      return {
+        before: el("span", `rv-glyph ${st.key}`, GLYPH[st.key]),
+        note: st.text,
+        buttons: f.gone ? [] : [f.reviewed
+          ? actButton("Unmark file", "Take the file's marks back", () => mark(f, null, false))
+          : actButton("Mark file", "⌥⇧↩ — the whole file is reviewed", () => mark(f, null, true), "keep")],
+      };
+    },
+    // Since your last review, a file is marked whole: these hunks are the
+    // difference between two versions, not the commit's own.
+    bar: (f, unit, index) => (f.since ? {} : {
+      cls: unit.mark ? "kept" : "",
+      parts: [
+        ...(unit.mark ? [el("span", `rv-verdict${unit.mark === "agent" ? " agent" : ""}`, markWord(unit.mark))] : []),
+        unit.mark
+          ? actButton("Unmark", "⌥↩ — take the mark back", () => mark(f, [index], false))
+          : actButton("Mark", "⌥↩ — this hunk is reviewed", () => mark(f, [index], true), "keep"),
+      ],
+    }),
+    key: (f, unit, index) => (unit
+      ? `${review.commit}|${!!f.since}|${index}|${unit.mark ?? ""}`
+      : `${review.commit}|${!!f.since}|${fileState(f).key}|${f.units.map((u) => u.mark ?? "-").join()}`),
+  });
 
   function noteCard(note) {
     const card = div(`cr-note${note.state === "open" ? "" : ` ${note.state}`}`);
     card.setAttribute("role", "note");
     const f = div("cr-note-foot");
-    f.append(el("span", "cr-note-by", noteLine(note)), ...noteActions(note).map((a) => btn(a.label, "", a.run)));
+    f.append(el("span", "cr-note-by", noteLine(note)), ...noteActions(note).map((a) => actButton(a.label, "", a.run)));
     card.append(div("cr-note-body", note.body), f);
     return card;
   }
@@ -221,91 +205,14 @@ function createReview({ root, conn, change }) {
     { label: "Delete", run: () => deleteNote(note) },
   ];
 
-  /// The file, unit and row under the caret.
-  function caret() {
-    const at = handle.locate();
-    if (!at) return null;
-    const { unit, index, hunk } = at.excerpt.data;
-    return { file: at.file.data.file, unit, index, row: hunk.rows[at.line - 1] ?? null };
-  }
-  const onCaret = (fn) => () => {
-    const c = caret();
-    if (c) fn(c);
-    return true;
-  };
-  const starts = () => handle.files().flatMap((f) => f.excerpts.map((e) => e.docFrom));
-  const fileStarts = () => handle.files().map((f) => f.excerpts[0].docFrom);
-  /// Where row `row` of the excerpt starting at `from` starts.
-  const rowAt = (from, row) => {
-    const doc = handle.view.state.doc;
-    return doc.line(doc.lineAt(from).number + row);
-  };
-  const excerptOf = (path, index) => handle.files().find((f) => f.path === path)?.excerpts.find((e) => e.data.index === index);
-  function jump(pos) {
-    if (pos >= 0) {
-      handle.view.dispatch({
-        selection: { anchor: pos },
-        effects: EditorView.scrollIntoView(pos, { y: "start", yMargin: 48 }),
-      });
-    }
-    return true;
-  }
-  const step = (list, dir) => () => jump(stepTo(list(), handle.view.state.selection.main.head, dir));
-
-  const handle = createExcerptView({
-    parent: host,
-    files: [],
-    readOnly: true,
-    lineNumbers: false,
-    theme: editorLook.theme,
-    extensions: [
-      Prec.high(keymap.of([
-        { key: "j", run: step(starts, 1) },
-        { key: "k", run: step(starts, -1) },
-        { key: "] f", run: step(fileStarts, 1) },
-        { key: "[ f", run: step(fileStarts, -1) },
-        { key: "Alt-Enter", run: onCaret((c) => mark(c.file, [c.index], !c.unit.mark)) },
-        { key: "Shift-Alt-Enter", run: onCaret((c) => mark(c.file, null, !c.file.reviewed)) },
-        { key: "n", run: onCaret((c) => addNote(c.file, c.row)) },
-        { key: "Enter", run: onCaret((c) => openAt(c.file, c.row)) },
-      ])),
-      EditorView.contentAttributes.of({ "aria-label": "The commit's changes" }),
-      rowGutter,
-      notesField,
-      editorLook.highlight(),
-    ],
-    renderHeader,
-    renderExcerptBar,
-    // The buttons close over the file they were drawn for.
-    widgetKey: (spec, ex) => (ex
-      ? `${review.commit}|${ex.data.index}|${ex.data.unit.mark ?? ""}`
-      : `${review.commit}|${fileState(spec.data.file).key}|${spec.data.file.units.map((u) => u.mark ?? "-").join()}`),
-  });
-
   // --- painting ---
 
   function draw() {
     if (!review || destroyed) return;
-    shown = shownUnits(review, onlyLeft);
-    const at = handle.files().length ? handle.locate() : null;
-    const top = handle.view.scrollDOM.scrollTop;
-    handle.setFiles(shown.map(({ file, units }) => ({
-      path: file.path,
-      readOnly: true,
-      data: { file },
-      excerpts: units.map((index) => unitExcerpt(file.units[index], { index })),
-    })));
-    // The reader stays on the hunk they were on, by what it says.
-    const was = at?.excerpt.data;
-    const same = at && (handle.files().find((f) => f.path === at.path)?.excerpts ?? []).filter((e) => e.data.unit.id === was.unit.id);
-    const back = same?.find((e) => e.data.index === was.index) ?? same?.[0];
-    if (back) handle.view.dispatch({ selection: { anchor: rowAt(back.docFrom, at.line - 1).from } });
+    const cmp = sinceOn && compared?.for === review.commit && !compared.gone ? compared : null;
+    shown = cmp ? sinceShown(review, cmp, onlyLeft) : shownUnits(review, onlyLeft);
+    view.set(shown);
     drawNotes();
-    requestAnimationFrame(() => {
-      if (destroyed) return;
-      handle.view.requestMeasure();
-      handle.view.scrollDOM.scrollTop = top;
-    });
     paint();
   }
 
@@ -314,10 +221,10 @@ function createReview({ root, conn, change }) {
     const at = [];
     for (const n of review.notes) {
       const p = notePlace(n, shown);
-      const ex = p && excerptOf(p.path, p.unit);
-      if (ex) at.push(Decoration.widget({ widget: new NoteWidget(n, noteCard), block: true, side: 1 }).range(rowAt(ex.docFrom, p.row).to));
+      const ex = p && view.excerptOf(p.path, p.unit);
+      if (ex) at.push(Decoration.widget({ widget: new NoteWidget(n, noteCard), block: true, side: 1 }).range(view.lineAt(ex, p.row).to));
     }
-    handle.view.dispatch({ effects: setNotes.of(Decoration.set(at, true)) });
+    view.handle.view.dispatch({ effects: setNotes.of(Decoration.set(at, true)) });
   }
 
   function paint() {
@@ -325,11 +232,14 @@ function createReview({ root, conn, change }) {
     title.textContent = commitTitle(review.description);
     where.textContent = progressText(s);
     setPressed(leftBtn, onlyLeft);
+    setPressed(sinceBtn, sinceOn);
+    sinceBtn.hidden = !base;
     copyBtn.hidden = !s.notes;
-    problem.hidden = !review.problem;
-    problem.textContent = review.problem ?? "";
+    const since = sinceOn ? sinceText(compared, onlyLeft) : {};
+    problem.textContent = [review.problem, since.note].filter(Boolean).join(" ");
+    problem.hidden = !problem.textContent;
     empty.hidden = shown.length > 0;
-    empty.textContent = review.files.length ? "Everything here is reviewed." : "This commit changes no files.";
+    empty.textContent = since.empty ?? (review.files.length ? "Everything here is reviewed." : "This commit changes no files.");
     live.textContent = stale ? "Your files changed since this was read. Refresh to see them." : "";
     const kept = side.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
     side.textContent = "";
@@ -361,7 +271,7 @@ function createReview({ root, conn, change }) {
       el("span", "rv-row-meta", short),
     );
     row.addEventListener("click", () => {
-      const r = handle.rangeOf(f.path, 0);
+      const r = view.handle.rangeOf(f.path, 0);
       if (r) goTo(r.from);
     });
     return row;
@@ -369,8 +279,8 @@ function createReview({ root, conn, change }) {
 
   function goTo(pos) {
     if (narrow()) side.classList.add("folded");
-    jump(pos);
-    handle.focus();
+    view.jump(pos);
+    view.focus();
   }
 
   function noteRow(n) {
@@ -394,8 +304,8 @@ function createReview({ root, conn, change }) {
       showMenu(r.left, r.bottom, noteActions(n));
     };
     b.addEventListener("click", (e) => {
-      const ex = place && excerptOf(place.path, place.unit);
-      if (ex) goTo(rowAt(ex.docFrom, place.row).from);
+      const ex = place && view.excerptOf(place.path, place.unit);
+      if (ex) goTo(view.lineAt(ex, place.row).from);
       else menu(e);
     });
     more.addEventListener("click", menu);
@@ -408,9 +318,24 @@ function createReview({ root, conn, change }) {
 
   // --- reading ---
 
-  function take(next) {
+  async function take(next) {
     review = next;
-    draw();
+    if (!sinceOn) base = review.since ?? base;
+    if (sinceOn) await compare();
+    if (!destroyed && review === next) draw();
+  }
+
+  /// Read what changed since `base`, once per version of the commit.
+  async function compare() {
+    const { commit } = review;
+    if (compared?.for === commit && compared.from === base) return;
+    try {
+      const c = await invoke("jj_compare", { path: root, change, from: base, to: commit, restore: false, conn });
+      compared = { ...c, for: commit, from: base };
+    } catch (e) {
+      sinceOn = false;
+      toast(plainError(e), "err");
+    }
   }
 
   /// Read the commit again. The working copy is read as its files are now
@@ -423,7 +348,7 @@ function createReview({ root, conn, change }) {
       if (next?.current && !quiet) next = await invoke("jj_review_edit", { ...args, edit: { op: "refresh" } });
       if (destroyed || mine !== seq) return;
       if (!quiet) stale = false;
-      take(next);
+      await take(next);
     } catch (e) {
       if (destroyed || mine !== seq) return;
       if (review) {
@@ -432,7 +357,7 @@ function createReview({ root, conn, change }) {
       }
       empty.hidden = false;
       empty.textContent = plainError(e);
-      for (const b of [leftBtn, copyBtn]) b.hidden = true;
+      for (const b of [sinceBtn, leftBtn, copyBtn]) b.hidden = true;
     }
   }
 
@@ -446,7 +371,7 @@ function createReview({ root, conn, change }) {
       try {
         const next = await invoke("jj_review_edit", { path: root, change, edit: what, conn });
         window.dispatchEvent(new CustomEvent(REVIEWED_EVENT));
-        if (!destroyed && mine === seq) take(next);
+        if (!destroyed && mine === seq) await take(next);
         return true;
       } catch (e) {
         toast(plainError(e), "err");
@@ -458,19 +383,26 @@ function createReview({ root, conn, change }) {
     return run;
   }
 
+  /// Mark or unmark a whole file, unless its edits were taken back since.
+  const markFile = (f) => (f.gone ? toast(`${f.path} is no longer in this commit`, "info") : mark(f, null, !f.reviewed));
+
   async function mark(file, units, on) {
     const { commit } = review;
     if (!(await edit({ op: on ? "mark" : "unmark", commit, files: [{ path: file.path, units }] })) || destroyed) return;
     announce(`${file.path}: ${on ? "marked" : "unmarked"}. ${progressText(review.summary)}`);
     if (!on) return;
     // On to the next hunk still waiting, so ⌥↩ walks the commit.
-    const from = handle.view.state.selection.main.head;
-    const left = handle.files().flatMap((f) => f.excerpts).filter((e) => !e.data.unit.mark).map((e) => e.docFrom);
-    if (left.length) jump(left.find((p) => p >= from) ?? left[0]);
+    const from = view.handle.view.state.selection.main.head;
+    const left = view.excerpts().filter((e) => !file.since && !e.data.unit.mark).map((e) => e.docFrom);
+    if (left.length) view.jump(left.find((p) => p >= from) ?? left[0]);
   }
 
   async function addNote(file, row) {
     const at = noteTarget(row);
+    if (at && file.since && at.side === "old") {
+      toast("This line is from the version you last reviewed. Turn off “Since your last review” to note a removed line", "info");
+      return;
+    }
     if (!at) {
       toast("A note goes on a line, and this file has none to show", "info");
       return;
@@ -478,7 +410,7 @@ function createReview({ root, conn, change }) {
     const { commit } = review;
     const text = await noteDialog({ title: `Note on ${file.path}:${at.line}`, quote: row.text });
     if (text) await edit({ op: "note", commit, path: file.path, ...at, body: text });
-    if (!destroyed) handle.focus();
+    if (!destroyed) view.focus();
   }
 
   async function editNote(n) {
@@ -495,15 +427,6 @@ function createReview({ root, conn, change }) {
   async function copyNotes() {
     if (await copyText(notesPrompt(review))) toast("Copied. Paste it to Claude.", "ok");
     else toast("Couldn't copy", "err");
-  }
-
-  function openAt(file, row) {
-    if (file.status === "D") {
-      toast(`${file.path} is deleted in this commit`, "info");
-      return;
-    }
-    window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
-    openInEditor(`${root.replace(/\/$/, "")}/${file.path}`, undefined, { line: row?.n != null ? row.n + 1 : 1, col: 1 });
   }
 
   // The status watch says when jj ran something, or an agent marked or
@@ -531,18 +454,14 @@ function createReview({ root, conn, change }) {
       if (review) paint();
     },
     shown() {
-      requestAnimationFrame(() => {
-        if (destroyed) return;
-        handle.view.requestMeasure();
-        handle.focus();
-      });
+      view.shown();
       if (review) refresh({ quiet: true });
     },
     refresh,
     destroy() {
       destroyed = true;
       Promise.resolve(off).then((f) => f?.());
-      handle.destroy();
+      view.destroy();
     },
   };
 }
@@ -631,6 +550,9 @@ const CSS_TEXT = `
 .cr-row-more{flex:none;width:1.375rem;height:1.375rem;margin-top:0.1875rem;border:0;border-radius:0.3125rem;background:none;
   color:var(--ctp-overlay2);cursor:pointer}
 .cr-row-more:hover{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}
+.cv-row{width:calc(100% - 1rem);margin:0 0.5rem}
+.cv-row[aria-current="true"]{background:var(--accent-sel)}
+.cv-more{color:var(--subtext)}
 .cr-quote{margin:0.25rem 0 0.5rem;padding:0.375rem 0.5rem;max-height:6rem;overflow:auto;border-radius:0.375rem;
   background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text);font:0.6875rem/1.4 var(--font-mono);white-space:pre-wrap}
 .cr-text{height:auto;resize:vertical;font:0.78125rem/1.45 var(--font-ui)}
@@ -640,7 +562,8 @@ const CSS_TEXT = `
 }
 `;
 
-function ensureStyles() {
+/// The rules above, for the other commit tabs too.
+export function ensureStyles() {
   if (document.getElementById("commit-review-style")) return;
   const s = document.createElement("style");
   s.id = "commit-review-style";

@@ -91,6 +91,29 @@ export function shownUnits(review, onlyLeft) {
   });
 }
 
+/// The files to show of what changed since your last review: `cmp` is
+/// jj_compare's answer. Each says how the commit's own file stands, so it can
+/// be marked; `gone` when the commit no longer has it.
+export function sinceShown(review, cmp, onlyLeft) {
+  return cmp.files.flatMap((f) => {
+    const now = review.files.find((x) => x.path === f.path);
+    if (onlyLeft && now?.reviewed) return [];
+    const units = f.units.map((_, i) => i);
+    return [{ file: { ...f, since: true, gone: !now, reviewed: !!now?.reviewed, changed: !!now?.changed && !now.reviewed }, units }];
+  });
+}
+
+/// What the view says of that comparison: { note } above it, { empty } in
+/// place of the files.
+export function sinceText(cmp, onlyLeft) {
+  if (cmp?.gone) {
+    return { note: "The version you last reviewed is no longer in this repo, so this is the whole commit." };
+  }
+  const note = cmp?.message ? "The commit message changed too." : undefined;
+  if (cmp?.files.length) return { note, empty: onlyLeft ? "Everything that changed is reviewed." : undefined };
+  return { empty: cmp?.message ? "Only the commit message changed since your last review." : "Nothing changed since your last review." };
+}
+
 // --- words ------------------------------------------------------------------------------
 
 /// A file's state in the list: { key, text }, key also naming its glyph.
@@ -168,6 +191,8 @@ export function notesPrompt(review) {
 export function notePlace(note, shown) {
   if (!note.placed) return null;
   const f = shown.find((s) => s.file.path === note.path);
+  // The removed lines of a comparison are the older version's, not the commit's.
+  if (f?.file.since && note.side === "old") return null;
   for (const unit of f?.units ?? []) {
     const row = unitRows(f.file.units[unit]).findIndex((r) => (note.side === "old" ? r.o : r.n) === note.line - 1);
     if (row >= 0) return { path: note.path, unit, row };

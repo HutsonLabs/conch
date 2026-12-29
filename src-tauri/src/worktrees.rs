@@ -1853,6 +1853,33 @@ pub fn jj_review_edit(
     core(hut_core::review::edit(std::path::Path::new(&path), &change, &edit, hut_core::review::Owner::You))
 }
 
+/// A commit's earlier versions (hut_core::versions), `limit` rows of them.
+#[tauri::command(async)]
+pub fn jj_versions(
+    path: String,
+    change: String,
+    limit: Option<usize>,
+    conn: Option<SshConn>,
+) -> Result<hut_core::versions::Versions, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::versions::list(std::path::Path::new(&path), &change, limit))
+}
+
+/// The edits between two versions of a commit, without what a rebase
+/// brought in, and with `restore` whether `from` can be put back.
+#[tauri::command(async)]
+pub fn jj_compare(
+    path: String,
+    change: String,
+    from: String,
+    to: Option<String>,
+    restore: bool,
+    conn: Option<SshConn>,
+) -> Result<hut_core::versions::Comparison, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::versions::compare(std::path::Path::new(&path), &change, &from, to.as_deref(), restore))
+}
+
 /// A jj workspace's land settings (hut_core::land::info): where it lands,
 /// the bookmarks to choose from, and whether kit (or kit's hooks) lands it.
 #[tauri::command(async)]
