@@ -724,7 +724,11 @@ fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
                 args.push("--");
                 args.extend(sets.iter().map(String::as_str));
             }
-            run(&args, "Amended").map(|_| "Amended".into())
+            run(&args, "Amended")?;
+            if let Some(at) = stack.rows.iter().find(|c| c.current) {
+                stack.follow(&at.change, &into);
+            }
+            Ok("Amended".into())
         }
         Action::Merge { branch } => branches::merge(root, branch),
         Action::Resolve { change, commit, path, how } => {

@@ -415,10 +415,25 @@ pub fn commit(root: &Path, args: &[&str], subject: &str, amend: bool) -> Result<
         let mut all: Vec<&str> = advance.iter().map(String::as_str).collect();
         all.extend_from_slice(args);
         jj(root, &all)?;
+        follow_review(root, &rows, amend);
         let note = name.as_deref().and_then(|n| follow(root, n));
         segments(root, &changes::stack_rows(root)?);
         Ok(note)
     })
+}
+
+/// The working copy's marks and notes go with its edits: into the commit an
+/// amend added them to, or to the working copy they were left in.
+fn follow_review(root: &Path, rows: &[Change], amend: bool) {
+    let Some(at) = rows.iter().find(|r| r.current) else { return };
+    let to = if amend {
+        rows.iter().find(|r| !r.current).map(|r| r.change.clone())
+    } else {
+        Some(read(root, &["log", "--no-graph", "-r", "@", "-T", "change_id"])).filter(|id| !id.is_empty())
+    };
+    if let Some(to) = to {
+        crate::review::follow(root, &at.change, &to);
+    }
 }
 
 /// Move `name` up to `@-`, when it isn't there.

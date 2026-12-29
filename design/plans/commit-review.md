@@ -75,6 +75,9 @@ The working copy can be reviewed too; its marks and notes stay with that change 
 A mark or a note is no jj operation, so the status watch's token (`jjOp`) also carries the time the
 store last changed: that is how a mark made from the CLI reaches an open review and the panel.
 
+Marks and notes on the working copy go with their edits when those are committed in part or added to
+another commit.
+
 **CLI**, on the binary agents already have in a Conch shell (`ctl.rs`; local and SSH hosts):
 
     review status  [-r REV] [--json]            files, progress, the commit id read

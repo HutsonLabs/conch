@@ -141,3 +141,33 @@ fn the_working_copy_is_read_as_it_is_on_disk() {
     r.jj(&["commit", "-m", "nine"]);
     assert!(r.ok(&["status", "-r", "@-"]).contains("1 of 1 files reviewed (1 by an agent)"));
 }
+
+/// Marks and notes made on the working copy stay with their edits when those
+/// are committed in part, or added to another commit.
+#[test]
+fn a_note_on_the_working_copy_goes_where_its_line_goes() {
+    use hut_core::changes::{act, list, Action};
+    let Some(r) = Repo::new("follow") else { return };
+    // hut_core here keeps reviews where the binary does. Std's own accesses to
+    // the environment are locked, and the other tests name their HOME.
+    std::env::set_var("HOME", r.dir.join("home"));
+    let root = r.root();
+    r.jj(&["bookmark", "create", "feat", "-r", "@-"]);
+    r.jj(&["config", "set", "--repo", "user.name", "t"]);
+    r.jj(&["config", "set", "--repo", "user.email", "t@example.com"]);
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    let status = r.ok(&["status"]);
+    let id = status.lines().next().unwrap().trim_start_matches("commit ").to_string();
+    for f in ["a.txt", "b.txt"] {
+        r.ok(&["note", "--file", f, "--line", "1", "-m", f, "--commit", &id]);
+    }
+    let on = |rev: &str| -> Vec<String> {
+        r.ok(&["notes", "-r", rev]).lines().filter(|l| l.contains("  open")).map(|l| l.split_whitespace().nth(1).unwrap().to_string()).collect()
+    };
+    act(&root, &Action::Commit { message: "a".into(), files: vec!["a.txt".into()] }).unwrap();
+    assert_eq!((on("@-"), on("@")), (vec!["a.txt:1".to_string()], vec!["b.txt:1".to_string()]));
+    let into = list(&root).unwrap().stack[2].change.clone();
+    act(&root, &Action::Amend { into: Some(into), files: vec![] }).unwrap();
+    assert_eq!(on("@--"), ["b.txt:1"]);
+}
