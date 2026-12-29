@@ -23,6 +23,14 @@ pins = [
 ]
 
 [[value]]
+# The jj Conch installs with kit, and the container image's.
+name = "jj-version"
+source = { file = "src-tauri/src/jj_install.rs", pattern = 'pub const VERSION: &str = "([0-9.]+)";' }
+pins = [
+  { file = "docker/Dockerfile", pattern = '(?m)^ARG JJ_VERSION=([0-9.]+)$' },
+]
+
+[[value]]
 # The per-user Conch dir under $HOME, on every machine (hut_proto's
 # ROOT_DIR): the remote server's binaries and the web daemon's state.
 name = "home-root"

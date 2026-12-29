@@ -15,7 +15,8 @@
 # `conch web` runs the full Tauri app headless; on Linux GTK still insists on a
 # display, so the entrypoint boots an Xvfb and points DISPLAY at it. No window
 # is ever created — the framebuffer exists purely to satisfy gtk_init.
-FROM debian:bookworm-slim
+# trixie: jj makes agents' workspaces, and needs git 2.42 for it (bookworm has 2.39).
+FROM debian:trixie-slim
 
 # Source/license metadata ghcr reads off the manifest: `source` links the
 # package page to the public source repo (README, LICENSE), `licenses` is the
@@ -41,6 +42,8 @@ ARG TARGETARCH
 # Pinned so a rebuild of an old VERSION reproduces; bump deliberately.
 ARG MAPLE_VERSION=v7.9
 ARG DELTA_VERSION=0.19.2
+# The jj Conch installs elsewhere (.devkit.toml pins it to src-tauri/src/jj_install.rs).
+ARG JJ_VERSION=0.48.0
 
 # A terminal that can't render UTF-8 is not a terminal. C.UTF-8 is built into
 # glibc, so this costs nothing and needs no `locales` package.
@@ -58,7 +61,7 @@ RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/conch.deb xvfb ca-certificates zsh curl unzip git \
         # The shell in the browser is a real working shell, so it gets the
-        # tools you'd reach for in one. Everything here is in bookworm — no
+        # tools you'd reach for in one. Everything here is in trixie — no
         # Homebrew: on Linux that means Linuxbrew (~1.5GB and a build
         # toolchain) to obtain what apt already has, and its actual draw
         # on macOS is casks, which are meaningless headless.
@@ -73,9 +76,7 @@ RUN apt-get update -qq \
     && ln -s /usr/bin/batcat /usr/local/bin/bat \
     && if command -v conch >/dev/null; then conch install-cli; else term-hut install-cli; fi
 
-# delta (the git pager) ships in trixie as `git-delta`, not bookworm — and
-# bookworm's `delta` is an unrelated binary-diff tool, so the name is a trap.
-# Upstream publishes its own deb; take that. Fetched with curl rather than
+# delta (the git pager): upstream's own deb, for its version. Fetched with curl rather than
 # ADD, which can't run the shell that resolves the arch.
 RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && curl -fsSL -o /tmp/git-delta.deb \
@@ -84,6 +85,13 @@ RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && apt-get install -y -qq --no-install-recommends /tmp/git-delta.deb \
     && rm -rf /var/lib/apt/lists/* /tmp/git-delta.deb \
     && delta --version
+
+# jj: worktrees Conch makes are jj workspaces. One static binary per arch.
+RUN set -eux; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in amd64) cpu=x86_64 ;; arm64) cpu=aarch64 ;; esac; \
+    curl -fsSL "https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/jj-v${JJ_VERSION}-${cpu}-unknown-linux-musl.tar.gz" \
+      | tar -xz -C /usr/local/bin ./jj; \
+    jj --version
 
 # Baked tooling, all root-owned outside /home/hut so a bind-mounted home
 # can't shadow it:
@@ -169,7 +177,7 @@ COPY --chmod=644 zshrc /etc/zsh/zshrc
 # git-delta is only useful once git knows about it, and /etc/gitconfig is the
 # one git file a bind-mounted home can't shadow. Nothing here touches identity
 # or remotes — a user's ~/.gitconfig still overrides every line.
-RUN printf '%s\n' \
+RUN printf '%b\n' \
       '[core]' \
       '\tpager = delta' \
       '[interactive]' \
