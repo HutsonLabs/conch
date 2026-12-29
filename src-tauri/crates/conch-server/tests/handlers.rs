@@ -358,7 +358,12 @@ fn cases() -> Vec<Case> {
             .setup("git stash -q && printf 'r\\n' > r.txt && git add r.txt && git commit -qm r")
             .check(|r, _| assert!(!r.join("r.txt").exists())),
         case("git_undo", |r| json!({ "path": p(r) }))
-            .setup("jj git init --colocate >/dev/null 2>&1 && jj describe -m undo-me >/dev/null 2>&1")
+            // A step taken through Conch, as hut_core::branches records it.
+            .setup(
+                "jj git init --colocate >/dev/null 2>&1 && B=$(jj op log --no-graph -n 1 -T id) && \
+                 jj describe -m undo-me >/dev/null 2>&1 && A=$(jj op log --no-graph -n 1 -T id) && \
+                 mkdir -p .git/conch && printf '%s\\t%s\\tReworded\\n' $A $B > .git/conch/undo",
+            )
             .needs_jj()
             .check(|r, _| assert!(!sh(r, "jj --ignore-working-copy log -r @ --no-graph -T description").contains("undo-me"))),
         case("jj_changes", |r| json!({ "path": p(r) })).setup(JJ_STACK).needs_jj().check(|_, v| {

@@ -5,7 +5,7 @@
 // the D-pad each do their thing; Review changes opens an agent's review;
 // Close session asks first — Cancel leaves everything, confirming ends this
 // phone's own holder through shellPersist.stopSessions (pane_kill_remote,
-// as the desktop's Sessions view, Q8), closes the tab and goes back — and
+// as the desktop's Shell sessions panel, Q8), closes the tab and goes back — and
 // another device's session can't be closed from here. No row approves,
 // stops or deletes an agent. 44pt targets, names, Reduce Motion, Reduce
 // Transparency, contrast in dark and light.

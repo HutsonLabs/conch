@@ -19,16 +19,25 @@ export const KIT_CHANGES = [
   "kit itself at ~/.local/libexec/kit/kit and ~/.local/bin/kit",
 ];
 
-/// The confirmation before turning kit on.
-export function installConfirm() {
+/// Said too when this machine has no jj Conch can use: turning kit on installs
+/// one (src-tauri/src/jj_install.rs).
+export const JJ_CHANGE = "jj, the version control Conch works with, at ~/.local/bin/jj (downloaded from its GitHub releases)";
+
+/// Whether this machine is known to have no jj Conch can use.
+export const jjMissing = (info) => info?.jj === false;
+
+/// The confirmation before turning kit on, given what kit_info said.
+export function installConfirm(info = null) {
+  const missing = jjMissing(info);
   return {
     title: "Turn on repo standards (kit)?",
     body:
       "kit will change, for every repo on this machine:\n\n" +
-      KIT_CHANGES.map((c) => `• ${c}`).join("\n") +
+      [...KIT_CHANGES, ...(missing ? [JJ_CHANGE] : [])].map((c) => `• ${c}`).join("\n") +
       "\n\nEverything is recorded in ~/.config/devkit/installed.json, and turning this off " +
-      "removes exactly that, keeping anything you changed since.",
-    confirmLabel: "Install kit",
+      "removes exactly that, keeping anything you changed since. Conch's Claude mods go on and off with it." +
+      (missing ? " jj stays: your repos may use it." : ""),
+    confirmLabel: missing ? "Install kit and jj" : "Install kit",
   };
 }
 
@@ -130,6 +139,17 @@ export function versionLine(info) {
   if (!info) return "";
   if (!info.path) return info.error ? `No kit: ${info.error}` : "No kit in this build.";
   return info.version ? `kit ${info.version}` : `kit (version unknown${info.error ? `: ${info.error}` : ""})`;
+}
+
+/// The line about jj under kit's switch, where kit is installed and jj isn't:
+/// { text, tone, button }, or null. `error` is why the last install failed.
+export function jjLine({ info, busy = false, error = null }) {
+  if (!jjMissing(info) || !kitInstalled(info)) return null;
+  if (busy) return { text: "Installing jj…", tone: "", button: false };
+  const why = error ?? info.jj_error;
+  return why
+    ? { text: `jj wasn't installed: ${why}`, tone: "err", button: true }
+    : { text: "jj isn't installed here, or is older than Conch needs. Changes needs it.", tone: "warn", button: true };
 }
 
 // --- kit status → what the app shows ----------------------------------------

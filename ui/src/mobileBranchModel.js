@@ -193,6 +193,5 @@ export function dirtyRefusal(msg, vcs) {
 }
 
 /// The toasts, as the desktop's.
-export const switchedToast = (name, vcs) => (vcs === "jj" ? `New change on ${name}` : `Switched to ${name}`);
-export const createdToast = (name, vcs) => (vcs === "jj" ? `Created bookmark ${name}` : `Created and switched to ${name}`);
-export const newBranchTitle = (vcs) => (vcs === "jj" ? "New bookmark" : "New branch");
+export const switchedToast = (name) => `Switched to ${name}`;
+export const createdToast = (name) => `Created and switched to ${name}`;

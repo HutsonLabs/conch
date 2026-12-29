@@ -17,6 +17,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::branches::{self, Base, Branch};
 use crate::jj::{fileset, first_line, jj, quote};
 use crate::vcs;
 use crate::CoreError;
@@ -62,6 +63,10 @@ pub struct Change {
     pub more_files: usize,
     /// The paths with conflicts.
     pub conflicts: Vec<String>,
+    /// The local bookmarks on it.
+    pub bookmarks: Vec<String>,
+    /// Some remote branch has it.
+    pub pushed: bool,
 }
 
 /// One operation of the log.
@@ -92,6 +97,8 @@ pub struct Lane {
     pub conflict: bool,
     /// Its top non-empty change's first line.
     pub subject: String,
+    /// The files its pending changes touch, for the panel's overlap marks.
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -106,6 +113,14 @@ pub struct Changes {
     /// The newest first.
     pub ops: Vec<Operation>,
     pub workspaces: Vec<Lane>,
+    /// The stack's branches, the top one first (`crate::branches`).
+    pub branches: Vec<Branch>,
+    /// The branch under the stack.
+    pub under: Base,
+    /// The host `origin` is on; None without a remote.
+    pub remote: Option<String>,
+    /// The steps undo takes back, in words, the next one first.
+    pub undo: Vec<String>,
 }
 
 // --- reads -----------------------------------------------------------------------------
@@ -130,9 +145,12 @@ const TEMPLATE: &str = r#""[" ++ separate(",",
   if(current_working_copy, "true", "false"),
   "[" ++ self.diff().files().map(|f| "[" ++ stringify(f.status_char()).escape_json() ++ "," ++ stringify(f.path()).escape_json() ++ "]").join(",") ++ "]",
   "[" ++ self.conflicted_files().map(|f| stringify(f.path()).escape_json()).join(",") ++ "]",
+  "[" ++ local_bookmarks.map(|b| stringify(b.name()).escape_json()).join(",") ++ "]",
+  if(self.contained_in("::remote_bookmarks()"), "true", "false"),
 ) ++ "]\n""#;
 
-type Row = (String, String, String, Vec<String>, bool, bool, bool, bool, bool, Vec<(String, String)>, Vec<String>);
+type Row =
+    (String, String, String, Vec<String>, bool, bool, bool, bool, bool, Vec<(String, String)>, Vec<String>, Vec<String>, bool);
 
 /// [`TEMPLATE`]'s output → changes; a line that doesn't parse is an error
 /// rather than a change missing from the stack.
@@ -155,6 +173,8 @@ fn parse_stack(out: &str) -> Result<Vec<Change>, CoreError> {
                 files: r.9.into_iter().take(MAX_FILES).map(|(status, path)| ChangeFile { status, path }).collect(),
                 more_files: total.saturating_sub(MAX_FILES),
                 conflicts: r.10,
+                bookmarks: r.11,
+                pushed: r.12,
             })
         })
         .collect()
@@ -194,7 +214,7 @@ fn bookmark(name: &str) -> String {
 /// Where a workspace's stack starts, and what to call it. The remote trunk
 /// (the local integration branch in a repo with no remote); a workspace
 /// that lands somewhere also leaves out what its target already has.
-fn base_of(root: &Path) -> (String, String) {
+pub(crate) fn base_of(root: &Path) -> (String, String) {
     let main = vcs::integration_branch(root);
     let trunk = format!("coalesce(trunk() ~ root(), {}, root())", bookmark(&main));
     if lands(root) {
@@ -228,7 +248,26 @@ pub fn list(path: &Path) -> Result<Changes, CoreError> {
     let truncated = stack.len() > MAX_STACK;
     stack.truncate(MAX_STACK);
     let (workspace, workspaces) = lanes?;
-    Ok(Changes { workspace, base: label, stack, truncated, ops: parse_ops(&ops.map_err(|_| gone())??), workspaces })
+    let (branches, under) = branches::describe(&root, &stack, &label);
+    Ok(Changes {
+        workspace,
+        base: label,
+        stack,
+        truncated,
+        ops: parse_ops(&ops.map_err(|_| gone())??),
+        workspaces,
+        branches,
+        under,
+        remote: branches::remote_host(&root),
+        undo: branches::undoable(&root),
+    })
+}
+
+/// The stack as it is on disk now: a read that snapshots first.
+pub(crate) fn stack_rows(root: &Path) -> Result<Vec<Change>, CoreError> {
+    let (base, _) = base_of(root);
+    let o = jj(root, &["log", "--no-graph", "-r", &format!("{base}..@"), "-T", TEMPLATE])?;
+    parse_stack(&o.stdout)
 }
 
 /// This workspace's name, and the others with what each has pending. One
@@ -246,7 +285,7 @@ fn lanes(root: &Path) -> Result<(String, Vec<Lane>), CoreError> {
             name = n.to_string();
         } else if !dir.is_empty() && dir_path.is_dir() {
             let target = lands(dir_path).then(|| crate::land::target_of(dir_path).0);
-            lanes.push(Lane { name: n.into(), root: dir.into(), target, pending: 0, conflict: false, subject: String::new() });
+            lanes.push(Lane { name: n.into(), root: dir.into(), target, pending: 0, conflict: false, subject: String::new(), files: Vec::new() });
         }
     }
     let shared = |l: &Lane| l.target.as_deref().is_none_or(|t| t == main);
@@ -269,6 +308,7 @@ fn lanes(root: &Path) -> Result<(String, Vec<Lane>), CoreError> {
         let mine = below(from, &lane.name);
         lane.pending = mine.iter().filter(|r| !r.empty).count();
         lane.conflict = mine.iter().any(|r| r.conflict);
+        lane.files = mine.iter().flat_map(|r| r.files.iter().cloned()).take(MAX_FILES).collect();
         lane.subject = mine.iter().find(|r| !r.empty).map(|r| r.subject.clone()).unwrap_or_default();
     }
     lanes.sort_by(|a, b| (b.pending > 0).cmp(&(a.pending > 0)).then_with(|| a.name.cmp(&b.name)));
@@ -290,6 +330,7 @@ struct Pending {
     subject: String,
     /// The workspaces whose `@` this is.
     at: Vec<String>,
+    files: Vec<String>,
 }
 
 fn pending_rows(root: &Path, revset: &str) -> Result<Vec<Pending>, CoreError> {
@@ -298,7 +339,8 @@ fn pending_rows(root: &Path, revset: &str) -> Result<Vec<Pending>, CoreError> {
       ++ "],\"empty\":" ++ if(empty, "true", "false")
       ++ ",\"conflict\":" ++ if(conflict, "true", "false")
       ++ ",\"subject\":" ++ description.first_line().escape_json()
-      ++ ",\"at\":[" ++ working_copies.map(|w| stringify(w.name()).escape_json()).join(",") ++ "]}\n""#;
+      ++ ",\"at\":[" ++ working_copies.map(|w| stringify(w.name()).escape_json()).join(",")
+      ++ "],\"files\":[" ++ self.diff().files().map(|f| stringify(f.path()).escape_json()).join(",") ++ "]}\n""#;
     let out = read(root, &["log", "--no-graph", "-n", "2000", "-r", revset, "-T", template])?;
     out.lines()
         .map(|l| serde_json::from_str(l).map_err(|e| CoreError::Git(format!("jj log printed an unexpected line: {e}"))))
@@ -363,10 +405,16 @@ pub enum Action {
     Split { change: String, files: Vec<String>, message: String },
     Reorder { change: String, dir: Dir },
     Abandon { change: String },
-    /// Undo the last operation. `edits`: also when that takes file edits
-    /// back off the disk ([`UNDO_EDITS`]).
+    /// Commit the working copy, or only `files` of it, on the branch you're on.
+    Commit { message: String, #[serde(default)] files: Vec<String> },
+    /// Fold the working copy, or only `files` of it, into a commit of the
+    /// stack (the last one when absent), which keeps its message.
+    Amend { #[serde(default)] into: Option<String>, #[serde(default)] files: Vec<String> },
+    /// Merge the stack's lowest branch into main (`branches::merge`).
+    Merge { branch: String },
+    /// Undo the last step taken here ([`undo`]). `edits`: also when that takes
+    /// file edits back off the disk ([`UNDO_EDITS`]).
     Undo { #[serde(default)] edits: bool },
-    Redo,
 }
 
 /// A change id as a revset. Only jj's own alphabet passes, at least eight
@@ -406,9 +454,7 @@ impl Stack {
     /// The stack as it is on disk now: the read snapshots first, so an
     /// action sees the edits made since the panel was drawn.
     fn load(root: &Path) -> Result<Stack, CoreError> {
-        let (base, _) = base_of(root);
-        let o = jj(root, &["log", "--no-graph", "-r", &format!("{base}..@"), "-T", TEMPLATE])?;
-        Ok(Stack { root: root.to_path_buf(), rows: parse_stack(&o.stdout)? })
+        Ok(Stack { root: root.to_path_buf(), rows: stack_rows(root)? })
     }
 
     /// `id`'s revset, once it names one change of this stack. An immutable
@@ -445,17 +491,46 @@ fn short(id: &str) -> &str {
 /// what it did.
 pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
     let root = root_of(path)?;
-    let run = |args: &[&str], done: &str| jj(&root, args).map(|o| first_line(&o, done));
+    let label = match action {
+        // These are steps of their own already.
+        Action::Undo { .. } | Action::Commit { .. } | Action::Merge { .. } => return step(&root, action),
+        Action::New => "Started a new commit",
+        Action::Describe { .. } => "Reworded a commit",
+        Action::Squash { .. } => "Squashed a commit",
+        Action::Move { .. } => "Moved files between commits",
+        Action::Absorb { .. } => "Sorted edits into their commits",
+        Action::Split { .. } => "Split a commit",
+        Action::Reorder { .. } => "Moved a commit",
+        Action::Abandon { .. } => "Dropped a commit",
+        Action::Amend { into: None, .. } => "Amended the last commit",
+        Action::Amend { .. } => "Added edits to a commit",
+    };
+    let moves = matches!(
+        action,
+        Action::Squash { .. } | Action::Split { .. } | Action::Reorder { .. } | Action::Abandon { .. }
+    );
+    branches::grouped(&root, label, || {
+        let rows = if moves { stack_rows(&root)? } else { Vec::new() };
+        let before = if moves { branches::segments(&root, &rows) } else { Vec::new() };
+        let said = step(&root, action)?;
+        if moves {
+            branches::settle(&root, &rows, &before)?;
+        }
+        Ok(said)
+    })
+}
+
+fn step(root: &Path, action: &Action) -> Result<String, CoreError> {
+    let run = |args: &[&str], done: &str| jj(root, args).map(|o| first_line(&o, done));
     match action {
         Action::New => run(&["new"], "New change").map(|_| "New change".into()),
-        Action::Undo { edits } => undo(&root, *edits),
-        Action::Redo => run(&["redo"], "Redone"),
+        Action::Undo { edits } => undo(root, *edits),
         Action::Describe { change, message } => {
-            let rev = Stack::load(&root)?.rev(change)?;
+            let rev = Stack::load(root)?.rev(change)?;
             run(&["describe", &rev, &format!("--message={}", message.trim())], "Described").map(|_| "Described".into())
         }
         Action::Squash { change, into, message } => {
-            let stack = Stack::load(&root)?;
+            let stack = Stack::load(root)?;
             let from = stack.rev(change)?;
             let into = match into {
                 Some(i) => i.clone(),
@@ -477,7 +552,7 @@ pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
             if same(change, into) {
                 return Err(CoreError::Refused("those files are already in that change".into()));
             }
-            let stack = Stack::load(&root)?;
+            let stack = Stack::load(root)?;
             let (from, to) = (stack.rev(change)?, stack.rev(into)?);
             let mut args =
                 vec!["squash", "--from", &from, "--into", &to, "--use-destination-message", "--keep-emptied", "--"];
@@ -488,12 +563,12 @@ pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
             })
         }
         Action::Absorb { change } => {
-            let rev = Stack::load(&root)?.rev(change)?;
+            let rev = Stack::load(root)?.rev(change)?;
             run(&["absorb", "--from", &rev], "Nothing to absorb")
         }
         Action::Split { change, files, message } => {
             let sets = checked_filesets(files)?;
-            let stack = Stack::load(&root)?;
+            let stack = Stack::load(root)?;
             let rev = stack.rev(change)?;
             if let Some(c) = stack.get(change) {
                 let chosen = |p: &str| files.iter().any(|f| f == p || p.starts_with(&format!("{}/", f.trim_end_matches('/'))));
@@ -510,7 +585,7 @@ pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
             run(&args, "Split").map(|_| "Split".into())
         }
         Action::Reorder { change, dir } => {
-            let stack = Stack::load(&root)?;
+            let stack = Stack::load(root)?;
             let rev = stack.rev(change)?;
             let (flag, next) = neighbor(&stack, change, *dir)?;
             let next = stack.rev(&next)?;
@@ -518,8 +593,33 @@ pub fn act(path: &Path, action: &Action) -> Result<String, CoreError> {
                 format!("Moved {} {}", short(change), if *dir == Dir::Up { "up" } else { "down" })
             })
         }
+        Action::Commit { message, files } => {
+            for f in files {
+                checked_fileset(f)?;
+            }
+            crate::jj::commit(root, message, false, files)
+        }
+        Action::Amend { into, files } => {
+            let sets = files.iter().map(|f| checked_fileset(f)).collect::<Result<Vec<_>, _>>()?;
+            let stack = Stack::load(root)?;
+            let last = stack.rows.iter().find(|c| !c.current).map(|c| c.change.clone());
+            let Some(into) = into.clone().or(last) else {
+                return Err(CoreError::Refused("there is no commit to add to yet".into()));
+            };
+            let to = stack.rev(&into)?;
+            if stack.get(&into).is_some_and(|c| c.current) {
+                return Err(CoreError::Refused("those edits aren't committed yet".into()));
+            }
+            let mut args = vec!["squash", "--from", "@", "--into", &to, "--use-destination-message"];
+            if !sets.is_empty() {
+                args.push("--");
+                args.extend(sets.iter().map(String::as_str));
+            }
+            run(&args, "Amended").map(|_| "Amended".into())
+        }
+        Action::Merge { branch } => branches::merge(root, branch),
         Action::Abandon { change } => {
-            let rev = Stack::load(&root)?.rev(change)?;
+            let rev = Stack::load(root)?.rev(change)?;
             run(&["abandon", "--retain-bookmarks", &rev], "Abandoned").map(|_| format!("Abandoned {}", short(change)))
         }
     }
@@ -566,36 +666,84 @@ fn neighbor(stack: &Stack, id: &str, dir: Dir) -> Result<(&'static str, String),
     }
 }
 
-/// What `jj undo` and `jj redo` name the operation they went back to.
-const RESTORES: [&str; 2] = ["undo: restore to operation ", "redo: restore to operation "];
+/// How jj names an operation that went back to an earlier one.
+const RESTORES: [&str; 3] =
+    ["restore to operation ", "undo: restore to operation ", "redo: restore to operation "];
 
-/// The operation the next `jj undo` takes back: the last one, or, after
-/// undos, the one they went back to.
-fn next_undo(root: &Path) -> Result<Option<Operation>, CoreError> {
-    let mut at = "@".to_string();
-    for _ in 0..50 {
-        let out = read(root, &["op", "log", "--no-graph", "-n", "1", "--at-operation", &at, "-T", r#"json(self) ++ "\n""#])?;
-        let Some(op) = parse_ops(&out).pop() else { return Ok(None) };
-        match RESTORES.iter().find_map(|r| op.description.strip_prefix(r)) {
-            Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => at = id.to_string(),
-            _ => return Ok(Some(op)),
-        }
-    }
-    Ok(None)
+/// How [`Action::Undo`]'s refusal at a push starts.
+pub const UNDO_PUSH: &str = "The last step was a push";
+
+/// The operations, newest first, from `at` back.
+fn ops_from(root: &Path, at: &str, n: usize) -> Result<Vec<Operation>, CoreError> {
+    let n = n.to_string();
+    let args = ["op", "log", "--no-graph", "-n", &n, "--at-operation", at, "-T", r#"json(self) ++ "\n""#];
+    read(root, &args).map(|o| parse_ops(&o))
 }
 
-/// `jj undo`. jj records file edits as an operation of its own (a snapshot),
-/// so undoing right after an edit would delete that edit from the disk:
-/// refused with [`UNDO_EDITS`] unless `edits`.
-pub fn undo(root: &Path, edits: bool) -> Result<String, CoreError> {
-    // Snapshot now, so what the check sees is what `jj undo` will undo.
-    jj(root, &["log", "--no-graph", "-r", "@", "-T", ""])?;
-    if !edits && next_undo(root)?.is_some_and(|op| op.snapshot) {
-        return Err(CoreError::Refused(format!(
-            "{UNDO_EDITS}: the last operation is jj recording changes to your files, and undoing it removes them from the disk (Redo brings them back)"
-        )));
+/// The operations back from now, seen through any undo: one that went back to
+/// an earlier operation counts as being at that one.
+fn history(root: &Path) -> Result<Vec<Operation>, CoreError> {
+    let mut at = "@".to_string();
+    for _ in 0..50 {
+        let Some(op) = ops_from(root, &at, 1)?.pop() else { break };
+        match RESTORES.iter().find_map(|r| op.description.strip_prefix(r)) {
+            Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => at = id.to_string(),
+            _ => break,
+        }
     }
-    jj(root, &["undo"]).map(|o| first_line(&o, "Undone"))
+    ops_from(root, &at, 500)
+}
+
+/// Undo the last step taken in this workspace through Conch
+/// (`branches::grouped`), and nothing else: the operation log is the whole
+/// repo's, with what kit, a terminal and other checkouts did.
+///
+/// - Nothing happened since: back to the operation before the step. What a
+///   fetch brought stays known.
+/// - Files were edited since: going back would delete those edits from the
+///   disk, so that is refused with [`UNDO_EDITS`] unless `edits`.
+/// - Something else happened since: the step alone is reverted.
+/// - A push stays: others may have it already ([`UNDO_PUSH`]).
+pub fn undo(root: &Path, edits: bool) -> Result<String, CoreError> {
+    // Snapshot now, so what the check sees is what the undo will undo.
+    jj(root, &["log", "--no-graph", "-r", "@", "-T", ""])?;
+    let refuse = |m: &str| Err(CoreError::Refused(m.into()));
+    let mut steps = branches::steps(root);
+    let Some(last) = steps.pop() else { return refuse("Nothing to undo here yet") };
+    if last.before.is_empty() {
+        return refuse(&format!("{UNDO_PUSH}. Others may have it already, so undo stops there."));
+    }
+    let ops = history(root)?;
+    let Some(at) = ops.iter().position(|o| o.id == last.after) else {
+        branches::write_steps(root, &steps);
+        return refuse("Too much has happened in this repo since to undo that");
+    };
+    let here = workspace_name(root);
+    let since = &ops[..at];
+    let edited = since.iter().any(|o| o.snapshot && (o.workspace == here || o.workspace.is_empty()));
+    let others = since.iter().any(|o| !o.snapshot || o.workspace != here);
+    if edited && !edits {
+        return refuse(&format!("{UNDO_EDITS}: you've edited files since, and undoing “{}” removes those edits from the disk", last.label));
+    }
+    if edited && others {
+        return refuse("Other work has happened in this repo since: commit these edits before undoing");
+    }
+    if others {
+        for op in ops[at..].iter().take_while(|o| o.id != last.before) {
+            jj(root, &["op", "revert", &op.id])?;
+        }
+    } else {
+        jj(root, &["op", "restore", "--what", "repo", &last.before])?;
+    }
+    branches::write_steps(root, &steps);
+    Ok(format!("Undid: {}", last.label))
+}
+
+/// This workspace's name, "" when it can't be read.
+fn workspace_name(root: &Path) -> String {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let here = real(root);
+    crate::jj::workspaces(root).into_iter().find(|(_, d)| real(Path::new(d)) == here).map(|(n, _)| n).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -669,6 +817,10 @@ mod tests {
         assert_eq!(a, Action::Squash { change: s("kxyzkxyz"), into: None, message: None });
         let a: Action = serde_json::from_str(r#"{"op":"undo"}"#).unwrap();
         assert_eq!(a, Action::Undo { edits: false });
+        let a: Action = serde_json::from_str(r#"{"op":"amend","into":null,"files":[]}"#).unwrap();
+        assert_eq!(a, Action::Amend { into: None, files: vec![] });
+        let a: Action = serde_json::from_str(r#"{"op":"commit","message":"m","files":["a"]}"#).unwrap();
+        assert_eq!(a, Action::Commit { message: s("m"), files: vec![s("a")] });
         assert!(serde_json::from_str::<Action>(r#"{"op":"nuke"}"#).is_err());
     }
 
@@ -782,27 +934,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Undo and redo walk the operations; file edits are never taken off the
-    /// disk without `edits`, including after an undo.
+    /// Undo takes back steps taken here, never what jj recorded besides them,
+    /// and asks before it takes file edits off the disk.
     #[test]
     fn undo_spares_file_edits() {
         let Some(d) = stacked("ch-undo") else { return };
         let e = refusal(&d, Action::Undo { edits: false });
-        assert!(e.contains(UNDO_EDITS), "{e}");
-        assert!(d.join("e.txt").exists());
+        assert!(e.contains("Nothing to undo"), "{e}");
         go(&d, Action::Describe { change: id(&d, "two"), message: s("2") });
         go(&d, Action::Undo { edits: false });
         assert_eq!(subjects(&d), ["", "three", "two"]);
-        // The next one back is the snapshot of e.txt again.
-        assert!(refusal(&d, Action::Undo { edits: false }).contains(UNDO_EDITS));
         assert!(d.join("e.txt").exists());
-        go(&d, Action::Redo);
+        go(&d, Action::Describe { change: id(&d, "two"), message: s("2") });
+        std::fs::write(d.join("later.txt"), "later\n").unwrap();
+        let e = refusal(&d, Action::Undo { edits: false });
+        assert!(e.contains(UNDO_EDITS), "{e}");
+        assert!(d.join("later.txt").exists());
         assert_eq!(subjects(&d), ["", "three", "2"]);
-        go(&d, Action::Undo { edits: false });
         go(&d, Action::Undo { edits: true });
-        assert!(!d.join("e.txt").exists());
-        go(&d, Action::Redo);
-        assert!(d.join("e.txt").exists(), "redo brings the edit back");
+        assert_eq!(subjects(&d), ["", "three", "two"]);
+        assert!(!d.join("later.txt").exists() && d.join("e.txt").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

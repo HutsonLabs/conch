@@ -2,7 +2,7 @@
 // note, from the state claude_mods_list / claude_mods_set answer
 // (src-tauri/src/claude_mods.rs, and the demo backend's design/app/demo.ts).
 import { describe, expect, test } from "bun:test";
-import { agentViewRow, RELOAD_NOTE, claudeLine, footer, forHost, modHosts, modHostsNow, modRows, onModHosts, setModHostSource } from "../src/claudeMods.js";
+import { agentViewRow, RELOAD_NOTE, claudeLine, footer, forHost, modHosts, modHostsNow, modRows, needsKit, onModHosts, setModHostSource } from "../src/claudeMods.js";
 
 const mods = [
   { name: "conch-status-bridge", title: "Status bridge", description: "Claude's turn drives the tab",
@@ -76,6 +76,24 @@ describe("footer", () => {
   test("is gone without Claude Code", () => {
     expect(footer(state({ claude: { installed: false } }))).toBe(null);
     expect(footer(null)).toBe(null);
+  });
+});
+
+describe("needsKit", () => {
+  test("only a definite no: not an older server, nor a host that can't tell", () => {
+    for (const s of [null, state(), state({ kit: null }), state({ kit: true })]) expect(needsKit(s)).toBe(null);
+  });
+  test("one line naming the host, and a button for this machine alone", () => {
+    const s = state({ kit: false });
+    expect(needsKit(s, { host: "This Mac" })).toEqual({ text: "The mods need kit, which isn't set up on this Mac.", button: true });
+    expect(needsKit(s, { host: "Local" }).text).toContain("on this machine.");
+    expect(needsKit(s, { host: "studio", local: false })).toEqual({ text: "The mods need kit, which isn't set up on studio.", button: false });
+  });
+  test("every switch is off and held, and no reload note", () => {
+    const s = state({ kit: false });
+    expect(modRows(s).every((r) => !r.checked && r.disabled)).toBe(true);
+    expect(footer(s)).toBe(null);
+    expect(claudeLine(s).text).toBe("Claude Code 2.1.353");
   });
 });
 

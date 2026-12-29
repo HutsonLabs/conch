@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  abandonCopy, accessCard, changeBadges, changeCan, changeTitle, filterStack, laneView, liveFiles, menuLabel, opSeconds, opText,
-  squashMessage, targetsFor, undoTakesEdits, withLiveFiles,
+  accessCard, branchRows, branchSlug, changeBadge, changeCan, changeTitle, dropCopy, filterStack, liveFiles, overlaps, pushRefused,
+  squashMessage, switchTargets, syncStep, targetsFor, undoTakesEdits, withLiveFiles,
 } from "../src/changesModel.js";
 
 const change = (id, more = {}) => ({
@@ -68,35 +68,65 @@ test("the filter keeps a change by its title, or else just its matching files", 
   expect(filterStack(s, "zz", has)).toEqual([]);
 });
 
-describe("words", () => {
-  test("titles, badges and menu labels", () => {
-    expect(changeTitle(change("x", { description: "one\n\nbody" }))).toEqual({ text: "one", missing: false });
-    expect(changeTitle(change("x", { description: "" }))).toEqual({ text: "No description", missing: true });
-    const b = changeBadges(change("x", { conflict: true, empty: true, conflicts: ["a", "b"] }));
-    expect(b.map((x) => x.text)).toEqual(["conflict", "empty"]);
-    expect(b[0].title).toBe("Conflicts in a, b");
-    expect(menuLabel(change("kxyzkxyzkxyz", { description: "", current: true }))).toBe("kxyzkxyz  working copy");
+describe("branches", () => {
+  const branch = (name, changes, more = {}) => ({
+    name, changes, integration: name === "main", published: true, ahead: 0, incoming: 0, replaced: 0, ...more,
   });
-  test("a squash asks only when both changes say something", () => {
+  const data = (branches, more = {}) => ({ branches, remote: "github.com", under: { name: "main", incoming: 0 }, ...more });
+
+  test("each has its commits, with their places in the stack; no name reads as the workspace's", () => {
+    const rows = branchRows(data([branch("top", ["c"]), branch(null, ["b", "a", "gone"])]), line(), "tidy-up");
+    expect(rows.map((b) => [b.title, b.rows.map((r) => r.i)])).toEqual([["top", [1]], ["tidy-up", [2, 3]]]);
+    expect(branchRows(null, [], "x")).toEqual([]);
+  });
+  test("the one next step: pull, then push, then main's, then fetch", () => {
+    const step = (d, s = line()) => { const { kind, n, on } = syncStep(d, s); return [kind, n, on]; };
+    expect(step(data([branch("f", ["c"], { ahead: 1, incoming: 2 })]))).toEqual(["pull", 2, true]);
+    expect(step(data([branch("f", ["c"], { ahead: 1 }), branch("g", ["b"], { ahead: 1 })]))).toEqual(["push", 2, true]);
+    expect(syncStep(data([branch("f", ["c"], { ahead: 1, replaced: 1 })]), line()).title).toContain("Replaces 1 commit");
+    expect(step(data([branch("f", ["c"], { published: false })]))).toEqual(["push", 0, true]);
+    // Main's own commits under a branch aren't this branch's to push.
+    expect(step(data([branch("f", ["c"]), branch("main", ["b"], { ahead: 1 })]))).toEqual(["fetch", 0, true]);
+    expect(step(data([branch("main", ["b"], { ahead: 1 })]))).toEqual(["push", 1, true]);
+    const moved = { under: { name: "main", incoming: 3 } };
+    expect(step(data([branch("f", ["c"])], moved))).toEqual(["pull", 3, true]);
+    expect(step(data([branch("f", ["c"], { ahead: 1 })], moved))).toEqual(["push", 1, true]);
+    expect(step(data([branch("f", ["c"], { ahead: 1 })]), line({ c: { conflict: true } }))).toEqual(["push", 1, false]);
+    expect(step(data([branch("f", ["c"], { ahead: 1 })], { remote: null }))).toEqual(["fetch", 0, false]);
+    expect(step(null, [])).toEqual(["fetch", 0, false]);
+  });
+  test("files another checkout changed too", () => {
+    const m = overlaps([{ name: "a", files: ["x", "y"] }, { name: "b", files: ["x"] }, { name: "old" }]);
+    expect([m.get("x"), m.get("y"), m.get("z")]).toEqual([["a", "b"], ["a"], undefined]);
+  });
+  test("what there is to switch to", () => {
+    const br = { local: [{ name: "main" }, { name: "feat" }, { name: "worktree-x" }], remote: ["origin/HEAD", "origin/main", "origin/fix/a", { name: "origin/other" }] };
+    expect(switchTargets(br, "feat")).toEqual({ local: ["main"], remote: ["origin/fix/a", "origin/other"] });
+    expect(switchTargets(null, "x")).toEqual({ local: [], remote: [] });
+    expect(branchSlug("  my new  branch ")).toBe("my-new-branch");
+  });
+  test("a push someone else beat is recognized", () => {
+    expect(pushRefused("Warning: The following references unexpectedly moved on the remote:")).toBe(true);
+    expect(pushRefused("Error: Permission denied (publickey)")).toBe(false);
+  });
+});
+
+describe("words", () => {
+  test("titles and marks", () => {
+    expect(changeTitle(change("x", { description: "one\n\nbody" }))).toEqual({ text: "one", missing: false });
+    expect(changeTitle(change("x", { description: "" }))).toEqual({ text: "No message", missing: true });
+    expect(changeBadge(change("x", { conflict: true, conflicts: ["a", "b"] }))).toMatchObject({ text: "conflict", title: "Conflicts in a, b" });
+    expect(changeBadge(change("x"))).toMatchObject({ text: "↑" });
+    expect(changeBadge(change("x", { pushed: true }))).toBeNull();
+  });
+  test("a squash asks only when both commits say something", () => {
     expect(squashMessage({ description: "top" }, { description: "below" })).toBe("below\n\ntop");
     expect(squashMessage({ description: "" }, { description: "below" })).toBeNull();
     expect(squashMessage({ description: "top" }, { description: " " })).toBeNull();
   });
-  test("abandoning @ says the files leave the disk", () => {
-    expect(abandonCopy(change("x", { current: true })).body).toContain("and the disk");
-    expect(abandonCopy(change("x")).body).not.toContain("disk");
-    expect(abandonCopy(change("x", { files: [] })).body).toContain("no edits");
-  });
-  test("operations read without full ids", () => {
-    expect(opText({ snapshot: true, description: "snapshot working copy" })).toBe("Edited files");
-    expect(opText({ description: `describe commit ${"ab".repeat(20)}` })).toBe("Describe commit abababab");
-    expect(opSeconds({ time: "2026-12-28T22:41:48.625-06:00" })).toBe(1798519308);
-    expect(opSeconds({ time: "" })).toBeNull();
-  });
-  test("a lane lands only with work and a target", () => {
-    expect(laneView({ pending: 2, target: "main", conflict: false })).toMatchObject({ text: "2 changes pending", land: true });
-    expect(laneView({ pending: 2, target: null }).land).toBe(false);
-    expect(laneView({ pending: 0, target: "main" })).toMatchObject({ text: "nothing pending", land: false, quiet: true });
+  test("dropping a commit says what goes", () => {
+    expect(dropCopy(change("x")).body).toContain("Its edits to 1 file go");
+    expect(dropCopy(change("x", { files: [] })).body).toContain("no edits");
   });
   test("the refusal to undo file edits is recognized", () => {
     expect(undoTakesEdits("Undo would take back file edits: the last…")).toBe(true);
@@ -104,11 +134,14 @@ describe("words", () => {
   });
 });
 
-describe("the read-only card", () => {
-  test("plain git offers jj, a host without jj says how to install it", () => {
-    expect(accessCard("read-only")).toMatchObject({ action: "Use jj", command: null });
+describe("the card of a repo Conch can't change yet", () => {
+  test("no jj: kit in Settings installs it; jj but not here: use it", () => {
+    for (const c of [accessCard("needs-jj"), accessCard("read-only", { jjReady: false })]) {
+      expect(c).toMatchObject({ kind: "install", action: "Open Settings", command: null });
+      expect(c.body).toContain("Turn on kit in Settings");
+    }
+    expect(accessCard("read-only")).toMatchObject({ kind: "adopt", action: "Use jj", command: null });
     expect(accessCard("read-only", { remote: true })).toMatchObject({ action: null, command: "kit jj adopt" });
-    expect(accessCard("needs-jj")).toMatchObject({ action: null, command: "brew install jj" });
     expect(accessCard("needs-jj", { remote: true }).command).toContain("cargo install");
     expect([accessCard("jj"), accessCard("legacy")]).toEqual([null, null]);
   });

@@ -72,7 +72,7 @@ pub struct PaneSession {
     /// The foreground program (`zsh` at a prompt, `vim`, `node`…).
     pub command: Option<String>,
     /// The pane's title, as its program set it (OSC 0/2): an agent titles
-    /// its task, which the Sessions view (agentSessions.js) names a card by.
+    /// its task, which the Shell sessions list (agentSessions.js) names a card by.
     pub title: Option<String>,
     pub cwd: Option<String>,
 }

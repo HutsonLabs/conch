@@ -153,7 +153,7 @@ export function renderSegment(body, env) {
     } catch (e) {
       // Verbatim (rejected push, a merge conflict, auth), as the drawer does.
       // A jj change with no bookmark is named on the Mac's push for now.
-      toast(needsBookmark(e) ? `${e}. Name a bookmark from the Changes drawer.` : e, "err");
+      toast(needsBookmark(e) ? "This work has no branch yet. Name one from the Changes drawer." : e, "err");
     } finally {
       busy = false;
       if (alive) paintUp();
@@ -212,7 +212,7 @@ export function renderSegment(body, env) {
     none.hidden = !empty;
     const card = accessCard(access(), { remote: true });
     why.hidden = !card;
-    why.textContent = card ? `${card.title}. ${card.body} ${card.command}` : "";
+    why.textContent = card ? [`${card.title}.`, card.body, card.command].filter(Boolean).join(" ") : "";
     none.textContent = !snap ? "Reading the changes…" : snap.error ? String(snap.error) : "No changes. The working tree matches the last commit.";
     wrap.classList.toggle("empty", empty);
   };

@@ -205,8 +205,8 @@ test("the background cleanup: tab-less shells at a prompt past the hours, nothin
 // ones, as holders.rs session_row makes them — window `@h<pid>`,
 // the terminal's foreground program as the command, the last output as the
 // activity, attached clients as clients. A host's come through its window
-// lines (remote::holders), the command field included. The panel, the
-// Sessions view's idle count and the auto-stop read them by the same rules.
+// lines (remote::holders), the command field included. The panel and
+// the auto-stop read them by the same rules.
 test("holder panes sit beside legacy tmux ones and go idle, auto-stop and Stop the same way", async () => {
   const { parseWindows } = await import("../src/shellReconcile.js");
   const held = (session, project, command, extra = {}) =>
@@ -237,7 +237,7 @@ test("holder panes sit beside legacy tmux ones and go idle, auto-stop and Stop t
 
   expect(rows.find((r) => r.session === "hut_sh_held").idle).toBe(true);
   expect(rows.find((r) => r.session === `hut_${id}_sh_remote1`).command).toBe("zsh");
-  // Stop idle (and the Sessions view's count, which is the same list).
+  // Stop idle.
   expect(staleTargets(rows, { nowMs: NOW, minutes: 60 }).map((r) => r.session).sort())
     .toEqual(["hut_sh_held", "hut_sh_tmux", `hut_${id}_sh_remote1`, `hut_${id}_sh_remote4`].sort());
   // The background cleanup: local, quiet, at a prompt, nobody watching.

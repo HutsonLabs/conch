@@ -348,6 +348,7 @@ pub fn snapshot(root: &Path) -> Value {
         "stats": stats,
         "vcs": backend.name(),
         "access": vcs::access(root).name(),
+        "jjReady": vcs::jj_available(),
         "jjOp": vcs::op_token(root),
     })
 }

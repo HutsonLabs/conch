@@ -2,7 +2,7 @@
 // agent", the panel +'s menu): a new terminal tab running the agent's own
 // TUI, in the active project's directory, on its host. The TUI is the agent
 // (PRODUCT.md: interactive work goes to the CLI's own TUI); the tab is an
-// ordinary shell, so the agent shows in Sessions like any other, keeps its
+// ordinary shell, so the Claude side panel follows the agent, it keeps its
 // holder across a restart, and ⌘⇧Y reviews it.
 //
 // Claude Code by default. On this machine the binary is the one the

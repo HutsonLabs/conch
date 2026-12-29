@@ -1,18 +1,14 @@
-// The Sessions view's decisions (the sidebar's third segment), kept pure so
-// bun can pin them (ui/test/agentSessions.test.js); agentSessionsUi.js does
-// the DOM and the IO.
+// Agents in shells, read into cards: kept pure so bun can pin it
+// (ui/test/agentSessions.test.js); agentStore.js does the IO.
 //
 // A session is a shell running an agent: a pane in term.hut's listing
 // (shellPersist.listSessions, the Shell sessions panel's source) whose
 // foreground program is Claude Code, Codex, Gemini or aider
 // (agentIcons.agentOf). What it is doing is read off Claude Code's own state
 // (claude_state), off its screen — the text pane_capture reads from the
-// pane's holder, a read-only snapshot — and off its tab's BEL mark. Nothing here answers a prompt (owner decision
-// 2026-09-26, noAgentControl.test.js): a waiting card shows the ask and the
-// answer is typed in the session's own terminal. Ending a session came back
-// on 2026-11-01 (owner request): it stops the agent's shell, the same
-// pane_kill the Shell sessions panel's Stop runs — endable and endPrompt
-// below decide which cards can go and what the confirm says.
+// pane's holder, a read-only snapshot — and off its tab's BEL mark. Nothing
+// here answers a prompt (owner decision 2026-09-26, noAgentControl.test.js): a
+// card carries the ask, and the answer is typed in the session's own terminal.
 import { agentOf, terminalLook } from "./agentIcons.js";
 import { sessionRef, holderTab, agentTab } from "./mobileRouter.js";
 
@@ -27,9 +23,6 @@ export const STATUS_LABEL = {
   done: "finished",
   idle: "idle",
 };
-
-/// Attention order: what needs you first.
-const ORDER = { waiting: 0, error: 1, working: 2, done: 3, idle: 4 };
 
 /// An agent quiet for less than this has just finished; longer, it is idle.
 const RECENT_SECS = 10 * 60;
@@ -152,9 +145,6 @@ function countSubagents(lines) {
   });
   return n;
 }
-
-/// One line for an ask: "Bash wants to run cargo publish -p provenance".
-export const askText = (ask) => (!ask ? "" : ask.verb ? `${ask.tool} wants to ${ask.verb} ${ask.target}` : ask.target);
 
 /// A card's status, from its window, its screen, its tab's BEL and — when
 /// the CLI's own state names its session — what the CLI says it is doing:
@@ -462,18 +452,7 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
   return cards;
 }
 
-/// What needs you first, then the newest activity.
-export const orderCards = (cards) =>
-  [...cards].sort((a, b) => ORDER[a.status] - ORDER[b.status] || (b.activity ?? 0) - (a.activity ?? 0));
-
-/// The filter bar, in Sessions: a session's name, project or host.
-export function filterCards(cards, query) {
-  const q = String(query ?? "").trim().toLowerCase();
-  if (!q) return cards;
-  return cards.filter((c) => [c.name, c.project, c.host].some((f) => String(f ?? "").toLowerCase().includes(q)));
-}
-
-/// Can this card be ended from the view? Only one with a shell behind it: a
+/// Can this card's shell be stopped from here? Only one with a shell: a
 /// background job (no pane here) has nothing for pane_kill to reach, and
 /// another device's pane on a server is that device's to end.
 export const endable = (c) => !!c?.session && !c.background && c.holder?.mine !== false;
@@ -516,42 +495,4 @@ export function cardRef(card, anchor) {
   if (card.session) return sessionRef(card.hostKey, anchor.id, holderTab(card.session));
   const id = card.claudeId ?? card.agentId ?? null;
   return id ? sessionRef(card.hostKey, anchor.id, agentTab(id)) : null;
-}
-
-/// The cards "End finished and idle sessions" reaches: nothing in flight,
-/// nothing waiting on you.
-export const restingCards = (cards) => cards.filter((c) => endable(c) && (c.status === "done" || c.status === "idle"));
-
-/// The confirm before ending sessions. Always asked: an agent's context is
-/// what goes with it. Names a working or waiting one, since that is work cut
-/// off mid-way.
-export function endPrompt(cards) {
-  const n = cards.length;
-  const busy = cards.filter((c) => c.status === "working" || c.status === "waiting");
-  const open = cards.filter((c) => c.tab).length;
-  const head = n === 1
-    ? `This stops ${cards[0].agent ?? "the agent"} and its shell in ${cards[0].project}.`
-    : `This stops ${n} agents and their shells.`;
-  const mid = !busy.length ? ""
-    : busy.length === 1 ? ` “${busy[0].name}” is ${STATUS_LABEL[busy[0].status]}.`
-    : ` ${busy.length} of them are working or waiting on you.`;
-  const tail = open ? ` ${open === 1 ? "A tab showing one says" : `${open} tabs showing them say`} it exited.` : "";
-  return {
-    title: n === 1 ? `End “${cards[0].name}”?` : `End ${n} sessions?`,
-    body: head + mid + tail,
-    confirmLabel: n === 1 ? "End" : `End ${n}`,
-  };
-}
-
-/// The Sessions segment's count: sessions waiting on you.
-export const waitingCount = (cards) => cards.filter((c) => c.status === "waiting").length;
-
-/// "Group by server": `[host, cards]` in the order the hosts first appear.
-export function groupCards(cards) {
-  const g = new Map();
-  for (const c of cards) {
-    if (!g.has(c.host)) g.set(c.host, []);
-    g.get(c.host).push(c);
-  }
-  return [...g];
 }

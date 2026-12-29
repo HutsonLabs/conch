@@ -5,9 +5,9 @@
 //
 // The branch runs in a shell started for it (terminals.js runInNewTab), in
 // the focused panel; the session it branches from is only read — its id off
-// the Sessions view's cards — and never typed into (noAgentControl.test.js).
+// the shared agent read (shellAgents.js) — and never typed into (noAgentControl.test.js).
 import { focusedShell, runInNewTab, shellRoom } from "./terminals.js";
-import { claudeOfShell } from "./agentSessionsUi.js";
+import { claudeOfShell } from "./shellAgents.js";
 import { toast } from "./toast.js";
 import { branchCommand } from "./claudeBranch.js";
 
@@ -22,7 +22,7 @@ export async function launchBranch(b) {
 }
 
 /// Branch the session the focused terminal runs. Its id is known once the
-/// Sessions view has matched the shell to Claude Code's own state; until
+/// agent read has matched the shell to Claude Code's own state; until
 /// then (or for a claude this machine's state doesn't list) the toast says
 /// why nothing started.
 export async function branchFocusedShell() {

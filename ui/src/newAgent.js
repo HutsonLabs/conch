@@ -1,19 +1,26 @@
 // The new-agent dialog (E10; mockup docs/mockups/agentic-os/08-new-agent.html).
 //
 // Four questions — where, what, called what, run how — then launch. The dialog
-// is sugar over `conch agent run` (the E1 CLI entrypoint) and prints the exact
-// command it will run, so approving the dialog approves the CLI behavior. The
-// printed string and the launch are assembled by ONE function
-// (`assembleCommand`): the preview renders its output and the launch hands the
-// very same string to the backend seam (src-tauri/src/new_agent.rs), which
-// writes the prompt file and executes the line — a divergence between what is
-// shown and what runs is structurally impossible.
+// prints the exact command it will run, one of two:
+//
+//   in a tab   on the active project's host, now: `cd … && claude … "$(cat
+//              <prompt file>)"`, typed into a terminal tab of its own, so the
+//              Claude side panel follows the agent and its prompts are answered
+//              there
+//   detached   on another host (a tab opens only on the active project's), or
+//              on a schedule: `conch agent run …`, the E1 CLI entrypoint
+//
+// The printed string and the launch are assembled by ONE function
+// (`assembleCommand`): the preview renders its output and the launch runs the
+// very same string — a divergence between what is shown and what runs is
+// structurally impossible. The backend seam (src-tauri/src/new_agent.rs)
+// writes the prompt file either way, and executes the detached line.
 //
 // Opened by claiming the cancelable `new-agent-open` CustomEvent (keys.js
 // dispatches it from ⌘⇧N, which is also a ⌘⇧P command; the detail may carry
-// {cwd, host, conn} to prefill the workspace). The launched agent lands in
-// ~/.term-hut/agents on its host, where ⌘⇧Y review finds it;
-// closing this window — or the whole app — doesn't touch it.
+// {cwd, host, conn} to prefill the workspace). A detached agent lands in
+// ~/.term-hut/agents on its host, where ⌘⇧Y review finds it; closing this
+// window — or the whole app — touches neither kind.
 //
 // Styles ride along in an injected module stylesheet (the agentContextCard.js
 // precedent), and the module is wired by one `initNewAgent()` call from
@@ -28,6 +35,9 @@ import { allAnchors, activeAnchor } from "./anchors.js";
 import { getSetting, setSettings } from "./settings.js";
 import { shq } from "./shq.js";
 import { offerTrust } from "./claudeTrust.js";
+import { sameHost } from "./hostPaths.js";
+import { hasLocalMachine, isPhone } from "./platform.js";
+import { agentCommand } from "./agentModel.js";
 
 // The data leg, seamed: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -35,6 +45,16 @@ import { offerTrust } from "./claudeTrust.js";
 let call = (cmd, args) => invoke(cmd, args);
 export function _setInvokeForTest(fn) {
   call = fn;
+}
+
+// The terminal's leg, loaded on use (the terminal graph is the app's largest)
+// and seamed for the same reason.
+let term = {
+  full: async () => (await import("./terminals.js")).shellRoom().full,
+  run: async (line) => (await import("./terminals.js")).runInNewTab(line),
+};
+export function _setTerminalForTest(t) {
+  term = t;
 }
 
 // --- vocabularies -------------------------------------------------------------
@@ -69,6 +89,7 @@ export const LABEL_HINT = "— suggested from the prompt";
 export const RUNWITH_NOTE = "acceptEdits, so no permission prompt stalls it while you're away";
 export const WHEN_NOTE = "a schedule is just cron on the host calling the same command";
 export const FOOT_NOTE = "the dialog is sugar over the CLI — the agent outlives this window";
+export const FOOT_NOTE_TAB = "it runs in a new terminal tab, with the Claude side panel beside it";
 export const CANCEL_LABEL = "cancel";
 export const LAUNCH_LABEL = "launch agent ↵";
 export const LOCAL_HOST_TAG = "this mac";
@@ -100,8 +121,11 @@ export function labelSlug(label) {
 }
 
 /// THE one assembly. Everything the dialog prints, copies into a cron line, or
-/// executes comes out of this function:
-///   argv — the raw tokens (`conch agent run --cwd … --prompt-file …`)
+/// executes comes out of this function. `f.tab` picks the terminal tab's line
+/// (`f.claude`: the program, already quoted; `claude` when unset) over the
+/// detached one:
+///   argv — the raw tokens (`conch agent run --cwd … --prompt-file …`, or
+///          `cd … && claude … "$(cat …)"`)
 ///   text — the printed command line, argv shell-quoted and joined
 ///   segs — [{text, bold}] per token, bold on the field-bound values
 ///   promptPath — `~/.term-hut/prompts/<label-slug>.md`
@@ -113,15 +137,22 @@ export function assembleCommand(f = {}) {
   const promptPath = `${PROMPT_DIR}/${labelSlug(label)}.md`;
   const fixed = (v) => ({ v: String(v), bold: false });
   const bound = (v) => ({ v: String(v), bold: true });
-  const toks = [fixed("conch"), fixed("agent"), fixed("run")];
-  toks.push(fixed("--cwd"), bound(String(f.cwd ?? "").trim() || "~"));
-  if (label) toks.push(fixed("--label"), bound(label));
+  // Shell syntax, not a word: printed as it is.
+  const syntax = (v, bold = false) => ({ v, bold, raw: true });
+  const cwd = bound(String(f.cwd ?? "").trim() || "~");
+  const toks = f.tab
+    ? [fixed("cd"), cwd, syntax("&&"), syntax(f.claude || "claude")]
+    : [fixed("conch"), fixed("agent"), fixed("run"), fixed("--cwd"), cwd];
+  if (label && !f.tab) toks.push(fixed("--label"), bound(label));
   toks.push(fixed("--permission-mode"), bound(f.permissionMode || "default"));
   if (f.model) toks.push(fixed("--model"), bound(f.model));
   toks.push(fixed("--effort"), bound(f.effort || "medium"));
-  toks.push(fixed("--prompt-file"), bound(promptPath));
+  // `--`: a prompt that opens with a dash (a bulleted list) isn't a flag.
+  // promptPath needs no quoting: a slug under PROMPT_DIR.
+  if (f.tab) toks.push(fixed("--"), syntax(`"$(cat ${promptPath})"`, true));
+  else toks.push(fixed("--prompt-file"), bound(promptPath));
   const argv = toks.map((t) => t.v);
-  const segs = toks.map((t) => ({ text: shq(t.v), bold: t.bold }));
+  const segs = toks.map((t) => ({ text: t.raw ? t.v : shq(t.v), bold: t.bold }));
   const text = segs.map((s) => s.text).join(" ");
   return { argv, segs, text, promptPath };
 }
@@ -252,13 +283,16 @@ class NewAgentDialog {
     this.busy = false;
     this.labelTouched = false;
     this.when = "now"; // "now" | "schedule"
-    this.host = {
-      tag: this.detail.host ?? tagForConn(this.detail.conn ?? null),
-      conn: this.detail.conn ?? null,
-    };
+    // No workspace in the event: the active project's folder (buildWorkspace),
+    // so its host too.
+    const given = this.detail.cwd || this.detail.host || this.detail.conn;
+    const conn = this.detail.conn ?? (given ? null : activeAnchor()?.connection ?? null);
+    this.host = { tag: this.detail.host ?? tagForConn(conn), conn };
+    this.claude = null; // this machine's claude, for the tab's line
     // Where the three pickers start: whatever the last launch chose, or the
     // shipped defaults on the first one (acceptEdits, as the mockup's note
-    // argues — no permission prompt may stall an agent nobody is watching).
+    // argues — no permission prompt may stall an agent you have walked away
+    // from).
     // The dialog is the only reader AND the only writer of these three keys;
     // there is no settings pane for them, because the honest default for a
     // per-launch choice is the choice you made last time.
@@ -300,7 +334,8 @@ class NewAgentDialog {
 
     // foot
     const foot = div("nag-foot");
-    foot.appendChild(el("span", null, FOOT_NOTE));
+    this.footEl = el("span", null, FOOT_NOTE);
+    foot.appendChild(this.footEl);
     const btns = el("span", "btns");
     const cancel = el("button", "nag-cancel", CANCEL_LABEL);
     cancel.addEventListener("click", () => this.close());
@@ -339,6 +374,21 @@ class NewAgentDialog {
     this.releaseDialog = asDialog(this.overlay, this.panel, { label: TITLE });
     this.paint();
     this.promptEl.focus();
+    // The login PATH's claude (agentTab.js): a tab's shell on this machine
+    // may not have it on its own. Printed once known, and awaited by submit.
+    this.claudeReady = hasLocalMachine
+      ? Promise.resolve(call("claude_path")).catch(() => null).then((bin) => {
+        this.claude = agentCommand(typeof bin === "string" ? bin : null);
+        if (!this.closed) this.paint();
+      })
+      : Promise.resolve();
+  }
+
+  /// Whether this launch runs in a terminal tab: now, on the active project's
+  /// host, the only one a tab opens on. The phone's launches stay detached.
+  inTab() {
+    return this.when === "now" && !isPhone && (hasLocalMachine || !!this.host.conn) &&
+      sameHost(this.host.conn, activeAnchor()?.connection ?? null);
   }
 
   // --- fields ---
@@ -584,6 +634,8 @@ class NewAgentDialog {
       permissionMode: this.perm,
       model: this.model,
       effort: this.effort,
+      tab: this.inTab(),
+      claude: this.host.conn ? null : this.claude,
     };
   }
 
@@ -591,7 +643,9 @@ class NewAgentDialog {
   /// assembleCommand output submit() executes.
   paint() {
     if (!this.cmdEl) return;
-    const { segs, text } = assembleCommand(this.fields());
+    const f = this.fields();
+    const { segs, text } = assembleCommand(f);
+    if (this.footEl) this.footEl.textContent = f.tab ? FOOT_NOTE_TAB : FOOT_NOTE;
     this.cmdEl.replaceChildren();
     if (this.when === "schedule") {
       this.cmdEl.appendChild(el("b", null, "cron"));
@@ -619,7 +673,6 @@ class NewAgentDialog {
       this.promptEl.focus();
       return;
     }
-    const { text, promptPath } = assembleCommand(this.fields());
     // Remember the three chips for the next dialog. Done before the launch can
     // fail: the picks are yours either way, and a rejected command is exactly
     // when you least want to set them again.
@@ -636,6 +689,8 @@ class NewAgentDialog {
     }
     this.busy = true;
     this.launchBtn.disabled = true;
+    if (this.inTab()) return this.launchInTab(prompt);
+    const { text, promptPath } = assembleCommand(this.fields());
     // The one place Claude trust matters (claudeTrust.js): this agent runs
     // headless, so an untrusted folder's hooks and settings would silently
     // not apply. Asked once per folder, before the launch it affects.
@@ -660,12 +715,40 @@ class NewAgentDialog {
         toast(`prompt written to ${promptPath} — cron line copied for ${this.host.tag}`, "ok");
       } else {
         const id = r?.agentId ?? "agent";
-        toast(`${id} · spawned on ${this.host.tag} — it shows in Sessions`, "ok");
-        // The Sessions view (and the phone's pills) read the detached agents
-        // with the shells (agentStore.js): read now, not at the next pass.
+        toast(`${id} · spawned on ${this.host.tag} — ⌘⇧Y in its project reviews what it changes`, "ok");
+        // Auto-land and the phone's pills go by the shared agent read
+        // (agentStore.js): read now, not at the next pass.
         window.dispatchEvent(new CustomEvent("sessions-refresh"));
       }
       this.close();
+    } catch (e) {
+      toast(String(e), "err");
+      this.busy = false;
+      this.launchBtn.disabled = false;
+    }
+  }
+
+  /// Write the prompt file, then type the printed line into a new tab. Claude
+  /// Code asks about an untrusted folder itself there, so no offerTrust.
+  async launchInTab(prompt) {
+    try {
+      if (await term.full()) throw "no free shell for the agent — close a tab first";
+      await this.claudeReady;
+      if (this.closed) return;
+      const fields = this.fields();
+      const { text, promptPath } = assembleCommand(fields);
+      await call("new_agent_launch", {
+        // writeOnly runs nothing; the backend still checks that the command is
+        // the detached form for this prompt file.
+        command: assembleCommand({ ...fields, tab: false }).text,
+        prompt,
+        promptPath,
+        writeOnly: true,
+        conn: this.host.conn ?? null,
+      });
+      // First, so the dialog's focus restore can't take the tab's.
+      this.close();
+      await term.run(text);
     } catch (e) {
       toast(String(e), "err");
       this.busy = false;

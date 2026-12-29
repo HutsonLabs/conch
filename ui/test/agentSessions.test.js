@@ -1,13 +1,13 @@
-// Pins the Sessions view's decisions (ui/src/agentSessions.js): which shells
+// Pins how agents in shells become cards (ui/src/agentSessions.js): which shells
 // are agent sessions, what an agent's screen says about it (working, waiting
 // on a permission prompt and what it asks, an error, running subagents), and
 // how the listing becomes cards. Everything here is read-only: the screen is
 // tmux_capture's text, and nothing answers what it reads.
 import { test, expect } from "bun:test";
 import {
-  readScreen, cardStatus, sessionCards, orderCards, filterCards, waitingCount, groupCards, sessionName, askText,
+  readScreen, cardStatus, sessionCards, sessionName,
   matchClaude, panePid, claudeStreams, claudeWhere, placeFor, backgroundCards, elapsed,
-  claudeAsk, claudeDoing, endable, endPrompt, restingCards, agentPanes, cardRef,
+  claudeAsk, claudeDoing, endable, agentPanes, cardRef,
   STATUS_LABEL,
 } from "../src/agentSessions.js";
 
@@ -63,7 +63,6 @@ test("a Bash permission prompt is a wait, and the ask is the tool and its comman
   const s = readScreen(BOXED);
   expect(s.ask).toEqual({ tool: "Bash", verb: "run", target: "cargo publish -p provenance" });
   expect(s.working).toBe(false);
-  expect(askText(s.ask)).toBe("Bash wants to run cargo publish -p provenance");
 });
 
 test("an edit prompt names the file", () => {
@@ -217,26 +216,6 @@ test("a shell no tab shows is named by its pane's own title (tmux pane_title)", 
   expect(b.name).toBe("mac.local");
 });
 
-test("order: what needs you first, then newest activity", () => {
-  const c = (id, status, activity) => ({ id, status, activity });
-  const out = orderCards([c("i", "idle", 9), c("d1", "done", 1), c("w", "working", 5), c("d2", "done", 7), c("q", "waiting", 0), c("e", "error", 0)]);
-  expect(out.map((x) => x.id)).toEqual(["q", "e", "w", "d2", "d1", "i"]);
-});
-
-test("filter by name, project or host; the waiting count; groups by host in order", () => {
-  const cards = [
-    { id: "1", name: "Publish provenance", project: "provenance", host: "This Mac", status: "waiting" },
-    { id: "2", name: "Fix backoff", project: "term.hut", host: "box", status: "working" },
-    { id: "3", name: "Notes", project: "term.hut", host: "This Mac", status: "waiting" },
-  ];
-  expect(filterCards(cards, "PROV").map((c) => c.id)).toEqual(["1"]);
-  expect(filterCards(cards, "box").map((c) => c.id)).toEqual(["2"]);
-  expect(filterCards(cards, "term").map((c) => c.id)).toEqual(["2", "3"]);
-  expect(filterCards(cards, "  ").length).toBe(3);
-  expect(waitingCount(cards)).toBe(2);
-  expect(groupCards(cards).map(([h, cs]) => [h, cs.map((c) => c.id)])).toEqual([["This Mac", ["1", "3"]], ["box", ["2"]]]);
-});
-
 // --- The CLI's own state (claude_state) ----------------------------------------
 
 const sess = (o) => ({
@@ -383,7 +362,6 @@ test("a waiting session's ask: its question and options, a tool to approve, or t
 
   const bash = sess({ status: "waiting", waitingFor: "permission prompt",
     pending: { tool: "Bash", target: "cargo publish -p provenance", question: null, options: [], more: 0 } });
-  expect(askText(claudeAsk(bash))).toBe("Bash wants to run cargo publish -p provenance");
   expect(claudeDoing(bash, "waiting", claudeAsk(bash))).toBe("approve Bash");
 
   const plan = sess({ status: "waiting", pending: { tool: "ExitPlanMode", options: [] } });
@@ -416,7 +394,6 @@ test("cards: a question shows on the card, and the card waits", () => {
   // The screen shows a question dialog the permission parser doesn't know.
   const [c] = sessionCards(hosts, new Map(), new Map([["|hut_d", "☐ Release\n\nPush main?\n\n❯ 1. Yes\n  2. No"]]), () => "", () => "Local", 0, state);
   expect(c).toMatchObject({ status: "waiting", doing: "question for you", ask: { target: "Push main?", options: ["Yes", "No"] } });
-  expect(waitingCount([c])).toBe(1);
 });
 
 test("cards: a shell running behind an idle prompt is working, with the command", () => {
@@ -433,27 +410,13 @@ const endCard = (id, status, extra = {}) => ({
   id: `|${id}`, name: id, status, session: id, project: "p", agent: "claude", tab: null, background: false, ...extra,
 });
 
-test("only a card with a tmux shell can be ended; finished and idle ones are the resting set", () => {
+test("only a card with a shell here can be ended", () => {
   const cards = [
     endCard("a", "done"), endCard("b", "idle"), endCard("c", "working"), endCard("d", "waiting"),
     endCard("e", "idle", { background: true, session: null }),
   ];
   expect(endable(cards[0])).toBe(true);
   expect(endable(cards[4])).toBe(false);
-  expect(restingCards(cards).map((c) => c.name)).toEqual(["a", "b"]);
-});
-
-test("ending always asks, and names work that would be cut off", () => {
-  const one = endPrompt([endCard("fix-tests", "idle")]);
-  expect(one.title).toBe("End “fix-tests”?");
-  expect(one.body).toBe("This stops claude and its shell in p.");
-  expect(one.confirmLabel).toBe("End");
-  const busy = endPrompt([endCard("ship", "working", { tab: { termId: "t" } })]);
-  expect(busy.body).toBe("This stops claude and its shell in p. “ship” is working. A tab showing one says it exited.");
-  const many = endPrompt([endCard("a", "done"), endCard("b", "waiting"), endCard("c", "working")]);
-  expect(many.title).toBe("End 3 sessions?");
-  expect(many.body).toBe("This stops 3 agents and their shells. 2 of them are working or waiting on you.");
-  expect(many.confirmLabel).toBe("End 3");
 });
 
 // --- Every agent on every server (slice D1) ----------------------------------
@@ -507,7 +470,6 @@ test("cards on a server: another device's pane is a card, marked with its holder
   expect(theirs).toMatchObject({ hostKey: "box", session: "hut_mac0001_sh_bbbbbb", holder: { install: "mac0001", mine: false }, activity: 500, status: "done" });
   expect(theirs.lastLine).toBe("Rewrote the parser");
   expect(endable(theirs)).toBe(false);
-  expect(restingCards([theirs, ours]).map((c) => c.session)).toEqual(["hut_mine1_sh_aaaaaa"]);
   expect(ours.holder).toEqual({ install: "mine1", mine: true });
   expect(endable(ours)).toBe(true);
 });

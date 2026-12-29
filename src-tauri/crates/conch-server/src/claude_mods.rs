@@ -1,6 +1,7 @@
 // Conch's Claude Code mods on this server's host (hut_core::claude_mods): the
 // marketplace this binary carries (build.rs embeds claude-mods/), registered
-// with the host's Claude Code when the daemon starts, and Settings › Claude
+// with the host's Claude Code when the daemon starts (where kit is installed:
+// without it they are turned off until it is), and Settings › Claude
 // mods' `claude_mods_list` / `claude_mods_set` for this host (handlers.rs,
 // the `agents` capability). A Claude Code session in a pane on this host is
 // one this host's Claude Code runs, so this is where its mods must be.

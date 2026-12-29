@@ -1,18 +1,19 @@
-// The Changes panel's rules for a jj workspace, kept pure so bun can pin
-// them (ui/test/changesModel.test.js); changesPanel.js draws it.
+// The Source control panel's rules, kept pure so bun can pin them
+// (ui/test/changesModel.test.js); changesPanel.js draws it.
 //
 // The data is jj_changes' answer (hut_core::changes): the stack `base..@`
-// with `@` first, the operation log, and the repo's other workspaces. It is
-// read without snapshotting, so `@`'s own files there can be stale: they
-// come from the git status snapshot's entries instead (withLiveFiles).
+// with `@` first, the branches its commits belong to (hut_core::branches),
+// and the repo's other workspaces. The panel says all of it in git's words.
+// It is read without snapshotting, so `@`'s own files there can be stale:
+// they come from the git status snapshot's entries instead (withLiveFiles).
 
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export const shortId = (id) => String(id ?? "").slice(0, 8);
 
 export const firstLine = (text) => String(text ?? "").split("\n")[0].trim();
 
-/// The status snapshot's entries as a change's files: one row per path,
+/// The status snapshot's entries as a commit's files: one row per path,
 /// whichever of git's columns it shows up in.
 export function liveFiles(entries) {
   return (entries ?? [])
@@ -33,11 +34,78 @@ export function withLiveFiles(stack, entries) {
   });
 }
 
-/// A change's title in its row, and whether it stands in for a missing one.
+/// A commit's title in its row, and whether it stands in for a missing one.
 export function changeTitle(c) {
   const t = firstLine(c?.description);
-  return t ? { text: t, missing: false } : { text: "No description", missing: true };
+  return t ? { text: t, missing: false } : { text: "No message", missing: true };
 }
+
+/// The panel's branches with their commits' rows, the top one first. `i` is
+/// a commit's place in the stack, for changeCan. `unnamed`: what to call a
+/// workspace's commits that have no branch yet.
+export function branchRows(data, stack, unnamed) {
+  const at = new Map(stack.map((c, i) => [c.change, i]));
+  return (data?.branches ?? []).map((b) => ({
+    ...b,
+    title: b.name ?? unnamed,
+    rows: b.changes.filter((id) => at.has(id)).map((id) => ({ c: stack[at.get(id)], i: at.get(id) })),
+  }));
+}
+
+/// The header's button: the one next step with the remote, and its count.
+/// Pull comes before push, so nobody's commits are pushed over.
+export function syncStep(data, stack) {
+  const all = data?.branches ?? [];
+  // Main's own commits go only from main.
+  const mine = all[0]?.integration ? all : all.filter((b) => !b.integration);
+  const sum = (list, k) => list.reduce((n, b) => n + b[k], 0);
+  const under = data?.under?.incoming ?? 0;
+  const incoming = sum(all, "incoming");
+  const ahead = sum(mine, "ahead");
+  const replaced = sum(mine, "replaced");
+  const fresh = mine.some((b) => b.changes.length && !b.published);
+  const step = (kind, n, title, on = true) => ({ kind, n, title, on });
+  if (!data?.remote) return step("fetch", 0, "This repo has no remote to push to or pull from", false);
+  if (incoming) return step("pull", incoming + under, `${plural(incoming + under, "new commit")} on the remote`);
+  if (ahead || replaced || fresh) {
+    if (stack.some((c) => c.conflict && !c.current)) return step("push", ahead || replaced, "Fix the conflict first", false);
+    return step("push", ahead || replaced, replaced
+      ? `Send your commits. Replaces ${plural(replaced, "commit")} on the remote`
+      : "Send your commits to the remote");
+  }
+  if (under) return step("pull", under, `${plural(under, "new commit")} on ${data.under.name}`);
+  return step("fetch", 0, "Check the remote for new commits");
+}
+
+/// path → the other checkouts that have changed it too.
+export function overlaps(workspaces) {
+  const out = new Map();
+  for (const w of workspaces ?? []) {
+    for (const f of w.files ?? []) out.set(f, [...(out.get(f) ?? []), w.name]);
+  }
+  return out;
+}
+
+/// The branches to switch to: this repo's, then the remote's that aren't
+/// here. `current` is the one you're on; kit's worktree-* aren't offered.
+export function switchTargets(branches, current) {
+  const local = (branches?.local ?? []).map((b) => b.name).filter((n) => !n.startsWith("worktree-"));
+  const here = new Set(local);
+  const remote = (branches?.remote ?? [])
+    .map((r) => (typeof r === "string" ? r : r.name))
+    .filter((r) => {
+      const short = r.slice(r.indexOf("/") + 1);
+      return r.includes("/") && short !== "HEAD" && !here.has(short) && !short.startsWith("worktree-");
+    });
+  return { local: local.filter((n) => n !== current), remote };
+}
+
+/// A typed branch name, with spaces as dashes.
+export const branchSlug = (text) => String(text ?? "").trim().replace(/\s+/g, "-");
+
+/// A push the remote refused because someone else's got there first, in words.
+export const pushRefused = (err) =>
+  /unexpectedly moved|stale info|non-fast-forward|fetch first|\(rejected|remote rejected.*(stale|lock)/i.test(String(err ?? ""));
 
 /// The stack narrowed by the view's filter: a change whose title or id
 /// matches keeps all its files, any other only its matching ones, and goes
@@ -52,19 +120,14 @@ export function filterStack(stack, query, match) {
   });
 }
 
-/// The badges after a change's title.
-export function changeBadges(c) {
-  const out = [];
-  if (c.conflict) out.push({ kind: "conflict", text: "conflict", title: conflictTitle(c) });
-  if (c.divergent) out.push({ kind: "conflict", text: "divergent", title: "Two versions of this change exist" });
-  if (c.immutable) out.push({ kind: "", text: "immutable", title: "jj won't rewrite this change" });
-  if (c.empty) out.push({ kind: "", text: "empty", title: "No file changes" });
-  return out;
-}
-
-function conflictTitle(c) {
-  const list = c.conflicts ?? [];
-  return list.length ? `Conflicts in ${list.join(", ")}` : "This change has conflicts";
+/// The mark after a commit's title.
+export function changeBadge(c) {
+  if (c.conflict) {
+    const list = c.conflicts ?? [];
+    return { kind: "conflict", text: "conflict", title: list.length ? `Conflicts in ${list.join(", ")}` : "This commit has conflicts" };
+  }
+  if (c.divergent) return { kind: "conflict", text: "two versions", title: "Two versions of this commit exist: pull to sort it out" };
+  return c.pushed ? null : { kind: "ahead", text: "↑", title: "Not pushed yet" };
 }
 
 /// What the stack lets each change do. `i`: its place, 0 is the top. `@`
@@ -94,9 +157,6 @@ export function targetsFor(stack, id) {
   return stack.filter((c) => c.change !== id && !c.immutable && !c.divergent);
 }
 
-/// A change in a menu: "kxyzkxyz  its title".
-export const menuLabel = (c) => `${shortId(c.change)}  ${c.current && !firstLine(c.description) ? "working copy" : changeTitle(c).text}`;
-
 /// What a squash does with two descriptions. Null: nothing to ask (jj keeps
 /// the only one there is). Else the combined text to offer.
 export function squashMessage(from, into) {
@@ -106,16 +166,15 @@ export function squashMessage(from, into) {
   return `${b}\n\n${a}`;
 }
 
-/// The confirmation before a change is abandoned.
-export function abandonCopy(c) {
+/// The confirmation before a commit is dropped.
+export function dropCopy(c) {
   const n = (c.files?.length ?? 0) + (c.moreFiles ?? 0);
-  const what = firstLine(c.description) || shortId(c.change);
   return {
-    title: `Abandon “${what}”?`,
+    title: `Drop “${changeTitle(c).text}”?`,
     body: n
-      ? `Its edits to ${plural(n, "file")} leave the stack${c.current ? " and the disk" : ""}; the changes above it stay. Undo brings it back.`
+      ? `Its edits to ${plural(n, "file")} go with it; the commits above it stay. Undo brings it back.`
       : "It has no edits. Undo brings it back.",
-    confirmLabel: "Abandon",
+    confirmLabel: "Drop commit",
     danger: true,
   };
 }
@@ -124,53 +183,29 @@ export function abandonCopy(c) {
 /// (hut_core::changes::UNDO_EDITS): the panel asks, then undoes with `edits`.
 export const undoTakesEdits = (err) => /undo would take back file edits/i.test(String(err ?? ""));
 
-/// An operation's words for the timeline: jj's, without the full ids.
-export function opText(op) {
-  if (op?.snapshot) return "Edited files";
-  const t = firstLine(op?.description).replace(/\b[0-9a-f]{40,}\b/g, (id) => id.slice(0, 8));
-  return t ? t[0].toUpperCase() + t.slice(1) : "(no description)";
-}
-
-/// jj's RFC 3339 time as the seconds gitFormat.js relDate takes.
-export function opSeconds(op) {
-  const ms = Date.parse(op?.time ?? "");
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
-}
-
-/// A workspace lane: what it has, and whether Land shows.
-export function laneView(l) {
-  const n = l?.pending ?? 0;
-  return {
-    text: n ? `${plural(n, "change")} pending` : "nothing pending",
-    land: !!l?.target && n > 0,
-    target: l?.target ?? null,
-    conflict: !!l?.conflict,
-    quiet: !n,
-  };
-}
-
-/// What the git view shows, by the snapshot's `access`: the jj panel, git's
-/// staging (a git worktree an adopted repo still has), or a read-only list
-/// under a card saying why.
-export function accessCard(access, { remote = false } = {}) {
+/// The card a repo shows that Conch can't change yet, or null: jj is missing
+/// on its host (`jjReady` false), or the repo doesn't use it.
+export function accessCard(access, { remote = false, jjReady = true } = {}) {
+  if (access === "needs-jj" || (access === "read-only" && !jjReady)) {
+    return {
+      kind: "install",
+      title: "Source control needs jj",
+      body: remote
+        ? "jj 0.48 or newer isn't installed on this server. Install it there with:"
+        : "jj isn't installed on this computer. Turn on kit in Settings and it installs jj for you.",
+      command: remote ? "cargo install --locked --bin jj jj-cli" : null,
+      action: remote ? null : "Open Settings",
+    };
+  }
   if (access === "read-only") {
     return {
       kind: "adopt",
-      title: "Read-only in plain git",
+      title: "Turn on source control",
       body: remote
-        ? "Conch makes changes with jj. Run this in the repo on its host, and the stack shows here:"
-        : "Conch makes changes with jj. Your git history, remotes and branches stay as they are.",
+        ? "Conch uses jj, which works alongside Git in the same folder. Run this in the repo on its server:"
+        : "Conch uses jj, which works alongside Git in the same folder. Your history, branches and remotes stay as they are.",
       command: remote ? "kit jj adopt" : null,
       action: remote ? null : "Use jj",
-    };
-  }
-  if (access === "needs-jj") {
-    return {
-      kind: "install",
-      title: "jj isn't installed",
-      body: `This repo uses jj, and jj 0.48 or newer isn't on ${remote ? "its host's" : "this Mac's"} PATH. Until it is, Conch only reads the repo. Install it with:`,
-      command: remote ? "cargo install --locked --bin jj jj-cli" : "brew install jj",
-      action: null,
     };
   }
   return null;

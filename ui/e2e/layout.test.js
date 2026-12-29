@@ -508,7 +508,7 @@ describe.skipIf(!ready)("layout", () => {
       expectNear(a.ed.left, (await sidebarRight()) + GAP + 16); // the split's own spacing
       expectNear(W - b.head.right, PAD);
       // One sidebar tab on: no switcher, and the panels keep the bar's row.
-      await ui.setting({ sidebarGit: false, sidebarSessions: false });
+      await ui.setting({ sidebarGit: false });
       await p.waitForSelector("#sidebar[data-tabs='1']");
       await settle();
       const [panelTop, barBottom] = await p.evaluate(() => [document.querySelector(".panel:not([hidden])"),

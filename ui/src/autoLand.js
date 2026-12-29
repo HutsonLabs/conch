@@ -4,7 +4,7 @@
 //
 // An agent working in a jj workspace (`<repo>/.worktrees/<slug>`) lands that
 // workspace on the bookmark its breadcrumb picks (hut_core::land) when it
-// finishes a turn and goes idle. "Idle" is the Sessions view's own verdict
+// finishes a turn and goes idle. "Idle" is the agent card's own verdict
 // (agentSessions.js cardStatus: working or waiting is busy; finished or idle
 // is idle) for a Claude session, and the stream's for a detached agent
 // (agents_list's turns/midTurn, from hut_core::history::turn_state). A land
@@ -19,7 +19,7 @@ export function workspaceOf(path) {
   return { root: `${m[1]}/.worktrees/${m[2]}`, repo: m[1], slug: m[2] };
 }
 
-/// A Sessions card's status as busy or idle (null: neither, e.g. an error).
+/// An agent card's status as busy or idle (null: neither, e.g. an error).
 export function cardPhase(status) {
   if (status === "working" || status === "waiting") return "busy";
   if (status === "done" || status === "idle") return "idle";

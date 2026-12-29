@@ -1,6 +1,6 @@
 // Pins the one agent model (ui/src/agentModel.js): detached agents
 // (agents_list rows) become the same cards as the agent sessions in
-// terminals, so the Sessions view, the phone's pills and "waiting on you"
+// terminals, so the phone's pills and "waiting on you"
 // (every project), and ⌘⇧Y review all read one list; a session's review
 // target is the id local history credits its transcript's edits to; and the
 // poll reads a pane's screen again only when it could have changed.
@@ -11,7 +11,7 @@ import {
   detachedStatus, detachedCards, anchorOfCard, cardsOfAnchor, projectCounts, reviewTarget, reviewPick, sessionOnly, captureSig,
   agentCommand,
 } from "../src/agentModel.js";
-import { sessionCards, backgroundCards, orderCards, endable } from "../src/agentSessions.js";
+import { sessionCards, backgroundCards, endable } from "../src/agentSessions.js";
 
 const NOW = 1_800_000_000_000;
 const SEC = NOW / 1000;
@@ -30,7 +30,7 @@ test("a detached agent's status: mid-turn works, between turns it finished, quie
   expect(detachedStatus(row("a", { live: false, mtime: SEC - 3600 }), NOW)).toBe(null);
 });
 
-test("detached agents are Sessions cards: filed under their project, never endable", () => {
+test("detached agents are the same cards: filed under their project, never endable", () => {
   const places = [{ path: "/w", project: "w" }, { path: "/w/app", project: "app" }];
   const cards = detachedCards(
     [row("ag_1", { midTurn: true, meta: { cwd: "/w/app/sub", label: "fix-tests" } }), row("ag_2", { live: false, mtime: 1 })],
@@ -45,7 +45,6 @@ test("detached agents are Sessions cards: filed under their project, never endab
   // No pane: nothing for End to reach, and agent stop/forget stay gone.
   expect(endable(c)).toBe(false);
   // It sorts among the sessions like any card.
-  expect(orderCards([{ status: "idle", activity: 9 }, c]).at(0)).toBe(c);
   // An unlabelled agent is named by its directory.
   expect(detachedCards([row("ag_3")], { places: [], nowMs: NOW })[0].name).toBe("app");
 });
@@ -126,7 +125,7 @@ test("⌘⇧Y picks the project's bound agent, else the one that most needs you"
   expect(reviewPick([], anchor, keyOf)).toBe(null);
 });
 
-test("the Sessions view and auto-land get the sessions; the detached agents are auto-land's own poll", () => {
+test("auto-land gets the sessions; the detached agents are auto-land's own poll", () => {
   expect(sessionOnly([{ id: 1 }, { id: 2, detached: true }])).toEqual([{ id: 1 }]);
 });
 
@@ -151,8 +150,8 @@ test("⌥⌘T's agent tab runs the resolved claude, quoted for the shell", () =>
 const src = (f) => readFileSync(join(import.meta.dir, "../src", f), "utf8");
 
 test("every agent surface reads the one model", () => {
-  // The Sessions view, the phone, and review read agentStore's cards.
-  expect(src("agentSessionsUi.js")).toMatch(/from "\.\/agentStore\.js"/);
+  // Auto-land's feed, the phone, and review read agentStore's cards.
+  expect(src("shellAgents.js")).toMatch(/from "\.\/agentStore\.js"/);
   expect(src("mobileUi.js")).toMatch(/onAgentCards\(/);
   expect(src("mobileUi.js")).not.toMatch(/"agents_list"/);
   expect(src("agentReviewUi.js")).toMatch(/reviewPick\(/);

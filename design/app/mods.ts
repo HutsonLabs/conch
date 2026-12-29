@@ -20,7 +20,7 @@
 // through ModIO, as the tty sequences Conch reads: OSC 0 titles, OSC 9;4 tab
 // progress, OSC 9 messages and BEL marking the tab, OSC 7501 program status
 // (pty://status); a detached agent joins the agents list (/detach), and the
-// scene's screen and title feed the Sessions view as a card of its own. The
+// scene's screen and title feed the app's agent read as a card of its own. The
 // outputs, files and hosts are made up; the secret values are fake.
 //
 // Deterministic: no randomness, and every wait goes through ModIO.delay, so
@@ -53,7 +53,7 @@ export type ModIO = {
   status(records: StatusRecord[]): void;
   /// A detached agent appears in the agents list.
   detach(row: unknown): void;
-  /// The scene's title and screen as text, for the Sessions view; nulls when it ends.
+  /// The scene's title and screen as text, for the app's agent read; nulls when it ends.
   live(title: string | null, screen: string | null): void;
   /// What each mod that's on reports to Conch's chrome now (the Claude
   /// button and the card sidebar, ui/src/claudeModsBar.js): the whole set,

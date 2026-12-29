@@ -16,7 +16,7 @@
 //   - git refusing for local changes offers Stash & switch (git_stash_push,
 //     untracked included, then the switch again), as the desktop's dialog
 //     does; under jj, which has no stash, the refusal is just shown.
-//   - + is New branch (New bookmark under jj): a second sheet with the name,
+//   - + is New branch: a second sheet with the name,
 //     checked as you type (validateBranchName), then git_branch_create with
 //     checkout, under the same dirty-tree rule.
 // After each command the status service is poked; its next git://status
@@ -34,7 +34,7 @@ import { replaceTop } from "./mobileNav.js";
 import { kitIcon } from "./mobileIcons.js";
 import { sheet as sheetOpen } from "./mobileSheet.js";
 import {
-  sheetModel, validateBranchName, dirtyRefusal, switchedToast, createdToast, newBranchTitle,
+  sheetModel, validateBranchName, dirtyRefusal, switchedToast, createdToast,
 } from "./mobileBranchModel.js";
 
 // The last status snapshot per repo root (git://status), heard from import:
@@ -109,7 +109,7 @@ export function openBranchSheet(button, env) {
     detent: "medium",
     detents: ["medium", "large"],
     toolbar: "close",
-    action: writable() ? { icon: "plus", label: newBranchTitle(vcs()), onSelect: () => newBranch() } : undefined,
+    action: writable() ? { icon: "plus", label: "New branch", onSelect: () => newBranch() } : undefined,
     content: (body) => body.append(wrap),
   });
   h.el.classList.add("m-br-sheet");
@@ -129,7 +129,7 @@ export function openBranchSheet(button, env) {
   function paint() {
     if (!h.open) return;
     // jj or git may be learned after the sheet opened (the status event).
-    h.el.querySelector(".m-sheet-btn.action")?.setAttribute("aria-label", newBranchTitle(vcs()));
+    h.el.querySelector(".m-sheet-btn.action")?.setAttribute("aria-label", "New branch");
     const m = sheetModel(facts());
     const s = JSON.stringify([m, busy, branches == null]);
     if (s === sig) return;
@@ -279,7 +279,7 @@ export function openBranchSheet(button, env) {
     err.setAttribute("aria-live", "polite");
     input.setAttribute("aria-describedby", err.id);
     const hint = el("p", "m-br-hint", vcs() === "jj"
-      ? "A bookmark on the working change."
+      ? `Starts on top of ${from ?? "this work"}. Edits you haven't committed go with it.`
       : `Starts from ${from ?? "HEAD"} and switches to it. Your changes come along.`);
     form.append(box, err, hint);
     let shown = false;
@@ -297,7 +297,7 @@ export function openBranchSheet(button, env) {
       shown = true;
       if (check()) return false;
       const name = input.value.trim();
-      const ok = await attempt(name, () => invoke("git_branch_create", { path, name, checkout: true, conn }), createdToast(name, vcs()));
+      const ok = await attempt(name, () => invoke("git_branch_create", { path, name, checkout: true, conn }), createdToast(name));
       if (ok) h.close();
       return ok ? undefined : false;
     };
@@ -307,7 +307,7 @@ export function openBranchSheet(button, env) {
       nb.el.querySelector(".m-sheet-btn.done")?.click();
     });
     const nb = openSheet({
-      title: newBranchTitle(vcs()),
+      title: "New branch",
       subtitle: from && vcs() !== "jj" ? `from ${from}` : null,
       detent: "medium",
       toolbar: "done-cancel",

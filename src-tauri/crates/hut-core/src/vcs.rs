@@ -240,6 +240,12 @@ pub fn jj_available() -> bool {
     jj_version().is_some_and(version_ok)
 }
 
+/// Forget the last probe, so the next question asks again: after Conch has
+/// installed jj itself.
+pub fn reprobe() {
+    *PROBE.lock_unpoisoned() = None;
+}
+
 /// [`jj_available`] as the last probe found it, without probing: false
 /// before the first probe has answered. For a caller that must not wait on
 /// the login shell or on jj (a daemon's `Hello`, answered on its main loop).
@@ -357,7 +363,7 @@ pub fn op_heads_dir(root: &Path) -> Option<PathBuf> {
 
 /// The git dir a workspace's `.git` names: the directory, or a linked
 /// worktree's `gitdir:` pointer (relative to the workspace).
-fn git_dir(root: &Path) -> Option<PathBuf> {
+pub(crate) fn git_dir(root: &Path) -> Option<PathBuf> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         return Some(dot_git);

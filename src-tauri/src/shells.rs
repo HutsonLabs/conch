@@ -143,7 +143,7 @@ pub fn pane_kill(sessions: Vec<String>) -> Result<(), String> {
 }
 
 /// A pane's screen as plain text, and `history` lines above it (none by
-/// default): what the Sessions view reads an agent's state off (its ask,
+/// default): what the Shell sessions list reads an agent's state off (its ask,
 /// its spinner; agentSessionsUi.js). From the pane's holder's snapshot
 /// (holders::capture), a legacy pane's from its window. A read: nothing
 /// attaches to, sizes, writes to or signals the pane.

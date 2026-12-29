@@ -1,6 +1,6 @@
-// Which of the sidebar's Files / Git / Sessions tabs show (Settings ▸
-// Appearance ▸ Layout: sidebarFiles, sidebarGit, sidebarSessions). Pure, for
-// tests; tree.js paints it.
+// Which of the sidebar's Files / Git tabs show (Settings ▸
+// Appearance ▸ Layout: sidebarFiles, sidebarGit). Pure, for tests;
+// tree.js paints it.
 //
 // At least one is always on: the modal locks the last switch, the loader
 // (settings.js) puts Files back on a stored all-off, and visibleViews falls
@@ -8,8 +8,8 @@
 // switch between, so the switcher goes and the view moves up into its place.
 
 /// The views in the switcher's order, and the setting behind each.
-export const VIEWS = ["files", "git", "sessions"];
-export const TAB_KEYS = { files: "sidebarFiles", git: "sidebarGit", sessions: "sidebarSessions" };
+export const VIEWS = ["files", "git"];
+export const TAB_KEYS = { files: "sidebarFiles", git: "sidebarGit" };
 
 const on = (s) => VIEWS.filter((v) => s?.[TAB_KEYS[v]] !== false);
 
@@ -36,7 +36,7 @@ export function lockedKey(s) {
   return views.length === 1 ? TAB_KEYS[views[0]] : null;
 }
 
-/// The stored settings with Files back on when all three are off, or null
+/// The stored settings with Files back on when both are off, or null
 /// when there is nothing to fix.
 export function guardSidebarTabs(stored) {
   if (!stored || on(stored).length) return null;

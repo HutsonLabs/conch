@@ -1,4 +1,4 @@
-// A holder pane's screen as plain text: what the Sessions view reads an
+// A holder pane's screen as plain text: what the Shell sessions list reads an
 // agent's state off (the ask, the spinner, the prompt; ui/src/agentSessions.js
 // readScreen). The holder keeps the screen itself (conch_server::hold) and hands
 // it out as a Snapshot (hut_proto::hold, v1 `Snapshot{cols, rows, screen_vt,

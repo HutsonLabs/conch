@@ -279,13 +279,13 @@ describe.skipIf(!ready)("the branch sheet (project D)", () => {
     }
   }, T);
 
-  test("under jj, which has no stash, the refusal is only shown; + is New bookmark", async () => {
+  test("under jj, which has no stash, the refusal is only shown", async () => {
     const { ui, r } = await openBranches({ vcs: "jj" });
     try {
       const p = ui.page;
       r.dirty = true;
       await tapCapsule(ui, { worktree: false });
-      expect(await p.getAttribute(".m-br-sheet .m-sheet-btn.action", "aria-label")).toBe("New bookmark");
+      expect(await p.getAttribute(".m-br-sheet .m-sheet-btn.action", "aria-label")).toBe("New branch");
       await p.click('.m-br-row[data-name="main"]');
       await p.waitForSelector(".toast.err");
       expect(await p.$(".m-br-confirm")).toBe(null);

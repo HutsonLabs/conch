@@ -8,8 +8,7 @@
 import { test, expect } from "bun:test";
 import {
   REMOTE_CAP, shortPath, worktreeRows, branchRows, sheetModel, validateBranchName, dirtyRefusal, switchedToast,
-  createdToast, newBranchTitle,
-} from "../src/mobileBranchModel.js";
+  createdToast, } from "../src/mobileBranchModel.js";
 
 const ROOT = "/Users/hutson/code/term.hut";
 // git_branches' shape (worktrees.rs parse_branch_refs).
@@ -117,12 +116,8 @@ test("a switch git refuses for local changes offers stash & switch, as the deskt
   expect(dirtyRefusal(msg, "git")).toBe(true);
   expect(dirtyRefusal(msg, "jj")).toBe(false);
   expect(dirtyRefusal("fatal: 'ios-projects' is already used by worktree at '/x'", "git")).toBe(false);
-  expect(switchedToast("main", "git")).toBe("Switched to main");
-  expect(switchedToast("main", "jj")).toBe("New change on main");
-  expect(createdToast("feat", "git")).toBe("Created and switched to feat");
-  expect(createdToast("feat", "jj")).toBe("Created bookmark feat");
-  expect(newBranchTitle("git")).toBe("New branch");
-  expect(newBranchTitle("jj")).toBe("New bookmark");
+  expect(switchedToast("main")).toBe("Switched to main");
+  expect(createdToast("feat")).toBe("Created and switched to feat");
 });
 
 test("worktrees the app doesn't follow: an agent's opens its session; one with none to open is greyed and says why — never a switch git refuses", () => {

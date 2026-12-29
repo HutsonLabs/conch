@@ -661,6 +661,7 @@ fn compute_snapshot(root: &str) -> serde_json::Value {
         "stats": stats,
         "vcs": backend.name(),
         "access": hut_core::vcs::access(std::path::Path::new(root)).name(),
+        "jjReady": hut_core::vcs::jj_available(),
         "jjOp": hut_core::vcs::op_token(std::path::Path::new(root)),
     })
 }

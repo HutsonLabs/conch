@@ -16,7 +16,7 @@
 // (mods.ts): the mods report to their cards in the app's sidebar, and give
 // its chrome the light touches a mod does (the tab's title, progress and
 // marks, program status, a detached agent in the agents list); the session
-// shows in the Sessions view. 1–9 and 0 turn mods on and off as it plays, in
+// is one of the agents the app reads. 1–9 and 0 turn mods on and off as it plays, in
 // this Mac's Claude Code look (deviceLook: ~/.claude's theme, status line,
 // mode, output style). Settings › Claude mods turns them on and off here too
 // (claude_mods_list / claude_mods_set, in memory, the shape src-tauri's
@@ -250,13 +250,13 @@ type Shell = {
   chat?: DemoChat;
 };
 
-/* ---- agent sessions: the sidebar's Sessions view ----
+/* ---- agent sessions ----
    Made-up tmux windows running agents (the cast of the approved mockup,
    docs/plans/sessions-sidebar.md), each with the screen tmux_capture would
    return: one waiting on a permission prompt, two working with subagents,
    one finished, one idle on this Mac, one errored on box. The remote
    ones list once their host has been reached (open its project), as in the
-   app. Nothing here answers anything: the view only reads. */
+   app. Nothing here answers anything: the app only reads. */
 const RULE = "─".repeat(52);
 const SCREENS: Record<string, string> = {
   hut_sh_cutrel: [
@@ -358,7 +358,7 @@ export function deviceLook(home = homedir()): Look {
 /// is `claude mods live`'s (deviceLook when not given).
 type Ctx = { emit: (event: string, payload: unknown) => void; speed?: number; look?: Look };
 
-// The mods scene's card in the Sessions view, as a window of this Mac's.
+// The mods scene's agent, as a window of this Mac's.
 const LIVE_SESSION = "hut_sh_mods";
 
 export function backend(ctx: Ctx) {
@@ -392,6 +392,7 @@ export function backend(ctx: Ctx) {
     dir: "/Users/hutson/.conch/claude-mods",
     bundled: true,
     reload,
+    kit: true,
     mods: MODS.map((m) => ({
       name: m.id, title: m.name, description: m.description, defaultEnabled: m.defaultEnabled,
       enabled: !!modOn.get(m.id), installed: installed.has(m.id),
@@ -422,6 +423,7 @@ export function backend(ctx: Ctx) {
       dir: "~/.conch/claude-mods",
       bundled: true,
       reload: m.reload,
+      kit: true,
       mods: MODS.map((x) => ({
         name: x.id, title: x.name, description: x.description, defaultEnabled: x.defaultEnabled,
         enabled: !!m.on.get(x.id), installed: m.installed.has(x.id),

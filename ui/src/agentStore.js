@@ -1,6 +1,8 @@
 // The one read of "the agents at work" (agentModel.js), shared by every
-// surface that shows them: the Sessions view (agentSessionsUi.js), the phone's pills and "waiting on you"
-// (mobileUi.js), and ⌘⇧Y's choice of agent (agentReviewUi.js).
+// surface that goes by them: the phone's pills and "waiting on you"
+// (mobileUi.js), ⌘⇧Y's choice of agent (agentReviewUi.js), the spoken
+// announcements (agentAnnounce.js), and auto-land, a Claude branch and Stop
+// idle (shellAgents.js).
 //
 // Each pass reads, per host reached: the pane listing, each agent pane's
 // screen (pane_capture), Claude Code's own state (claude_state) and the
@@ -13,7 +15,7 @@
 // and an ended pane's screen is read once, to say what it last said. The
 // desktop and the iPad read as they always have: this install's shells
 // (shellPersist.listSessions) and this machine's background sessions only,
-// so the agent sidebar, announcements and review are unchanged.
+// so announcements and review are unchanged.
 // Each card a project here holds carries the ref the phone opens it by
 // (agentSessions.cardRef).
 // A pane's screen is read again only when it could have changed
@@ -22,8 +24,8 @@
 // cost on an SSH link. Every pass ends in one list of cards, handed to the
 // subscribers.
 //
-// The pace is the fastest any subscriber asks for (`demand`): the Sessions
-// view up is a few seconds, otherwise slower. With the page hidden (window
+// The pace is the fastest any subscriber asks for (`demand`): a
+// phone screen of agents is a few seconds, otherwise slower. With the page hidden (window
 // minimized or closed to the tray, app in the background), nothing shows the
 // cards, so the poll parks — no listing, no
 // `claude_state` `ps -A`, no legacy tmux spawn — until the page shows again.
@@ -216,7 +218,7 @@ async function loadOnce() {
     }
     cards = next;
     // Another device's panes are cards, not this install's shells to count
-    // or end (the Sessions view's idle sweep reads these).
+    // or end (the phone's shell counts read these).
     hosts = listed.map((h) => ({ ...h, sessions: h.sessions.filter((x) => x.holder?.mine !== false) }));
     loaded = true;
     for (const fn of subs) {

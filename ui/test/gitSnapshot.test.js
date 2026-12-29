@@ -156,7 +156,7 @@ describe("jj push bookmarks", () => {
     expect(pushNameProblem("feat/parser")).toBeNull();
     expect(pushNameProblem("fix-1", "main")).toBeNull();
     expect(pushNameProblem("")).toMatch(/Name/);
-    expect(pushNameProblem("main", "main")).toMatch(/integration branch/);
+    expect(pushNameProblem("main", "main")).toMatch(/main branch/);
     expect(pushNameProblem("worktree-abc")).toMatch(/worktree-/);
     for (const bad of ["a b", "-x", "a..b", "a~1", "a^", "a:b", "x?", "x*", "[x", "a.lock", "a/", "/a", "a.", ".a", "a/.b", "@", "a@{1}", "a//b"]) {
       expect(pushNameProblem(bad)).toBe("Not a valid branch name");

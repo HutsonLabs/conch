@@ -7,16 +7,12 @@
 //               shell, read off the pane listing, its screen and Claude
 //               Code's own files (agentSessions.js sessionCards), plus the
 //               Claude sessions no pane here shows (backgroundCards)
-//   detached    a `conch agent run` agent (⌘⇧N, the Sessions view's +, cron):
+//   detached    a `conch agent run` agent (⌘⇧N for another host, cron):
 //               nohup'd behind a FIFO in ~/.term-hut/agents/<id>/, listed by
 //               agents_list
 //
-// They used to live in two models that never met: the Sessions view showed
-// only the first, while ⌘⇧Y review, the phone's pills and its "waiting on
-// you" read only the second. Here both become the same card (the Sessions
-// view's shape, agentSessions.js), so every surface reads one list:
-// the Sessions view, the phone's project and server rows, and
-// ⌘⇧Y, which reviews a session's edits through local history's credit of
+// Both become the same card (agentSessions.js's shape), so every surface
+// reads one list: the phone's project and server rows, auto-land, and ⌘⇧Y, which reviews a session's edits through local history's credit of
 // its transcript (hut_core::history, `claude:<sessionId>`) exactly as it
 // reviews a detached agent's.
 //

@@ -15,7 +15,7 @@
 //!   Either way the result is one stream of the pane's bytes we forward, so
 //!   the generations, gates and replay downstream don't know which it is.
 //! * write / resize: bytes and winsize to that attached pane ([`PaneIo`]).
-//! * list / kill: the Sessions view, the orphan sweep, closing a pane and
+//! * list / kill: the Shell sessions list, the orphan sweep, closing a pane and
 //!   `th sessions`, locally and over `ssh exec`.
 //!
 //! A pane made before the upgrade, still in term.hut's old tmux server, is
@@ -127,7 +127,7 @@ pub(crate) trait PaneBackend: Send + Sync {
 
     /// This machine's panes, raw, for the page's parser (shellReconcile.js).
     fn list_raw(&self) -> Result<String, String>;
-    /// This machine's panes, parsed (the Sessions view, `th sessions`).
+    /// This machine's panes, parsed (the Shell sessions list, `th sessions`).
     fn list(&self) -> Result<Vec<PaneSession>, String>;
     /// Stop these panes. Names outside our namespace are skipped.
     fn kill(&self, sessions: &[String]) -> Result<(), String>;

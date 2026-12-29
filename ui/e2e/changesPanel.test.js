@@ -1,8 +1,8 @@
-// The Changes panel in a jj workspace (ui/src/changesPanel.js) against a fake
-// backend: the stack replaces git's staging view, its edits go out as
-// jj_change, a description being typed survives a repaint, a file dragged
-// onto a change moves there, and a plain git repo is a read-only list with
-// "Use jj".
+// The Source control panel in a jj repo (ui/src/changesPanel.js) against a
+// fake backend: committing by file, branches, the next step with the remote,
+// commits' own actions, undo, a message being typed surviving a repaint, a
+// file dragged onto a commit moving there, and the cards of a repo Conch
+// can't change yet.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
 
@@ -15,52 +15,55 @@ const ROOT = "/home/me/proj";
 const AT = "kkkkkkkkkkkk";
 const TWO = "llllllllllll";
 const ONE = "mmmmmmmmmmmm";
+const LOW = "nnnnnnnnnnnn";
 
 const change = (id, description, files, more = {}) => ({
-  change: id, commit: "c", description, parents: [], empty: !files.length, conflict: false, immutable: false, divergent: false,
-  current: false, files: files.map((path) => ({ status: "M", path })), moreFiles: 0, conflicts: [], ...more,
+  change: id, commit: `c0${id}`, description, parents: [], empty: !files.length, conflict: false, immutable: false, divergent: false,
+  current: false, files: files.map((path) => ({ status: "M", path })), moreFiles: 0, conflicts: [], bookmarks: [], pushed: false, ...more,
 });
 const stack = () => [
   change(AT, "", [], { current: true, parents: [TWO] }),
-  change(TWO, "Second change", ["src/two.js", "src/both.js"], { parents: [ONE] }),
-  change(ONE, "First change", ["one.js"], { conflict: true, conflicts: ["one.js"], parents: ["trunk"] }),
+  change(TWO, "Second change", ["src/two.js", "src/both.js"], { parents: [ONE], bookmarks: ["feat"] }),
+  change(ONE, "First change", ["one.js"], { parents: [LOW] }),
+  change(LOW, "Lower change", ["low.js"], { parents: ["trunk"], bookmarks: ["low"], pushed: true }),
 ];
-const jjSnap = (op, entries = [{ path: "live.js", status: "M", work: "M" }]) => ({
-  branch: "main", entries, vcs: "jj", access: "jj", jjOp: op,
+const branch = (name, changes, more = {}) => ({
+  name, integration: name === "main", changes, published: true, ahead: 0, incoming: 0, replaced: 0, ...more,
 });
+const answer = (more = {}) => ({
+  workspace: "default", base: "main", truncated: false, stack: stack(), ops: [],
+  branches: [branch("feat", [TWO, ONE], { ahead: 2 }), branch("low", [LOW])],
+  under: { name: "main", incoming: 0 }, remote: "github.com", undo: ["Committed “Second change”", "Pulled"],
+  workspaces: [{ name: "busy", root: `${ROOT}/.worktrees/busy`, target: "main", pending: 2, conflict: false, subject: "w", files: ["live.js"] }],
+  ...more,
+});
+const LIVE = [{ path: "live.js", status: "M", work: "M" }, { path: "src/more.js", status: "M", work: "M" }];
+const jjSnap = (op, entries = LIVE) => ({ branch: "feat", entries, vcs: "jj", access: "jj", jjOp: op, jjReady: true });
 
-async function boot({ refuseUndo = false } = {}) {
-  const edits = [];
-  let reads = 0;
+async function boot({ refuseUndo = false, more = {} } = {}) {
+  const calls = [];
+  const state = { answer: answer(more), reads: 0 };
   const ui = await openUi(pw, (b) => {
+    const log = (cmd, ret = null) => b.on(cmd, ({ conn: _c, path: _p, ...args }) => {
+      calls.push([cmd, args]);
+      return typeof ret === "function" ? ret(args) : ret;
+    });
     b.on("font_families", () => []);
     b.on("anchors_load", () => ({ anchors: [{ id: "a1", name: "proj", path: ROOT }], activeAnchorId: "a1", rev: 1 }));
     b.on("fs_list", () => ({ entries: [{ name: "live.js", isDir: false, size: 1, mtime: 0 }], capped: false, total: 1 }));
-    b.on("git_branches", () => ({ local: [{ name: "main", current: true }], remote: [] }));
+    b.on("git_branches", () => ({ local: [{ name: "feat" }, { name: "low" }, { name: "main", current: true }], remote: ["origin/main", "origin/theirs"] }));
     b.on("jj_changes", () => {
-      reads++;
-      return {
-        workspace: "default", base: "main", truncated: false, stack: stack(),
-        ops: [{ id: "o2", description: "describe commit abc", time: "2026-12-28T10:00:00Z", snapshot: false, workspace: "default" }],
-        workspaces: [
-          { name: "busy", root: `${ROOT}/.worktrees/busy`, target: "main", pending: 2, conflict: false, subject: "busy: w" },
-          { name: "idle", root: `${ROOT}/.worktrees/idle`, target: "main", pending: 0, conflict: false, subject: "" },
-        ],
-      };
+      state.reads++;
+      return state.answer;
     });
-    b.on("jj_change", ({ action }) => {
-      edits.push(action);
+    log("jj_change", ({ action }) => {
       if (refuseUndo && action.op === "undo" && !action.edits) throw new Error("Undo would take back file edits: …");
       return "ok";
     });
-    b.on("jj_land", ({ path }) => {
-      edits.push({ op: "land", path });
-      return { outcome: "landed", workspace: "busy", target: "main", changes: [] };
-    });
-    b.on("kit_jj_adopt", ({ path }) => {
-      edits.push({ op: "adopt", path });
-      return { status: "adopted", detail: "main" };
-    });
+    for (const c of ["git_checkout", "git_branch_create", "git_branch_rename", "git_branch_delete", "git_fetch"]) log(c);
+    log("git_pull", "Pulled 1 commit from feat");
+    log("git_push", {});
+    log("kit_jj_adopt", { status: "adopted", detail: "main" });
   });
   await ui.page.waitForSelector(`#tree-root .tree-item[data-path="${ROOT}/live.js"]`);
   const status = (snapshot) => ui.backend.emit("git://status", { root: ROOT, snapshot });
@@ -69,221 +72,260 @@ async function boot({ refuseUndo = false } = {}) {
     await ui.page.click("#git-toggle");
     await ui.page.waitForFunction(() => document.getElementById("sidebar").dataset.view === "git");
   };
-  return { ui, page: ui.page, edits, status, git, reads: () => reads };
+  const open = async () => {
+    status(jjSnap("1"));
+    await git();
+    await ui.page.waitForSelector(row(ONE));
+  };
+  const said = async (n) => {
+    await until(() => calls.length === n);
+    await ui.page.waitForSelector(".jjc:not(.busy)");
+    return calls[n - 1];
+  };
+  return { ui, page: ui.page, calls, state, status, git, open, said };
 }
 
 const row = (id) => `.jjc-change[data-change="${id}"]`;
+const button = (page, scope, name) => page.locator(scope).getByRole("button", { name, exact: true });
+const pick = (page, label) => page.locator(".tree-menu button", { hasText: label }).first().click();
 const until = async (fn) => {
   for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 20));
   expect(fn()).toBeTruthy();
 };
 
-describe.skipIf(!ready)("the Changes panel", () => {
-  test("shows the stack, and reads it again only when an operation ran", async () => {
-    const { ui, page, status, git, reads } = await boot();
+describe.skipIf(!ready)("the Source control panel", () => {
+  test("shows the branches down to main, and reads them again only when an operation ran", async () => {
+    const { ui, page, state, status, open } = await boot();
     try {
-      status(jjSnap("1"));
-      await git();
-      await page.waitForSelector(row(ONE));
-      expect(await page.locator(".jjc-change").count()).toBe(3);
-      expect(await page.locator(`${row(AT)} .jjc-file .gname`).allTextContents()).toEqual(["live.js"]);
-      expect(await page.locator(`${row(ONE)} .gpill.conflict`).textContent()).toBe("conflict");
-      expect(await page.locator(`${row(TWO)} .jjc-file`).count()).toBe(0);
+      await open();
+      expect(await page.locator(".jjc-branch").innerText()).toContain("feat");
+      expect(await page.locator(".jjc-branch small").textContent()).toBe("github.com");
+      expect(await page.locator(".jjc-seg-head > .jjc-text").allTextContents()).toEqual(["feat", "low", "main"]);
+      expect(await page.locator(".jjc-title .jjc-text").allTextContents()).toEqual(["Second change", "First change", "Lower change"]);
+      expect(await page.locator(".jjc-title .jjc-hint").allTextContents()).toEqual(["↑", "↑"]);
+      expect(await page.locator(".jjc-also").allTextContents()).toEqual(["Also changed on busy"]);
+      expect(await page.locator(".jjc-undo-text").textContent()).toBe("Committed “Second change”");
+      // Git's commit box and the filter bar's + and ⋯ are gone.
+      for (const s of ["#git-commit", "#tree-new-btn", "#tree-more-btn"]) expect(await page.locator(s).isVisible()).toBe(false);
       await page.click(`${row(TWO)} .jjc-title`);
       expect(await page.locator(`${row(TWO)} .jjc-file .gname`).allTextContents()).toEqual(["two.js", "both.js"]);
-      // git's commit box is gone: the card is the working copy's.
-      for (const s of ["#git-commit-msg", "#git-commit-btn", "#git-stage-all", "#git-stash"]) expect(await page.locator(s).isVisible()).toBe(false);
-      for (const s of ["#jj-describe", "#jj-undo", "#jj-finish", "#git-push-btn"]) expect(await page.locator(s).isVisible()).toBe(true);
-      // Every section wears the git view's header, and the rows its row.
-      expect(await page.locator("#git-root .git-section").allTextContents()).toEqual(["Stack", "Workspaces", "Operations", "history"]);
-      expect(await page.locator("#git-root .git-sec-toggle .git-chev").count()).toBe(3);
-      const heights = await page.$$eval("#git-root :is(.jjc-head, .jjc-file, .jjc-lane)", (els) => [...new Set(els.map((e) => e.offsetHeight))]);
-      expect(heights.length).toBe(1);
-      const n = reads();
-      status(jjSnap("1", [{ path: "a.js", status: "M", work: "M" }, { path: "b.js", status: "U", work: "U" }]));
-      await page.waitForFunction((s) => document.querySelectorAll(s).length === 2, `${row(AT)} .jjc-file`);
-      expect(reads()).toBe(n);
+      const n = state.reads;
+      status(jjSnap("1", [{ path: "a.js", status: "M", work: "M" }]));
+      await page.waitForFunction(() => document.querySelectorAll(".jjc-tick").length === 1);
+      expect(state.reads).toBe(n);
       status(jjSnap("2"));
-      await until(() => reads() === n + 1);
+      await until(() => state.reads === n + 1);
+      const over = await page.evaluate(() => { const r = document.getElementById("git-root"); return r.scrollWidth - r.clientWidth; });
+      expect(over).toBeLessThanOrEqual(0);
+      if (process.env.SHOT) await page.locator("#sidebar").screenshot({ path: process.env.SHOT });
+      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("the card describes the working copy: repaints leave it alone, leaving it saves, Esc puts it back", async () => {
-    const { ui, page, edits, status, git } = await boot();
+  test("commits the ticked files, keeps a message through repaints and a failure, and amends", async () => {
+    const { ui, page, status, open, said } = await boot();
     try {
-      status(jjSnap("1"));
-      await git();
-      await page.waitForSelector(row(ONE));
-      const field = "#jj-describe";
-      await page.fill(field, "half a tho");
-      await page.focus(field);
-      status(jjSnap("2", [{ path: "x.js", status: "M", work: "M" }]));
-      // The stack repaints under it.
-      await page.waitForFunction((s) => document.querySelector(s)?.textContent === "x.js", `${row(AT)} .jjc-file .gname`);
+      await open();
+      const msg = ".jjc-msg";
+      const commit = button(page, ".jjc-now", "Commit");
+      expect(await commit.isDisabled()).toBe(true);
+      await page.fill(msg, "half a tho");
+      await page.focus(msg);
+      status(jjSnap("2", [...LIVE, { path: "x.js", status: "M", work: "M" }]));
+      await page.waitForFunction(() => document.querySelectorAll(".jjc-tick").length === 3);
       await page.keyboard.type("ught");
-      expect(await page.inputValue(field)).toBe("half a thought");
-      await page.locator(field).blur();
-      await until(() => edits.length === 1);
-      expect(edits[0]).toEqual({ op: "describe", change: AT, message: "half a thought" });
-      await page.waitForFunction(() => document.getElementById("jj-describe").value === "");
-      await page.fill(field, "never mind");
-      await page.press(field, "Escape");
-      expect(await page.inputValue(field)).toBe("");
-      expect(edits.length).toBe(1);
+      expect(await page.inputValue(msg)).toBe("half a thought");
+      await page.press(msg, "Control+Enter");
+      expect(await said(1)).toEqual(["jj_change", { action: { op: "commit", message: "half a thought", files: [] } }]);
+      expect(await page.inputValue(msg)).toBe("");
+      await page.uncheck('.jjc-tick input[aria-label="Include x.js"]');
+      await page.uncheck('.jjc-tick input[aria-label="Include live.js"]');
+      expect(await page.locator(".jjc-count").textContent()).toBe("1 of 3 files");
+      await page.fill(msg, "one file");
+      await commit.click();
+      expect((await said(2))[1].action).toEqual({ op: "commit", message: "one file", files: ["src/more.js"] });
+      await page.click(`${row(LOW)} .jjc-title`);
+      await button(page, row(LOW), "Add edits").click();
+      expect((await said(3))[1].action).toEqual({ op: "amend", into: LOW, files: [] });
+      await button(page, ".jjc-now", "More ways to commit").click();
+      await pick(page, "Amend the last commit");
+      expect((await said(4))[1].action).toEqual({ op: "amend", into: null, files: [] });
+      ui.backend.on("jj_change", () => { throw new Error("no"); });
+      await page.fill(msg, "kept");
+      await commit.click();
+      await page.waitForSelector(".toast.err");
+      expect(await page.inputValue(msg)).toBe("kept");
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("finishing a change describes it, then starts a new one; a failed save keeps the words and starts nothing", async () => {
-    const { ui, page, edits, status, git } = await boot();
+  test("branches: switch, create on top, one of the remote's, and why a name won't do", async () => {
+    const { ui, page, open, said } = await boot();
     try {
-      status(jjSnap("1"));
-      await git();
-      await page.waitForSelector(row(ONE));
-      expect(await page.locator("#jj-finish").isDisabled()).toBe(true);
-      await page.fill("#jj-describe", "by key");
-      await page.press("#jj-describe", "Control+Enter");
-      await until(() => edits.length === 2);
-      expect(edits).toEqual([{ op: "describe", change: AT, message: "by key" }, { op: "new" }]);
-      expect(await page.inputValue("#jj-describe")).toBe("");
-      await page.waitForSelector(".jjc:not(.busy)");
-      await page.fill("#jj-describe", "by click");
-      await page.click("#jj-finish");
-      await until(() => edits.length === 4);
-      expect(edits.slice(2)).toEqual([{ op: "describe", change: AT, message: "by click" }, { op: "new" }]);
-      await page.waitForSelector(".jjc:not(.busy)");
-      ui.backend.on("jj_change", ({ action }) => {
-        edits.push(action);
-        throw new Error("no");
-      });
-      await page.fill("#jj-describe", "kept");
-      await page.press("#jj-describe", "Control+Enter");
-      await until(() => edits.length === 5);
-      await page.waitForTimeout(200);
-      expect(edits.length).toBe(5);
-      expect(await page.inputValue("#jj-describe")).toBe("kept");
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("the filter bar acts on the stack: the filter covers every section, + is a new change, ⋯ the stack's actions", async () => {
-    const { ui, page, edits, status, git } = await boot();
-    try {
-      status(jjSnap("1"));
-      await git();
-      await page.waitForSelector(row(ONE));
-      expect(await page.getAttribute("#tree-filter-input", "placeholder")).toBe("Filter stack");
-      expect(await page.getAttribute("#tree-new-btn", "title")).toBe("New change");
-      await page.fill("#tree-filter-input", "busy");
-      await page.waitForFunction(() => document.querySelectorAll(".jjc-lane").length === 1);
-      expect(await page.locator(".jjc-change").count()).toBe(0);
-      expect(await page.locator("#git-root .git-section").allTextContents()).toEqual(["Stack", "Workspaces", "history"]);
-      await page.fill("#tree-filter-input", "describe");
-      await page.waitForSelector(".jjc-op"); // closed, but a match opens it
-      await page.fill("#tree-filter-input", "");
-      await page.waitForSelector(row(ONE));
-      await page.click("#tree-new-btn");
-      await until(() => edits.length === 1);
-      expect(edits[0]).toEqual({ op: "new" });
-      await page.waitForSelector(".jjc:not(.busy)");
-      await page.click("#tree-more-btn");
-      expect(await page.locator(".tree-menu button").allTextContents()).toEqual([
-        "New change", "Absorb into the changes below", "Split by files…", "Undo last operation", "Redo", "Expand all",
-      ]);
-      await page.locator(".tree-menu button", { hasText: "Expand all" }).click();
-      expect(await page.locator(`${row(ONE)} .jjc-file`).count()).toBe(1);
-      await page.click("#files-view");
-      expect(await page.getAttribute("#tree-filter-input", "placeholder")).toBe("Filter files");
-      expect(await page.getAttribute("#tree-new-btn", "title")).toContain("New file");
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("menu actions, a drag between changes, and Land go to the backend", async () => {
-    const { ui, page, edits, status, git } = await boot();
-    try {
-      status(jjSnap("1"));
-      await git();
-      const pick = async (id, label) => {
-        await page.click(`${row(id)} .jjc-more`);
-        await page.locator(".tree-menu button", { hasText: label }).first().click();
+      await open();
+      const items = page.locator(".jjc-item .jjc-text");
+      const menu = async () => {
+        await page.click(".jjc-branch");
+        await page.waitForFunction(() => document.querySelectorAll(".jjc-item").length === 4);
       };
-      await pick(ONE, "Move up");
-      await until(() => edits.length === 1);
-      expect(edits[0]).toEqual({ op: "reorder", change: ONE, dir: "up" });
-      await page.waitForSelector(".jjc:not(.busy)");
-      // Two descriptions: it asks which to keep.
-      await pick(TWO, "Squash into parent");
+      await menu();
+      expect(await items.allTextContents()).toEqual(["low", "main", "busy", "origin/theirs"]);
+      await items.nth(1).click();
+      expect(await said(1)).toEqual(["git_checkout", { branch: "main" }]);
+      await menu();
+      expect(await page.getAttribute(".jjc-pop input", "placeholder")).toBe("New branch on top of feat");
+      await page.fill(".jjc-pop input", "main");
+      await page.keyboard.press("Enter");
+      expect(await page.locator(".jjc-why").textContent()).toContain("main branch");
+      await page.fill(".jjc-pop input", "my next thing");
+      await page.keyboard.press("Enter");
+      expect(await said(2)).toEqual(["git_branch_create", { name: "my-next-thing", checkout: true }]);
+      await menu();
+      await page.keyboard.press("Escape");
+      expect(await page.locator(".jjc-pop").isVisible()).toBe(false);
+      await button(page, ".jjc-seg.low", "Actions for low").click();
+      expect(await page.locator(".tree-menu button").allTextContents()).toEqual(["Merge into main", "Rename…", "Copy branch name", "Delete branch…"]);
+      await pick(page, "Merge into main");
+      expect((await said(3))[1].action).toEqual({ op: "merge", branch: "low" });
+      // Only the bottom one merges.
+      await button(page, ".jjc-list", "Actions for feat").click();
+      expect(await page.locator(".tree-menu button").first().isDisabled()).toBe(true);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("one button for the remote: pull first, then push; a push with no branch asks for a name; one that lost the race says so", async () => {
+    const { ui, page, state, status, open, said, calls } = await boot();
+    try {
+      await open();
+      const sync = page.locator('[data-focus="sync"]');
+      expect(await sync.textContent()).toBe("Push 2");
+      state.answer = answer({ branches: [branch("feat", [TWO, ONE], { ahead: 2, incoming: 1 }), branch("low", [LOW])] });
+      status(jjSnap("2"));
+      await page.waitForFunction(() => document.querySelector('[data-focus="sync"]').textContent === "Pull 1");
+      state.answer = answer();
+      await sync.click();
+      expect((await said(1))[0]).toBe("git_pull");
+      await page.waitForFunction(() => document.querySelector('[data-focus="sync"]').textContent === "Push 2");
+      ui.backend.on("git_push", ({ bookmark }) => {
+        calls.push(["git_push", bookmark ?? null]);
+        if (!bookmark) throw new Error("No bookmark on @- to push: name one to create it there");
+        return {};
+      });
+      await sync.click();
+      await page.fill(".modal .prompt-input", "fix it");
+      await page.locator(".modal .modal-btn.primary").click();
+      expect(await said(3)).toEqual(["git_push", "fix-it"]);
+      ui.backend.on("git_push", () => { throw new Error("The following references unexpectedly moved on the remote"); });
+      await sync.click();
+      await page.waitForSelector(".toast.err");
+      expect(await page.locator(".toast.err").textContent()).toContain("Nothing was overwritten");
+      expect(calls.at(-1)[0]).toBe("git_fetch");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a commit's own actions, and a file dragged onto one", async () => {
+    const { ui, page, open, said } = await boot();
+    try {
+      await open();
+      const menu = async (id, label) => {
+        if ((await page.locator(`${row(id)} .jjc-open`).count()) === 0) await page.click(`${row(id)} .jjc-title`);
+        await page.locator(`${row(id)} [data-focus="m:${id}"]`).click();
+        await pick(page, label);
+      };
+      await menu(ONE, "Move up");
+      expect((await said(1))[1].action).toEqual({ op: "reorder", change: ONE, dir: "up" });
+      // Two messages: it asks which to keep.
+      await menu(TWO, "Squash into the one below");
       await page.locator(".modal button", { hasText: "Combine both" }).click();
-      await until(() => edits.length === 2);
-      expect(edits[1]).toEqual({ op: "squash", change: TWO, into: ONE, message: "First change\n\nSecond change" });
-      await page.waitForSelector(".jjc:not(.busy)");
-      await pick(TWO, "Split by files");
+      expect((await said(2))[1].action).toEqual({ op: "squash", change: TWO, into: ONE, message: "First change\n\nSecond change" });
+      await menu(TWO, "Split…");
       await page.fill(".modal .prompt-input", "just two");
       await page.locator(".jjc-pick input").first().check();
       await page.locator(".modal .modal-btn.primary").click();
-      await until(() => edits.length === 3);
-      expect(edits[2]).toEqual({ op: "split", change: TWO, files: ["src/two.js"], message: "just two" });
-      await page.waitForSelector(".jjc:not(.busy)");
-      const from = await page.locator(`${row(AT)} .jjc-file`).boundingBox();
-      const to = await page.locator(`${row(TWO)} .jjc-head`).boundingBox();
+      expect((await said(3))[1].action).toEqual({ op: "split", change: TWO, files: ["src/two.js"], message: "just two" });
+      await button(page, row(ONE), "Reword").click();
+      await page.keyboard.type("!");
+      await page.keyboard.press("Control+Enter");
+      expect((await said(4))[1].action).toEqual({ op: "describe", change: ONE, message: "First change!" });
+      const from = await page.locator(".jjc-tick .jjc-file").first().boundingBox();
+      const to = await page.locator(`${row(LOW)} .jjc-title`).boundingBox();
       await page.mouse.move(from.x + 40, from.y + 8);
       await page.mouse.down();
       await page.mouse.move(to.x + 40, to.y + 8, { steps: 6 });
-      expect(await page.locator(`${row(TWO)}.drop`).count()).toBe(1);
+      expect(await page.locator(`${row(LOW)}.drop`).count()).toBe(1);
       await page.mouse.up();
-      await until(() => edits.length === 4);
-      expect(edits[3]).toEqual({ op: "move", change: AT, into: TWO, files: ["live.js"] });
+      expect((await said(5))[1].action).toEqual({ op: "move", change: AT, into: LOW, files: ["live.js"] });
       expect(await page.locator(".jjc-ghost").count()).toBe(0);
-      await page.waitForSelector(".jjc:not(.busy)");
-      expect(await page.locator(".jjc-lane").count()).toBe(2);
-      await page.locator(".jjc-lane .jjc-land").click();
-      await until(() => edits.length === 5);
-      expect(edits[4]).toEqual({ op: "land", path: `${ROOT}/.worktrees/busy` });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a conflict stops the push and opens its file; the filter narrows the commits", async () => {
+    const bad = stack();
+    Object.assign(bad[2], { conflict: true, conflicts: ["one.js"] });
+    const { ui, page, open } = await boot({ more: { stack: bad } });
+    try {
+      await open();
+      expect(await page.locator('[data-focus="sync"]').isDisabled()).toBe(true);
+      expect(await page.locator(`${row(ONE)} .jjc-hint`).textContent()).toBe("conflict");
+      await page.click(`${row(ONE)} .jjc-title`);
+      expect(await page.locator(`${row(ONE)} .jjc-warn`).textContent()).toContain("one.js");
+      expect(await button(page, row(ONE), "Open file").isVisible()).toBe(true);
+      expect(await page.getAttribute("#tree-filter-input", "placeholder")).toBe("Filter commits");
+      await page.fill("#tree-filter-input", "low.js");
+      await page.waitForFunction(() => document.querySelectorAll(".jjc-change").length === 1);
+      expect(await page.locator(".jjc-seg-head > .jjc-text").allTextContents()).toEqual(["low"]);
+      await page.fill("#tree-filter-input", "");
+      await page.waitForSelector(row(TWO));
     } finally {
       await ui.close();
     }
   }, T);
 
   test("an undo that would take file edits asks first", async () => {
-    const { ui, page, edits, status, git } = await boot({ refuseUndo: true });
+    const { ui, page, open, said } = await boot({ refuseUndo: true });
     try {
-      status(jjSnap("1"));
-      await git();
-      await page.click("#jj-undo");
-      await page.locator(".modal button", { hasText: "Undo edits" }).click();
-      await until(() => edits.length === 2);
-      expect(edits).toEqual([{ op: "undo" }, { op: "undo", edits: true }]);
+      await open();
+      await button(page, ".jjc-undo", "Undo").click();
+      await page.locator(".modal button", { hasText: "Undo both" }).click();
+      expect((await said(2))[1].action).toEqual({ op: "undo", edits: true });
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("plain git is a read-only list with one action; a legacy worktree keeps the commit box", async () => {
-    const { ui, page, edits, status, git } = await boot();
+  test("plain git offers jj, no jj offers kit's settings, a legacy worktree keeps the commit box, no repo has no tabs", async () => {
+    const { ui, page, calls, status, git } = await boot();
     try {
       const entries = [{ path: "s.js", status: "M", index: "M" }, { path: "w.js", status: "M", work: "M" }];
-      status({ branch: "main", entries, vcs: "git", access: "read-only" });
+      const plain = { branch: "main", entries, vcs: "git", access: "read-only", jjReady: true };
+      status(plain);
       await git();
       await page.waitForSelector(".jjc-card");
       expect(await page.locator("#git-root .gitem[data-path]").count()).toBe(2);
-      expect(await page.locator("#git-root .git-act").count()).toBe(0);
       expect(await page.locator("#git-commit").isVisible()).toBe(false);
       await page.locator(".jjc-card .jjc-btn", { hasText: "Use jj" }).click();
-      await until(() => edits.length === 1);
-      expect(edits[0]).toEqual({ op: "adopt", path: ROOT });
-      status({ branch: "main", entries, vcs: "git", access: "needs-jj" });
-      await page.waitForSelector(".jjc-cmd");
-      expect(await page.textContent(".jjc-cmd")).toBe("brew install jj");
+      await until(() => calls.length === 1);
+      expect(calls[0][0]).toBe("kit_jj_adopt");
+      status({ ...plain, jjReady: false });
+      await page.waitForFunction(() => /needs jj/.test(document.querySelector(".jjc-card")?.textContent ?? ""));
+      expect(await page.locator(".jjc-card .jjc-btn").textContent()).toBe("Open Settings");
       status({ branch: "wt", entries, vcs: "git", access: "legacy" });
       await page.waitForSelector("#git-commit-msg", { state: "visible" });
-      expect(await page.locator("#git-root .git-act").count()).toBe(3);
       expect(await page.locator(".jjc-card").count()).toBe(0);
+      status({ error: "fatal: not a git repository (or any of the parent directories): .git" });
+      await page.waitForFunction(() => document.getElementById("sidebar").dataset.tabs === "1");
+      expect(await page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
+      expect(await page.locator("#git-toggle").isVisible()).toBe(false);
     } finally {
       await ui.close();
     }

@@ -445,6 +445,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "kit_set_enabled" => j(crate::kit::set_enabled_now(arg(&a, "on")?)?),
         "kit_status" => j(crate::kit::status_now(&arg::<String>(&a, "path")?)?),
         "kit_jj_adopt" => j(crate::kit::adopt_now(&arg::<String>(&a, "path")?)?),
+        "jj_install" => j(crate::jj_install::install_now()?),
         // Settings › Claude mods (claude_mods.rs): the daemon's machine's
         // Claude Code, for the same reason; an SSH host's (`conn`) went to
         // its conch-server session before this.

@@ -11,7 +11,7 @@
 // Pure so it can be pinned in ui/test/termTitle.test.js — terminals.js applies
 // it where the OSC title lands. The same title, with the command OSC 133 saw
 // start, is how the app tells a pane running an agent from a shell
-// (isAgentPane): the Sessions view, the run gutter and the Ports watch ask.
+// (isAgentPane): the run gutter and the Ports watch ask.
 
 /// Leading spinner/idle frames, all the generations we might meet:
 ///   ◐ ◑  Claude Code 2.1.228+

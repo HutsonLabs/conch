@@ -14,6 +14,10 @@
 //!   URL, for the titlebar dot and the project menu's worktree rows.
 //! * `kit jj adopt --json PATH`: "Use jj for this repo".
 //!
+//! Turning the switch on also installs jj where there is none Conch can use
+//! (jj_install.rs), and Conch's Claude mods follow kit: off with it, back
+//! with it (hut_core::claude_mods::sync).
+//!
 //! Where the binary is ([`locate`]):
 //!   - macOS: `Conch.app/Contents/MacOS/kit` (`term.hut.app` for an install
 //!     updated in place from before the rename), beside the app's own
@@ -407,13 +411,18 @@ pub struct KitInfo {
     pub installed: Installed,
     /// Why there is no path or version.
     pub error: Option<String>,
+    /// Whether this machine has a jj Conch can use (hut_core::vcs).
+    pub jj: bool,
+    /// Why turning kit on couldn't install one; kit itself is installed.
+    pub jj_error: Option<String>,
 }
 
-/// info for `bin` (or the error finding it) and `home`'s installed.json.
+/// info for `bin` (or the error finding it) and `home`'s installed.json;
+/// jj is the caller's to fill in ([`info_now`]).
 pub fn info_for(bin: Result<PathBuf, String>, home: &Path, env: &[(String, String)]) -> KitInfo {
     let installed = read_installed(home);
     match bin {
-        Err(e) => KitInfo { path: None, version: None, installed, error: Some(e) },
+        Err(e) => KitInfo { installed, error: Some(e), ..KitInfo::default() },
         Ok(bin) => {
             let out = run(&bin, &["--version"], env, None, STATUS_LIMIT);
             let (version, error) = match out {
@@ -421,7 +430,7 @@ pub fn info_for(bin: Result<PathBuf, String>, home: &Path, env: &[(String, Strin
                 Ok(o) => (None, Some(o.why())),
                 Err(e) => (None, Some(e)),
             };
-            KitInfo { path: Some(bin.display().to_string()), version, installed, error }
+            KitInfo { path: Some(bin.display().to_string()), version, installed, error, ..KitInfo::default() }
         }
     }
 }
@@ -462,7 +471,8 @@ pub fn adopt_for(bin: &Path, path: &Path, env: &[(String, String)]) -> Result<Ki
 /// The commands' bodies, synchronous: the webview's commands run them on a
 /// blocking thread, a browser's dispatch (web/dispatch.rs) already is one.
 pub fn info_now() -> KitInfo {
-    info_for(kit_bin(), &home().unwrap_or_default(), &host_env())
+    let info = info_for(kit_bin(), &home().unwrap_or_default(), &host_env());
+    KitInfo { jj: hut_core::vcs::jj_available(), ..info }
 }
 
 pub fn set_enabled_now(on: bool) -> Result<KitInfo, String> {
@@ -470,7 +480,12 @@ pub fn set_enabled_now(on: bool) -> Result<KitInfo, String> {
     let bin = kit_bin()?;
     let env = host_env();
     set_enabled(&bin, &home, &env, on)?;
-    Ok(info_for(Ok(bin), &home, &env))
+    // kit is installed whatever becomes of jj: the info carries why not.
+    let jj_error = if on { crate::jj_install::install_now().err() } else { None };
+    // The mods follow kit before this answers, so Settings and the Claude
+    // sidebar read them as they now are.
+    crate::claude_mods::sync_now();
+    Ok(KitInfo { jj: hut_core::vcs::jj_available(), jj_error, ..info_for(Ok(bin), &home, &env) })
 }
 
 pub fn status_now(path: &str) -> Result<Option<KitStatus>, String> {
@@ -511,8 +526,9 @@ pub async fn kit_info() -> Result<KitInfo, String> {
     blocking(info_now).await
 }
 
-/// The settings switch: `on` installs the generic profile, off removes it.
-/// Answers the new info.
+/// The settings switch: `on` installs the generic profile, and jj where there
+/// is none; off removes the profile. Answers the new info, `jj_error` saying
+/// why jj isn't there.
 #[tauri::command]
 pub async fn kit_set_enabled(on: bool) -> Result<KitInfo, String> {
     blocking(move || set_enabled_now(on)).await?

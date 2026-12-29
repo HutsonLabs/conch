@@ -558,8 +558,7 @@ function buildBranchMenu(menu, path, conn, br) {
     if (isCurrent || !writable) return;
     try {
       await invoke("git_checkout", { path, branch: name, conn });
-      // jj starts a new change on the bookmark (jj new).
-      toast(jj ? `New change on ${name}` : `Switched to ${name}`, "ok");
+      toast(`Switched to ${name}`, "ok");
     } catch (err) {
       const msg = String(err);
       if (dirtyCheckout(msg)) {
@@ -597,12 +596,12 @@ function buildBranchMenu(menu, path, conn, br) {
   }
 
   function newBranchForm() {
-    // jj: a bookmark on @, or on @- while @ is empty; nothing to switch to.
-    nameForm(jj ? "New bookmark" : "New branch off HEAD", "", async (name) => {
+    // jj: on top of the one you're on, with the edits not committed yet.
+    nameForm(jj ? "New branch" : "New branch off HEAD", "", async (name) => {
       closeMenus();
       try {
         await invoke("git_branch_create", { path, name, checkout: true, conn });
-        toast(jj ? `Created bookmark ${name}` : `Created and switched to ${name}`, "ok");
+        toast(`Created and switched to ${name}`, "ok");
       } catch (err) {
         const msg = String(err);
         if (dirtyCheckout(msg)) {
@@ -689,7 +688,7 @@ function buildBranchMenu(menu, path, conn, br) {
   menu.appendChild(filter);
 
   const actionsRow = div("bm-actions");
-  if (writable) actionsRow.appendChild(mkBtn(jj ? "New bookmark…" : "New branch…", "bm-item", () => newBranchForm()));
+  if (writable) actionsRow.appendChild(mkBtn("New branch…", "bm-item", () => newBranchForm()));
   const fetchBtn = mkBtn("Fetch", "bm-item", async () => {
     if (fetchBtn.classList.contains("busy")) return;
     fetchBtn.classList.add("busy");

@@ -18,7 +18,8 @@
 //!
 //! Every launch, in the background ([`spawn_sync`], never in the UI's way),
 //! hut_core::claude_mods::sync copies it to `~/.conch/claude-mods`, registers
-//! it and installs the default-on mods once each. Settings' two commands,
+//! it and installs the default-on mods once each, where kit is installed;
+//! without kit it turns them off until kit is back. Settings' two commands,
 //! [`claude_mods_list`] and [`claude_mods_set`], take a `conn`: an SSH
 //! host's go to its conch-server session (hut_proto::caps, `agents`), whose
 //! Claude Code a pane on that host runs; without one they answer for this
@@ -85,13 +86,19 @@ pub fn spawn_sync() {
     std::thread::spawn(|| {
         // First: both write Claude Code's settings.
         crate::kit::refresh();
-        let Some(ctx) = ctx() else { return };
-        match hut_core::claude_mods::sync(&ctx) {
-            Ok(s) if s.skipped.is_some() => {}
-            Ok(s) => tracing::info!("claude mods: {s:?}"),
-            Err(e) => tracing::warn!("claude mods: {e}"),
-        }
+        sync_now();
     });
+}
+
+/// The sync, here and now: at launch, and when kit's switch turned it on or
+/// off (the mods need kit).
+pub fn sync_now() {
+    let Some(ctx) = ctx() else { return };
+    match hut_core::claude_mods::sync(&ctx) {
+        Ok(s) if s.skipped.is_some() => {}
+        Ok(s) => tracing::info!("claude mods: {s:?}"),
+        Err(e) => tracing::warn!("claude mods: {e}"),
+    }
 }
 
 /// The commands' bodies for this Mac, synchronous: the webview's commands

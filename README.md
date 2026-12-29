@@ -67,18 +67,27 @@ has to guess from its bytes.
   when one ends, its pane's next shell is a holder. Closing
   the last tab ends its shell if it sits at a prompt
   (Settings › Terminal › Persistent shells); other shells — parked projects,
-  agents — run on. **Shell sessions** (⌘⇧U, or the idle count on the
-  sidebar's Sessions tab) lists every one still running, in every project
+  agents — run on. **Shell sessions** (⌘⇧U) lists every one still running, in every project
   and host, and stops them: one, a project's, or every shell and finished
   agent quiet past **Idle after** (Settings › Terminal › Idle sessions, which
-  can also stop tab-less idle shells on its own). A Sessions card ends its
-  agent from its menu (or ⌫); the ⋯ menu ends every finished or idle one —
-  `conch sessions` and `conch sessions kill <name>|--project <p>` from a shell.
+  can also stop tab-less idle shells on its own). From a shell, it's
+  `conch sessions` and `conch sessions kill <name>|--project <p>`.
+- **Source control in Git's words, on jj.** The sidebar's second tab shows the
+  branch you're on, the edits to commit, and the branches stacked under it down
+  to main. Tick files and commit; one button pulls or pushes, whichever is
+  next, for the whole stack; a commit further down takes edits, a new message,
+  a squash or a split in place. A pull never drops anyone's commits, a push
+  never overwrites them, and Undo takes back the last step. It needs a repo
+  with Git and [jj](https://github.com/jj-vcs/jj) 0.48 or newer; without jj it
+  offers Settings › kit, which installs it. A folder that isn't a repo shows
+  only its files.
 - **⌘⇧Y shows what the agent changed.** Review lists the active workspace's
   agent's edits, turn by turn, on whichever host the workspace lives — a
   detached agent's, or a Claude Code session's in a terminal tab, whose edits
   local history credits from its transcript. ⌥⌘T opens Claude Code in a new
-  tab; the agents ⌘⇧N starts show in Sessions beside the ones in tabs. Nothing
+  tab, and ⌘⇧N starts one in a tab with its prompt already given, so the Claude
+  side panel follows it (detached, when the host you pick isn't the active
+  project's, or on a schedule). Nothing
   in the app stops or deletes an agent, and dead agents' directories are
   pruned after 14 days.
 - **Auth is inherited**: the spawned CLI reads its own keychain /

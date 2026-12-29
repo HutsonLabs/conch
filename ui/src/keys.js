@@ -204,8 +204,8 @@ export const KEYMAP = [
         run: () => window.dispatchEvent(new CustomEvent("ports-open")) },
       // Every persistent shell and agent, every project and host
       // (shellSessionsUi.js), with a Stop for each and Stop idle for the lot.
-      // ⌘⇧U, bound on the capital like ⌘⇧N; the start screen's shell counts,
-      // the Sessions view's idle count and its ⋯ menu open it too.
+      // ⌘⇧U, bound on the capital like ⌘⇧N; the start screen's shell counts
+      // open it too.
       { keys: "⌘⇧U", label: "Shell sessions — every running shell and agent, and stop the idle ones", on: ["U"],
         run: () => window.dispatchEvent(new CustomEvent("sessions-open")) },
       // The current project's shells only, always behind a confirm; the

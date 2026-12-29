@@ -36,7 +36,7 @@
 //! and delete.
 //!
 //! Ending a session came back to the UI on 2026-11-01 (owner request), but
-//! not through these: the Sessions view stops an agent's tmux shell with
+//! not through these: the Shell sessions list stops an agent's tmux shell with
 //! `tmux_kill` / `tmux_kill_remote`, the Shell sessions panel's Stop, which
 //! this suite never listed.
 //!

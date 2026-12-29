@@ -1,4 +1,4 @@
-// Agent state changes, said out loud. The Sessions view, the tab icons and
+// Agent state changes, said out loud. The tab icons
 // show an agent coming to wait on you or finishing; a screen reader
 // user sees none of them. Every pass of the shared agent read (agentStore.js)
 // is compared with the last, and a card that has just moved to waiting,

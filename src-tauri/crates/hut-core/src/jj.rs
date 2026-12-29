@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::branches::grouped;
 use crate::git::Output;
 use crate::repo::{CreatedWorktree, Pushed, RemovedWorktree};
 use crate::vcs;
@@ -61,7 +62,7 @@ pub(crate) fn jj(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
 }
 
 /// [`jj`] under [`NET_TIMEOUT`].
-fn jj_net(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
+pub(crate) fn jj_net(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
     let o = vcs::run_for(path, args, NET_TIMEOUT)?;
     if o.success {
         Ok(o)
@@ -72,7 +73,7 @@ fn jj_net(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
 
 /// A read after a write already snapshotted: `--ignore-working-copy`, its
 /// stdout, empty on failure.
-fn read(path: &Path, args: &[&str]) -> String {
+pub(crate) fn read(path: &Path, args: &[&str]) -> String {
     let mut all = vec!["--ignore-working-copy"];
     all.extend_from_slice(args);
     vcs::run(path, &all).ok().filter(|o| o.success).map(|o| o.stdout).unwrap_or_default()
@@ -156,36 +157,46 @@ pub fn commit_args(message: &str, amend: bool, paths: &[String]) -> Result<Vec<S
 
 /// Commit the working copy: `jj commit -m MSG` (only `paths` when given; the
 /// rest stays in the new `@`), or amend: `jj squash` folds `@` into `@-`
-/// with a new message, or `-u` to keep `@-`'s. Returns "[<change>] <subject>"
+/// with a new message, or `-u` to keep `@-`'s. The branch you're on moves up to
+/// the new commit (`crate::branches::commit`). Returns "[<change>] <subject>"
 /// for the new commit. jj's own refusal (an immutable `@-`, …) is the error.
 pub fn commit(path: &Path, message: &str, amend: bool, paths: &[String]) -> Result<String, CoreError> {
     let args = commit_args(message, amend, paths)?;
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    jj(path, &refs)?;
+    let note = crate::branches::commit(&root(path), &refs, message.trim().lines().next().unwrap_or(""), amend)?;
     let s = summary(path, "@-");
-    Ok(if s.is_empty() {
+    let done = if s.is_empty() {
         if amend { "Amended".into() } else { "Committed".into() }
     } else {
         let (id, subject) = s.split_once(' ').unwrap_or((&s, ""));
         format!("[{id}] {subject}")
+    };
+    Ok(match note {
+        Some(n) => format!("{done} ({n})"),
+        None => done,
     })
+}
+
+/// The workspace root `path` is in, or `path`.
+fn root(path: &Path) -> PathBuf {
+    vcs::workspace_root(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Throw away the working copy's changes to `file` (a path, or "." / "" for
 /// everything): `jj restore` from `@-`.
 pub fn discard(path: &Path, file: &str) -> Result<(), CoreError> {
     if file.is_empty() || file == "." {
-        return jj(path, &["restore"]).map(drop);
+        return grouped(&root(path), "Discarded every edit", || jj(path, &["restore"]).map(drop));
     }
     let fs = fileset(file);
-    jj(path, &["restore", "--", &fs]).map(drop)
+    grouped(&root(path), &format!("Discarded edits to {file}"), || jj(path, &["restore", "--", &fs]).map(drop))
 }
 
 /// Revert `rev` (a commit id from git's log works: jj takes hex commit-id
 /// prefixes) in a new change just below `@`: `jj revert -r REV -B @`.
 pub fn revert(path: &Path, rev: &str) -> Result<(), CoreError> {
     check_arg("revision", rev)?;
-    jj(path, &["revert", "-r", rev, "-B", "@"]).map(drop)
+    grouped(&root(path), "Reverted a commit", || jj(path, &["revert", "-r", rev, "-B", "@"]).map(drop))
 }
 
 /// Undo this workspace's last operation: `jj undo`, unless that would take
@@ -198,7 +209,8 @@ pub fn undo(path: &Path) -> Result<String, CoreError> {
 // --- bookmarks -----------------------------------------------------------------------
 
 /// Start a new change on `branch`, as git's checkout switches to it:
-/// - a local bookmark: `jj new <bookmark>`;
+/// - a local bookmark: `jj new <bookmark>`, or back to the edits left on it
+///   (`crate::branches::switch`);
 /// - a remote-only `remote/name`: `jj bookmark track name@remote`, then
 ///   `jj new name`;
 /// - a remote one whose local name exists already: `jj new name@remote`
@@ -213,46 +225,36 @@ pub fn checkout(path: &Path, branch: &str) -> Result<(), CoreError> {
                     return jj(path, &["new", &rev]).map(drop);
                 }
                 jj(path, &["bookmark", "track", &format!("{short}@{remote}")])?;
-                return jj(path, &["new", &quote(short)]).map(drop);
+                return crate::branches::switch(&root(path), short);
             }
         }
     }
-    jj(path, &["new", &quote(branch)]).map(drop)
+    if !git_ref(path, &format!("refs/heads/{branch}")) {
+        return jj(path, &["new", &quote(branch)]).map(drop);
+    }
+    crate::branches::switch(&root(path), branch)
 }
 
-/// Where a new bookmark goes: `@-` when `@` is empty (nothing to name yet),
-/// else `@` itself.
-fn bookmark_target(path: &Path) -> Result<&'static str, CoreError> {
-    // Snapshots: whether `@` is empty depends on the edits on disk.
-    let o = jj(path, &["log", "-r", "@", "--no-graph", "-T", "empty"])?;
-    Ok(if o.stdout.trim() == "true" { "@-" } else { "@" })
-}
-
-/// `jj bookmark create NAME -r X`, X from [`bookmark_target`]. There's no
-/// checking a bookmark out in jj: `@` already sits on (or above) it.
+/// `jj bookmark create NAME -r @`: the edits in the working copy and the next
+/// commit are the new branch's, on top of the one you were on.
 pub fn branch_create(path: &Path, name: &str) -> Result<(), CoreError> {
     check_arg("bookmark name", name)?;
-    let at = bookmark_target(path)?;
-    jj(path, &["bookmark", "create", name, "-r", at]).map(drop)
+    crate::branches::create(&root(path), name)
 }
 
 /// `jj bookmark delete NAME` (jj has no "unmerged" refusal to force past).
 pub fn branch_delete(path: &Path, name: &str) -> Result<(), CoreError> {
     check_arg("bookmark name", name)?;
-    jj(path, &["bookmark", "delete", &format!("exact:{name}")]).map(drop)
+    grouped(&root(path), &format!("Deleted {name}"), || {
+        jj(path, &["bookmark", "delete", &format!("exact:{name}")]).map(drop)
+    })
 }
 
 /// `jj bookmark rename FROM TO`.
 pub fn branch_rename(path: &Path, from: &str, to: &str) -> Result<(), CoreError> {
     check_arg("bookmark name", from)?;
     check_arg("bookmark name", to)?;
-    jj(path, &["bookmark", "rename", from, to]).map(drop)
-}
-
-/// The local bookmarks on `rev` (`@-`), in jj's order.
-fn bookmarks_on(path: &Path, rev: &str) -> Result<Vec<String>, CoreError> {
-    let o = jj(path, &["log", "-r", rev, "--no-graph", "-T", r#"local_bookmarks.map(|b| b.name()).join(" ") ++ "\n""#])?;
-    Ok(o.stdout.lines().next().unwrap_or("").split_whitespace().map(str::to_string).collect())
+    grouped(&root(path), &format!("Renamed {from} to {to}"), || jj(path, &["bookmark", "rename", from, to]).map(drop))
 }
 
 // --- remotes -------------------------------------------------------------------------
@@ -262,56 +264,11 @@ pub fn fetch(path: &Path) -> Result<(), CoreError> {
     jj_net(path, &["git", "fetch"]).map(drop)
 }
 
-/// The bookmark the working stack sits on and the remote it tracks: the
-/// nearest bookmarked ancestor of `@-` (itself included), its first local
-/// bookmark that tracks a remote one ("origin" preferred). None when nothing
-/// below `@` tracks anything.
-fn tracked_base(path: &Path) -> Result<Option<(String, String)>, CoreError> {
-    let names = bookmarks_on(path, "heads(::@- & bookmarks())")?;
-    for name in names {
-        let o = read(
-            path,
-            &["bookmark", "list", "--tracked", "-T", r#"if(remote, remote ++ "\n")"#, &format!("exact:{name}")],
-        );
-        let remotes: Vec<&str> = o.lines().map(str::trim).filter(|r| !r.is_empty() && *r != "git").collect();
-        let remote = remotes.iter().find(|r| **r == "origin").or(remotes.first());
-        if let Some(r) = remote {
-            return Ok(Some((name, r.to_string())));
-        }
-    }
-    Ok(None)
-}
-
-/// Pull, jj's way: `jj git fetch`, then rebase the working stack (`-b @`)
-/// onto the remote bookmark it sits on, as far as it moved. Nothing to
-/// rebase (the remote bookmark is already below `@`) is "Already up to
-/// date". Conflicts don't stop a jj rebase: they're counted in the reply
-/// and left in the changes for the user.
+/// Pull: fetch, then put the stack on what came (`crate::branches::pull`).
+/// Conflicts don't stop a jj rebase: they're counted in the reply and left in
+/// the commits for the user.
 pub fn pull(path: &Path) -> Result<String, CoreError> {
-    // Before the fetch: fetching fast-forwards a tracking bookmark, which
-    // would leave `@-` without the name that says where it belongs.
-    let base = tracked_base(path)?;
-    fetch(path)?;
-    let Some((name, remote)) = base else {
-        return Ok("Fetched; nothing below @ tracks a remote bookmark".into());
-    };
-    let dest = format!("{}@{}", quote(&name), quote(&remote));
-    let label = format!("{name}@{remote}");
-    let missing = read(path, &["log", "-r", &format!("present({dest}) ~ ::@"), "--no-graph", "-T", r#"commit_id ++ "\n""#]);
-    if missing.trim().is_empty() {
-        return Ok("Already up to date.".into());
-    }
-    jj(path, &["rebase", "-b", "@", "-o", &dest])?;
-    let conflicted = read(
-        path,
-        &["log", "-r", &format!("({dest})..@ & conflicts()"), "--no-graph", "-T", r#"change_id ++ "\n""#],
-    );
-    let n = conflicted.lines().filter(|l| !l.trim().is_empty()).count();
-    Ok(match n {
-        0 => format!("Rebased onto {label}"),
-        1 => format!("Rebased onto {label} with conflicts in 1 change"),
-        n => format!("Rebased onto {label} with conflicts in {n} changes"),
-    })
+    crate::branches::pull(&root(path))
 }
 
 /// Whether `name` may become a bookmark to push: a valid git branch name,
@@ -355,7 +312,7 @@ pub enum PushStep {
     Jj(Vec<String>),
 }
 
-/// How `@-`'s bookmarks get pushed: the integration branch by `kit push`
+/// How `bookmarks` get pushed: the integration branch by `kit push`
 /// when kit is installed, the rest (and the integration branch without kit)
 /// by `jj git push -b`, never `--change`. No bookmark is [`NEEDS_BOOKMARK`].
 pub fn push_plan(bookmarks: &[String], integration: &str, kit: bool) -> Result<Vec<PushStep>, CoreError> {
@@ -378,16 +335,12 @@ pub fn push_plan(bookmarks: &[String], integration: &str, kit: bool) -> Result<V
     Ok(steps)
 }
 
-/// Push `@-`'s bookmarks ([`push_plan`]). With `create`, first make that
-/// bookmark on `@-`, once [`validate_push_name`] allows it: the UI's answer
-/// to [`NEEDS_BOOKMARK`].
+/// Push the stack's branches (`crate::branches::prepare_push`, [`push_plan`]).
+/// With `create`, first make that bookmark on the newest commit, once
+/// [`validate_push_name`] allows it: the UI's answer to [`NEEDS_BOOKMARK`].
 pub fn push(path: &Path, create: Option<&str>) -> Result<Pushed, CoreError> {
     let integration = vcs::integration_branch(path);
-    if let Some(name) = create.map(str::trim) {
-        validate_push_name(name, &integration).map_err(CoreError::Refused)?;
-        jj(path, &["bookmark", "create", name, "-r", "@-"])?;
-    }
-    let bookmarks = bookmarks_on(path, "@-")?;
+    let bookmarks = crate::branches::prepare_push(&root(path), create)?;
     let kit = crate::toolpath::resolve("kit");
     for step in push_plan(&bookmarks, &integration, kit.is_some())? {
         match step {
@@ -404,6 +357,7 @@ pub fn push(path: &Path, create: Option<&str>) -> Result<Pushed, CoreError> {
             }
         }
     }
+    crate::branches::pushed(&root(path));
     Ok(Pushed::Direct { fallback: false })
 }
 
@@ -734,11 +688,13 @@ mod tests {
     #[test]
     fn bookmarks_create_on_the_right_change_rename_and_delete() {
         let Some(d) = colocated("jj-bookmarks") else { return };
-        // @ is empty: the bookmark goes on @-.
+        // On @, whether or not it has edits yet: the next commit is the branch's.
         branch_create(&d, "feat").unwrap();
-        assert_eq!(jj_read(&d, &["log", "-r", "feat", "--no-graph", "-T", "description"]), "one");
-        // @ has edits: on @ itself.
+        assert_eq!(jj_read(&d, &["log", "-r", "feat & @", "--no-graph", "-T", "\"at\""]), "at");
         std::fs::write(d.join("c.txt"), "c\n").unwrap();
+        commit(&d, "on feat", false, &[]).unwrap();
+        assert_eq!(desc(&d, "feat"), "on feat");
+        std::fs::write(d.join("c.txt"), "c2\n").unwrap();
         branch_create(&d, "wip").unwrap();
         let at = jj_read(&d, &["log", "-r", "@", "--no-graph", "-T", "commit_id"]);
         let wip = jj_read(&d, &["log", "-r", "wip", "--no-graph", "-T", "commit_id"]);
@@ -750,9 +706,6 @@ mod tests {
         let list = jj_read(&d, &["bookmark", "list", "-T", r#"name ++ "\n""#]);
         assert!(!list.contains("feature"), "{list}");
         assert!(branch_create(&d, "-f").is_err());
-        // A checkout starts a new change on the bookmark.
-        checkout(&d, "wip").unwrap();
-        assert_eq!(jj_read(&d, &["log", "-r", "@-", "--no-graph", "-T", "commit_id"]), wip);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -831,7 +784,7 @@ mod tests {
         jj_in(&d, &["git", "fetch"]);
         jj_in(&d, &["bookmark", "track", "main@origin"]);
         // Nothing moved yet.
-        assert_eq!(pull(&d).unwrap(), "Already up to date.");
+        assert_eq!(pull(&d).unwrap(), "Already up to date");
         // Someone else pushes to main.
         let other = scratch("jj-pull-other");
         git_in(&other, &["clone", "-q", &bare.to_string_lossy(), "."]);
@@ -843,7 +796,7 @@ mod tests {
         std::fs::write(d.join("w.txt"), "w\n").unwrap();
         jj_in(&d, &["commit", "-m", "mine"]);
         let said = pull(&d).unwrap();
-        assert_eq!(said, "Rebased onto main@origin");
+        assert_eq!(said, "Pulled 1 commit from main");
         assert_eq!(desc(&d, "@-"), "mine");
         assert_eq!(desc(&d, "@--"), "upstream");
         assert!(d.join("z.txt").exists());

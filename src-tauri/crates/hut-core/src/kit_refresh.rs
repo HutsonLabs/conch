@@ -12,11 +12,24 @@ use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// Whether `kit install` has been run for `home` (and not undone).
+/// Whether `kit install` has been run for `home` (and not undone), as
+/// `~/.config/devkit/installed.json` says. None when it can't be told: the
+/// file, or the home, can't be read, or it isn't kit's JSON. What undoes
+/// something for want of kit acts on `Some(false)` alone.
+pub fn known(home: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(home.join(".config/devkit/installed.json")) {
+        Ok(t) => t,
+        // kit deletes the file with its last profile.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && home.is_dir() => return Some(false),
+        Err(_) => return None,
+    };
+    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    Some(!v["profiles"].as_array()?.is_empty())
+}
+
+/// Whether kit is known to be installed for `home` ([`known`]).
 pub fn installed(home: &Path) -> bool {
-    let text = std::fs::read_to_string(home.join(".config/devkit/installed.json")).unwrap_or_default();
-    serde_json::from_str::<serde_json::Value>(&text)
-        .is_ok_and(|v| v["profiles"].as_array().is_some_and(|p| !p.is_empty()))
+    known(home) == Some(true)
 }
 
 /// Have the kit `bin` gives (asked for only when one is installed) update the installed one. What it
@@ -68,6 +81,20 @@ mod tests {
         assert_eq!(refresh(t.path(), &env(&t), || Ok(quiet)), Ok(None));
         let bad = fake(t.path(), "echo nope >&2; exit 3");
         assert_eq!(refresh(t.path(), &env(&t), || Ok(bad)), Err("kit install --refresh exited 3: nope".into()));
+    }
+
+    #[test]
+    fn only_a_missing_record_or_an_empty_one_is_no_kit() {
+        assert_eq!(known(home(r#"["ops"]"#).path()), Some(true));
+        assert_eq!(known(home("[]").path()), Some(false));
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(known(t.path()), Some(false));
+        assert_eq!(known(&t.path().join("unmounted")), None);
+        assert_eq!(known(home("null").path()), None);
+        assert_eq!(known(home("broken").path()), None);
+        // Something there that can't be read as a file.
+        std::fs::create_dir_all(t.path().join(".config/devkit/installed.json")).unwrap();
+        assert_eq!(known(t.path()), None);
     }
 
     #[test]

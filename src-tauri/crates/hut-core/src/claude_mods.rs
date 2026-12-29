@@ -25,7 +25,11 @@
 //!      `[{name, title, description, defaultEnabled}]`) turns on by default,
 //!      and records every mod it has seen in `~/.conch/claude-mods.json`, so
 //!      a mod the user turned off is never turned back on, and one added by
-//!      a later release still gets its first install.
+//!      a later release still gets its first install;
+//!   4. turns back on what a sync without kit had turned off.
+//!
+//! The mods need kit on the host: with none, the sync does no more than turn
+//! off the mods that are on, remembering which.
 //!
 //! One owner per host: whoever runs Conch's shells there (the app on its own
 //! Mac, conch-server's daemon on a remote host) runs the sync. Where both run
@@ -161,6 +165,10 @@ pub struct State {
     /// record.
     #[serde(default)]
     pub first_installed: BTreeSet<String>,
+    /// The mods that were on when a sync turned them off for want of kit:
+    /// turned back on when kit is.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub without_kit: BTreeSet<String>,
 }
 
 pub fn read_state(home: &Path) -> State {
@@ -479,28 +487,49 @@ impl Ctx {
 /// What a sync did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Synced {
-    /// Skipped: no `claude`, or no bundled marketplace.
+    /// Skipped: no `claude`, no bundled marketplace, or no telling whether
+    /// kit is installed.
     pub skipped: Option<&'static str>,
     pub copied: bool,
     pub added: bool,
     pub updated: bool,
     pub installed: Vec<String>,
+    /// Turned off: kit isn't installed.
+    pub turned_off: Vec<String>,
+    /// Turned back on: kit is again.
+    pub turned_on: Vec<String>,
 }
 
 impl Synced {
     /// Whether it changed anything.
     pub fn changed(&self) -> bool {
-        self.copied || self.added || self.updated || !self.installed.is_empty()
+        self.copied
+            || self.added
+            || self.updated
+            || !(self.installed.is_empty() && self.turned_off.is_empty() && self.turned_on.is_empty())
     }
 }
 
 /// The sync (see the module docs). Idempotent: a second run with nothing
 /// new runs only the two listings.
+///
+/// The mods need kit ([`crate::kit_refresh::known`]). A host without it has
+/// nothing registered or installed, and the mods that are on are turned off
+/// and remembered, to be turned back on by the first sync after kit is
+/// installed. Where kit's record can't be read, everything is left as it is.
 pub fn sync(ctx: &Ctx) -> Result<Synced, String> {
     let mut did = Synced::default();
     if ctx.claude.is_none() {
         did.skipped = Some("no claude");
         return Ok(did);
+    }
+    match crate::kit_refresh::known(&ctx.home) {
+        Some(true) => {}
+        Some(false) => return turn_off_without_kit(ctx),
+        None => {
+            did.skipped = Some("kit's record can't be read");
+            return Ok(did);
+        }
     }
     let Some(bundled) = ctx.bundled.as_ref().filter(|b| b.is_marketplace()) else {
         did.skipped = Some("no bundled marketplace");
@@ -543,10 +572,56 @@ pub fn sync(ctx: &Ctx) -> Result<Synced, String> {
         st.seen.insert(m.name);
         write_state(&ctx.home, &st)?;
     }
+    // What a sync without kit turned off, but for a mod uninstalled since.
+    // One that fails stays remembered for the next sync.
+    let mut failed = None;
+    for name in st.without_kit.clone() {
+        if installed.get(&name) == Some(&false) {
+            if let Err(e) = ctx.claude_json(&["plugin", "enable", &format!("{name}@{MARKETPLACE}")]) {
+                failed = Some(e);
+                continue;
+            }
+            did.turned_on.push(name.clone());
+        }
+        st.without_kit.remove(&name);
+        write_state(&ctx.home, &st)?;
+    }
     if did.changed() {
         CHANGED.store(true, Ordering::Relaxed);
     }
-    Ok(did)
+    failed.map_or(Ok(did), Err)
+}
+
+/// The sync on a host without kit: every `@conch` mod that is on goes off,
+/// remembered first, so one cut short loses nothing. A host with none on is
+/// left untouched.
+fn turn_off_without_kit(ctx: &Ctx) -> Result<Synced, String> {
+    let mut did = Synced::default();
+    let _lock = host_lock(&ctx.home);
+    // Kit may have come while this waited its turn.
+    if crate::kit_refresh::known(&ctx.home) != Some(false) {
+        did.skipped = Some("kit was just installed");
+        return Ok(did);
+    }
+    let on: Vec<String> = ctx.installed()?.into_iter().filter(|(n, on)| *on && valid_name(n)).map(|(n, _)| n).collect();
+    if on.is_empty() {
+        did.skipped = Some("no kit");
+        return Ok(did);
+    }
+    let mut st = read_state(&ctx.home);
+    st.without_kit.extend(on.iter().cloned());
+    write_state(&ctx.home, &st)?;
+    let mut failed = None;
+    for name in on {
+        match ctx.claude_json(&["plugin", "disable", &format!("{name}@{MARKETPLACE}")]) {
+            Ok(_) => did.turned_off.push(name),
+            Err(e) => failed = Some(e),
+        }
+    }
+    if did.changed() {
+        CHANGED.store(true, Ordering::Relaxed);
+    }
+    failed.map_or(Ok(did), Err)
 }
 
 // --- Settings › Claude mods ------------------------------------------------------------
@@ -581,6 +656,9 @@ pub struct ModsState {
     /// Something changed since this process started: running sessions pick
     /// it up after `/reload-plugins` or a restart.
     pub reload: bool,
+    /// Whether kit, which the mods need, is installed; null when that can't
+    /// be told, missing from an older conch-server.
+    pub kit: Option<bool>,
     pub mods: Vec<ModRow>,
     /// `claude agents` on this host; an older conch-server says nothing.
     #[serde(rename = "agentView")]
@@ -605,6 +683,7 @@ impl ModsState {
             dir: String::new(),
             bundled: false,
             reload: false,
+            kit: None,
             mods: vec![],
             agent_view: AgentView::default(),
             error: Some(why.into()),
@@ -651,6 +730,7 @@ pub fn list(ctx: &Ctx, error: Option<String>) -> ModsState {
         dir: dir.display().to_string(),
         bundled: ctx.bundled.as_ref().is_some_and(Bundle::is_marketplace),
         reload: CHANGED.load(Ordering::Relaxed),
+        kit: crate::kit_refresh::known(&ctx.home),
         mods,
         agent_view: agent_view(ctx, Path::new(MANAGED)),
         error: error.or(list_error),
@@ -658,7 +738,7 @@ pub fn list(ctx: &Ctx, error: Option<String>) -> ModsState {
 }
 
 /// Turn mod `name` on (installing it first if it isn't) or off, through
-/// Claude Code, and remember it as seen so a sync leaves it be.
+/// Claude Code, and remember it as seen so a sync leaves it be. On needs kit.
 pub fn set(ctx: &Ctx, name: &str, enabled: bool) -> Result<(), String> {
     if ctx.claude.is_none() {
         return Err("Claude Code isn't installed".into());
@@ -668,12 +748,21 @@ pub fn set(ctx: &Ctx, name: &str, enabled: bool) -> Result<(), String> {
     if !known || !valid_name(name) {
         return Err(format!("no Claude mod named {name}"));
     }
+    if enabled {
+        match crate::kit_refresh::known(&ctx.home) {
+            Some(true) => {}
+            Some(false) => return Err("the mods need kit, which isn't set up on this host".into()),
+            None => return Err("the mods need kit, and its record (~/.config/devkit/installed.json) can't be read".into()),
+        }
+    }
     let lock = host_lock(&ctx.home);
     let id = format!("{name}@{MARKETPLACE}");
     if enabled && !ctx.installed()?.contains_key(name) {
         if ctx.marketplace_path()?.is_none_or(|p| Path::new(&p) != dir) {
             drop(lock);
-            sync(ctx)?;
+            if let Some(why) = sync(ctx)?.skipped {
+                return Err(format!("can't register the Claude mods: {why}"));
+            }
             return set(ctx, name, enabled);
         }
         ctx.claude_json(&["plugin", "install", &id])?;
@@ -682,6 +771,8 @@ pub fn set(ctx: &Ctx, name: &str, enabled: bool) -> Result<(), String> {
     }
     let mut st = read_state(&ctx.home);
     st.seen.insert(name.to_string());
+    // The person's own word now, not kit's.
+    st.without_kit.remove(name);
     write_state(&ctx.home, &st)?;
     CHANGED.store(true, Ordering::Relaxed);
     Ok(())
@@ -866,7 +957,19 @@ mod tests {
             std::fs::write(root.join("bundle/.claude-plugin/marketplace.json"), r#"{"name":"conch","plugins":[]}"#).unwrap();
             std::fs::write(root.join("bundle/plugins/conch-a/hooks.json"), "{}").unwrap();
             Fixture::catalog_at(&root.join("bundle"), &[("conch-a", true), ("conch-b", false)]);
-            Fixture { _tmp: tmp, root }
+            let f = Fixture { _tmp: tmp, root };
+            f.kit(Some(r#"{"profiles": ["generic"]}"#));
+            f
+        }
+
+        /// kit's installed.json, or none.
+        fn kit(&self, record: Option<&str>) {
+            let at = self.root.join("home/.config/devkit/installed.json");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            match record {
+                Some(t) => std::fs::write(at, t).unwrap(),
+                None => std::fs::remove_file(at).unwrap(),
+            }
         }
 
         fn catalog_at(dir: &Path, mods: &[(&str, bool)]) {
@@ -1086,7 +1189,7 @@ mod tests {
         assert!(list(&ctx, None).reload);
 
         let json = serde_json::to_value(list(&ctx, None)).unwrap();
-        for k in ["claude", "dir", "bundled", "reload", "mods", "error"] {
+        for k in ["claude", "dir", "bundled", "reload", "kit", "mods", "error"] {
             assert!(json.get(k).is_some(), "{k} in {json}");
         }
         for k in ["name", "title", "description", "defaultEnabled", "enabled", "installed"] {
@@ -1124,6 +1227,68 @@ mod tests {
         assert!(f.root.join("fake/mk").is_file(), "the marketplace was added");
         assert_eq!(f.enabled("conch-b"), Some(true));
         assert_eq!(f.enabled("conch-a"), Some(true), "and the first sync's defaults went in");
+    }
+
+    #[test]
+    fn a_host_without_kit_gets_nothing() {
+        let f = Fixture::new();
+        f.kit(None);
+        let ctx = f.ctx("1.0");
+        assert_eq!(sync(&ctx).unwrap().skipped, Some("no kit"));
+        assert_eq!(f.calls(), ["plugin list --json"]);
+        assert!(!stable_dir(&ctx.home).exists() && !state_path(&ctx.home).exists());
+        assert!(set(&ctx, "conch-b", true).unwrap_err().contains("need kit"));
+        let st = list(&ctx, None);
+        assert_eq!((st.kit, st.mods.len()), (Some(false), 2), "the catalog still shows");
+        // Kit comes: a first sync like any other.
+        f.kit(Some(r#"{"profiles": ["generic"]}"#));
+        assert_eq!(sync(&ctx).unwrap().installed, ["conch-a"]);
+        assert_eq!(list(&ctx, None).kit, Some(true));
+    }
+
+    #[test]
+    fn the_mods_go_off_with_kit_and_come_back_as_they_were() {
+        let f = Fixture::new();
+        Fixture::catalog_at(&f.root.join("bundle"), &[("conch-a", true), ("conch-b", true), ("conch-c", true)]);
+        let ctx = f.ctx("1.0");
+        sync(&ctx).unwrap();
+        set(&ctx, "conch-b", false).unwrap();
+
+        f.kit(Some(r#"{"profiles": []}"#));
+        assert_eq!(sync(&ctx).unwrap().turned_off, ["conch-a", "conch-c"]);
+        assert_eq!((f.enabled("conch-a"), f.enabled("conch-c")), (Some(false), Some(false)));
+        // Again, from another process's start: nothing more, nothing forgotten.
+        assert_eq!(sync(&ctx).unwrap().skipped, Some("no kit"));
+        // One uninstalled meanwhile isn't brought back.
+        std::fs::remove_file(f.root.join("fake/inst/conch-c")).unwrap();
+
+        f.kit(Some(r#"{"profiles": ["ops"]}"#));
+        let did = sync(&ctx).unwrap();
+        assert_eq!((did.turned_on, did.installed), (vec!["conch-a".to_string()], vec![]));
+        assert_eq!((f.enabled("conch-a"), f.enabled("conch-b"), f.enabled("conch-c")), (Some(true), Some(false), None));
+        assert!(read_state(&ctx.home).without_kit.is_empty());
+        // And a disable after that stands.
+        set(&ctx, "conch-a", false).unwrap();
+        assert_eq!(sync(&ctx).unwrap(), Synced::default());
+        assert_eq!(f.enabled("conch-a"), Some(false));
+    }
+
+    #[test]
+    fn an_unreadable_kit_record_leaves_the_mods_alone() {
+        let f = Fixture::new();
+        let ctx = f.ctx("1.0");
+        sync(&ctx).unwrap();
+        f.clear_calls();
+        for broken in ["", "{cut", r#"{"profiles": null}"#] {
+            f.kit(Some(broken));
+            assert!(sync(&ctx).unwrap().skipped.is_some());
+            assert_eq!(list(&ctx, None).kit, None);
+        }
+        assert!(!f.calls().iter().any(|c| c.contains("disable")), "{:?}", f.calls());
+        assert_eq!(f.enabled("conch-a"), Some(true));
+        assert!(set(&ctx, "conch-b", true).unwrap_err().contains("can't be read"));
+        set(&ctx, "conch-a", false).unwrap();
+        assert_eq!(f.enabled("conch-a"), Some(false), "off is always the person's to say");
     }
 
     #[test]

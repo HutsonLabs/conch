@@ -44,6 +44,7 @@ mod fonts;
 mod holders;
 mod hostspawn;
 mod ide;
+pub mod jj_install;
 pub mod kit;
 mod legacy_tmux;
 #[cfg(target_os = "ios")]
@@ -3160,6 +3161,8 @@ pub fn run() {
             kit::kit_status,
             #[cfg(desktop)]
             kit::kit_jj_adopt,
+            #[cfg(desktop)]
+            jj_install::jj_install,
             #[cfg(desktop)]
             claude_mods::claude_mods_list,
             #[cfg(desktop)]

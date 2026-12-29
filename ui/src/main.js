@@ -48,7 +48,6 @@ import { welcomeDue } from "./startScreenModel.js";
 import { initTermA11y } from "./termA11y.js";
 import { initAgentAnnounce } from "./agentAnnounce.js";
 import { onAgentCards } from "./agentStore.js";
-import { sessionsHint } from "./placeHintsUi.js";
 import { initKeys } from "./keys.js";
 import { initConfig } from "./configSync.js";
 import { initEditorTerminal } from "./editorTerminalUi.js";
@@ -111,6 +110,7 @@ import { isMobile, isPhone, isIpad, hasLocalMachine, hasDesktopShell } from "./p
 import { initHangWatch } from "./hangWatch.js";
 import { initAutoFetch } from "./autoFetchUi.js";
 import { initAutoLand } from "./autoLandUi.js";
+import { initShellAgents } from "./shellAgents.js";
 
 // The phone layout (html.mobile, mobileUi.js), once it is up: it owns which
 // pane is on screen, so the panel calls below hand it their wishes.
@@ -694,10 +694,8 @@ async function bootstrap() {
   }), (fn) => remoteStatus.subscribe(fn));
   initAppIcon(); // the chosen Dock or home-screen icon (appIconSync.js); the macOS and iOS apps only
   initTree(); // registers its onAnchorChange listener synchronously
-  // Agents coming to wait on you or finishing, said to a screen reader; and
-  // the one-time line pointing at the Sessions view (placeHintsUi.js).
+  // Agents coming to wait on you or finishing, said to a screen reader.
   if (!isPhone) initAgentAnnounce({ onAgentCards, announce }); // the phone says it with the project's name (mobileAnnounce.js)
-  if (!isMobile) onAgentCards(sessionsHint);
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
   // Quitting, the updater's relaunch and (phone/iPad) backgrounding flush the
@@ -740,6 +738,7 @@ async function bootstrap() {
   }
   await initAnchors();
   initAutoFetch(); // background git fetches for every project; its first pass waits for the restore to settle
+  initShellAgents(); // which agent each shell runs; feeds auto-land (shellAgents.js)
   initAutoLand(); // agents that go idle in a jj workspace land it (autoLandUi.js)
   // kit's verify dot, worktree rows and jj offer, for local projects while
   // Settings › Repo standards (kit) is on or kit is installed (kitUi.js).

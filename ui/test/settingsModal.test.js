@@ -1150,6 +1150,52 @@ test("Claude mods lists each mod with its switch, and a switch goes through clau
   });
 });
 
+test("Claude mods without kit: one line, a way to set it up, and the pane follows kit", async () => {
+  let kit = false;
+  replies.claude_mods_list = () => modsState({}, { kit });
+  const listen = window.addEventListener;
+  const heard = {};
+  window.addEventListener = (t, fn) => { heard[t] = fn; };
+  await withModalAsync("claudeMods", async () => {
+    await settle();
+    const pane = openPane();
+    const row = pane.querySelector(".settings-mods-kit");
+    expect(row.hidden).toBe(false);
+    expect(row.textContent).toContain("The mods need kit, which isn't set up on this Mac.");
+    const switches = () => openPane().querySelectorAll("input").filter((i) => i.id.startsWith("set-claudeMods-conch"));
+    expect(switches().every((s) => s.disabled && !s.checked)).toBe(true);
+    // Kit was turned on in its own pane.
+    kit = true;
+    heard["kit-info"]();
+    await settle();
+    expect(row.hidden).toBe(true);
+    expect(switches().map((s) => [s.disabled, s.checked])).toEqual([[false, true], [false, false]]);
+    // The button goes to kit's section.
+    fire(row.querySelector("button"), "click");
+    await settle();
+    expect(openPane().textContent).toContain("Repo standards");
+  }).finally(() => { window.addEventListener = listen; });
+});
+
+test("kit installed without jj: a button that says why it failed, then goes", async () => {
+  const info = (profiles, extra) => ({ path: "/k", version: "1", installed: { profiles, updated: null }, error: null, ...extra });
+  replies.kit_info = () => info(["generic"], { jj: false, jj_error: null });
+  replies.jj_install = () => { throw "offline"; };
+  await withModalAsync("kit", async () => {
+    await settle();
+    const btn = () => openPane().querySelectorAll("button").find((b) => b.id === "set-kit-jj");
+    expect(btn().hidden).toBe(false);
+    fire(btn(), "click");
+    await settle();
+    expect(openPane().textContent).toContain("jj wasn't installed: offline");
+    replies.jj_install = () => "0.48.0";
+    replies.kit_info = () => info(["generic"], { jj: true });
+    fire(btn(), "click");
+    await settle();
+    expect(btn().parentNode.hidden).toBe(true);
+  });
+});
+
 test("Claude mods says so, and switches nothing, when Claude Code isn't installed", async () => {
   replies.claude_mods_list = () => modsState({}, { claude: { installed: false, path: null, version: null } });
   await withModalAsync("claudeMods", async () => {
@@ -1345,19 +1391,19 @@ test("the window's controls stay out with both bars hidden unless switched off (
   expect(f.label).toBe("Show window controls when top bar and sidebar are hidden");
 });
 
-test("the sidebar's tabs are one Sidebar tabs row: a labelled switch per tab, one Reset for the three", () => {
-  settingsMod.setSettings({ sidebarFiles: true, sidebarGit: true, sidebarSessions: true });
+test("the sidebar's tabs are one Sidebar tabs row: a labelled switch per tab, one Reset for both", () => {
+  settingsMod.setSettings({ sidebarFiles: true, sidebarGit: true });
   withModal("appearance", () => {
     const rows = () => openPane().querySelectorAll(".settings-row");
     const row = () => rows().find((r) => r.dataset.key === "sidebarTabs");
-    expect(rows().filter((r) => /^sidebar(Files|Git|Sessions)$/.test(r.dataset.key))).toEqual([]);
+    expect(rows().filter((r) => /^sidebar(Files|Git)$/.test(r.dataset.key))).toEqual([]);
     expect(row().querySelector(".settings-label").textContent).toBe("Sidebar tabs");
-    expect(row().querySelector(".settings-hint").textContent).toMatch(/^Hide the tabs you don't use/);
+    expect(row().querySelector(".settings-hint").textContent).toMatch(/^Hide the tab you don't use/);
     expect(row().getAttribute("role")).toBe("group");
     const lines = () => row().querySelectorAll(".settings-subtoggle");
-    expect(lines().map((l) => l.querySelector("label").textContent)).toEqual(["Repo Files", "Git Management", "Sessions"]);
+    expect(lines().map((l) => l.querySelector("label").textContent)).toEqual(["Repo Files", "Git Management"]);
     // Each switch is named by its own label.
-    ["sidebarFiles", "sidebarGit", "sidebarSessions"].forEach((k, i) => {
+    ["sidebarFiles", "sidebarGit"].forEach((k, i) => {
       const input = lines()[i].querySelector("input");
       expect(input.id).toBe(`set-${k}`);
       expect(lines()[i].querySelector("label").htmlFor).toBe(input.id);
@@ -1366,22 +1412,20 @@ test("the sidebar's tabs are one Sidebar tabs row: a labelled switch per tab, on
     // The last one on locks.
     box(0).checked = false;
     fire(box(0), "change");
-    box(1).checked = false;
-    fire(box(1), "change");
     expect(settingsMod.getSetting("sidebarFiles")).toBe(false);
-    expect(box(2).disabled).toBe(true);
+    expect(box(1).disabled).toBe(true);
     expect(row().classList.contains("settings-changed")).toBe(true);
-    // One Reset puts all three back.
+    // One Reset puts both back.
     row().querySelector(".settings-row-reset").click();
-    for (const k of ["sidebarFiles", "sidebarGit", "sidebarSessions"]) expect(settingsMod.getSetting(k)).toBe(true);
+    for (const k of ["sidebarFiles", "sidebarGit"]) expect(settingsMod.getSetting(k)).toBe(true);
     expect(row().classList.contains("settings-changed")).toBe(false);
-    expect(box(2).disabled).toBe(false);
+    expect(box(1).disabled).toBe(false);
   });
 });
 
-test("search finds the Sidebar tabs row by sidebar, files, git and sessions", () => {
+test("search finds the Sidebar tabs row by sidebar, files and git", () => {
   withModal("terminal", () => {
-    for (const q of ["sidebar tab", "files", "git", "sessions"]) {
+    for (const q of ["sidebar tab", "files", "git"]) {
       type(q);
       expect([q, resultRows().some((r) => r.dataset.key === "sidebarTabs")]).toEqual([q, true]);
     }

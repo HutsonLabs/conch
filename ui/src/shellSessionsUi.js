@@ -8,20 +8,20 @@
 // commands `th sessions` runs).
 //
 // Reached from ⌘⇧U, the command palette ("Shell sessions…"), the start
-// screen's shell counts and the Sessions view (its idle count, its ⋯ menu).
+// screen's shell counts and the Claude side panel's detached agent card.
 // Shaped like the Ports panel (portsUi.js): the .qopen shell, a column
 // header, a keyboard-first list.
 //
 // "Stop idle" reaches whatever has been quiet for the sessionsIdleMinutes
-// setting — shells at a prompt, in a tab or not, and agents whose Sessions
-// card says finished or idle (staleTargets). The background cleanup
+// setting — shells at a prompt, in a tab or not, and agents that have
+// finished or gone idle (staleTargets). The background cleanup
 // (initSessionsPanel) stops tab-less shells at a prompt after
 // sessionsAutoStopHours, when that is on.
 import { invoke } from "./tauri.js";
 import { activeAnchor, allAnchors, connKey, placeTag, setActiveAnchor } from "./anchors.js";
 import { toast, confirmDialog } from "./toast.js";
 import { getSetting } from "./settings.js";
-import { agentStatuses } from "./agentSessionsUi.js";
+import { agentStatuses } from "./shellAgents.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";

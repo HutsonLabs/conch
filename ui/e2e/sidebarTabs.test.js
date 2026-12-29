@@ -1,7 +1,7 @@
 // The sidebar's tabs chosen in Settings ▸ Appearance ▸ Layout (sidebarTabs.js,
-// tree.js paintTabs) on harness.js's fake backend: Git off leaves two
-// segments with the thumb sized and slid over them; down to one tab the
-// switcher goes and the view moves up into its place; the last switch on is
+// tree.js paintTabs) on harness.js's fake backend: Files
+// and Git share the switcher, the thumb sized and slid over the active one;
+// down to one tab the switcher goes and the view moves up into its place; the last switch on is
 // locked; a stored all-off boots on Files. The rules themselves are pinned
 // by ui/test/sidebarTabs.test.js.
 import { test, expect, describe } from "bun:test";
@@ -85,21 +85,60 @@ const shot = async (ui, name, sel = null) => {
 };
 
 describe.skipIf(!ready)("sidebar tabs in Settings", () => {
-  test("Git off: two segments, the thumb sized to one of them and slid over the active one", async () => {
-    const ui = await boot();
+  test("Files | Git: two segments, icons named for screen readers, the thumb slid over the active one", async () => {
+    // A stored sidebarSessions (a tab before it was removed) changes nothing.
+    const ui = await boot({ sidebarSessions: true });
     try {
-      expect((await geometry(ui)).segs).toEqual(["files-view", "git-toggle", "sessions-view"]);
-      await openLayout(ui);
-      await flip(ui, "sidebarGit");
-      await closeSettings(ui);
-      await ui.page.click("#sessions-view");
+      for (const name of ["Files", "Git"]) {
+        expect(await ui.page.getByRole("button", { name, exact: true }).count()).toBe(1);
+      }
+      const label = await box(ui, "#files-view .seg-label");
+      expect(label.width).toBeLessThanOrEqual(1);
+      expect(label.shown).toBe(true);
+      expect((await box(ui, "#files-view")).height).toBe(26);
+      await ui.page.click("#git-toggle");
       await ui.page.waitForTimeout(400); // the thumb's slide
       const g = await geometry(ui);
-      expect(g.segs).toEqual(["files-view", "sessions-view"]);
+      expect(g.segs).toEqual(["files-view", "git-toggle"]);
+      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("git");
       expect(Math.abs(g.thumbWidth - g.seg0)).toBeLessThanOrEqual(1);
       expect(Math.abs(g.thumbLeft - g.activeLeft)).toBeLessThanOrEqual(1);
       expect(await box(ui, "#tree-toolbar")).toMatchObject({ shown: true });
       await shot(ui, "two-tabs", "#sidebar");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the selected segment is a solid raised thumb, not glass, apart from the well in dark and light", async () => {
+    const ui = await boot();
+    try {
+      const look = () => ui.page.evaluate(() => {
+        const tabs = document.getElementById("tree-tabs");
+        const t = getComputedStyle(tabs, "::before");
+        const color = (id) => getComputedStyle(document.getElementById(id)).color;
+        return { thumb: t.backgroundColor, filter: t.backdropFilter, shadow: t.boxShadow,
+          well: getComputedStyle(tabs).backgroundColor, active: color("files-view"), idle: color("git-toggle") };
+      });
+      for (const light of [false, true]) {
+        if (light) {
+          await ui.page.evaluate(async () => {
+            const m = await import("/src/themes.js");
+            m.applyTheme(m.fromSource(m.fromGogh(["Catppuccin Latte", "l", "", "eff1f5", "4c4f69", "dc8a78",
+              "5c5f77", "d20f39", "40a02b", "df8e1d", "1e66f5", "ea76cb", "179299", "acb0be",
+              "6c6f85", "d20f39", "40a02b", "df8e1d", "1e66f5", "ea76cb", "179299", "bcc0cc"])));
+          });
+        }
+        const s = await look();
+        expect(s.filter).toBe("none");
+        // Solid: no alpha channel on the fill (the old thumb was --bg at 70%).
+        expect(s.thumb).not.toMatch(/rgba|\/\s*0?\.\d|transparent/);
+        expect(s.thumb).not.toBe(s.well);
+        expect(s.shadow).not.toBe("none");
+        // The selected segment's icon at full text, the others muted.
+        expect(s.active).not.toBe(s.idle);
+      }
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -115,7 +154,6 @@ describe.skipIf(!ready)("sidebar tabs in Settings", () => {
       await ui.page.click("#git-toggle"); // the active view, about to go
       await openLayout(ui);
       await flip(ui, "sidebarGit");
-      await flip(ui, "sidebarSessions");
       // Files is the last one on: locked, with the reason.
       expect(await ui.page.isDisabled("#set-sidebarFiles")).toBe(true);
       expect(await ui.page.getAttribute("#set-sidebarFiles", "title")).toContain("At least one");
@@ -134,10 +172,10 @@ describe.skipIf(!ready)("sidebar tabs in Settings", () => {
 
       // A tab back on brings the switcher back and unlocks Files.
       await openLayout(ui);
-      await flip(ui, "sidebarSessions");
+      await flip(ui, "sidebarGit");
       expect(await ui.page.isDisabled("#set-sidebarFiles")).toBe(false);
       await closeSettings(ui);
-      expect((await geometry(ui)).segs).toEqual(["files-view", "sessions-view"]);
+      expect((await geometry(ui)).segs).toEqual(["files-view", "git-toggle"]);
       expect(await box(ui, "#sb-foot")).toEqual(before);
       expect(ui.errors).toEqual([]);
     } finally {
@@ -145,19 +183,19 @@ describe.skipIf(!ready)("sidebar tabs in Settings", () => {
     }
   }, T);
 
-  test("one tab stored: Sessions alone boots with no switcher; a stored all-off boots on Files", async () => {
-    let ui = await boot({ sidebarFiles: false, sidebarGit: false });
+  test("one tab stored: Files alone boots with no switcher; a stored all-off boots on Files", async () => {
+    let ui = await boot({ sidebarGit: false });
     try {
-      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("sessions");
+      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
       expect((await box(ui, "#tree-toolbar")).shown).toBe(false);
       // A hidden view can't be opened: the status bar's churn path is a no-op.
       await ui.page.evaluate(() => document.getElementById("git-toggle").click());
-      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("sessions");
+      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
-    ui = await boot({ sidebarFiles: false, sidebarGit: false, sidebarSessions: false });
+    ui = await boot({ sidebarFiles: false, sidebarGit: false });
     try {
       expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
       expect((await box(ui, "#tree-toolbar")).shown).toBe(false);

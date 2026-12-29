@@ -111,7 +111,6 @@ export const DEFAULTS = {
   // on; with one, the switcher goes.
   sidebarFiles: true,
   sidebarGit: true,
-  sidebarSessions: true,
   // Hide the panel's tab row while the window holds a single tab.
   tabsHideSingle: true,
   // What the top bar carries: the location crumbs (server › project ›
@@ -189,19 +188,13 @@ export const DEFAULTS = {
   // back on launch, so "the default" is simply what you picked last time. The
   // values below are only ever the first launch's.
   agentModel: "", // "" = omit --model and let the CLI pick
-  // acceptEdits, because nobody is watching: an agent spawned from here is
-  // detached, and "default" (ask) parks it at its first tool call.
+  // acceptEdits, because nobody may be watching: "default" (ask) parks an
+  // agent at its first tool call, in a tab or detached.
   agentPermMode: "acceptEdits",
   agentEffort: "medium",
-  // The sidebar's Sessions view (agentSessionsUi.js), from its ⋯ menu: cards
-  // under a header per server, the ask on a waiting card, and the robot
-  // (running subagents) and window (open shells) counts.
-  sessionsGroup: false,
-  sessionsShowAsk: true,
-  sessionsShowCounts: true,
-  // Idle sessions (shellSessions.js). "Stop idle" — in the Shell sessions
-  // panel (⌘⇧U) and on the Sessions view's idle count — reaches shells at a
-  // prompt and finished agents quiet for this many minutes.
+  // Idle sessions (shellSessions.js). "Stop idle", in the Shell sessions
+  // panel (⌘⇧U), reaches shells at a prompt and finished agents quiet for
+  // this many minutes.
   sessionsIdleMinutes: 60,
   // The background cleanup: shells at a prompt that no tab shows, quiet this
   // many hours, are stopped without asking. 0 = off; agents are never touched.

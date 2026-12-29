@@ -121,15 +121,15 @@ export function needsBookmark(err) {
   return /no bookmark on @- to push/i.test(String(err ?? ""));
 }
 
-/// What's wrong with a bookmark name typed for a jj push, else null: the
+/// What's wrong with a new branch's name, else null: the
 /// checks the field can make as it's typed (the backend also refuses the
 /// integration branch, which only it knows; `integration` makes the same
 /// check here when the caller has it).
 export function pushNameProblem(name, integration) {
   const n = String(name ?? "").trim();
-  if (!n) return "Name the bookmark to push";
+  if (!n) return "Name the branch";
   if (integration && n === integration) {
-    return `${n} is the integration branch: kit lands and pushes it`;
+    return `${n} is the main branch: pick another name`;
   }
   if (n.startsWith("worktree-")) return "worktree-* names belong to kit's agent worktrees";
   if (

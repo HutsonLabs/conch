@@ -35,7 +35,7 @@
 //   own `Signal` does), and SIGKILL after a grace if the same holder is
 //   still there.
 //
-// - Reading a pane's screen (the Sessions view's agent cards): its holder's
+// - Reading a pane's screen (the Shell sessions list's agent cards): its holder's
 //   snapshot as text (hut_core::screen), from the session's `term.snapshot`
 //   when the term cap carries the host, else `conch-server holders --screen`
 //   over SSH; a legacy pane's from its window.

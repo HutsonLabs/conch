@@ -53,8 +53,8 @@ import {
 import { appIconStyle } from "./appIconSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
-import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
-import { agentViewRow, claudeLine, footer as modsFooter, forHost, modHostsNow, modRows, NO_HOST, onModHosts } from "./claudeMods.js";
+import { enabledAfter, installConfirm, jjLine, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
+import { agentViewRow, claudeLine, footer as modsFooter, forHost, modHostsNow, modRows, needsKit, NO_HOST, onModHosts } from "./claudeMods.js";
 import { CARD_KEYS, hiddenCards } from "./claudeModsModel.js";
 import { remoteKey } from "./remoteStatus.js";
 
@@ -239,16 +239,15 @@ export const SECTIONS = [
           hint: "Open at launch. ⌘B pins and unpins it too." },
         { key: "sidebarPeek", type: "toggle", label: "Peek the sidebar from the left edge", desktop: true,
           hint: "With the sidebar unpinned, pointing at the window's left edge slides it out." },
-        // The sidebar's tabs: one of the three always stays (the last switch
+        // The sidebar's tabs: one of the two always stays (the last switch
         // locks); with one left, the switcher goes and its view moves up.
         // One row, a switch per tab (`items`); its key names the row, not a
         // stored value.
         { key: "sidebarTabs", type: "toggles", label: "Sidebar tabs", desktop: true,
-          hint: "Hide the tabs you don't use. With one left, the switcher goes and its view moves up.",
+          hint: "Hide the tab you don't use. The switcher goes and the other view moves up.",
           items: [
             { key: "sidebarFiles", label: "Repo Files", lock: sidebarTabLock },
             { key: "sidebarGit", label: "Git Management", lock: sidebarTabLock },
-            { key: "sidebarSessions", label: "Sessions", lock: sidebarTabLock },
           ] },
         { key: "tabsHideSingle", type: "toggle", label: "Hide tabs with one tab open", desktop: true,
           hint: "The tab row comes back with a second tab (⌘T, or a file opened)." },
@@ -356,7 +355,7 @@ export const SECTIONS = [
       { title: "Idle sessions", fields: [
         { key: "sessionsIdleMinutes", type: "number", label: "Idle after", min: 5, max: 1440, step: 5,
           unit: "minutes",
-          hint: "What Stop idle (⌘⇧U, and the Sessions view's idle count) reaches: shells at a prompt and " +
+          hint: "What Stop idle (⌘⇧U) reaches: shells at a prompt and " +
             "finished agents this quiet, open in a tab or not." },
         { key: "sessionsAutoStopHours", type: "number", label: "Stop idle shells after", min: 0, max: 168,
           unit: "hours",
@@ -663,7 +662,7 @@ const SYNONYMS = {
   editorKeymap: "vim emacs keys",
   editorTabSize: "tab spaces",
   topbarCrumbs: "location path breadcrumbs",
-  sidebarTabs: "files git sessions switcher tree changes agents",
+  sidebarTabs: "files git switcher tree changes",
   claudeMods: "claude mods plugins marketplace hooks reload-plugins agents agent view",
 };
 // Every theme the picker can show: Default, then Gogh's once the catalog
@@ -1421,7 +1420,14 @@ class SettingsModal {
     label.htmlFor = input.id;
     wrap.appendChild(input);
     row.append(wrap);
-    const st = { info: null, busy: null, error: null };
+    // jj, where kit is in but jj isn't: why, and a way to get it.
+    const jj = div("settings-hint");
+    const jjText = el("span");
+    const jjBtn = mkBtn("Install jj", "modal-btn", () => installJj());
+    jjBtn.id = "set-kit-jj";
+    jj.append(jjText, " ", jjBtn);
+    hint.parentNode.append(jj);
+    const st = { info: null, busy: null, error: null, jjBusy: false, jjError: null };
     let view = null;
     const paint = () => {
       view = kitToggleView({ ...st, enabled: settings().kitEnabled });
@@ -1431,6 +1437,25 @@ class SettingsModal {
       wrap.title = view.managed ? view.status : "";
       hint.textContent = view.status;
       hint.className = "settings-hint" + (view.tone ? " settings-warn" : "");
+      const line = st.busy ? null : jjLine({ info: st.info, busy: st.jjBusy, error: st.jjError });
+      jj.hidden = !line;
+      jjText.textContent = line?.text ?? "";
+      jj.className = "settings-hint" + (line?.tone ? " settings-warn" : "");
+      jjBtn.hidden = !line?.button;
+    };
+    const installJj = async () => {
+      st.jjBusy = true;
+      st.jjError = null;
+      paint();
+      try {
+        await invoke("jj_install");
+        st.info = await invoke("kit_info");
+        window.dispatchEvent(new CustomEvent("kit-info", { detail: st.info }));
+      } catch (e) {
+        st.jjError = String(e);
+      }
+      st.jjBusy = false;
+      paint();
     };
     const run = async (intent) => {
       st.busy = intent;
@@ -1440,6 +1465,11 @@ class SettingsModal {
         st.info = await invoke("kit_set_enabled", { on: intent === "install" });
         setSettings({ kitEnabled: enabledAfter(intent, true, settings().kitEnabled) });
         window.dispatchEvent(new CustomEvent("kit-info", { detail: st.info }));
+        st.jjError = null;
+        // The Claude mods went on or off with it (claudeModsBar.js).
+        invoke("claude_mods_list")
+          .then((state) => window.dispatchEvent(new CustomEvent("claude-mods-state", { detail: { conn: null, state } })))
+          .catch(() => {});
       } catch (e) {
         st.error = String(e);
         st.info = await invoke("kit_info").catch(() => st.info);
@@ -1452,7 +1482,7 @@ class SettingsModal {
       const intent = kitToggleIntent(view, input.checked);
       if (intent === "confirm") {
         input.checked = false; // until it is installed
-        if (await confirmDialog(installConfirm())) await run("install");
+        if (await confirmDialog(installConfirm(st.info))) await run("install");
       } else if (intent === "uninstall") {
         await run("uninstall");
       } else {
@@ -1496,6 +1526,12 @@ class SettingsModal {
     hostSel.id = "set-claudeMods-host";
     hostRow.append(hostText, hostSel);
     box.appendChild(hostRow);
+    // A host without kit: the one line, over switches that are all off.
+    const kitRow = div("settings-row settings-mods-kit");
+    const kitText = div("settings-hint settings-warn");
+    const kitBtn = mkBtn("Set up kit", "modal-btn", () => openSettings("kit"));
+    kitRow.append(kitText, kitBtn);
+    box.appendChild(kitRow);
     const list = div("settings-mods-list");
     const note = div("settings-row settings-mods-note");
     const noteText = div("settings-hint");
@@ -1522,6 +1558,11 @@ class SettingsModal {
       headHint.textContent = st.state?.error ? `${line.text} — ${st.state.error}` : line.text;
       headHint.className = "settings-hint" + (line.tone || st.state?.error ? " settings-warn" : "");
       head.title = st.state?.claude?.path ?? "";
+      const kit = needsKit(st.state, { host: st.host?.label, local: !st.host?.conn });
+      kitRow.hidden = !kit;
+      kitText.textContent = kit?.text ?? "";
+      kitBtn.hidden = !kit?.button;
+      kitRow.title = kit && !kit.button ? "On that server, run: conch-server kit install --profile generic" : "";
       list.replaceChildren();
       const agents = agentViewRow(st.state, st.busy);
       const rows = modRows(st.state, st.busy).map((r) => ({ ...r, flip: (on) => toggle(r.name, on) }));
@@ -1594,6 +1635,10 @@ class SettingsModal {
     });
     readHosts(this.modHost && remoteKey(this.modHost));
     load();
+    // kit's switch went on or off in its pane, and this machine's mods with it.
+    const onKit = () => { if (st.host && !st.host.conn) load(); };
+    window.addEventListener("kit-info", onKit);
+    this.endModHosts.push(() => window.removeEventListener("kit-info", onKit));
     // A server that connects or goes while the pane is up.
     const keys = (list) => list.map((h) => h.key).join("\n");
     this.endModHosts.push(onModHosts(() => {

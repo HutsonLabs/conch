@@ -4,10 +4,10 @@
 // permission prompts through its PermissionRequest hook, never by typing
 // into the PTY. The notch was removed on 2026-12-22, and with it that path.
 // Another on 2026-11-01
-// (owner request): the Sessions view ends a session — its card's menu, ⌫,
-// the ⋯ menu's "End finished and idle sessions" — by stopping its tmux shell
-// with shellPersist.stopSessions (tmux_kill, the Shell sessions panel's
-// Stop), behind a confirm. The commands below — the old answer path, the
+// (owner request): a session can be ended by stopping its shell with
+// shellPersist.stopSessions, behind a confirm. The sidebar's Sessions view did
+// that until it was removed (2026-12-29); the Shell sessions panel's Stop
+// (⌘⇧U) still does. The commands below — the old answer path, the
 // agents-dir stop and delete — stay gone.
 // Nothing in the app answers a stalled permission prompt (the old ⌘⇧A
 // palette's ⌥A allow once, ⌥D deny), stops an agent (⌥⌫) or deletes one
@@ -104,9 +104,8 @@ test("the README offers no answer, stop or delete keys", () => {
   expect(readme).toContain("⌘⇧Y");
 });
 
-test("ending a session stops its tmux shell, not a deleted agent command", () => {
-  const { code } = module("agentSessionsUi.js");
+test("ending a session stops its shell, not a deleted agent command", () => {
+  const { code } = module("shellSessionsUi.js");
   expect(code).toMatch(/import\s*\{[^}]*\bstopSessions\b[^}]*\}\s*from\s*"\.\/shellPersist\.js"/);
-  expect(code).toContain("endPrompt(");
   expect(code).toContain("confirmDialog(");
 });

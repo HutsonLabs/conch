@@ -1735,17 +1735,6 @@ export function revealInShell({ termId, scrollTo, select }) {
   return true;
 }
 
-/// Bring a shell's tab to the front, leaving the keyboard where it is — the Sessions view selecting a session
-/// (agentSessionsUi.js), where a stray ↵ must not reach an agent's prompt.
-export function showShell(termId) {
-  const found = paneByTermId(termId);
-  if (!found) return false;
-  const keep = document.activeElement;
-  if (found.tab !== active) selectTab(found.tab.tid);
-  if (keep && keep !== document.activeElement) keep.focus?.({ preventScroll: true });
-  return true;
-}
-
 // --- Line links (#25, lineLinks.js) ---
 
 /// After output: read how far the trim anchor has moved, and put a fresh one

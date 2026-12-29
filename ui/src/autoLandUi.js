@@ -2,9 +2,8 @@
 // agents go idle and land their jj workspaces, and land one on demand (the
 // breadcrumb's Land now, titlebar.js).
 //
-// Two sources say when an agent goes idle, both already read for other
-// views: the Sessions view's cards (agentSessionsUi.js hands each read here,
-// noteSessionCards: Claude sessions in panes and background jobs, on this
+// Two sources say when an agent goes idle: the shared agent read's cards
+// (shellAgents.js hands each pass here, noteSessionCards: Claude sessions in panes and background jobs, on this
 // Mac and on each SSH host reached), and the detached agents' listing
 // (agents_list's turns/midTurn), polled here while auto-land is on. The
 // land itself is hut_core::land on the workspace's own host (`jj_land`,
@@ -23,7 +22,7 @@ const AGENTS_MS = 10000;
 
 let cardPhases = new Map();
 let agentPhases = new Map();
-/// The hosts the Sessions view last saw (`hostKey` → conn): the detached
+/// The hosts the agent read last saw (`hostKey` → conn): the detached
 /// agents are read on each of them.
 const hosts = new Map([["", null]]);
 /// Lands running, by `hostKey|workspace root`: one at a time per workspace.
@@ -59,7 +58,7 @@ export async function landWorkspace(path, conn, { auto = false, claude = true } 
   }
 }
 
-/// The Sessions view's latest cards (agentSessionsUi.js load): land the
+/// The agent read's latest session cards (shellAgents.js): land the
 /// workspaces whose agent just went idle.
 export function noteSessionCards(cards) {
   for (const c of cards ?? []) if (c.hostKey && c.conn) hosts.set(c.hostKey, c.conn);

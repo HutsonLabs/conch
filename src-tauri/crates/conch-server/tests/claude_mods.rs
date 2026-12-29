@@ -43,6 +43,10 @@ impl Host {
         let claude = bin.join("claude");
         std::fs::write(&claude, FAKE_CLAUDE).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The mods need kit on the host.
+        let kit = home.path().join(".config/devkit");
+        std::fs::create_dir_all(&kit).unwrap();
+        std::fs::write(kit.join("installed.json"), r#"{"profiles": ["generic"]}"#).unwrap();
         home.set_env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
         home.unset_env("CONCH_SERVER_CLAUDE_MODS");
         Host { home }

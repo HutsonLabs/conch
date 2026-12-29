@@ -265,21 +265,14 @@ describe.skipIf(!ready)("remote servers", () => {
         root: APP,
         snapshot: { error: "fatal: not a git repository (or any of the parent directories): .git" },
       });
-      await ui.page.waitForSelector('#git-toggle[aria-disabled="true"]');
-      // Back on the files, with no banner, and the tab stays inert.
+      // Just the files, with no tabs and no banner.
+      await ui.page.waitForFunction(() => document.getElementById("sidebar").dataset.tabs === "1");
       expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
       expect(await ui.page.locator("#git-banner").isHidden()).toBe(true);
-      await tab.hover();
-      const tip = tab.locator(".hut-tip");
-      await ui.page.waitForFunction(() =>
-        getComputedStyle(document.querySelector("#git-toggle .hut-tip")).opacity === "1");
-      expect(await tip.textContent()).toContain("git init");
-      await tab.click({ force: true }); // aria-disabled: Playwright won't click it otherwise
-      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
-      // A repo again (git init ran): the tab comes back.
+      expect(await tab.isVisible()).toBe(false);
+      // A repo again (git init ran): the tabs come back.
       ui.backend.emit("git://status", { root: APP, snapshot: { branch: "main", entries: [] } });
-      await ui.page.waitForSelector('#git-toggle[aria-disabled="false"]');
-      expect(await tip.isHidden()).toBe(true);
+      await ui.page.waitForSelector("#git-toggle", { state: "visible" });
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

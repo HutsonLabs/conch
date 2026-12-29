@@ -213,7 +213,7 @@ per tab and the place the app reopens on.
   asks first: "Close “<name>”?", saying it ends the shell (and the agent
   running in it, whether that agent is waiting or working, and that another
   device started it) and closes its tab, on every device. It ends the holder
-  as the desktop's Sessions view does, or a plain shell by closing its tab.
+  as the desktop's Shell sessions panel does, or a plain shell by closing its tab.
   A project's ⋯ › Close all sessions ends them all behind one question. The
   last one closes like any other: a project can stand without a terminal,
   and the phone starts one only when you ask (New shell, New agent, or

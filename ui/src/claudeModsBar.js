@@ -556,7 +556,7 @@ const BODY = {
       const gh = div("gh");
       gh.append(el("span", null, `Detached to ${agent.id}`), el("span", "who", agent.status));
       g.append(gh, el("p", null, agent.last || agent.label || ""),
-        acts(btn("End this session", "act", { mod: "conch-detach", op: "end", primary: true }, "end"), btn("Open in Sessions", "sessions")));
+        acts(btn("End this session", "act", { mod: "conch-detach", op: "end", primary: true }, "end")));
       g.querySelector('[data-op="end"]').title = "The agent has the work: end it here, so the two don't both do it";
       box.appendChild(g);
     }
@@ -1027,10 +1027,6 @@ async function act(b) {
     return void openChange(target, { diff: a === "diff", created: b.dataset.kind === "C", conn: v.conn }).catch((e) => toast(`${e}`, "err"));
   }
   if (a === "settings") return void import("./settingsModal.js").then((m) => m.openSettings("claudeMods"));
-  if (a === "sessions") {
-    if (document.body.dataset.files !== "on") $("files-toggle")?.click();
-    return void $("sessions-view")?.click();
-  }
   const mod = b.dataset.mod;
   if (a === "say") return void sayTo(v, mod, target);
   if (a === "stop") return void stopAgent(v, mod, target);

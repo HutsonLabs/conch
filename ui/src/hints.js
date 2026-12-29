@@ -1,8 +1,7 @@
 // Contextual hints: one line, shown where and when it is useful, instead of
 // a tour nobody finishes or a cheat sheet nobody opens. The editor's (HINTS,
 // below) were first; the app's own surfaces have a few too (PLACE_HINTS: the
-// project menu, the Sessions view), held to the same policy and the same
-// persisted counts.
+// project menu), held to the same policy and the same persisted counts.
 //
 // Why this shape. Onboarding tutorials interrupt and are forgotten;
 // contextual help works when it appears at the moment the feature would have
@@ -134,12 +133,10 @@ function pick(registry, ctx, seen, now) {
 
 // --- The app's surfaces ----------------------------------------------------
 // The anchored-project model is the thing a newcomer has not seen before
-// (PRODUCT.md, Users), and two of its doors are easy to miss: the project's
+// (PRODUCT.md, Users), and one of its doors is easy to miss: the project's
 // own menu (a right-click on its chip, which holds what its agent knows and
-// its shells), and the sidebar's Sessions view, where every agent shows.
-// Each is said once where it applies — the project menu as it opens, the
-// Sessions line when an agent first runs with the view out of sight — and
-// shares the editor's budget: one hint per five minutes across all of them.
+// its shells). It is said once where it applies, as the project menu opens,
+// and shares the editor's budget: one hint per five minutes across all of them.
 
 export const PLACE_HINTS = [
   {
@@ -148,13 +145,6 @@ export const PLACE_HINTS = [
     text: "Right-click a project for its menu: what its agent knows, its shells, Claude trust. ⌥↑ ⌥↓ reorder.",
     // The menu open with a project in it to right-click.
     when: (c) => (c.projects ?? 0) >= 1,
-  },
-  {
-    id: "sessions-view",
-    place: "agents",
-    text: "Every agent shows in the sidebar's Sessions view: working, waiting on you, finished.",
-    // An agent running in a shell of this window, and the view not on screen.
-    when: (c) => (c.agents ?? 0) >= 1 && !c.sessionsVisible,
   },
 ];
 

@@ -1969,7 +1969,7 @@ mod tests {
         reap.0.clear();
     }
 
-    /// The Sessions view reads an agent's screen through the holder: its
+    /// The Shell sessions list reads an agent's screen through the holder: its
     /// text, nothing that attaches, sizes or writes; a pane no holder here
     /// has is None (a legacy pane's, or none).
     #[test]

@@ -3,7 +3,7 @@
 // polling delay. The fixtures are kit's own JSON shapes (kit/README.md).
 import { describe, expect, test } from "bun:test";
 import {
-  KIT_CHANGES, adoptMessage, adoptOffer, enabledAfter, installConfirm, kitActive, kitInstalled,
+  KIT_CHANGES, adoptMessage, adoptOffer, enabledAfter, installConfirm, JJ_CHANGE, jjLine, kitActive, kitInstalled,
   kitToggleIntent, kitToggleView, kitWorktreeBadge, opsManaged, pollDelay, rememberView, statusView,
   verifyDot, versionLine, worktreeBadge,
 } from "../src/kit.js";
@@ -115,6 +115,29 @@ describe("kitToggleView: the switch's state machine", () => {
       expect(c.body).toContain(what);
     }
     expect(KIT_CHANGES.every((x) => c.body.includes(x))).toBe(true);
+  });
+
+  test("the confirmation names jj only where it is missing", () => {
+    for (const i of [null, info(), info([], { jj: true })]) {
+      expect(installConfirm(i).body).not.toContain(JJ_CHANGE);
+      expect(installConfirm(i).confirmLabel).toBe("Install kit");
+    }
+    const c = installConfirm(info([], { jj: false }));
+    expect(c.body).toContain(JJ_CHANGE);
+    expect(c.body).toContain("jj stays");
+    expect(c.confirmLabel).toBe("Install kit and jj");
+  });
+
+  test("jj missing where kit is installed: why, and a button", () => {
+    expect(jjLine({ info: null })).toBe(null);
+    expect(jjLine({ info: info(["generic"]) })).toBe(null);
+    expect(jjLine({ info: info(["generic"], { jj: true }) })).toBe(null);
+    expect(jjLine({ info: info([], { jj: false }) })).toBe(null); // the switch installs it
+    expect(jjLine({ info: info(["ops"], { jj: false }) })).toMatchObject({ tone: "warn", button: true });
+    const failed = info(["generic"], { jj: false, jj_error: "offline" });
+    expect(jjLine({ info: failed })).toEqual({ text: "jj wasn't installed: offline", tone: "err", button: true });
+    expect(jjLine({ info: failed, error: "HTTP 403" }).text).toContain("HTTP 403");
+    expect(jjLine({ info: failed, busy: true })).toMatchObject({ text: "Installing jj…", button: false });
   });
 
   test("the version line", () => {

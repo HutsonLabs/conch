@@ -6,7 +6,7 @@
 // inline by A− · 13 pt · A+ within Settings' bounds (mobileSettingsModel.js).
 // Close session ends the shell in front, whichever device started it, and
 // asks exactly once (mobileEndSession.js): its holder through
-// shellPersist.stopSessions as the desktop's Sessions view does (Q8), a
+// shellPersist.stopSessions as the desktop's Shell sessions panel does (Q8), a
 // plain shell by closing its tab. No row approves,
 // stops or deletes an agent (noAgentControl.test.js).
 import { TERM_TEXT, clampTermText, stepTermText } from "./mobileSettingsModel.js";
@@ -71,8 +71,7 @@ export const canDetach = ({ kind, watch = null } = {}) => kind === "other" && !!
 
 const DOING = { waiting: "waiting on you", working: "working" };
 
-/// The confirmation before Close session (always asked, as the desktop's
-/// Sessions view asks: an agent's context goes with its shell).
+/// The confirmation before Close session (always asked: an agent's context goes with its shell).
 export function closePrompt({ title, agent = null, project = "", status = null, other = false }) {
   const where = project ? ` in ${project}` : "";
   const head = agent

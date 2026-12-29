@@ -5,10 +5,11 @@
 // settingsModal.js draws them.
 //
 // The state, from `claude_mods_list` and `claude_mods_set`:
-//   { claude: { installed, path, version }, dir, bundled, reload,
+//   { claude: { installed, path, version }, dir, bundled, reload, kit,
 //     mods: [{ name, title, description, defaultEnabled, enabled, installed }],
 //     agentView: { off, elsewhere }, error }
-// (`agentView` missing: an older conch-server.)
+// (`agentView` or `kit` missing: an older conch-server. `kit` false: kit, which
+// the mods need, isn't installed on that host; null when it can't tell.)
 //
 // Each host has its own: a Claude session in a pane runs on the pane's host,
 // with that host's Claude Code and its mods. Both commands take a `conn`,
@@ -73,6 +74,15 @@ export const RELOAD_NOTE = "Running Claude sessions pick this up after /reload-p
 /// In place of the status line where there is no host to ask.
 export const NO_HOST = "Connect to a server to see its Claude mods and turn them on or off.";
 
+/// The line in place of it all on a host without kit, or null. `host` is the
+/// host's name in the picker, `local` whether it is this machine, whose kit
+/// the pane can set up.
+export function needsKit(state, { host = null, local = true } = {}) {
+  if (state?.kit !== false) return null;
+  const where = !local ? host : /^this /i.test(host ?? "") ? `this${host.slice(4)}` : "this machine";
+  return { text: `The mods need kit, which isn't set up on ${where}.`, button: local };
+}
+
 /// The status line above the mods: Claude Code's version and where the mods
 /// live, or why there is nothing to switch. `tone` "warn" when it's a problem.
 /// `host` is the server's label when the pane shows one (null: this machine).
@@ -92,7 +102,7 @@ export function claudeLine(state, host = null) {
     return { text: "This build of Conch doesn't ship its Claude mods.", tone: "warn" };
   }
   const v = state.claude.version ? `Claude Code ${state.claude.version}` : "Claude Code";
-  return { text: state.dir ? `${v} · the mods are in ${state.dir}` : v, tone: null };
+  return { text: state.dir && state.kit !== false ? `${v} · the mods are in ${state.dir}` : v, tone: null };
 }
 
 /// One row per mod: its switch's state, and what the row says under the
@@ -100,7 +110,7 @@ export function claudeLine(state, host = null) {
 /// the switch in flight, `{ name, enabled }`, if any: its row shows where
 /// it is going, and every switch waits for it.
 export function modRows(state, busy = null) {
-  const usable = !!state?.claude?.installed;
+  const usable = !!state?.claude?.installed && state.kit !== false;
   return (state?.mods ?? []).map((m) => {
     const moving = busy?.name === m.name;
     const on = moving ? !!busy.enabled : !!m.enabled;
@@ -136,6 +146,6 @@ export function agentViewRow(state, busy = null) {
 /// The note under the list: the reload advice, louder once something has
 /// changed since Conch started.
 export function footer(state) {
-  if (!state?.claude?.installed) return null;
+  if (!state?.claude?.installed || state.kit === false) return null;
   return { text: RELOAD_NOTE, tone: state.reload ? "accent" : null };
 }

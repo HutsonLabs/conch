@@ -3,9 +3,10 @@
 //
 // The load-bearing property pinned here: the printed `runs` line and the
 // command the launch button executes both come out of ONE function
-// (assembleCommand) — the launch test reads the string out of the painted
-// .nag-cmd block and asserts the backend was invoked with exactly it, so a
-// divergence between preview and execution is structurally impossible.
+// (assembleCommand) — the launch tests read the string out of the painted
+// .nag-cmd block and assert that exactly it ran, in a terminal tab (the active
+// project's host) or through the backend (any other), so a divergence between
+// preview and execution is structurally impossible.
 //
 // bun has no DOM and no Tauri: a minimal stub (FakeElement + a
 // window.__TAURI__ shim installed before the module graph loads), with the
@@ -188,6 +189,8 @@ const fire = (node, type, extra = {}) => {
 let invokes = []; // [cmd, args] in call order
 let replies = {}; // cmd -> value | (args) => value
 let copied = []; // clipboard writes
+let typed = []; // lines run in a new terminal tab
+let shellsFull = false;
 let winListeners = {};
 let docListeners = {}; // document-level (the dialog's keydown rides here)
 
@@ -273,6 +276,13 @@ beforeAll(async () => {
     if (r === undefined) return Promise.resolve(null);
     return Promise.resolve(typeof r === "function" ? r(args) : r);
   });
+  mod._setTerminalForTest({
+    full: async () => shellsFull,
+    run: async (line) => {
+      typed.push(line);
+      return true;
+    },
+  });
   mod.initNewAgent();
 });
 
@@ -280,6 +290,8 @@ beforeEach(() => {
   invokes = [];
   replies = {};
   copied = [];
+  typed = [];
+  shellsFull = false;
   mod._resetForTest();
   doc.body.childNodes = [];
 });
@@ -432,12 +444,12 @@ test("claims new-agent-open (preventDefault) and opens with the mockup's copy", 
   expect(chips).toEqual(["now", "on a schedule…"]);
   expect(panel.querySelector(".fchip.active").textContent).toBe("now");
   expect(panel.querySelector(".nag-foot").textContent).toContain(
-    "the dialog is sugar over the CLI — the agent outlives this window",
+    "it runs in a new terminal tab, with the Claude side panel beside it",
   );
   expect(panel.querySelector(".nag-cancel").textContent).toBe("cancel");
   expect(launchBtn(panel).textContent).toBe("launch agent ↵");
   // The printed command opens on the defaults, labeled `runs`.
-  expect(cmdText(panel).startsWith("runs  conch agent run --cwd ")).toBe(true);
+  expect(cmdText(panel).startsWith("runs  cd ~ && claude --permission-mode ")).toBe(true);
 });
 
 test("an event carrying an agent's workspace prefills cwd, host and conn", () => {
@@ -463,7 +475,7 @@ test("the label is suggested from the prompt until the user takes the field over
   expect(labelEl(panel).value).toBe("audit seed");
   const dim = panel.querySelector(".nag-inp").querySelector(".dim");
   expect(dim.hidden).toBe(false);
-  expect(cmdText(panel)).toContain('--label "audit seed"');
+  expect(cmdText(panel)).toContain('"$(cat ~/.term-hut/prompts/audit-seed.md)"');
   // The user edits the label: the hint comes down and suggestion stops.
   labelEl(panel).value = "seed audit";
   fire(labelEl(panel), "input");
@@ -471,14 +483,14 @@ test("the label is suggested from the prompt until the user takes the field over
   p.value = "something completely different";
   fire(p, "input");
   expect(labelEl(panel).value).toBe("seed audit");
-  expect(cmdText(panel)).toContain("--prompt-file ~/.term-hut/prompts/seed-audit.md");
+  expect(cmdText(panel)).toContain('"$(cat ~/.term-hut/prompts/seed-audit.md)"');
 });
 
 test("the printed command live-updates with every field", () => {
   const { panel } = openDialog();
   pathEl(panel).value = "~/code/term.hut";
   fire(pathEl(panel), "input");
-  expect(cmdText(panel)).toContain("--cwd ~/code/term.hut");
+  expect(cmdText(panel)).toContain("cd ~/code/term.hut && ");
   // Pick a model through its chip menu.
   fire(panel.querySelector(".opt-model"), "click");
   const menu = doc.body.querySelector(".tree-menu");
@@ -505,7 +517,7 @@ test("the three chips are remembered: no pane owns them, the last launch does", 
   again.panel.querySelector(".x")?.click?.();
 });
 
-test("launch executes exactly the printed string — read back off the screen", async () => {
+test("on another host than the active project's, launch detaches exactly the printed string", async () => {
   replies.new_agent_launch = { agentId: "ag_test1", pid: 7, report: [] };
   const conn = { host: "deck.local", user: null, port: null };
   const { panel } = openDialog({ cwd: "~/w", host: "remote deck.local", conn });
@@ -513,8 +525,11 @@ test("launch executes exactly the printed string — read back off the screen", 
   p.value = "do the thing";
   fire(p, "input");
   const printed = cmdText(panel).replace(/^runs\s+/, "");
+  expect(printed.startsWith("conch agent run ")).toBe(true);
+  expect(panel.querySelector(".nag-foot").textContent).toContain("the agent outlives this window");
   fire(launchBtn(panel), "click");
   await flush();
+  expect(typed).toEqual([]);
   const launch = invokes.find(([c]) => c === "new_agent_launch");
   expect(launch).toBeTruthy();
   expect(launch[1].command).toBe(printed);
@@ -524,6 +539,52 @@ test("launch executes exactly the printed string — read back off the screen", 
   expect(launch[1].writeOnly).toBe(false);
   // The dialog is gone; the agent is not ours to babysit.
   expect(doc.body.querySelector(".nag")).toBeNull();
+});
+
+test("a tab launch writes the prompt file, then types exactly the printed line into a new tab", async () => {
+  replies.claude_path = "/Users/me/My Tools/claude";
+  const { panel } = openDialog({ cwd: "~/my app" });
+  await flush();
+  const p = promptEl(panel);
+  p.value = "- fix the seeds\n- run the tests";
+  fire(p, "input");
+  labelEl(panel).value = "seeds";
+  fire(labelEl(panel), "input");
+  const printed = cmdText(panel).replace(/^runs\s+/, "");
+  expect(printed).toContain(`cd ~/"my app" && '/Users/me/My Tools/claude' --permission-mode acceptEdits `);
+  expect(printed.endsWith(' -- "$(cat ~/.term-hut/prompts/seeds.md)"')).toBe(true);
+  fire(launchBtn(panel), "click");
+  await flush();
+  await flush();
+  // The file only, checked by the backend as the detached command for it.
+  const launches = invokes.filter(([c]) => c === "new_agent_launch");
+  expect(launches.length).toBe(1);
+  expect(launches[0][1]).toMatchObject({ prompt: p.value, promptPath: "~/.term-hut/prompts/seeds.md", writeOnly: true, conn: null });
+  expect(launches[0][1].command).toMatch(/^conch agent run --cwd ~\/"my app" --label seeds .*--prompt-file ~\/\.term-hut\/prompts\/seeds\.md$/);
+  expect(typed).toEqual([printed]);
+  // Claude Code asks about trust in the tab itself.
+  expect(invokes.map(([c]) => c)).not.toContain("claude_trust_status");
+  expect(doc.body.querySelector(".nag")).toBeNull();
+});
+
+test("no free shell, or a prompt that can't be written: nothing runs and the dialog stays", async () => {
+  shellsFull = true;
+  const { panel } = openDialog({ cwd: "~/w" });
+  const p = promptEl(panel);
+  p.value = "go";
+  fire(p, "input");
+  fire(launchBtn(panel), "click");
+  await flush();
+  expect(invokes.map(([c]) => c)).not.toContain("new_agent_launch");
+  expect(launchBtn(panel).disabled).toBe(false);
+  shellsFull = false;
+  replies.new_agent_launch = () => Promise.reject("disk full");
+  fire(launchBtn(panel), "click");
+  await flush();
+  await flush();
+  expect(typed).toEqual([]);
+  expect(doc.body.querySelector(".nag")).not.toBeNull();
+  expect(launchBtn(panel).disabled).toBe(false);
 });
 
 test("an empty prompt refuses to launch — the agent would sit idle forever", async () => {
@@ -609,25 +670,26 @@ test("run-with chips wear the composer's exact vocabularies", () => {
   expect(cmdText(panel)).toContain("--permission-mode acceptEdits");
 });
 
-test("opening the dialog asks the backend nothing", async () => {
+test("opening the dialog asks the backend only where claude is", async () => {
   // Hosts and recents come from the open workspaces, with no listing behind
   // them.
   openDialog();
   await flush();
-  expect(invokes.map(([cmd]) => cmd)).toEqual([]);
+  expect(invokes.map(([cmd]) => cmd)).toEqual(["claude_path"]);
 });
 
 // D10: Claude trust is asked where it is needed — before a background agent
 // launches (it runs headless, where an untrusted folder's hooks and settings
 // silently don't apply) — and no longer when a project is opened.
-test("launch checks Claude trust for the resolved local folder first", async () => {
+test("a scheduled run checks Claude trust for the resolved local folder first", async () => {
   replies.resolve_local_dir = "/Users/h/w";
   replies.claude_trust_status = { trusted: true, exists: true };
-  replies.new_agent_launch = { agentId: "ag_t", pid: 1, report: [] };
+  replies.new_agent_launch = { agentId: null, pid: null, report: [] };
   const { panel } = openDialog({ cwd: "~/w" });
   const p = promptEl(panel);
   p.value = "go";
   fire(p, "input");
+  fire(panel.querySelectorAll(".fchip")[1], "click");
   fire(launchBtn(panel), "click");
   await flush();
   await flush();

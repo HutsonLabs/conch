@@ -1,10 +1,11 @@
-// The demo's jj workspace: a small stack the Changes panel can really edit
-// (describe, squash, move, split, reorder, abandon, undo, redo), kept in
-// memory. demo.ts spreads `jjCommands` into its backend.
+// The demo's jj workspace: two stacked branches the Source control panel can
+// really edit (commit, amend, reword, squash, move, split, reorder, drop,
+// undo), kept in memory. demo.ts spreads `jjCommands` into its backend.
 type File = { status: string; path: string };
 type Change = {
   change: string; commit: string; description: string; parents: string[]; empty: boolean; conflict: boolean;
   immutable: boolean; divergent: boolean; current: boolean; files: File[]; moreFiles: number; conflicts: string[];
+  bookmarks: string[]; pushed: boolean;
 };
 type State = { stack: Change[]; op: string };
 
@@ -21,20 +22,19 @@ const newId = () => {
 };
 const make = (description: string, files: [string, string][] = [], more: Partial<Change> = {}): Change => ({
   change: newId(), commit: "", description, parents: [], empty: !files.length, conflict: false, immutable: false,
-  divergent: false, current: false, files: files.map(([status, path]) => ({ status, path })), moreFiles: 0, conflicts: [], ...more,
+  divergent: false, current: false, files: files.map(([status, path]) => ({ status, path })), moreFiles: 0, conflicts: [], bookmarks: [], pushed: false, ...more,
 });
 
 let state: State = {
-  op: "snapshot working copy",
+  op: "",
   stack: [
     make("", [], { current: true }),
-    make("Sidebar: the Changes panel shows the stack", [["A", "ui/src/changesPanel.js"], ["M", "ui/src/tree.js"], ["M", "ui/index.html"]]),
-    make("Rebase the parser onto the new lexer", [["M", "src-tauri/src/lib.rs"], ["M", "README.md"]], { conflict: true, conflicts: ["README.md"] }),
-    make("Tests for the land target", [["A", "ui/test/landTarget.test.js"]]),
+    make("Sidebar: show the branches of the stack", [["A", "ui/src/changesPanel.js"], ["M", "ui/src/tree.js"], ["M", "ui/index.html"]], { bookmarks: ["source-control"] }),
+    make("Rebase the parser onto the new lexer", [["M", "src-tauri/src/lib.rs"], ["M", "README.md"]], { bookmarks: ["parser-lexer"] }),
+    make("Tests for the land target", [["A", "ui/test/landTarget.test.js"]], { pushed: true }),
   ],
 };
 let past: State[] = [];
-let future: State[] = [];
 
 const link = (stack: Change[]) => stack.map((c, i) => ({
   ...c, parents: [stack[i + 1]?.change ?? BASE], empty: !c.files.length, commit: c.change,
@@ -48,7 +48,6 @@ const union = (a: File[], b: File[]) => [...a, ...b.filter((f) => !a.some((x) =>
 
 function edit(op: string, next: Change[]) {
   past.push(state);
-  future = [];
   state = { op, stack: next };
 }
 
@@ -56,11 +55,11 @@ function act(a: any): string {
   const s = state.stack.map((c) => ({ ...c, files: [...c.files] }));
   switch (a.op) {
     case "new":
-      edit("new empty commit", [make("", [], { current: true }), ...s.map((c) => ({ ...c, current: false }))]);
+      edit("Started a new commit", [make("", [], { current: true }), ...s.map((c) => ({ ...c, current: false }))]);
       return "New change";
     case "describe":
       s[at(a.change)].description = a.message;
-      edit(`describe commit ${a.change}`, s);
+      edit("Reworded a commit", s);
       return "Described";
     case "squash": {
       const i = at(a.change);
@@ -70,14 +69,14 @@ function act(a: any): string {
       s[j].description = a.message ?? (s[j].description || s[i].description);
       if (s[i].current) Object.assign(s[i], { files: [], description: "" });
       else s.splice(i, 1);
-      edit("squash commits", s);
+      edit("Squashed a commit", s);
       return "Squashed";
     }
     case "move": {
       const [from, to] = [s[at(a.change)], s[at(a.into)]];
       to.files = union(to.files, from.files.filter((f) => a.files.includes(f.path)));
       from.files = from.files.filter((f) => !a.files.includes(f.path));
-      edit("squash commits", s);
+      edit("Moved files between commits", s);
       return a.files.length === 1 ? `Moved ${a.files[0]}` : `Moved ${a.files.length} files`;
     }
     case "split": {
@@ -85,7 +84,7 @@ function act(a: any): string {
       const files = s[i].files.filter((f) => a.files.includes(f.path));
       s[i].files = s[i].files.filter((f) => !a.files.includes(f.path));
       s.splice(i + 1, 0, { ...make(a.message), files });
-      edit("split commit", s);
+      edit("Split a commit", s);
       return "Split";
     }
     case "reorder": {
@@ -93,51 +92,64 @@ function act(a: any): string {
       const j = a.dir === "up" ? i - 1 : i + 1;
       if (j < 1 || j >= s.length) throw "Refused: already at the end of the stack";
       [s[i], s[j]] = [s[j], s[i]];
-      edit("rebase commit", s);
+      edit("Moved a commit", s);
       return "Moved";
     }
     case "abandon": {
       const i = at(a.change);
       if (s[i].current) s[i] = make("", [], { current: true });
       else s.splice(i, 1);
-      edit(`abandon commit ${a.change}`, s);
+      edit("Dropped a commit", s);
       return "Abandoned";
     }
     case "absorb":
       return "Nothing changed.";
+    case "commit": {
+      const own = s[0].files.filter((f) => !a.files.length || a.files.includes(f.path));
+      const branch = s[1]?.bookmarks ?? [];
+      if (s[1]) s[1].bookmarks = [];
+      s.splice(1, 0, { ...make(a.message), files: own, bookmarks: branch });
+      s[0] = make("", s[0].files.filter((f) => !own.includes(f)).map((f) => [f.status, f.path]), { current: true });
+      edit(`Committed “${a.message.split("\n")[0]}”`, s);
+      return "Committed";
+    }
+    case "amend":
+      edit("Added edits to a commit", s);
+      return "Amended";
+    case "merge":
+      throw "Refused: the demo doesn't merge";
     case "undo": {
       const last = past.pop();
-      if (!last) throw "Error: Cannot undo root operation";
-      future.push(state);
+      if (!last) throw "Refused: Nothing to undo here yet";
+      const label = state.op;
       state = last;
-      return "Undone";
-    }
-    case "redo": {
-      const next = future.pop();
-      if (!next) throw "Error: Nothing to redo";
-      past.push(state);
-      state = next;
-      return "Redone";
+      return `Undid: ${label}`;
     }
   }
   throw `unknown op ${a.op}`;
 }
 
 /// The fields a jj workspace's snapshot adds.
-export const jjSnapshot = () => ({ vcs: "jj", access: "jj", jjOp: `${past.length}.${made}` });
+export const jjSnapshot = () => ({ vcs: "jj", access: "jj", jjReady: true, jjOp: `${past.length}.${made}` });
 
 export const jjCommands = {
   jj_changes: () => {
-    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
-    const log = [state, ...[...past].reverse()].map((s, i) => ({
-      id: `op${past.length - i}`, description: s.op, time: ago(i * 7), snapshot: s.op.startsWith("snapshot"), workspace: "default",
-    }));
+    // Each bookmark's commits run from it down to the next one.
+    const branches: any[] = [];
+    for (const c of state.stack.filter((c) => !c.current)) {
+      if (c.bookmarks[0] || !branches.length) {
+        branches.push({ name: c.bookmarks[0] ?? null, integration: false, changes: [], published: true, ahead: 0, incoming: 0, replaced: 0 });
+      }
+      branches.at(-1).changes.push(c.change);
+      if (!c.pushed) branches.at(-1).ahead++;
+    }
     return {
-      workspace: "default", base: "main", truncated: false, stack: link(state.stack), ops: log,
+      workspace: "default", base: "main", truncated: false, stack: link(state.stack), ops: [],
+      branches, under: { name: "main", incoming: 0 }, remote: "github.com",
+      undo: [state, ...[...past].reverse()].map((s) => s.op).filter(Boolean),
       workspaces: [
-        { name: "fix-parser", root: "/demo/.worktrees/fix-parser", target: "main", pending: 2, conflict: false, subject: "Parser: accept trailing commas" },
-        { name: "lexer", root: "/demo/.worktrees/lexer", target: "main", pending: 1, conflict: true, subject: "Lexer rewrite" },
-        { name: "notes", root: "/demo/.worktrees/notes", target: "main", pending: 0, conflict: false, subject: "" },
+        { name: "fix-parser", root: "/demo/.worktrees/fix-parser", target: "main", pending: 2, conflict: false, subject: "Parser: accept trailing commas", files: ["README.md"] },
+        { name: "lexer", root: "/demo/.worktrees/lexer", target: "main", pending: 1, conflict: true, subject: "Lexer rewrite", files: [] },
       ],
     };
   },
