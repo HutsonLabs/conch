@@ -1,0 +1,7 @@
+{
+  "name": "conch-quiet",
+  "version": "0.1.0",
+  "description": "While Conch's cards are open, takes the status line, the shortcut hints and the subagent rows from under the prompt; the permission mode stays",
+  "author": { "name": "Conch" },
+  "types": "./types/index.d.ts"
+}
