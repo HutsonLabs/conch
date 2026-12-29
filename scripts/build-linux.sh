@@ -23,7 +23,8 @@
 # target dirs under docker's virtiofs produce files the bundler (and later even
 # `rm`) can't touch. The cargo registry and each arch's target dir live in
 # named volumes (th-cargo-<host arch>, th-target-<arch>), so only our own
-# crates rebuild between releases.
+# crates rebuild between releases. For a native build in docker, the system
+# packages and bun are kept too, as the image conch-linux-build (deps_image).
 #
 # Signing key: TAURI_SIGNING_PRIVATE_KEY if set (the release workflow's secret on the
 # linux runners), else the login keychain's term.hut-updater-key (the private
@@ -78,9 +79,11 @@ export TAURI_SIGNING_PRIVATE_KEY
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/th-linux.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT
 
-# Shared by both arches: the system deps (as :<arch> for a cross build), bun,
-# the source copy. $1 is the deb arch, $2 the rust target ("" = native).
-COMMON='
+RUST_IMAGE=rust:1.99.1-bookworm
+
+# The system deps (as :<arch> for a cross build) and bun, on $RUST_IMAGE. $1 is
+# the deb arch, $2 the rust target ("" = native).
+DEPS='
   set -e
   ARCH=$1 TARGET=$2
   apt-get update -qq >/dev/null
@@ -105,8 +108,40 @@ COMMON='
   # bun, pinned, from the npm registry: bun.sh/install fetches GitHub release
   # assets, which have failed the amd64 build with a 504.
   case "$(uname -m)" in x86_64) BP=bun-linux-x64 ;; *) BP=bun-linux-aarch64 ;; esac
-  curl -fsSL --retry 3 "https://registry.npmjs.org/@oven/$BP/-/$BP-$BUN_VERSION.tgz" | tar -xzf - -C /tmp
+  curl -fsSL --connect-timeout 10 --retry 5 --retry-all-errors -o /tmp/bun.tgz "https://registry.npmjs.org/@oven/$BP/-/$BP-$BUN_VERSION.tgz"
+  tar -xzf /tmp/bun.tgz -C /tmp
   install -m 755 /tmp/package/bin/bun /usr/local/bin/bun
+  touch /etc/conch-linux-build
+'
+
+# $RUST_IMAGE with DEPS in it, made when this engine has none for this week and
+# this recipe; prints its name. Installing them for each release took the
+# linux-amd64 runner, whose disk is slow, about 3 of its 15 minutes. Weekly, so
+# they keep up with Debian; older ones are removed.
+deps_image() { # <deb arch>
+  local ctx="$OUT/deps" tag img net=()
+  mkdir -p "$ctx"
+  printf '%s' "$DEPS" > "$ctx/deps.sh"
+  printf 'FROM %s\nCOPY deps.sh /tmp/deps.sh\nRUN BUN_VERSION=%s bash /tmp/deps.sh %s "" && rm -rf /var/lib/apt/lists/* /tmp/deps.sh /tmp/bun.tgz /tmp/package\n' \
+    "$RUST_IMAGE" "$BUN_VERSION" "$1" > "$ctx/Dockerfile"
+  tag="$(date -u +%G%V)-$(cat "$ctx/Dockerfile" "$ctx/deps.sh" | sha256sum | cut -c1-12)"
+  img="conch-linux-build:$tag"
+  if ! docker image inspect "$img" >/dev/null 2>&1; then
+    echo "==> building $img" >&2
+    [[ -z "${SPACES_JOB_NETWORK:-}" ]] || net=(--network "$SPACES_JOB_NETWORK")
+    docker build ${net[@]+"${net[@]}"} --platform "linux/$1" -t "$img" "$ctx" >&2 || return 1
+    docker image ls --format '{{.Repository}}:{{.Tag}}' conch-linux-build | grep -vxF "$img" \
+      | xargs -r docker image rm >&2 || true
+  fi
+  rm -rf "$ctx"
+  echo "$img"
+}
+
+# The build itself, after DEPS in the same shell when the image has none: the
+# source copy, kit, the packages, their checks. $1 and $2 as for DEPS.
+COMMON='
+  set -e
+  ARCH=$1 TARGET=$2
   mkdir /build
   cd /work
   tar --exclude=src-tauri/target --exclude=src-tauri/target-linux --exclude=releases \
@@ -158,15 +193,20 @@ COMMON='
 '
 
 build() { # <deb arch> <rpm arch> <rust target, "" = native>
-  local arch="$1" rpm_arch="$2" target="$3"
+  local arch="$1" rpm_arch="$2" target="$3" image="$RUST_IMAGE"
   echo "==> linux $arch: building ($(date +%T))"
+  if [[ -z "$target" && "${ENGINE[0]}" == docker ]]; then
+    image="$(deps_image "$arch")" || { echo "==> linux $arch: no deps image; installing them in the build" >&2; image="$RUST_IMAGE"; }
+  fi
   # Stale bundles in the cached target dir must not be staged as this
   # version's: clear the bundle dirs before building.
   "${ENGINE[@]}" --rm --platform "linux/$HOST" \
     -e TAURI_SIGNING_PRIVATE_KEY -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD= -e CI=true -e BUN_VERSION="$BUN_VERSION" \
     -v "$ROOT":/work:ro -v "$OUT":/out \
     -v "th-cargo-$HOST":/usr/local/cargo/registry -v "th-target-$arch":/target \
-    rust:1.99.1-bookworm bash -c 'rm -rf /target/release/bundle /target/*/release/bundle; '"$COMMON" _ "$arch" "$target"
+    "$image" bash -c 'rm -rf /target/release/bundle /target/*/release/bundle
+      [ -e /etc/conch-linux-build ] || { '"$DEPS"'
+      }'"$COMMON" _ "$arch" "$target"
   # tauri names the files after productName (Conch_<v>_<arch>.deb,
   # Conch-<v>-1.<arch>.rpm); they are staged lowercase, as the package is.
   local deb="Conch_${VERSION}_${arch}.deb" rpm="Conch-${VERSION}-1.${rpm_arch}.rpm"

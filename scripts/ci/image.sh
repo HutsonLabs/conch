@@ -88,22 +88,36 @@ case "${1:-}" in
     [[ "$ARCH" == amd64 || "$ARCH" == arm64 ]] || err "arch '$ARCH' is not amd64 or arm64"
     [[ -f "$DOCKER_CONFIG/config.json" ]] || err "no registry credentials: run scripts/ci/image.sh login first"
     docker buildx version
-    # A push by digest needs a docker-container builder; its own per run and
-    # arch, removed on the way out. Host network: containers on the engine's
-    # own network resolve this instance through public DNS (as Tesser's).
-    BUILDER="conch-image-${GITHUB_RUN_ID:-$$}-$ARCH"
-    docker buildx create --name "$BUILDER" --driver docker-container --driver-opt network=host --bootstrap >/dev/null
-    trap 'docker buildx rm "$BUILDER" >/dev/null 2>&1 || true' EXIT
+    # A push by digest needs a docker-container builder. One per arch, kept on the runner between builds,
+    # so a release makes only the layers that hold Conch: the rest took the amd64 runner's slow disk
+    # minutes each time. $DOCKER_CONFIG, where buildx lists its builders, is the job's own; `create` with
+    # the same name takes up the container and cache that are there. Host network: containers on the
+    # engine's own network resolve this instance through public DNS (as Tesser's).
+    BUILDER="conch-image-$ARCH"
+    builder() {
+      docker buildx inspect "$BUILDER" >/dev/null 2>&1 \
+        || docker buildx create --name "$BUILDER" --driver docker-container --driver-opt network=host >/dev/null
+      docker buildx inspect --bootstrap "$BUILDER" >/dev/null
+    }
+    builder || { echo "::warning::builder $BUILDER doesn't start; making it again"; docker buildx rm "$BUILDER" || true; builder; }
     META="$(mktemp)"
     names="$(images | paste -sd, -)"
-    docker buildx build --builder "$BUILDER" --network host \
-      --platform "linux/$ARCH" \
-      --build-arg VERSION="$VERSION" \
-      --label "org.opencontainers.image.version=$VERSION" \
-      --provenance=false --sbom=false \
-      --metadata-file "$META" \
-      --output "type=image,\"name=$names\",push-by-digest=true,name-canonical=true,push=true" \
-      "$ROOT/docker"
+    # Up to three times: a failed download or push costs only its own step, as the layers before it are kept.
+    for try in 1 2 3; do
+      docker buildx build --builder "$BUILDER" --network host \
+        --platform "linux/$ARCH" \
+        --build-arg VERSION="$VERSION" \
+        --build-arg TOOLS_DATE="$(date -u +%F)" \
+        --label "org.opencontainers.image.version=$VERSION" \
+        --provenance=false --sbom=false \
+        --metadata-file "$META" \
+        --output "type=image,\"name=$names\",push-by-digest=true,name-canonical=true,push=true" \
+        "$ROOT/docker" && break
+      [[ $try -lt 3 ]] || err "linux/$ARCH didn't build in $try tries"
+      echo "::warning::linux/$ARCH: try $try failed; trying again in $((try * 15)) s"
+      sleep $((try * 15))
+    done
+    docker buildx prune --builder "$BUILDER" -f --max-used-space 8gb >/dev/null || echo "::warning::couldn't trim $BUILDER's cache"
     DIGEST="$(jq -r '."containerimage.digest" // empty' "$META")"
     [[ "$DIGEST" == sha256:* ]] || err "buildx reported no digest for linux/$ARCH"
     [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"

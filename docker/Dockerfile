@@ -29,9 +29,6 @@ LABEL org.opencontainers.image.title="Conch" \
       org.opencontainers.image.vendor="Hutson Labs" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
-# The release ID to install, e.g. 261218.1530.42 (no leading v).
-ARG VERSION
-RUN test -n "$VERSION" || { echo "--build-arg VERSION=<release ID> is required" >&2; exit 1; }
 # The platform's arch, set by buildx (amd64 or arm64): the deb names' arch too.
 # No default: BuildKit's platform value doesn't override a declared default,
 # so `ARG TARGETARCH=amd64` made the arm64 image fetch the amd64 deb. Each RUN
@@ -49,17 +46,28 @@ ARG JJ_VERSION=0.48.0
 # glibc, so this costs nothing and needs no `locales` package.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-# Fetched with curl rather than ADD, so a VERSION from before the rename can
-# fall back to the deb's old name. curl itself comes from the base image's
-# apt first.
-RUN apt-get update -qq \
-    && apt-get install -y -qq --no-install-recommends ca-certificates curl \
-    && arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
-    && base="https://hutsonlabs.com/conch/releases/download/v${VERSION}" \
-    && { curl -fsSL -o /tmp/conch.deb "$base/conch_${VERSION}_${arch}.deb" \
-         || curl -fsSL -o /tmp/conch.deb "$base/term.hut_${VERSION}_${arch}.deb"; } \
+# How the build downloads (docker/fetch): give up on a hung connection soon and retry. ARGs, so they reach
+# every RUN and stay out of the image; a RUN that downloads mounts the directory.
+ARG CURL_HOME=/run/fetch
+ARG APT_CONFIG=/run/fetch/apt.conf
+
+# Everything down to "Conch itself" is the same for every release, so a builder that is kept
+# (scripts/ci/image.sh) makes it once. TOOLS_DATE is the day, passed by image.sh: a new one makes it
+# again, with that day's packages and tools.
+ARG TOOLS_DATE=
+
+# The first line is what Conch's deb depends on, here so that installing it below downloads nothing else.
+#
+# tmux is the multiplexer src/shells.rs promotes to (Tier 3a): with it on
+# PATH, shells survive a page reload and an app restart instead of being
+# respawned from a scrollback snapshot. Discovered, never required, so a
+# failure here would be silent at runtime — hence the explicit version check
+# (3.2 is the floor shells.rs enforces).
+RUN --mount=type=bind,source=fetch,target=/run/fetch \
+    apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
-        /tmp/conch.deb xvfb ca-certificates zsh curl unzip git \
+        libwebkit2gtk-4.1-0 libgtk-3-0 \
+        xvfb ca-certificates zsh curl unzip git tmux \
         # The shell in the browser is a real working shell, so it gets the
         # tools you'd reach for in one. Everything here is in trixie — no
         # Homebrew: on Linux that means Linuxbrew (~1.5GB and a build
@@ -69,28 +77,30 @@ RUN apt-get update -qq \
         procps openssh-client \
         # zsh completion/highlighting, sourced by /etc/zsh/zshrc below.
         zsh-autosuggestions zsh-syntax-highlighting \
-    && rm -rf /var/lib/apt/lists/* /tmp/conch.deb \
+    && rm -rf /var/lib/apt/lists/* \
     # Debian renames both of these around existing binaries; the names people
     # (and their muscle memory) actually type are the upstream ones.
     && ln -s /usr/bin/fdfind /usr/local/bin/fd \
     && ln -s /usr/bin/batcat /usr/local/bin/bat \
-    && if command -v conch >/dev/null; then conch install-cli; else term-hut install-cli; fi
+    && tmux -V | grep -Eq 'tmux (3\.[2-9]|[4-9]|next)'
 
 # delta (the git pager): upstream's own deb, for its version. Fetched with curl rather than
 # ADD, which can't run the shell that resolves the arch.
-RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+RUN --mount=type=bind,source=fetch,target=/run/fetch \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && curl -fsSL -o /tmp/git-delta.deb \
         "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${arch}.deb" \
-    && apt-get update -qq \
-    && apt-get install -y -qq --no-install-recommends /tmp/git-delta.deb \
-    && rm -rf /var/lib/apt/lists/* /tmp/git-delta.deb \
+    && dpkg -i /tmp/git-delta.deb \
+    && rm /tmp/git-delta.deb \
     && delta --version
 
 # jj: worktrees Conch makes are jj workspaces. One static binary per arch.
-RUN set -eux; \
+RUN --mount=type=bind,source=fetch,target=/run/fetch \
+    set -eux; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in amd64) cpu=x86_64 ;; arm64) cpu=aarch64 ;; esac; \
-    curl -fsSL "https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/jj-v${JJ_VERSION}-${cpu}-unknown-linux-musl.tar.gz" \
-      | tar -xz -C /usr/local/bin ./jj; \
+    curl -fsSL -o /tmp/jj.tgz "https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/jj-v${JJ_VERSION}-${cpu}-unknown-linux-musl.tar.gz"; \
+    tar -xzf /tmp/jj.tgz -C /usr/local/bin ./jj; \
+    rm /tmp/jj.tgz; \
     jj --version
 
 # Baked tooling, all root-owned outside /home/hut so a bind-mounted home
@@ -104,25 +114,20 @@ RUN set -eux; \
 # - claude code: native installer (the npm package needs node); installed
 #   under /opt/claude and symlinked, so self-update is disabled below.
 ENV BUN_INSTALL=/usr/local
-RUN curl -fsSL https://bun.sh/install | bash \
-    && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
+# Each installer is saved before it runs: a pipe would run what a dropped download got, then its retry.
+RUN --mount=type=bind,source=fetch,target=/run/fetch \
+    curl -fsSL -o /tmp/bun.sh https://bun.sh/install \
+    && curl -fsSL -o /tmp/uv.sh https://astral.sh/uv/install.sh \
+    && curl -fsSL -o /tmp/claude.sh https://claude.ai/install.sh \
+    && bash /tmp/bun.sh \
+    && UV_INSTALL_DIR=/usr/local/bin sh /tmp/uv.sh \
     && UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install pyright \
     && mkdir -p /opt/claude \
-    && HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' \
+    && HOME=/opt/claude bash /tmp/claude.sh \
+    && rm /tmp/bun.sh /tmp/uv.sh /tmp/claude.sh \
     && ln -s /opt/claude/.local/bin/claude /usr/local/bin/claude \
     && chmod -R a+rX /opt/claude /opt/uv-tools
 ENV DISABLE_AUTOUPDATER=1
-
-# tmux — the multiplexer src/shells.rs promotes to (Tier 3a): with it on
-# PATH, shells survive a page reload and an app restart instead of being
-# respawned from a scrollback snapshot. Discovered, never required, so a
-# failure here would be silent at runtime — hence the explicit version check
-# (3.2 is the floor shells.rs enforces).
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends tmux; \
-    rm -rf /var/lib/apt/lists/*; \
-    tmux -V | grep -Eq 'tmux (3\.[2-9]|[4-9]|next)'
 
 # --- Fonts -------------------------------------------------------------------
 #
@@ -146,7 +151,8 @@ RUN set -eux; \
 #   box.
 ENV HUT_WEBFONTS_DIR=/usr/local/share/conch/webfonts
 COPY fonts/ ${HUT_WEBFONTS_DIR}/
-RUN set -eux; \
+RUN --mount=type=bind,source=fetch,target=/run/fetch \
+    set -eux; \
     tmp="$(mktemp -d)"; \
     curl -fsSL -o "$tmp/maple.zip" \
       "https://github.com/subframe7536/maple-font/releases/download/${MAPLE_VERSION}/MapleMono-NF.zip"; \
@@ -194,6 +200,27 @@ RUN printf '%b\n' \
 # pre-exist: non-root Xvfb can't create it (it survives on the abstract
 # socket, but logs an ERROR line on every boot).
 RUN useradd -m -s /bin/zsh hut && install -d -m 1777 /tmp/.X11-unix
+
+# --- Conch itself ------------------------------------------------------------
+#
+# The only downloads a release makes: nothing that costs time goes below here,
+# and nothing above may read VERSION.
+# The release ID to install, e.g. 261218.1530.42 (no leading v).
+ARG VERSION
+RUN test -n "$VERSION" || { echo "--build-arg VERSION=<release ID> is required" >&2; exit 1; }
+# Fetched with curl rather than ADD, so a VERSION from before the rename can
+# fall back to the deb's old name. A deb that depends on more than the packages
+# above gets it from apt.
+RUN --mount=type=bind,source=fetch,target=/run/fetch \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && base="https://hutsonlabs.com/conch/releases/download/v${VERSION}" \
+    && { curl -fsSL -o /tmp/conch.deb "$base/conch_${VERSION}_${arch}.deb" \
+         || curl -fsSL -o /tmp/conch.deb "$base/term.hut_${VERSION}_${arch}.deb"; } \
+    && { apt-get install -y -qq --no-install-recommends /tmp/conch.deb \
+         || { apt-get update -qq && apt-get install -y -qq --no-install-recommends /tmp/conch.deb; }; } \
+    && rm -rf /var/lib/apt/lists/* /tmp/conch.deb \
+    && if command -v conch >/dev/null; then conch install-cli; else term-hut install-cli; fi
+
 USER hut
 WORKDIR /home/hut
 # pty_spawn reads $SHELL (falling back to /bin/zsh), and docker sets no SHELL.
