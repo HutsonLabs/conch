@@ -8,13 +8,16 @@
 // when the snapshot's op token (`jjOp`) moved: `@`'s files come from the
 // snapshot itself, so an edited file repaints without a jj process.
 //
-// A description being typed or a file being dragged holds repaints back, so
-// an agent working in the same repo can't take the field away.
+// `@`'s description is the commit card's field (#jj-describe, index.html),
+// which no repaint touches while it is being typed in; finishing the change
+// is the card's round button. Another change's description being typed, or a
+// file being dragged, holds repaints back, so an agent working in the same
+// repo can't take the field away.
 import { invoke } from "./tauri.js";
 import { el } from "./dom.js";
-import { showMenu, showMenuBelow } from "./menu.js";
+import { showMenu } from "./menu.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
-import { asDialog } from "./a11y.js";
+import { asButton, asDialog } from "./a11y.js";
 import { relDate } from "./gitFormat.js";
 import { landWorkspace } from "./autoLandUi.js";
 import { connKey } from "./anchors.js";
@@ -30,7 +33,8 @@ const OPS_SHOWN = 8;
 
 /// `ctx`: `root()`, `conn()`, `entries()` (the live status), `poke()`,
 /// `showLive(path)` (a working-copy file's diff), `openDiff(title, text)`,
-/// `filter()` (the view's filter), `discard(path, status)`, `copy(text)`, `icon(name, isDir)`.
+/// `filter()` (the view's filter), `discard(path, status)`, `copy(text)`, `icon(name, isDir)`,
+/// `section(label, open, onToggle)` (the view's collapsible header).
 export function createChangesPanel(ctx) {
   const host = el("div", "jjc");
   let data = null; // jj_changes' last answer, for `key`
@@ -40,7 +44,7 @@ export function createChangesPanel(ctx) {
   let seq = 0;
   let busy = false;
   let held = false; // a repaint waits for the field or the drag to end
-  let editing = null; // the change whose description is a field, besides @
+  let editing = null; // the change whose description is a field in its row (never @)
   let dragging = false;
   let opsOpen = false;
   let lanesOpen = true;
@@ -63,6 +67,7 @@ export function createChangesPanel(ctx) {
       editing = null;
       held = false;
       expanded.clear();
+      leave();
     }
     paint();
     if (!data || opToken == null || opToken !== op) load(opToken);
@@ -77,6 +82,7 @@ export function createChangesPanel(ctx) {
       data = next;
       op = opToken;
       error = null;
+      finished = null;
     } catch (e) {
       if (mine !== seq || k !== key) return;
       error = String(e);
@@ -92,9 +98,10 @@ export function createChangesPanel(ctx) {
     if (busy) return null;
     const path = ctx.root();
     const conn = ctx.conn();
-    busy = true;
+    busy = true; // before the wait: a second click must not queue another edit
     host.classList.add("busy");
     try {
+      await saving; // a description on its way in goes first
       const said = await run(path, conn, action);
       if (said != null && !quiet) toast(said, "ok");
       return said;
@@ -126,6 +133,111 @@ export function createChangesPanel(ctx) {
 
   const undo = () => act({ op: "undo" });
   const redo = () => act({ op: "redo" });
+
+  /// Start an empty change on top; what's typed in the card is kept first.
+  async function newChange() {
+    if (busy || !(await saveCard())) return false;
+    const was = data?.stack.find((c) => c.current)?.change ?? null;
+    if ((await act({ op: "new" }, { quiet: true })) == null) return false;
+    // Until the stack is read again, `was` is still its `@`.
+    finished = was;
+    card = null;
+    msg.value = "";
+    paintCard();
+    return true;
+  }
+
+  // --- the card: the working copy's description -----------------------------------------
+
+  const msg = document.getElementById("jj-describe");
+  const finishBtn = document.getElementById("jj-finish");
+  let card = null; // what the field was filled from: {key, path, conn, change, description}
+  let finished = null; // the change just finished, while `data` still calls it `@`
+  let saving = Promise.resolve(true); // the save under way; false when it failed
+
+  const cardDirty = () => !!card && msg.value.trim() !== card.description.trim();
+
+  /// Fill the field from `@`, unless it holds words that aren't saved yet.
+  function syncCard() {
+    const all = stack();
+    const c = all.find((x) => x.current);
+    if (c && c.change !== finished) {
+      const same = card?.key === key && card.change === c.change;
+      const typing = document.activeElement === msg;
+      const keep = same ? typing || cardDirty() : card ? typing && cardDirty() : !!msg.value.trim();
+      if (!keep || !card) {
+        card = { key, path: ctx.root(), conn: ctx.conn(), change: c.change, description: c.description };
+        if (!keep) msg.value = c.description;
+      }
+      msg.disabled = !changeCan(all, all.indexOf(c)).describe;
+    } else if (!data) {
+      msg.disabled = true;
+    }
+    paintCard();
+  }
+
+  function paintCard() {
+    finishBtn.disabled = msg.disabled || !msg.value.trim();
+  }
+
+  /// Save the field to the change it was filled from. False when that failed;
+  /// the words stay in the field.
+  function saveCard() {
+    if (!cardDirty()) return saving;
+    const to = card;
+    const message = msg.value.trim();
+    const before = to.description;
+    to.description = message; // so a second blur doesn't save it twice
+    const mine = saving.then(async () => {
+      try {
+        await invoke("jj_change", { path: to.path, action: { op: "describe", change: to.change, message }, conn: to.conn });
+      } catch (e) {
+        to.description = before;
+        toast(e, "err");
+        return false;
+      }
+      const row = to.key === key && data?.stack.find((x) => x.change === to.change);
+      if (row) row.description = message;
+      ctx.poke();
+      if (to.key === key && !busy) load(undefined);
+      return true;
+    });
+    saving = mine;
+    // Only the edits waiting on a failed save are held up by it.
+    mine.then(() => { if (saving === mine) saving = Promise.resolve(true); });
+    return mine;
+  }
+
+  /// The project is going away: keep what was typed for it.
+  function leave() {
+    saveCard();
+    card = null;
+    finished = null;
+    msg.value = "";
+    msg.disabled = true;
+    paintCard();
+  }
+
+  async function finish() {
+    if (!finishBtn.disabled) await newChange();
+  }
+
+  msg.addEventListener("input", paintCard);
+  msg.addEventListener("blur", () => saveCard());
+  msg.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      finish();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      if (card) msg.value = card.description;
+      msg.blur();
+      paintCard();
+    }
+  });
+  finishBtn.addEventListener("click", finish);
+  document.getElementById("jj-undo").addEventListener("click", undo);
 
   async function squashInto(from, into) {
     const both = squashMessage(from, into);
@@ -201,6 +313,8 @@ export function createChangesPanel(ctx) {
     ]);
   }
 
+  const canDiscard = (c, f) => c.current && !f.conflicted;
+
   function fileMenu(ev, c, f) {
     const to = targetsFor(stack(), c.change);
     ev.preventDefault();
@@ -208,7 +322,7 @@ export function createChangesPanel(ctx) {
     showMenu(ev.clientX, ev.clientY, [
       { label: "Show diff", run: () => showFile(c, f) },
       ...(c.immutable || c.divergent || !to.length ? [] : ["-", ...to.map((t) => ({ label: `Move to ${menuLabel(t)}`, run: () => move(c, t, [f.path]) }))]),
-      ...(c.current && !f.conflicted ? ["-", { label: "Discard changes…", danger: true, run: () => ctx.discard(f.path, f.status) }] : []),
+      ...(canDiscard(c, f) ? ["-", { label: "Discard changes…", danger: true, run: () => ctx.discard(f.path, f.status) }] : []),
     ]);
   }
 
@@ -231,6 +345,7 @@ export function createChangesPanel(ctx) {
   const typing = () => host.contains(document.activeElement) && document.activeElement.matches("textarea");
 
   function paint() {
+    syncCard();
     if (typing() || dragging) {
       held = true;
       return;
@@ -244,7 +359,7 @@ export function createChangesPanel(ctx) {
       return;
     }
     const all = stack();
-    host.append(toolbar(all));
+    host.append(el("div", "git-section", "Stack"));
     if (error) host.append(el("div", "jjc-err", error));
     const list = el("div", "jjc-stack");
     list.setAttribute("role", "list");
@@ -252,9 +367,10 @@ export function createChangesPanel(ctx) {
     const rows = filterStack(all, q, filterMatch);
     for (const { c, i } of rows) list.append(changeRow(c, i, all, !!q));
     if (!rows.length) list.append(el("div", "git-empty", "No matching changes"));
-    host.append(list, baseRow(all));
-    if (data.workspaces?.length) lanes(data.workspaces);
-    ops(data.ops ?? []);
+    host.append(list);
+    if (!q) host.append(baseRow(all));
+    lanes(data.workspaces ?? [], q);
+    ops(data.ops ?? [], q);
     if (host.parentElement) host.parentElement.scrollTop = scroll;
     if (focus) host.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }
@@ -274,30 +390,16 @@ export function createChangesPanel(ctx) {
     return b;
   }
 
-  function toolbar(all) {
-    const bar = el("div", "jjc-bar");
-    const at = all.findIndex((c) => c.current);
-    const absorb = button("jjc-btn", "Absorb", "absorb", () => act({ op: "absorb", change: all[at].change }),
-      "Move each edit in the working copy into the change that last touched those lines");
-    absorb.disabled = at < 0 || !changeCan(all, at).absorb;
-    bar.append(
-      button("jjc-btn primary", "New change", "new", () => act({ op: "new" }, { quiet: true }), "Finish this change and start an empty one on top"),
-      absorb,
-      el("span", "sp"),
-      button("jjc-btn", "Undo", "undo", undo, "Undo the last jj operation"),
-      button("jjc-btn", "Redo", "redo", redo, "Redo what Undo took back"),
-    );
-    return bar;
-  }
+  const isOpen = (c) => c.current || expanded.has(c.change);
 
   function changeRow(c, i, all, filtered) {
     const row = el("div", `jjc-change${c.current ? " current" : ""}${c.conflict ? " conflict" : ""}`);
     row.setAttribute("role", "listitem");
     row.dataset.change = c.change;
-    const open = c.current || filtered || expanded.has(c.change);
+    const open = isOpen(c) || filtered;
     const head = el("div", "jjc-head");
     const n = c.files.length + (c.moreFiles ?? 0);
-    const id = el("span", "jjc-id", c.change.slice(0, 4));
+    const id = el("span", "ghash", c.change.slice(0, 4));
     id.title = c.change;
     if (c.current) {
       head.append(id, el("span", "jjc-tag", "Working copy"), el("span", "sp"));
@@ -312,7 +414,7 @@ export function createChangesPanel(ctx) {
       head.append(toggle);
     }
     for (const b of changeBadges(c)) {
-      const badge = el("span", `jjc-badge ${b.kind}`, b.text);
+      const badge = el("span", `gpill ${b.kind}`, b.text);
       badge.title = b.title;
       head.append(badge);
     }
@@ -322,7 +424,7 @@ export function createChangesPanel(ctx) {
     head.append(more);
     head.addEventListener("contextmenu", (ev) => changeMenu(ev, c, i));
     row.append(head);
-    if ((c.current && changeCan(all, i).describe) || editing === c.change) row.append(field(c));
+    if (editing === c.change) row.append(field(c));
     if (open) {
       const files = el("div", "jjc-files");
       if (!n) files.append(el("div", "git-empty", c.current ? "No edits yet. Files you change show up here." : "No file changes"));
@@ -342,7 +444,7 @@ export function createChangesPanel(ctx) {
     t.spellcheck = false;
     t.dataset.focus = `d:${c.change}`;
     t.setAttribute("aria-label", `Description of ${shortId(c.change)}`);
-    const fit = () => { t.rows = Math.min(8, Math.max(c.current ? 2 : 1, t.value.split("\n").length)); };
+    const fit = () => { t.rows = Math.min(8, Math.max(1, t.value.split("\n").length)); };
     fit();
     t.addEventListener("input", fit);
     // Pinned: the save may land after the user switched projects.
@@ -384,6 +486,11 @@ export function createChangesPanel(ctx) {
   }
 
   function edit(c) {
+    if (c.current) {
+      msg.focus();
+      msg.setSelectionRange(msg.value.length, msg.value.length);
+      return;
+    }
     editing = c.change;
     paint();
     const t = host.querySelector(`[data-focus="${CSS.escape(`d:${c.change}`)}"]`);
@@ -395,11 +502,22 @@ export function createChangesPanel(ctx) {
     const isDir = f.path.endsWith("/");
     const path = isDir ? f.path.slice(0, -1) : f.path;
     const cut = path.lastIndexOf("/");
-    const row = button(`tree-item gitem jjc-file${f.status === "D" ? " gdel" : ""}`, null, `f:${c.change}:${f.path}`, () => {
+    const row = asButton(el("div", `tree-item gitem jjc-file${f.status === "D" ? " gdel" : ""}`));
+    row.dataset.focus = `f:${c.change}:${f.path}`;
+    row.title = path;
+    row.addEventListener("click", () => {
       if (!isDir) showFile(c, f);
-    }, path);
+    });
     row.append(ctx.icon(path.slice(cut + 1), isDir), el("span", "gname", path.slice(cut + 1)));
     if (cut > 0) row.append(el("span", "gpath", path.slice(0, cut)));
+    if (canDiscard(c, f)) {
+      const undoFile = button("git-act danger", "↺", `x:${f.path}`, (ev) => {
+        ev.stopPropagation();
+        ctx.discard(f.path, f.status);
+      }, "Discard changes");
+      undoFile.addEventListener("keydown", (ev) => ev.stopPropagation()); // the row is a button too
+      row.append(undoFile);
+    }
     const st = f.conflicted ? "C" : f.status;
     row.append(el("span", `gstat ${st.toLowerCase()}`, st));
     row.addEventListener("contextmenu", (ev) => fileMenu(ev, c, f));
@@ -411,7 +529,7 @@ export function createChangesPanel(ctx) {
   /// HTML drag and drop: the desktop shell keeps that one for files dropped
   /// from other apps. A touch scrolls; its long press opens the menu.
   function startDrag(down, row, c, f) {
-    if (down.button !== 0 || down.pointerType === "touch") return;
+    if (down.button !== 0 || down.pointerType === "touch" || down.target.closest(".git-act")) return;
     let ghost = null;
     let over = null;
     const ok = new Set(targetsFor(stack(), c.change).map((t) => t.change));
@@ -471,30 +589,32 @@ export function createChangesPanel(ctx) {
     return el("div", "jjc-base", text);
   }
 
-  function section(label, open, name, onToggle) {
-    const h = button("git-section jjc-sec", null, name, onToggle);
-    h.setAttribute("aria-expanded", String(open));
-    h.append(el("span", "jjc-chev"), el("span", null, label));
-    return h;
+  /// A section's header, the one Stashes and History have. Returns whether
+  /// its rows show: filtering opens it, and it isn't there without a match.
+  function section(label, open, rows, q, onToggle) {
+    if (!rows.length) return false;
+    const h = ctx.section(label, open || !!q, () => {
+      if (q) return;
+      onToggle();
+      paint();
+    });
+    h.dataset.focus = `s:${label}`;
+    host.append(h);
+    return open || !!q;
   }
 
-  function lanes(list) {
-    host.append(section("Workspaces", lanesOpen, "lanes", () => {
-      lanesOpen = !lanesOpen;
-      paint();
-    }));
-    if (!lanesOpen) return;
+  function lanes(all, q) {
+    const list = q ? all.filter((l) => filterMatch(q, l.name) || filterMatch(q, l.subject ?? "")) : all;
+    if (!section("Workspaces", lanesOpen, list, q, () => (lanesOpen = !lanesOpen))) return;
     for (const l of list) {
       const v = laneView(l);
-      const row = el("div", `jjc-lane${v.quiet ? " quiet" : ""}`);
-      const words = el("div", "jjc-lane-words");
-      const name = el("span", "jjc-lane-name", l.name);
-      name.title = l.root;
-      words.append(name, el("span", "jjc-lane-sub", l.subject && !v.quiet ? `${v.text} · ${l.subject}` : v.text));
-      row.append(words);
-      if (v.conflict) row.append(el("span", "jjc-badge conflict", "conflict"));
+      const row = el("div", `tree-item gitem jjc-lane${v.quiet ? " quiet" : ""}`);
+      row.title = [l.name, v.text, l.subject, l.root].filter(Boolean).join("\n");
+      row.append(el("span", "gname", l.name), el("span", "gpath", v.quiet ? v.text : l.subject ?? ""));
+      if (v.conflict) row.append(el("span", "gpill conflict", "conflict"));
+      if (!v.quiet) row.append(el("span", "jjc-n", String(l.pending)));
       if (v.land) {
-        const land = button("jjc-btn", "Land", `l:${l.name}`, async () => {
+        const land = button("jjc-land", "Land", `l:${l.name}`, async () => {
           land.disabled = true;
           await landWorkspace(l.root, ctx.conn());
           ctx.poke();
@@ -507,27 +627,25 @@ export function createChangesPanel(ctx) {
     }
   }
 
-  function ops(list) {
-    host.append(section("Operations", opsOpen, "ops", () => {
-      opsOpen = !opsOpen;
-      paint();
-    }));
-    if (!opsOpen) return;
-    list.slice(0, opsOpen === "all" ? undefined : OPS_SHOWN).forEach((o, i) => {
-      const row = el("div", `jjc-op${o.snapshot ? " quiet" : ""}`);
-      const text = el("span", "jjc-op-text", opText(o));
-      text.title = o.description;
-      row.append(text);
-      if (o.workspace && o.workspace !== data.workspace) row.append(el("span", "jjc-op-ws", o.workspace));
+  function ops(all, q) {
+    const list = q ? all.filter((o) => filterMatch(q, opText(o))) : all;
+    if (!section("Operations", !!opsOpen, list, q, () => (opsOpen = !opsOpen))) return;
+    for (const o of list.slice(0, opsOpen === "all" ? undefined : OPS_SHOWN)) {
+      const row = el("div", `tree-item gitem jjc-op${o.snapshot ? " quiet" : ""}`);
+      row.title = o.description;
+      row.append(el("span", "gsub", opText(o)));
+      if (o.workspace && o.workspace !== data.workspace) row.append(el("span", "gpill", o.workspace));
       row.append(el("span", "gdate", relDate(opSeconds(o))));
-      if (i === 0) row.append(button("jjc-btn", "Undo", "op-undo", undo, "Undo this operation"));
       host.append(row);
-    });
+    }
     if (opsOpen !== "all" && list.length > OPS_SHOWN) {
-      host.append(button("jjc-btn jjc-all", `Show ${list.length - OPS_SHOWN} more`, "ops-all", () => {
+      const more = asButton(el("div", "tree-item gitem git-more", `Show ${list.length - OPS_SHOWN} more…`));
+      more.dataset.focus = "ops-all";
+      more.addEventListener("click", () => {
         opsOpen = "all";
         paint();
-      }));
+      });
+      host.append(more);
     }
   }
 
@@ -535,13 +653,32 @@ export function createChangesPanel(ctx) {
     el: host,
     update,
     undo,
+    leave,
+    newChange,
     /// The rows of the view's ⋯ menu.
-    menu(ev, btn) {
-      showMenuBelow(ev, btn, [
-        { label: "New change", run: () => act({ op: "new" }, { quiet: true }) },
+    menu() {
+      const all = stack();
+      const i = all.findIndex((c) => c.current);
+      const can = i < 0 ? {} : changeCan(all, i);
+      const rest = all.filter((c) => !c.current);
+      const open = rest.length > 0 && rest.every(isOpen);
+      return [
+        { label: "New change", run: newChange },
+        { label: "Absorb into the changes below", disabled: !can.absorb, run: () => act({ op: "absorb", change: all[i].change }) },
+        { label: "Split by files…", disabled: !can.split, run: () => splitDialog(all[i]) },
+        "-",
         { label: "Undo last operation", run: undo },
         { label: "Redo", run: redo },
-      ]);
+        "-",
+        {
+          label: open ? "Collapse all" : "Expand all",
+          disabled: !rest.length,
+          run: () => {
+            for (const c of rest) open ? expanded.delete(c.change) : expanded.add(c.change);
+            paint();
+          },
+        },
+      ];
     },
   };
 }

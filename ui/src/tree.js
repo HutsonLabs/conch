@@ -28,7 +28,7 @@ import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { closeMenu, showMenu, showMenuBelow } from "./menu.js";
 import { el } from "./dom.js";
 import { toast, confirmDialog, choiceDialog, promptDialog } from "./toast.js";
-import { setPressed, asDialog } from "./a11y.js";
+import { setPressed, asButton, asDialog } from "./a11y.js";
 import { refPills, commitTitle, relDate } from "./gitFormat.js";
 import {
   snapshotMaps, bannerFor, isNotRepo, snapVcs, snapAccess, indexActions, canWrite,
@@ -238,7 +238,7 @@ const changesPanel = () => (jjPanel ??= createChangesPanel({
     await openDiffInEditor(title, text, {});
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   },
-  filter: () => (mobile ? "" : filterQuery),
+  filter: () => filterQuery,
   discard: discardEntry,
   copy: copyToClipboard,
   icon: (name, isDir) => {
@@ -246,6 +246,7 @@ const changesPanel = () => (jjPanel ??= createChangesPanel({
     setIconMarkup(icon, isDir ? folderIcon(name, false) : fileIcon(name));
     return icon;
   },
+  section: sectionToggle,
 }));
 
 const watchKey = (path, conn) => (path ? `${conn ? connKey(conn) : "local"}|${path}` : null);
@@ -308,6 +309,7 @@ function clearGitState() {
   gitVcs = "git";
   gitAccess = "legacy";
   gitOp = null;
+  jjPanel?.leave(); // saves a description still being typed
   paintIndexButtons();
   gitRootEl.textContent = "";
   setGitBanner(null, "");
@@ -608,8 +610,10 @@ function renderJjView() {
     gitRootEl.replaceChildren(panel.el, hist);
   }
   panel.update(gitOp);
+  const onHeader = hist.contains(document.activeElement);
   hist.textContent = "";
   renderHistorySection(hist);
+  if (onHeader) hist.querySelector(".git-sec-toggle")?.focus({ preventScroll: true });
 }
 
 /// Why the view is read-only, and what to do about it (changesModel.js
@@ -645,12 +649,15 @@ function accessCardEl(card) {
 }
 
 /// Show the commit box for the repo's access (CSS reads data-access: a jj
-/// workspace keeps only pull and push, a read-only repo nothing), and the
-/// index-bound buttons (stash) only where the repo has git's index.
+/// workspace's card describes the working copy, a read-only repo has none),
+/// the index-bound buttons (stash) only where the repo has git's index, and
+/// the filter bar's words for what it now acts on.
 function paintIndexButtons() {
   sidebar.dataset.access = gitAccess;
   const stashBtn = document.getElementById("git-stash");
   if (stashBtn) stashBtn.hidden = !canIndex().stash;
+  paintFilterPlaceholder();
+  repaintTreeOptions();
 }
 
 // --- Stashes section (#63) --------------------------------------------------
@@ -664,14 +671,15 @@ let stashBody = null; // rendered container, rebuilt by renderGitView
 const CHEVRON_RIGHT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" class="git-chev"><path d="M0 0h24v24H0z" fill="none" /><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m9 6l6 6l-6 6" /></svg>`;
 const CHEVRON_DOWN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" class="git-chev"><path d="M0 0h24v24H0z" fill="none" /><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 9l6 6l6-6" /></svg>`;
 
-/// Collapsible section header, shared by Stashes and History.
+/// Collapsible section header, shared by Stashes, History and the jj panel's
+/// Workspaces and Operations.
 function sectionToggle(label, open, onToggle) {
   const h = el("div", "git-section git-sec-toggle");
   const chev = el("span", "git-chev-wrap");
   chev.innerHTML = open ? CHEVRON_DOWN_SVG : CHEVRON_RIGHT_SVG;
   h.appendChild(chev);
   h.appendChild(el("span", null, label));
-  h.setAttribute("role", "button");
+  asButton(h);
   h.setAttribute("aria-expanded", open);
   h.addEventListener("click", onToggle);
   return h;
@@ -846,7 +854,11 @@ function renderHistoryInto() {
     histBody.appendChild(el("div", "git-empty", histLoading ? "loading…" : "no commits"));
     return;
   }
-  for (const c of histCommits) histBody.appendChild(commitRow(c));
+  // A jj workspace's filter covers the whole view, the loaded history too.
+  const q = gitAccess === "jj" ? filterQuery : "";
+  const rows = q ? histCommits.filter((c) => c.shortHash.startsWith(q) || filterMatch(q, c.subject)) : histCommits;
+  if (!rows.length) histBody.appendChild(el("div", "git-empty", "No matching commits"));
+  for (const c of rows) histBody.appendChild(commitRow(c));
   if (!histDone) {
     const more = el("div", "tree-item gitem git-more", "Load more…");
     more.addEventListener("click", loadMoreHistory);
@@ -862,7 +874,9 @@ function commitRow(c) {
   const sub = el("span", "gsub", c.subject);
   sub.title = `${c.subject}\n${c.author} · ${relDate(c.date)}`;
   item.appendChild(sub);
-  for (const p of refPills(c.refs)) item.appendChild(el("span", `gpill ${p.kind}`, p.label));
+  // jj has no HEAD to be on: git's is only wherever @- is.
+  const pills = refPills(c.refs).filter((p) => p.kind !== "head" || gitAccess !== "jj");
+  for (const p of pills) item.appendChild(el("span", `gpill ${p.kind}`, p.label));
   item.appendChild(el("span", "gdate", relDate(c.date)));
   item.addEventListener("click", () => openCommitDiff(c.hash));
   item.addEventListener("contextmenu", (ev) => {
@@ -2142,12 +2156,18 @@ function openTreeFilter() {
   filterInput.select();
 }
 
+/// The sidebar is on a jj workspace's Changes, whose filter, + and ⋯ are the
+/// stack's.
+const inJjView = () => sidebar.dataset.view === "git" && gitAccess === "jj";
+
 /// The field names what it filters.
 function paintFilterPlaceholder() {
   if (!filterInput) return;
-  const what = { git: "Filter changes", sessions: "Filter sessions" }[sidebar.dataset.view] ?? "Filter files";
+  const jj = inJjView();
+  const what = jj ? "Filter stack"
+    : { git: "Filter changes", sessions: "Filter sessions" }[sidebar.dataset.view] ?? "Filter files";
   filterInput.placeholder = what;
-  filterInput.setAttribute("aria-label", what);
+  filterInput.setAttribute("aria-label", jj ? "Filter the stack, workspaces, operations and history" : what);
 }
 
 function closeTreeFilter(refocus) {
@@ -2604,6 +2624,7 @@ export function initTree() {
     }
     showSessionsView(view === "sessions");
     paintFilterPlaceholder();
+    repaintTreeOptions();
     if (view === "files" && treeQuery !== filterQuery) syncTreeFilter(0);
     if (view === "git") {
       renderGitView(); // show current data now; the poke's event repaints if stale
@@ -2745,6 +2766,8 @@ export function initTree() {
   newBtn?.addEventListener("click", (ev) => {
     // In Sessions, + is a new agent: the ⌘⇧N dialog.
     if (sidebar.dataset.view === "sessions") return newSession();
+    // In a jj workspace's Changes, a new change.
+    if (inJjView()) return void (rootPath && changesPanel().newChange());
     showBarMenu(ev, newBtn, [
       { label: "New file", run: () => createAtRoot("file"), disabled: !rootPath },
       { label: "New folder", run: () => createAtRoot("dir"), disabled: !rootPath },
@@ -2758,11 +2781,19 @@ export function initTree() {
   const moreBtn = document.getElementById("tree-more-btn");
   // A tree that isn't showing everything has to say so with the menu shut —
   // otherwise a forgotten "hide gitignored" reads as a missing file.
+  const newTitle = newBtn?.title;
   const paintMoreBtn = () => {
+    const jj = inJjView();
+    if (newBtn) {
+      newBtn.title = jj ? "New change" : newTitle;
+      newBtn.setAttribute("aria-label", newBtn.title);
+      if (jj) newBtn.removeAttribute("aria-haspopup");
+      else newBtn.setAttribute("aria-haspopup", "menu");
+    }
     if (!moreBtn) return;
-    const nonDefault = hideIgnored || sortMode !== "name" || !!filterQuery;
+    const nonDefault = !jj && (hideIgnored || sortMode !== "name" || !!filterQuery);
     moreBtn.classList.toggle("active", nonDefault);
-    moreBtn.title = nonDefault ? "Tree options — filters active" : "Tree options…";
+    moreBtn.title = jj ? "Stack actions…" : nonDefault ? "Tree options — filters active" : "Tree options…";
   };
   paintMoreBtn();
   setTreeOptionsPainter(paintMoreBtn);
@@ -2770,7 +2801,7 @@ export function initTree() {
     if (sidebar.dataset.view === "sessions") return sessionsMoreMenu(ev, moreBtn);
     // In Changes the options are the git view's: stage everything, stash.
     if (sidebar.dataset.view === "git") {
-      if (gitAccess === "jj") return rootPath && changesPanel().menu(ev, moreBtn);
+      if (gitAccess === "jj") return void (rootPath && showBarMenu(ev, moreBtn, changesPanel().menu()));
       const { stage, stash } = canIndex();
       const items = [
         stage && { label: "Stage all changes", run: () => rootPath && gitAction("git_stage", "."), disabled: !rootPath },
@@ -2850,7 +2881,7 @@ export function initTree() {
       closeTreeFilter(true);
     } else if (ev.key === "Enter") {
       ev.preventDefault();
-      if (sidebar.dataset.view === "git") return void gitRootEl.querySelector(".gitem[data-path]")?.click();
+      if (sidebar.dataset.view === "git") return void gitRootEl.querySelector(".gitem[data-path], .jjc-file")?.click();
       const hit = rootEl.querySelector(".tree-item.filter-hit");
       if (hit) focusRow(hit);
     }

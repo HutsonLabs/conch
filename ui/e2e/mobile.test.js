@@ -280,6 +280,7 @@ describe.skipIf(!ready)("phone layout", () => {
       // The commit row: Commit, pull, push (with what's waiting), stash.
       expect(await ui.page.isVisible("#git-commit-btn")).toBe(true);
       for (const id of ["git-pull-btn", "git-push-btn", "git-stash"]) expect(await ui.page.isVisible(`#${id}`)).toBe(true);
+      for (const id of ["jj-describe", "jj-undo", "jj-finish"]) expect(await ui.page.isVisible(`#${id}`)).toBe(false); // a jj workspace's
       expect(await ui.page.textContent("#git-push-btn .m-ahead")).toBe("2");
       // Swipe a change left: Stage and Discard; a full swipe stages it.
       const row = '#git-root .gitem[data-path$="ui/src/titlebar.js"]';
