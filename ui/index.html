@@ -938,13 +938,15 @@
       .mods-btn:disabled { opacity: 0.5; cursor: default; }
       .mods-btn.primary { background: var(--accent); color: var(--bg); font-weight: 600; }
       .mods-btn .mods-ic { width: 0.75rem; height: 0.75rem; }
-      /* Quick Actions: one row of equal buttons, the automatic handoff under them. */
+      /* Session's and Ship's row of equal buttons. */
       .mods-quick { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.375rem; }
       .mods-quick .mods-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.1875rem; height: 2.75rem; padding: 0 0.25rem; }
       .mods-quick .mods-btn .mods-ic { width: 0.9375rem; height: 0.9375rem; }
-      .mods-quick + *, .mods-tl + .mods-handoff { margin-top: 0.625rem; }
+      .mods-quick { margin-top: 0.625rem; }
+      .mods-quick:first-child { margin-top: 0; }
+      .mods-quick + *, .mods-guard + .mods-handoff { margin-top: 0.625rem; }
       .mods-handoff .mods-meter-row { align-items: center; }
-      /* Activity: a line per thing with something to say; it opens to its detail. */
+      /* A line that opens to its detail. */
       .mods-line { width: 100%; height: 1.625rem; display: flex; align-items: center; gap: 0.375rem; padding: 0 0.25rem; border: 0;
         border-radius: var(--r-control); background: none; color: var(--text); font: 400 0.71875rem var(--font-ui); text-align: left; cursor: pointer; }
       .mods-line:hover { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
@@ -955,6 +957,10 @@
       .mods-line .v { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ctp-overlay1); }
       .mods-line .v.y { color: var(--yellow); } .mods-line .v.r { color: var(--red); }
       .mods-line-b { padding: 0.25rem 0.25rem 0.5rem 1.375rem; }
+      .mods-kv + .mods-rings, .mods-rings + .mods-line, .mods-meter + .mods-line { margin-top: 0.625rem; }
+      .mods-warn { margin-top: 0.375rem; padding: 0.3125rem 0.5rem; border-radius: var(--r-control); font-size: 0.6875rem; line-height: 1.45;
+        color: var(--text-alt); background: color-mix(in srgb, var(--yellow) 10%, var(--bg)); overflow-wrap: anywhere; }
+      .mods-warn:first-child { margin-top: 0; }
       .mods-kv { display: grid; grid-template-columns: 5rem 1fr; gap: 0.3125rem 0.625rem; margin: 0.375rem 0 0; font-size: 0.71875rem; }
       .mods-kv dt { color: var(--ctp-overlay1); }
       .mods-kv dd { margin: 0; color: var(--text-alt); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -968,7 +974,7 @@
       .mods-dot { flex: none; width: 0.375rem; height: 0.375rem; border-radius: 50%; box-sizing: border-box; border: 1px solid currentColor; }
       .mods-dot.done, .mods-dot.error, .mods-dot.blocked { background: currentColor; }
       .mods-dot.working { animation: mods-pulse 1.2s ease-in-out infinite; }
-      /* Turn: status bridge's marks on a rail. */
+      /* Steps on a rail: what kit is doing, a subagent's latest, a handoff's. */
       .mods-tl { list-style: none; margin: 0; padding: 0; }
       .mods-tl li { position: relative; display: flex; align-items: center; gap: 0.5rem; min-height: 1.5rem; padding-left: 1rem;
         font-size: 0.71875rem; color: var(--text-alt); }
@@ -978,8 +984,6 @@
       .mods-tl .working .d { background: var(--bg); border: 1px solid var(--ctp-peach); box-sizing: border-box; }
       .mods-tl .blocked .d { background: var(--yellow); } .mods-tl .error .d { background: var(--red); }
       .mods-tl .done .d { background: var(--green); }
-      .mods-tl .prompt { color: var(--text); font-weight: 600; } .mods-tl .prompt .d { background: var(--accent); }
-      .mods-tl .quiet { color: var(--ctp-overlay1); }
       .mods-tl .arg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .mods-tl .dur { flex: none; font: 0.65625rem var(--font-mono); color: var(--ctp-overlay1); }
       /* Guards: a note with a coloured edge, as the mockup's. */
@@ -994,23 +998,14 @@
       .mods-guard .who { margin-left: auto; font-weight: 400; font-size: 0.65625rem; color: var(--ctp-overlay1); }
       .mods-guard p { margin: 0.1875rem 0 0; }
       .mods-guard code { font: 0.65625rem var(--font-mono); color: var(--text); }
-      .mods-guard code.was { text-decoration: line-through; text-decoration-color: var(--red); color: var(--ctp-subtext0); }
-      .mods-cmd { display: flex; align-items: center; gap: 0.375rem; margin-top: 0.375rem; padding: 0.25rem 0.25rem 0.25rem 0.5rem;
-        border-radius: var(--r-control); background: var(--bg); box-shadow: inset 0 0 0 1px var(--glass-edge); }
-      .mods-cmd code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--green); }
-      /* The shield's tiles and events. */
-      .mods-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 0.375rem; margin-bottom: 0.375rem; }
-      .mods-tile { padding: 0.5rem 0.625rem; border-radius: 0.5625rem; background: color-mix(in srgb, var(--text) 3%, var(--bg));
-        box-shadow: inset 0 0 0 1px var(--glass-edge); }
-      .mods-tile .n { font: 600 1.25rem/1.1 var(--font-ui); color: var(--text); }
-      .mods-tile .n.r { color: var(--red); } .mods-tile .n.a { color: var(--accent); }
-      .mods-tile .lb { font-size: 0.6875rem; color: var(--ctp-overlay2); }
+      .mods-guard p { overflow-wrap: anywhere; }
+      /* The shield's events. */
       .mods-ev { position: relative; padding: 0.3125rem 0.5rem 0.3125rem 1rem; font-size: 0.6875rem; color: var(--text-alt); line-height: 1.4; }
       .mods-ev::before { content: ""; position: absolute; left: 0.375rem; top: 0.4375rem; bottom: 0.4375rem; width: 3px;
         border-radius: 99px; background: var(--accent); }
       .mods-ev.blk::before { background: var(--red); }
       .mods-ev .meta { font-size: 0.625rem; color: var(--ctp-overlay1); }
-      /* Usage (design/claude-mods-chrome.html): thin rings — prompt
+      /* Session's meters (design/claude-mods-chrome.html): thin rings — prompt
          cache, context, 5-hour and weekly limits, a window not reported left
          out — then any other limit as a bar. One hue per meter from the
          theme's palette, never a status colour at a threshold: cache
@@ -1053,37 +1048,60 @@
       .mods-range i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--accent); transition: width 0.4s; }
       .mods-steps { margin-top: 0.5rem; }
       .mods-steps .wait { color: var(--ctp-overlay1); }
-      .mods-file { display: flex; align-items: center; gap: 0.375rem; margin-top: 0.5rem; padding: 0.375rem 0.5625rem; border-radius: 0.5rem;
-        background: var(--surface); font-size: 0.6875rem; }
-      .mods-file .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 0.6875rem var(--font-mono); color: var(--text-alt); }
-      .mods-file .ago { flex: none; color: var(--ctp-overlay1); }
       @media (prefers-reduced-motion: reduce) { .mods-range i { transition: none; } }
       /* The collision card's look at the other session's change. */
       .mods-diff { margin: 0.375rem 0 0; padding: 0.375rem 0.5rem; max-height: 9rem; overflow: auto; border-radius: var(--r-control);
         background: var(--bg); box-shadow: inset 0 0 0 1px var(--glass-edge); font: 0.65625rem/1.5 var(--font-mono); color: var(--text-alt); }
       .mods-diff .add { color: var(--green); } .mods-diff .del { color: var(--red); }
       /* Processes. */
-      .mods-proc { display: flex; align-items: center; gap: 0.5rem; padding: 0.4375rem 0; border-top: 1px solid var(--glass-edge); }
+      .mods-proc { padding: 0.5rem 0; border-top: 1px solid var(--glass-edge); }
       .mods-proc:first-child { border-top: 0; padding-top: 0.125rem; }
-      .mods-proc .info { flex: 1; min-width: 0; }
+      .mods-proc:last-child { padding-bottom: 0; }
+      .mods-proc .mods-acts { margin-top: 0.375rem; gap: 0.25rem; }
       .mods-proc .cmd { font: 0.71875rem var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .mods-proc .meta { display: flex; gap: 0.3125rem; margin-top: 1px; font-size: 0.65625rem; color: var(--ctp-overlay1); white-space: nowrap; }
       .mods-proc .meta .st { color: var(--green); }
       .mods-proc[data-st="starting"] .meta .st { color: var(--yellow); }
       .mods-proc[data-st="stopped"] .meta .st { color: var(--ctp-overlay1); } .mods-proc[data-st="exited"] .meta .st { color: var(--red); }
-      .mods-proc .acts { flex: none; display: flex; gap: 0.25rem; }
-      /* Touched (and the mentions' rows). */
-      .mods-chips { display: flex; gap: 0.25rem; margin-bottom: 0.375rem; }
-      .mods-chip { height: 1.25rem; padding: 0 0.4375rem; border: 0; border-radius: 99px; background: var(--surface);
-        color: var(--ctp-subtext0); font: 0.65625rem var(--font-ui); cursor: pointer; }
-      .mods-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); color: var(--accent); }
+      /* Subagents: a row each, under the one that started it. */
+      .mods-agent { padding: 0.25rem 0 0.375rem calc(var(--depth, 0) * 0.875rem); border-top: 1px solid var(--glass-edge); font-size: 0.6875rem; }
+      .mods-agent:first-child { border-top: 0; padding-top: 0; }
+      .mods-agent-h { width: 100%; min-height: 1.625rem; display: flex; align-items: center; gap: 0.375rem; padding: 0 0.25rem; border: 0;
+        border-radius: var(--r-control); background: none; color: var(--ctp-overlay1); font: 0.71875rem var(--font-ui); text-align: left; cursor: pointer; }
+      .mods-agent-h:hover { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
+      .mods-agent-h:focus-visible, .mods-agent [data-scroll]:focus-visible, .mods-diff:focus-visible, .mods-touch button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+      .mods-agent-h .chev { flex: none; width: 0.75rem; height: 0.75rem; transition: rotate 0.15s; }
+      .mods-agent-h[aria-expanded="true"] .chev { rotate: 90deg; }
+      .mods-agent-h .mods-dot.working { color: var(--ctp-peach); } .mods-agent-h .mods-dot.done { color: var(--green); }
+      .mods-agent-h .mods-dot.blocked { color: var(--yellow); } .mods-agent-h .mods-dot.error { color: var(--red); }
+      .mods-agent-h .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); }
+      .mods-agent-h .ty { flex: none; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.65625rem; }
+      .mods-agent-h .tk { flex: none; font: 0.65625rem var(--font-mono); }
+      .mods-agent :is(.ln, .fl, .more) { margin-left: 2.125rem; }
+      .mods-agent .ln { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 0.65625rem/1.4 var(--font-mono); color: var(--ctp-subtext0); }
+      .mods-agent .ln.res { font: 0.6875rem/1.4 var(--font-ui); }
+      .mods-agent .fl { margin-top: 0.125rem; line-height: 1.4; color: var(--yellow); overflow-wrap: anywhere; }
+      .mods-agent .fl.r { color: var(--red); }
+      .mods-agent .more { margin-top: 0.25rem; }
+      .mods-agent .lb { margin: 0.375rem 0 0.125rem; font-size: 0.65625rem; font-weight: 600; color: var(--ctp-overlay1); }
+      .mods-text { max-height: 6rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; color: var(--text-alt); }
+      .mods-transcript { max-height: 16rem; overflow: auto; margin-top: 0.5rem; padding: 0.375rem 0.5rem; border-radius: var(--r-control);
+        box-shadow: inset 0 0 0 1px var(--glass-edge); line-height: 1.45; color: var(--text-alt); }
+      .mods-transcript .row + .row { margin-top: 0.375rem; }
+      .mods-transcript p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .mods-transcript .you p { padding-left: 0.5rem; border-left: 2px solid var(--accent); color: var(--text); }
+      .mods-transcript .tool { font: 0.65625rem/1.5 var(--font-mono); color: var(--ctp-overlay1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* Changes: a file's name is its diff, the button beside it the file. */
       .mods-touch { display: flex; align-items: center; gap: 0.5rem; height: 1.375rem; font-size: 0.6875rem; }
       .mods-touch .rec { flex: none; width: 1rem; height: 1rem; border-radius: 0.25rem; display: grid; place-items: center;
         font: 700 0.59375rem var(--font-mono); background: var(--surface); color: var(--ctp-subtext0); }
       .mods-touch .rec.E { background: color-mix(in srgb, var(--yellow) 18%, var(--bg)); color: var(--yellow); }
       .mods-touch .rec.C { background: color-mix(in srgb, var(--green) 18%, var(--bg)); color: var(--green); }
-      .mods-touch .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+      .mods-touch .p { height: 100%; padding: 0; border: 0; border-radius: 0.25rem; background: none; cursor: pointer;
+        flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
         font: 0.6875rem var(--font-mono); color: var(--text-alt); }
+      .mods-touch .p:hover:not(:disabled) b { text-decoration: underline; }
+      .mods-touch :is(.p, .mods-x):disabled { cursor: default; }
       .mods-touch .p bdi { direction: ltr; } .mods-touch .p b { font-weight: 400; color: var(--text); }
       .mods-touch .ago { flex: none; font: 0.65625rem var(--font-mono); color: var(--ctp-overlay1); }
       /* The foot: whose copy of the mods this host runs. */

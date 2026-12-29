@@ -28,11 +28,13 @@ const ROWS: SessionMessage[] = [
   { role: 'user', text: '<task-notification>done</task-notification>', toolUses: [] },
 ]
 
-type World = { tokens: number; window: number; skip?: string; surfaces?: string[]; status?: string; draft?: string; busy?: boolean }
+type World = { tokens: number; window: number; skip?: string; surfaces?: string[]; status?: string; draft?: string; busy?: boolean; isManual?: boolean }
 
 function machine(on: On, world: World) {
   const clock = mock.clock(on, { now: T0 })
   mock.env(on, { HOME: '/h' })
+  // What `/handoff on` left for later sessions.
+  let automatic = world.isManual ? '' : 'on'
   const seen = {
     submits: [] as string[],
     loads: 0,
@@ -96,12 +98,17 @@ function machine(on: On, world: World) {
   })
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }) as never)
   on('fs.write', (_, e) => {
+    if (e.path.endsWith('/automatic')) {
+      automatic = String((e as { text?: unknown }).text ?? (e as { content?: unknown }).content)
+
+      return { value: undefined } as never
+    }
     seen.writes.push({ path: e.path, text: String((e as { content?: unknown; text?: unknown }).content ?? (e as { text?: unknown }).text) })
     seen.order.push('write')
 
     return { value: undefined } as never
   })
-  on('fs.read', (_, e) => ({ value: seen.writes.find(w => w.path === e.path)?.text ?? '' }) as never)
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('/automatic') ? automatic : (seen.writes.find(w => w.path === e.path)?.text ?? '') }) as never)
   on('fs.list', (_, e) => ({
     value: (e as { path?: string }).path === '/h/.conch/mods/handoff'
       ? [{ name: 'w', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }]
@@ -356,7 +363,7 @@ test('it repeats: the next chat hands off too, but not one that merely started o
   expect(seen.writes[1]?.text).toContain(`The handoff before this one: ${seen.writes[0]?.path ?? ''}`)
 })
 
-test('/handoff off stops it until /handoff on, or a session the person starts', async ($, on) => {
+test('/handoff off stops it until /handoff on, in later sessions too', async ($, on) => {
   steps(on)
   const { clock, seen } = machine(on, { tokens: 312_000, window: 1_000_000 })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -367,11 +374,28 @@ test('/handoff off stops it until /handoff on, or a session the person starts', 
   await clock.advance(400)
   expect(seen.submits).toEqual([])
   expect((await $.command.run({ command: 'handoff', args: '' } as never)).text).toContain('is off')
-  expect((await $.command.run({ command: 'handoff', args: 'on' } as never)).text).toContain('on, from 300k')
+  expect((await $.command.run({ command: 'handoff', args: 'on' } as never)).text).toContain('from 300k')
   await start($, 't2')
   await end($, 't2')
   await clock.advance(400)
   expect(seen.submits).toHaveLength(1)
+})
+
+const FULL: World = { tokens: 312_000, window: 1_000_000 }
+
+test('nobody asked for it: the automatic handoff is off, and off is remembered', async ($, on) => {
+  steps(on)
+  const { clock, seen } = machine(on, { ...FULL, isManual: true })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await start($, 't1')
+  await step($, 't1', 0)
+  await end($, 't1')
+  await clock.advance(400)
+  expect(seen.submits).toEqual([])
+  await $.command.run({ command: 'handoff', args: 'on' } as never)
+  await $.command.run({ command: 'handoff', args: 'off' } as never)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run({ command: 'handoff', args: '' } as never)).text).toContain('is off')
 })
 
 test('/handoff now hands off at any fill', async ($, on) => {

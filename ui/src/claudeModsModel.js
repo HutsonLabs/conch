@@ -29,12 +29,16 @@
 //
 // The report shapes, by mod (times are epoch ms):
 //   conch-status-bridge   { state, kind, detail, title, tool, since, session, turns,
-//                           inTurn, turnAt, marks: [{ at, state, label }], model, version }
-//   conch-kit-guard       { state, repo, path, change, deny: { command, jj, at } | null,
-//                           decisions: [{ command, jj, at }], machines, secrets }
-//   conch-kit-desk        { repo, actions: [merge|push|release], pins: [{ id, page, target, text, at, isNew }],
-//                           jobs: [{ kind, name, state, note, startedAt, finishedAt }] }
-//   conch-secret-shield   { blocked, masked, alert, events: [{ kind, text, tool, at }] }
+//                           inTurn, turnAt, model, version }
+//   conch-kit-desk        { repo, worktree, isUnlanded, unpushed, actions: [merge|push|release],
+//                           pins: [{ id, page, target, text, at, isNew }],
+//                           jobs: [{ kind, name, state, note, startedAt, finishedAt }],
+//                           failed: [{ id, kind, name, note, at }], problem }
+//   conch-secret-shield   { blocked, masked, events: [{ kind, text, tool, at }] }
+//   conch-subagents       { agents: [{ id, parent, description, type, status, startedAt, endedAt, model,
+//                           tokens, window, task, answer, steps: [{ at, label }], calls, files, lastAt }],
+//                           transcript: { id, rows: [{ who, text, tools }] } | null, problem }
+//   conch-quiet           { line } (the status line it keeps out of the terminal)
 //   conch-collision-guard { pending: { path, by, session, tool, mins, stat, diff: [line], inTerminal } | null,
 //                           last: { verdict, path, by, at } | null }
 //   conch-cache-keeper    { ctx: { usedK, windowK }, limits: [{ label, pct, resets, kind, at }],
@@ -42,10 +46,12 @@
 //                         (a limit's kind is the engine's, five_hour / seven_day / …, else
 //                         its label says which; resets is how its reset reads, "Fri 9:00";
 //                         at, when known, the reset's time, for "in 3d 14h")
-//   conch-process-dock    { procs: [{ id, cmd, port, pid, status, since }] }
-//   conch-touch-map       { total, files: [{ path, kinds: [read|edited|created], at, note, bash, count }] }
+//   conch-process-dock    { procs: [{ id, cmd, port, url, pid, status, since, exitCode, signal, endedAt,
+//                           isHandled }], log: { id, lines } | null }
+//   conch-touch-map       { base, total, files: [{ path, kinds: [read|edited|created], at, note, bash, count }] }
+//                         (`path` under `base`, or absolute)
 //   conch-pane-mentions   { draft, attached: [{ pane, desc, lines }], problem }
-//   conch-detach          { agent: { id, label, status, last } | null }
+//   conch-detach          { agent: { id, label, status, last } | null, isStarting, problem }
 //   conch-handoff         { phase, isOff, blocked, usedK, windowK, startK, latestK, count, held,
 //                           putOff, file, keepDays } (phase: its types' Phase, watching / draining /
 //                         stopping / writing / swapping)
@@ -108,9 +114,10 @@ export const MOD = {
   touch: "conch-touch-map",
   shield: "conch-secret-shield",
   detach: "conch-detach",
-  kit: "conch-kit-guard",
   handoff: "conch-handoff",
   desk: "conch-kit-desk",
+  agents: "conch-subagents",
+  quiet: "conch-quiet",
 };
 
 const STATE_WORD = { idle: "Idle", working: "Working", blocked: "Waiting on you", done: "Done", error: "Error" };
@@ -158,85 +165,156 @@ export function switchesStale(state, reports) {
   return !!on && !!reports?.mods?.some((r) => !on.has(r.id));
 }
 
-/// `mods`: the plugins a card speaks for (its own, or several with `mod` null).
-const card = (id, mod, title, extra) => ({ id, mod, mods: mod ? [mod] : [], title, count: null, sum: "", urgent: false, lifted: false, ...extra });
+/// `mods`: the plugins a card speaks for. `urgent`: it can't be hidden until
+/// it is answered. `lifted`: it goes on top while it is there.
+const card = (id, mods, extra) => ({ id, mods, title: CARD_NAME[id], count: null, sum: "", urgent: false, lifted: false, ...extra });
+const listOf = (v) => (Array.isArray(v) ? v : []);
 
-function claudeCard(b, ctx) {
-  if (!b) {
-    return card("claude", MOD.bridge, "Claude Code", {
-      sum: ctx.host,
-      data: { bridge: false, host: ctx.host },
-    });
-  }
-  const state = STATE_WORD[b.state] ? b.state : "idle";
+/// Session: what this Claude is doing, how full it is, and the two ways to
+/// hand its work on. What the background mods have to say is a line here (the
+/// shield's count, an @pane that wasn't attached), and so is the status line
+/// conch-quiet keeps out of the terminal.
+function sessionCard(by, ctx) {
+  const b = by.get(MOD.bridge) ?? null;
+  const usage = by.has(MOD.cache) ? usageOf(by.get(MOD.cache), ctx) : null;
+  const detach = by.get(MOD.detach) ?? null;
+  const state = b && STATE_WORD[b.state] ? b.state : "idle";
   const live = state === "working" || state === "blocked";
   const line = state === "blocked" ? `Waiting on you${b.kind ? ` · ${b.kind}` : ""}`
     : live ? `${STATE_WORD[state]} · ${elapsed(ctx.now - (b.since ?? ctx.now))}` : STATE_WORD[state];
-  return card("claude", MOD.bridge, b.title && b.title !== "Claude Code" ? b.title : "Claude Code", {
-    sum: line,
+  return card("claude", [MOD.bridge, MOD.cache, MOD.shield, MOD.mentions, MOD.handoff, MOD.detach, MOD.quiet].filter((id) => by.has(id)), {
+    sum: b ? line : ctx.host,
     data: {
-      bridge: true, state, line, detail: b.detail ?? null, tool: b.tool ?? null, turns: b.turns ?? 0,
-      session: b.session ?? null, host: ctx.host, model: b.model ?? null, version: b.version ?? null,
+      bridge: !!b, state, line, host: ctx.host, model: b?.model ?? null,
+      title: b?.title && b.title !== "Claude Code" ? b.title : "",
+      step: live ? b.tool ?? null : null, detail: state === "blocked" || state === "error" ? b.detail ?? null : null,
+      usage, shield: shieldOf(by.get(MOD.shield), ctx),
+      statusLine: typeof by.get(MOD.quiet)?.line === "string" ? by.get(MOD.quiet).line : "",
+      pane: by.get(MOD.mentions)?.problem ?? null,
+      handoff: by.has(MOD.handoff) ? handoffOf(by.get(MOD.handoff)) : null,
+      detach: detach && { agent: detach.agent ?? null, isStarting: !!detach.isStarting, problem: detach.problem ?? null },
     },
   });
 }
 
-function turnCard(b, ctx) {
-  const marks = Array.isArray(b.marks) ? b.marks : [];
-  const rows = marks.map((m, i) => ({
-    state: m.state,
-    label: m.label,
-    at: countdown(Math.max(0, m.at - (b.turnAt ?? m.at))),
-    last: i === marks.length - 1,
-  }));
-  const state = STATE_WORD[b.state] ? b.state : "idle";
-  return card("turn", MOD.bridge, "Turn", {
-    count: b.turns ? { n: b.turns, tone: null } : null,
-    sum: marks.length ? `${marks.length} step${marks.length === 1 ? "" : "s"}` : "no turn yet",
-    data: { title: b.title ?? "", state, rows, inTurn: !!b.inTurn, now: ctx.now },
-  });
-}
-
-function collisionCard(r, ctx) {
-  const p = r.pending ?? null;
-  const last = r.last ?? null;
-  return card("collision", MOD.collision, "Collision guard", {
-    urgent: !!p,
-    count: p ? { n: 1, tone: "y" } : null,
-    sum: p ? "needs you" : "quiet",
-    data: {
-      pending: p,
-      last: last ? { ...last, ago: ago(last.at, ctx.now) } : null,
-    },
-  });
-}
-
-/// kit guard's row: only a deny since the last prompt. That it is on, and what
-/// it denied before, is nothing to look at.
-function guardRow(r, ctx) {
-  const d = r?.deny ?? null;
-  if (!d) return null;
-  const what = d.command?.startsWith?.("jj ") ? "a jj command" : "a git write";
-  return { id: "guard", mod: MOD.kit, label: "kit guard", text: `denied ${what}`, tone: "r", short: `denied ${what}`, data: { ...d, what, ago: ago(d.at, ctx.now) } };
-}
-
-const listOf = (v) => (Array.isArray(v) ? v : []);
-const JOB_WORD = { merge: "Landing", release: "Release", verify: "Verify", run: "Run" };
-const JOB_STATE = { running: "working", ok: "done", failed: "error", lost: "error" };
-
-/// The pins left on the repo's pages (kit desk), the new ones counted.
-function pinsRow(r, ctx) {
-  const pins = listOf(r?.pins).map((p) => ({
-    id: p.id, where: p.target ? `${p.page} · ${p.target}` : p.page, text: p.text || "(no text)", ago: ago(p.at, ctx.now), isNew: !!p.isNew,
-  })).reverse();
-  if (!pins.length) return null;
-  const fresh = pins.filter((p) => p.isNew).length;
-  const text = `${pins.length} open${fresh ? ` · ${fresh} new` : ""}`;
+/// The shield's line, once it caught something; it opens to what.
+function shieldOf(r, ctx) {
+  const blocked = r?.blocked ?? 0, masked = r?.masked ?? 0;
+  if (!blocked && !masked) return null;
   return {
-    id: "pins", mod: MOD.desk, label: "Pins", text, tone: fresh ? "y" : null, short: fresh ? `${fresh} new pin${fresh === 1 ? "" : "s"}` : "",
-    data: { pins: pins.slice(0, 5), more: Math.max(0, pins.length - 5) },
+    text: [blocked && `${blocked} blocked`, masked && `${masked} masked`].filter(Boolean).join(" · "),
+    open: ctx.lines.has("shield"),
+    events: listOf(r.events).slice(-4).reverse()
+      .map((e) => ({ kind: e.kind, text: e.text, meta: `${e.tool ?? ""}${e.tool ? " · " : ""}${ago(e.at, ctx.now)}` })),
   };
 }
+
+/// A process that went down by itself, not well, and nobody has dealt with.
+const crashed = (p) => p.status === "exited" && p.exitCode !== 0 && !p.isHandled;
+const howEnded = (p) => (p.exitCode != null ? `exited with code ${p.exitCode}` : p.signal ? `ended by ${p.signal}` : "exited");
+
+/// Needs you: whatever waits on the person, each with its answer, and nothing
+/// else: an edit the collision guard holds, kit jobs that failed, processes
+/// that went down, new pins. Null while nothing does.
+function needsCard(by, ctx) {
+  const edit = by.get(MOD.collision)?.pending ?? null;
+  const desk = by.get(MOD.desk);
+  const failed = listOf(desk?.failed).map((j) => ({
+    kind: "job", mod: MOD.desk, id: j.id, title: `${JOB_WORD[j.kind] ?? j.kind} failed`, name: j.name ?? "", text: j.note ?? "", ago: ago(j.at, ctx.now),
+  })).reverse();
+  const down = listOf(by.get(MOD.dock)?.procs).filter(crashed).map((p) => ({
+    kind: "proc", mod: MOD.dock, id: p.id, title: `${p.id} ${howEnded(p)}`, name: "", text: p.cmd ?? "", ago: p.endedAt ? ago(p.endedAt, ctx.now) : "",
+  })).reverse();
+  const pins = listOf(desk?.pins).filter((p) => p.isNew).map((p) => ({
+    kind: "pin", mod: MOD.desk, id: p.id, title: `Pin on ${p.page}`, name: p.target ?? "", text: p.text || "(no text)", ago: ago(p.at, ctx.now),
+  })).reverse();
+  const items = [...(edit ? [{ kind: "edit", mod: MOD.collision, id: "edit", edit }] : []), ...failed, ...down, ...pins];
+  if (!items.length) return null;
+  return card("needs", [MOD.collision, MOD.desk, MOD.dock].filter((id) => by.has(id)), {
+    urgent: !!edit && !edit.inTerminal, lifted: true, count: { n: items.length, tone: failed.length || down.length ? "r" : "y" },
+    sum: edit ? "an edit waits" : failed.length || down.length ? "something failed" : `${pins.length} new pin${pins.length === 1 ? "" : "s"}`,
+    data: { items: items.slice(0, 8), more: Math.max(0, items.length - 8) },
+  });
+}
+
+const LIVE = new Set(["pending", "running", "waiting", "idle"]);
+const AGENT_WORD = { pending: "starting", running: "working", waiting: "waiting", idle: "idle", completed: "done", failed: "failed", killed: "stopped" };
+const AGENT_STATE = { pending: "working", running: "working", waiting: "blocked", idle: "idle", completed: "done", failed: "error", killed: "idle" };
+/// How long a working agent may show no sign of life before it is said.
+const SILENT_MS = 180_000;
+/// The same step this many times in a row reads as going in circles.
+const REPEATS = 3;
+const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : `${n ?? 0}`);
+const baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
+
+/// What about an agent is worth a look: `[{ text, tone }]`.
+function agentFlags(a, live, list, now) {
+  const flags = [];
+  if (a.status === "failed") flags.push({ text: "failed", tone: "r" });
+  if (a.status === "waiting") flags.push({ text: "waits for an answer in the terminal", tone: "y" });
+  if (a.status === "running" && now - (a.lastAt ?? now) >= SILENT_MS) flags.push({ text: `quiet for ${ago(a.lastAt, now)}`, tone: "y" });
+  const steps = listOf(a.steps).map((s) => s.label);
+  const last = steps.slice(-REPEATS);
+  if (live && last.length === REPEATS && last.every((l) => l === last[0])) {
+    let n = REPEATS;
+    while (steps[steps.length - 1 - n] === last[0]) n++;
+    flags.push({ text: `the same step ${n} times`, tone: "y" });
+  }
+  for (const other of live ? list : []) {
+    if (other.id === a.id || !LIVE.has(other.status)) continue;
+    const both = listOf(a.files).find((f) => listOf(other.files).includes(f));
+    if (both) flags.push({ text: `${baseName(both)} is also edited by ${other.description || other.id}`, tone: "y" });
+  }
+  return flags;
+}
+
+/// Subagents: each under the one that started it, with what it is doing now;
+/// an ended one is its result. Null while there are none.
+function agentsCard(r, ctx) {
+  const list = listOf(r?.agents);
+  if (!list.length) return null;
+  const known = new Set(list.map((a) => a.id));
+  const under = new Map();
+  for (const a of list) {
+    const parent = known.has(a.parent) && a.parent !== a.id ? a.parent : null;
+    under.set(parent, [...(under.get(parent) ?? []), a]);
+  }
+  const rows = [];
+  const seen = new Set();
+  const add = (a, depth) => {
+    if (seen.has(a.id)) return;
+    seen.add(a.id);
+    const live = LIVE.has(a.status);
+    const steps = listOf(a.steps);
+    const files = listOf(a.files);
+    rows.push({
+      id: a.id, depth: Math.min(depth, 3), live, name: a.description || a.type || a.id, type: a.type ?? "",
+      state: AGENT_STATE[a.status] ?? "idle", word: AGENT_WORD[a.status] ?? "working",
+      took: elapsed((a.endedAt ?? ctx.now) - (a.startedAt ?? ctx.now)),
+      line: live ? steps.at(-1)?.label ?? "starting" : a.answer ?? AGENT_WORD[a.status] ?? "",
+      meta: [`${a.calls ?? 0} call${a.calls === 1 ? "" : "s"}`, a.tokens ? `${kTokens(a.tokens)} tokens` : "",
+        files.length ? `${files.length} file${files.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "),
+      flags: agentFlags(a, live, list, ctx.now), open: ctx.lines.has(`agent:${a.id}`),
+      model: a.model ?? "", task: a.task ?? "", answer: a.answer ?? "", files,
+      steps: steps.slice(-6).map((s) => ({ label: s.label, ago: ago(s.at, ctx.now) })),
+      transcript: r.transcript?.id === a.id ? listOf(r.transcript.rows) : null,
+    });
+    for (const child of under.get(a.id) ?? []) add(child, depth + 1);
+  };
+  for (const a of under.get(null) ?? []) add(a, 0);
+  // A circle of parents has no top: said flat, never left out.
+  for (const a of list) add(a, 0);
+  const live = rows.filter((a) => a.live).length;
+  const flagged = rows.some((a) => a.flags.length);
+  return card("agents", [MOD.agents], {
+    count: live ? { n: live, tone: flagged ? "y" : null } : null,
+    sum: live ? `${live} working` : `${rows.length} finished`,
+    data: { rows, ended: rows.length - live, problem: r.problem ?? null },
+  });
+}
+
+const JOB_WORD = { merge: "Landing", push: "Push", release: "Release", verify: "Verify", run: "Run" };
+const JOB_STATE = { running: "working", ok: "done", failed: "error", lost: "error" };
 
 /// What kit is doing (landings, releases, verifies, runs) and just did.
 const kitJobs = (r, ctx) => listOf(r?.jobs).map((j) => ({
@@ -245,15 +323,23 @@ const kitJobs = (r, ctx) => listOf(r?.jobs).map((j) => ({
   took: elapsed((j.finishedAt ?? ctx.now) - j.startedAt),
 }));
 
-function shieldCard(r, ctx) {
-  const blocked = r.blocked ?? 0, masked = r.masked ?? 0;
-  const events = (Array.isArray(r.events) ? r.events : []).slice(-4).reverse()
-    .map((e) => ({ kind: e.kind, text: e.text, meta: `${e.tool ?? ""}${e.tool ? " · " : ""}${ago(e.at, ctx.now)}` }));
-  return card("shield", MOD.shield, "Secret shield", {
-    urgent: !!r.alert,
-    count: blocked ? { n: blocked, tone: "r" } : masked ? { n: masked, tone: null } : null,
-    sum: `${blocked} blocked · ${masked} masked`,
-    data: { blocked, masked, alert: r.alert ?? null, events },
+const KIT_ACTIONS = [["merge", "Merge"], ["push", "Push"], ["release", "Release"]];
+
+/// Ship: what this repo has to land, push or release, with the buttons that
+/// apply, and what kit is doing about it. Null outside a kit repo.
+function shipCard(r, ctx) {
+  const offered = listOf(r?.actions);
+  const jobs = kitJobs(r, ctx);
+  const problem = r?.problem ?? null;
+  if (!offered.length && !jobs.length && !problem) return null;
+  const live = jobs.find((j) => j.state === "working");
+  const todo = [r.isUnlanded ? "work to land" : "", r.unpushed ? `${r.unpushed} to push` : ""].filter(Boolean).join(" · ");
+  return card("ship", [MOD.desk], {
+    sum: live ? live.label : todo || "nothing waits",
+    data: {
+      repo: r.repo ?? "", todo, problem, canReview: !!r.isUnlanded, jobs: jobs.slice(0, 3),
+      acts: KIT_ACTIONS.filter(([op]) => offered.includes(op)).map(([op, label]) => ({ op, label })),
+    },
   });
 }
 
@@ -273,12 +359,11 @@ const windowOf = (l) =>
     : l.kind === "seven_day" || (!l.kind && /week|^wk\b|^7\s*-?\s*d/i.test(l.label ?? "")) ? "wk"
       : null;
 
-/// Usage: a ring each for the prompt cache, the context, the 5-hour and the
+/// How full it is: a ring each for the prompt cache, the context, the 5-hour and the
 /// weekly limit, then any other window as a bar, each meter with its ARIA
-/// values (now / max / text). The header says when the week resets (else the
-/// 5 hours). A window the engine didn't report is left out, never shown as
+/// values (now / max / text). A window the engine didn't report is left out, never shown as
 /// zero; a reset with no `at` says only what `resets` says.
-function usageCard(r, ctx) {
+function usageOf(r, ctx) {
   const used = r.ctx?.usedK ?? 0, win = r.ctx?.windowK || 200;
   const pct = Math.min(100, Math.round((used / win) * 100));
   const limits = (Array.isArray(r.limits) ? r.limits : []).map((l) => {
@@ -313,84 +398,57 @@ function usageCard(r, ctx) {
   if (wk) rings.push({ m: "wk", cap: "Weekly", val: `${wk.pct}%`, sub: wk.in ? `${wk.in} left` : "", now: wk.pct, max: 100, pct: wk.pct, text: textOf(wk) });
   const bars = limits.filter((l) => l !== h5 && l !== wk)
     .map((l) => ({ m: l.w ?? "other", label: l.label, pct: l.pct, resets: l.resets, in: l.in, text: textOf(l) }));
-  const next = [wk, h5].find((l) => l && (l.resets || l.in));
-  const sum = next ? (next.resets ? `resets ${next.resets}` : `resets in ${next.in}`) : `${pct}% context`;
-  return card("usage", MOD.cache, "Usage", { sum, data: { rings, bars } });
+  return { rings, bars };
 }
 
 const PROC_WORD = { starting: "starting…", ready: "running", stopped: "stopped", exited: "exited" };
-function procsRow(r, ctx) {
-  const procs = listOf(r?.procs).map((p) => ({
-    id: p.id, cmd: p.cmd, port: p.port ? `:${p.port}` : "", pid: p.pid ?? null,
-    status: PROC_WORD[p.status] ? p.status : "ready",
-    word: PROC_WORD[p.status] ?? "running",
-    up: p.status === "ready" && p.since ? `up ${ago(p.since, ctx.now)}` : "",
-  }));
+/// Running: the processes the dock keeps. Null while it has none.
+function runningCard(r, ctx) {
+  const procs = listOf(r?.procs).map((p) => {
+    const status = PROC_WORD[p.status] ? p.status : "ready";
+    const up = status === "ready" || status === "starting";
+    return {
+      id: p.id, cmd: p.cmd, port: p.port ? `:${p.port}` : "", pid: p.pid ?? null, status, live: up,
+      word: status === "exited" ? howEnded(p) : PROC_WORD[status],
+      up: status === "ready" && p.since ? `up ${ago(p.since, ctx.now)}` : "",
+      url: status !== "ready" ? null : p.url ?? (p.port ? `http://localhost:${p.port}/` : null),
+      canFix: crashed(p),
+      log: r.log?.id === p.id ? listOf(r.log.lines).map(String) : null,
+    };
+  });
   if (!procs.length) return null;
-  const live = procs.filter((p) => p.status === "ready" || p.status === "starting").length;
-  const text = live ? `${live} running` : "none running";
-  return { id: "procs", mod: MOD.dock, label: "Processes", text, tone: null, short: live ? text : "", data: { procs } };
+  const live = procs.filter((p) => p.live).length;
+  return card("running", [MOD.dock], { count: live ? { n: live, tone: null } : null, sum: live ? `${live} running` : "none running", data: { procs } });
 }
 
-function filesRow(r, ctx) {
-  const files = listOf(r?.files).map((f) => {
-    const kinds = new Set(f.kinds ?? []);
-    const kind = kinds.has("created") ? "C" : kinds.has("edited") ? "E" : "R";
+/// Changes: the files this session edited or created, the latest first. Null
+/// while it changed none.
+function changesCard(r, ctx) {
+  const base = typeof r?.base === "string" ? r.base.replace(/\/+$/, "") : "";
+  const files = listOf(r?.files).filter((f) => typeof f.path === "string" && listOf(f.kinds).some((k) => k !== "read")).map((f) => {
     const cut = f.path.lastIndexOf("/") + 1;
-    return { kind, dir: f.path.slice(0, cut), file: f.path.slice(cut), ago: ago(f.at, ctx.now), at: f.at, note: f.note ?? "" };
+    return {
+      kind: f.kinds.includes("created") ? "C" : "E", dir: f.path.slice(0, cut), file: f.path.slice(cut), ago: ago(f.at, ctx.now), at: f.at, note: f.note ?? "",
+      path: f.path.startsWith("/") ? f.path : base ? `${base}/${f.path}` : null,
+    };
   }).sort((a, b) => b.at - a.at);
+  if (!files.length) return null;
   const n = (k) => files.filter((f) => f.kind === k).length;
-  // A long session's report lists the latest and says how many there are.
-  const total = Math.max(files.length, Number.isFinite(r?.total) ? r.total : 0);
-  if (!total) return null;
-  const filter = ["R", "E", "C"].includes(ctx.touchFilter) ? ctx.touchFilter : "all";
-  const changed = [n("E") && `${n("E")} edited`, n("C") && `${n("C")} created`].filter(Boolean).join(" · ");
-  return {
-    id: "files", mod: MOD.touch, label: "Files", text: changed || `${total} read`, tone: null, short: changed,
-    data: {
-      filter,
-      chips: [["all", "All"], ["R", `Read ${n("R")}`], ["E", `Edited ${n("E")}`], ["C", `Created ${n("C")}`]],
-      files: files.filter((f) => filter === "all" || f.kind === filter),
-      total,
-    },
-  };
-}
-
-/// The panes whose screens went along with the last prompt (or are about to).
-function panesRow(r) {
-  const attached = listOf(r?.attached);
-  const [draft, problem] = [r?.draft ?? null, r?.problem ?? null];
-  if (!draft && !problem && !attached.length) return null;
-  const text = draft ? `@pane:${draft} in the prompt` : problem ? "not attached" : `${attached.length} attached`;
-  return { id: "panes", mod: MOD.mentions, label: "Panes", text, tone: problem && !draft ? "y" : null, short: "", data: { draft, attached, problem } };
-}
-
-/// Activity: one card for the mods that only have something to say now and
-/// then (kit guard, kit desk's pins, the process dock, the touch map, @pane).
-/// A line each, only while it says something, that opens to its detail
-/// (`ctx.activity`, a Set of the open lines).
-function activityCard(by, ctx) {
-  const mods = [MOD.kit, MOD.desk, MOD.dock, MOD.touch, MOD.mentions].filter((id) => by.has(id));
-  if (!mods.length) return null;
-  const rows = [
-    guardRow(by.get(MOD.kit), ctx), pinsRow(by.get(MOD.desk), ctx), procsRow(by.get(MOD.dock), ctx),
-    filesRow(by.get(MOD.touch), ctx), panesRow(by.get(MOD.mentions)),
-  ].filter(Boolean).map((r) => ({ ...r, open: ctx.activity.has(r.id) }));
-  return card("activity", null, "Activity", {
-    mods, sum: rows.map((r) => r.short).filter(Boolean).slice(0, 2).join(" · ") || "quiet", data: { rows },
+  const total = Math.max(files.length, Number.isFinite(r.total) ? r.total : 0);
+  const all = ctx.lines.has("changes");
+  const shown = all ? files : files.slice(0, CHANGES);
+  return card("changes", [MOD.touch], {
+    count: { n: total, tone: null },
+    sum: [n("E") && `${n("E")} edited`, n("C") && `${n("C")} created`].filter(Boolean).join(" · "),
+    data: { base, files: shown, more: files.length - shown.length, all },
   });
 }
+/// How many files Changes lists before its Show all.
+const CHANGES = 8;
 
-function detachCard(r) {
-  const a = r.agent ?? null;
-  return card("detach", MOD.detach, "Detach", {
-    sum: a ? `${a.id} · ${a.status}` : "in this pane",
-    data: { agent: a },
-  });
-}
-
-/// Quick Actions' handoff: how full the chat is against the range it hands
-/// off in, what it is doing, and the last file.
+/// Session's handoff: whether it is time for one (`due`: the button is lit),
+/// how full the chat is against the range the automatic one runs in, and what
+/// it is doing.
 function handoffOf(r) {
   const used = r.usedK ?? 0, win = r.windowK || 0;
   const phase = r.isOff ? "off" : r.blocked ? "blocked" : r.phase ?? "watching";
@@ -404,7 +462,7 @@ function handoffOf(r) {
     stopping: ["Ending the turn", "ending the turn", "The turn is being ended between two steps."],
     writing: ["Handing off", "writing", "Claude writes it, the mod checks and saves it."],
     swapping: ["Handing off", "starting the fresh chat", "The file is saved and a fresh chat starts in this pane."],
-    off: ["Off", "off", "This chat fills up and is compacted, as without the mod."],
+    off: ["Off", "off", ""],
     blocked: ["Can't hand off here", "unavailable", r.blocked ?? ""],
   }[phase] ?? ["Watching", "on", ""];
   const pct = (k) => (win ? Math.min(100, Math.max(0, Math.round((k / win) * 100))) : 0);
@@ -415,34 +473,12 @@ function handoffOf(r) {
     held: busy && r.held ? `${r.held} new subagent${r.held === 1 ? "" : "s"} held for the fresh chat.` : "",
     steps: at < 0 ? [] : ["Write the handoff", "Save it, start the fresh chat"]
       .map((label, i) => ({ label, state: i < at ? "done" : i === at ? "working" : "wait" })),
-    file: r.file ?? null, keepDays: r.keepDays ?? null,
+    due: busy || (!!r.startK && used >= r.startK),
+    // Being made already: there is nothing more to press for.
+    canStart: !["writing", "swapping", "stopping"].includes(phase),
     // Its automatic handoff's switch; none while one is being made.
     auto: ["writing", "swapping", "stopping"].includes(phase) ? null : phase === "off" || phase === "blocked" ? "on" : "off",
   };
-}
-
-const KIT_ACTIONS = [["merge", "Merge"], ["push", "Push"], ["release", "Release"]];
-
-/// Quick Actions: Handoff (conch-handoff) and kit's Merge, Push and Release
-/// (conch-kit-desk, those its report offers), what kit is doing about them,
-/// and where the automatic handoff stands. It rises under Claude's card from
-/// the moment a handoff is due until it is done.
-function actionsCard(by, ctx) {
-  const h = by.has(MOD.handoff) ? handoffOf(by.get(MOD.handoff)) : null;
-  const desk = by.get(MOD.desk);
-  const offered = listOf(desk?.actions);
-  const jobs = kitJobs(desk, ctx);
-  const acts = [
-    ...(h ? [{ mod: MOD.handoff, op: "now", label: "Handoff", disabled: h.auto === null }] : []),
-    ...KIT_ACTIONS.filter(([op]) => offered.includes(op)).map(([op, label]) => ({ mod: MOD.desk, op, label, disabled: false })),
-  ];
-  if (!acts.length && !jobs.length) return null;
-  const live = jobs.find((j) => j.state === "working");
-  return card("actions", null, "Quick Actions", {
-    mods: [MOD.handoff, MOD.desk].filter((id) => by.has(id)), lifted: !!h?.busy,
-    sum: h?.busy ? h.sum : live ? live.label : "",
-    data: { acts, jobs: jobs.slice(0, 3), handoff: h },
-  });
 }
 
 /* ---- the person's order, the cards they hid, the tab they follow ---- */
@@ -452,16 +488,14 @@ function actionsCard(by, ctx) {
 /// whether the first hide's "Settings › Claude mods brings it back" was said.
 export const CARD_KEYS = { order: "claudeModsOrder", hidden: "claudeModsHidden", hint: "claudeModsHideHint" };
 
-/// Every card, in its default place: Claude first, then the turn, the shield,
-/// Usage, Quick Actions, Activity, detach, and the collision guard last (it
-/// rises when it waits on you).
-export const CARD_IDS = ["claude", "turn", "shield", "usage", "actions", "activity", "detach", "collision"];
+/// Every card, in its default place. What needs the person is on top whenever
+/// it is there; Session is always there.
+export const CARD_IDS = ["needs", "claude", "agents", "ship", "running", "changes"];
 
-/// What a card is called wherever it is named (its ✕, Settings' Show, the
-/// announcements): Claude's header may carry the session's title instead.
+/// What a card is called wherever it is named (its header, its ✕, Settings'
+/// Show, the announcements).
 export const CARD_NAME = {
-  claude: "Claude Code", turn: "Turn", shield: "Secret shield", usage: "Usage", actions: "Quick Actions", activity: "Activity",
-  detach: "Detach", collision: "Collision guard",
+  needs: "Needs you", claude: "Session", agents: "Subagents", ship: "Ship", running: "Running", changes: "Changes",
 };
 
 /// The person's kept order (uistate claudeModsOrder) made whole: unknown
@@ -494,11 +528,11 @@ export function reorder(order, shown) {
   return baseOrder(order).map((id) => (set.has(id) ? rest.shift() : id));
 }
 
-/// The cards that wait on the person and were placed by hand since they
-/// started waiting (they don't rise again): `placed` minus what no longer
-/// waits, plus `add` (the waiting ones, after a move).
-export function placedNow(placed, urgentIds, add = []) {
-  const urg = new Set(urgentIds);
+/// The cards that rose to the top and were placed by hand since (they don't
+/// rise again): `placed` minus what is no longer there, plus `add` (the risen
+/// ones, after a move).
+export function placedNow(placed, risenIds, add = []) {
+  const urg = new Set(risenIds);
   return new Set([...(placed ?? []), ...add].filter((id) => urg.has(id)));
 }
 
@@ -538,19 +572,28 @@ export const capState = (f, open, waits = false) => (!f?.session ? null : { on: 
 export const editWaits = (reports) =>
   !!reports?.mods?.some((r) => r.id === MOD.collision && r.pending && !r.pending.inTerminal);
 
+/// The mods whose word stands in for lines of the terminal, and the card it is
+/// on. They keep those lines back only while that card is really on screen.
+const STANDS_IN = { [MOD.quiet]: "claude", [MOD.agents]: "agents" };
+
 /// The mods this page draws a card for in a pane, for the mods themselves
 /// (claudeModsSay.js; the collision guard asks here instead of in the
-/// terminal): those with a card here that are on on its host. null while the
-/// host's switches aren't known; none where the sidebar can't show. A card the
-/// person closed with its ✕ still counts, and the collision guard counts while
-/// an edit waits whatever its switch says, since its card shows then.
-export function shownMods(state, reports) {
+/// terminal): those with a part in a card that are on on its host. null while
+/// the host's switches aren't known; none where the sidebar can't show. A card
+/// the person hid still counts, and the collision guard counts while an edit
+/// waits whatever its switch says, since its card shows then. The two that keep
+/// lines out of the terminal ([STANDS_IN]) count only while the cards are
+/// `open` with theirs neither `hidden` nor `folded`: anything else brings the
+/// lines back.
+export function shownMods(state, reports, { open = false, hidden, folded } = {}) {
   if (!state || !reports?.mods?.length) return null;
   if (state.claude?.installed !== true) return [];
   const on = enabledOf(state) ?? new Set();
   const has = new Set(Object.values(MOD));
+  const onScreen = (id) => open && !hidden?.has(STANDS_IN[id]) && !folded?.has(STANDS_IN[id]);
   return reports.mods.map((r) => r.id)
-    .filter((id) => has.has(id) && (on.has(id) || (id === MOD.collision && editWaits(reports))));
+    .filter((id) => has.has(id) && (on.has(id) || (id === MOD.collision && editWaits(reports))))
+    .filter((id) => !(id in STANDS_IN) || onScreen(id));
 }
 
 /// [modsView]'s answer for a pane with no reports of its own to show: `view`
@@ -560,55 +603,54 @@ export function shownMods(state, reports) {
 export function agentsView({ state, view, host = "This Mac" } = {}) {
   if (!view || state?.claude?.installed !== true || !enabledOf(state)?.size) return null;
   const note = view.list
-    ? { title: "Open an agent to see its cards.", text: "Claude's list of agents is on screen now. Each agent has cards of its own: its turn, usage, files and edits that wait on you." }
+    ? { title: "Open an agent to see its cards.", text: "Claude's list of agents is on screen now. Each agent has cards of its own: what it is doing, what it changed and what waits on you." }
     : { title: "Reading this agent's cards…", text: "They show once its mods report." };
-  return { tone: "on", label: `Claude agents on ${host}`, allOff: false, needs: 0, urgentIds: [], closed: [], cards: [], note };
+  return { tone: "on", label: `Claude agents on ${host}`, allOff: false, needs: 0, risenIds: [], closed: [], cards: [], note };
 }
 
 /// Everything the Claude button and the sidebar show for one pane, or null
 /// when they don't exist ([modsPresent]). `state` is its host's
 /// claude_mods_list answer, `reports` its modReportsOf, `host` the host's
 /// name as the app says it; `ui` the sidebar's own: `folded` (a Set of card
-/// ids), `activity` (a Set of Activity's open lines), `touchFilter`, the person's `order` ([baseOrder]), the cards they
-/// `hidden` (a Set) and the waiting ones they `placed` ([placedNow]).
+/// ids), `lines` (a Set of what is opened inside the cards: "shield",
+/// "changes", "agent:<id>"), the person's `order` ([baseOrder]), the cards they
+/// `hidden` (a Set) and the risen ones they `placed` ([placedNow]).
 ///
-/// Answers `{ tone, label, allOff, needs, urgentIds, closed, cards }`: the
+/// Answers `{ tone, label, allOff, needs, risenIds, closed, cards }`: the
 /// button's dot (status bridge's state; "on" without it), its tooltip,
-/// whether every mod is off, how many cards wait on the person and which,
-/// the hidden cards that would show (in order), and the cards on screen in
-/// the person's order — a card that waits on you shows even if hidden, and
-/// rises under Claude's unless placed by hand since. Each card is
-/// `{ id, mod, mods, name, title, count, sum, urgent, closable, folded, data }`;
-/// one that waits on you can't be closed until it's answered.
+/// whether every mod is off, how many things wait on the person, the cards
+/// that go on top while they are there, the hidden cards that would show (in
+/// order), and the cards on screen in the person's order. Needs you rises to
+/// the top unless placed by hand since; while an edit waits it shows even if
+/// hidden, and can't be closed or folded. Each card is
+/// `{ id, mods, name, title, count, sum, urgent, closable, folded, data }`.
 export function modsView({ state, reports, now = Date.now(), host = "This Mac", ui = {} } = {}) {
   if (!modsPresent(state, reports)) return null;
   const on = enabledOf(state) ?? new Set();
   const waits = editWaits(reports);
   const by = new Map(reports.mods.filter((r) => on.has(r.id) || (waits && r.id === MOD.collision)).map((r) => [r.id, r]));
-  const ctx = { now, host, touchFilter: ui.touchFilter ?? "all", activity: ui.activity ?? new Set() };
-  const b = by.get(MOD.bridge) ?? null;
-  const claude = claudeCard(b, ctx);
-  const all = new Map([["claude", claude]]);
-  if (b) all.set("turn", turnCard(b, ctx));
-  const BUILD = [[MOD.shield, shieldCard], [MOD.cache, usageCard], [MOD.detach, detachCard], [MOD.collision, collisionCard]];
-  const made = [...BUILD.filter(([id]) => by.has(id)).map(([id, make]) => make(by.get(id), ctx)), actionsCard(by, ctx), activityCard(by, ctx)];
-  for (const c of made) if (c) all.set(c.id, c);
+  const ctx = { now, host, lines: ui.lines ?? new Set() };
+  const session = sessionCard(by, ctx);
+  const all = new Map([
+    needsCard(by, ctx), session, agentsCard(by.get(MOD.agents), ctx), shipCard(by.get(MOD.desk), ctx),
+    runningCard(by.get(MOD.dock), ctx), changesCard(by.get(MOD.touch), ctx),
+  ].filter(Boolean).map((c) => [c.id, c]));
   const hidden = ui.hidden ?? new Set();
   const placed = ui.placed ?? new Set();
   const present = baseOrder(ui.order).filter((id) => all.has(id));
-  const urgentIds = present.filter((id) => all.get(id).urgent);
+  const risenIds = present.filter((id) => all.get(id).lifted);
   let shown = present.filter((id) => !hidden.has(id) || all.get(id).urgent);
-  const up = shown.filter((id) => (all.get(id).urgent || all.get(id).lifted) && !placed.has(id));
-  shown = shown.filter((id) => !up.includes(id));
-  shown.splice(shown.indexOf("claude") + 1, 0, ...up);
+  const up = shown.filter((id) => all.get(id).lifted && !placed.has(id));
+  shown = [...up, ...shown.filter((id) => !up.includes(id))];
   const cards = shown.map((id) => {
     const c = all.get(id);
-    return { ...c, name: CARD_NAME[id], closable: !c.urgent, folded: !!ui.folded?.has?.(id) && !(waits && id === "collision") };
+    return { ...c, name: CARD_NAME[id], closable: !c.urgent, folded: !!ui.folded?.has?.(id) && !c.urgent };
   });
-  const tone = b ? claude.data.state : "on";
-  const label = b ? `Claude Code — ${claude.data.line}` : `Claude Code on ${host}`;
+  const hasBridge = by.has(MOD.bridge);
   return {
-    tone, label, allOff: on.size === 0 || by.size === 0, needs: urgentIds.length, urgentIds,
+    tone: hasBridge ? session.data.state : "on",
+    label: hasBridge ? `Claude Code — ${session.data.line}` : `Claude Code on ${host}`,
+    allOff: on.size === 0 || by.size === 0, needs: all.get("needs")?.count.n ?? 0, risenIds,
     closed: present.filter((id) => !shown.includes(id)), cards,
   };
 }

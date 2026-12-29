@@ -7,6 +7,7 @@ function machine(on: On) {
   const link = mockLink(on)
   const status: (string | undefined)[] = []
   const opened: string[] = []
+  const submits: string[] = []
   const clock = mock.clock(on, { now: 1_000_000 })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { name: e.name } }) as never)
@@ -44,6 +45,11 @@ function machine(on: On) {
 
     return { value: { exit: { code: null, signal: 'SIGTERM' } } }
   })
+  on('prompt.submit', (_, e) => {
+    submits.push(e.text)
+
+    return { text: e.text }
+  })
   on('process.signal', () => {
     isKilled = true
     kill?.()
@@ -52,14 +58,17 @@ function machine(on: On) {
   })
   on('process.close', () => ({ value: undefined }))
 
-  return { link, clock, status, opened }
+  // It goes down by itself.
+  const crash = () => kill?.()
+
+  return { link, clock, status, opened, submits, crash }
 }
 
 test('in the sidebar: the process is on the card, and its Stop stops it', async ($, on) => {
   const { link, clock, status, opened } = machine(on)
   await $.session.start(start)
   await settle(clock)
-  expect(link.reports.at(-1)).toEqual({ procs: [] })
+  expect(link.reports.at(-1)).toEqual({ log: null, procs: [] })
   link.shown(true)
   await settle(clock)
   const running = $.tool.run({ tool: 'Bash', command: 'npm run dev &', tool_use_id: 'tu1' })
@@ -75,4 +84,33 @@ test('in the sidebar: the process is on the card, and its Stop stops it', async 
   link.act('stop', 'dev')
   await settle(clock, 2000)
   expect(link.reports.at(-1)).toMatchObject({ procs: [{ id: 'dev', status: 'stopped' }] })
+})
+
+test('its log opens on the card; one that went down is Claude\'s to fix, once, or let go', async ($, on) => {
+  const { link, clock, submits, crash } = machine(on)
+  await $.session.start(start)
+  await settle(clock)
+  const running = $.tool.run({ tool: 'Bash', command: 'npm run dev &', tool_use_id: 'tu1' })
+  await settle(clock, 1200)
+  await running
+  link.act('log', 'dev')
+  await settle(clock)
+  expect(link.reports.at(-1)).toMatchObject({ log: { id: 'dev', lines: ['Local: http://localhost:5173/ ready'] }, procs: [{ url: 'http://localhost:5173/' }] })
+  // Up: there is nothing to fix, and it is not let go.
+  link.act('fix', 'dev')
+  link.act('forget', 'dev')
+  await settle(clock)
+  expect([submits.length, (link.reports.at(-1)?.procs as unknown[]).length]).toEqual([0, 1])
+
+  crash()
+  await settle(clock)
+  expect(link.reports.at(-1)).toMatchObject({ procs: [{ status: 'exited', signal: 'SIGTERM', isHandled: false }] })
+  link.act('fix', 'dev')
+  await settle(clock)
+  expect(submits[0]).toContain('was ended by SIGTERM')
+  expect(submits[0]).toContain('Local: http://localhost:5173/ ready')
+  expect(link.reports.at(-1)).toMatchObject({ procs: [{ isHandled: true }] })
+  link.act('forget', 'dev')
+  await settle(clock)
+  expect(link.reports.at(-1)).toEqual({ log: null, procs: [] })
 })

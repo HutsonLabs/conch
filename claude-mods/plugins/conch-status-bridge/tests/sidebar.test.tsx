@@ -36,7 +36,7 @@ function machine(on: On) {
   return { link, clock, status, opened }
 }
 
-test('in the sidebar: the turn is on the cards, with no band, timeline pane or status line', async ($, on) => {
+test('in the sidebar: the turn is on the cards, with no band, pane or status line', async ($, on) => {
   const { link, clock, status, opened } = machine(on)
   await $.session.start(start)
   await settle(clock)
@@ -48,7 +48,6 @@ test('in the sidebar: the turn is on the cards, with no band, timeline pane or s
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ state: 'working', title: 'fix the flake', turns: 1, inTurn: true })
   expect(link.reports.at(-1)?.tool).toBe('Bash: curl -H [REDACTED] x')
-  expect((link.reports.at(-1)?.marks as unknown[]).length).toBeGreaterThan(0)
   expect(opened).toEqual([])
   await $.turn.complete({ answer: 'ok', durationMs: 9, isAborted: false, turnId: 't1', reason: 'answer' })
   // No window shows the card: the terminal still gets nothing.

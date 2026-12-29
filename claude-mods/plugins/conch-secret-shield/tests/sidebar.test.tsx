@@ -25,7 +25,6 @@ function machine(on: On) {
   })
   on('ui.close', () => ({ value: undefined }))
   on('tool.call', () => ({ result: {} }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
 
   return { link, clock, status, opened }
 }
@@ -34,17 +33,12 @@ test('in the sidebar: a blocked command is on the card, with no band and no stat
   const { link, clock, status, opened } = machine(on)
   await $.session.start(start)
   await settle(clock)
-  expect(link.reports.at(-1)).toEqual({ blocked: 0, masked: 0, alert: null, events: [] })
+  expect(link.reports.at(-1)).toEqual({ blocked: 0, masked: 0, events: [] })
   link.shown(true)
   await settle(clock)
   const ran = await $.tool.call({ tool: 'Bash', command: 'printenv' })
   expect(ran.deny).toContain('conch-secret-shield')
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ blocked: 1, masked: 0, events: [{ kind: 'blocked', tool: 'Bash' }] })
-  expect(link.reports.at(-1)?.alert).toBeTruthy()
-  // The next prompt: no longer news.
-  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never)
-  await settle(clock)
-  expect(link.reports.at(-1)).toMatchObject({ blocked: 1, alert: null })
   expect([opened, status]).toEqual([[], []])
 })

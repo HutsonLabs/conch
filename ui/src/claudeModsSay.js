@@ -1,9 +1,12 @@
 // What this page tells the backend about each pane's Claude Code mods: the
 // ones it draws a card for (claude_mods_shown → hut_proto::mods). The mods draw
-// nothing in the terminal, but the collision guard asks about an edit there
-// unless a page on its pane has its card, so the answer must be true: the list of cards the sidebar can show
-// (claudeModsModel.js shownMods), nothing at all while that isn't known, and
-// an empty list from a page that can show none (its host has no Claude Code).
+// nothing in the terminal, but two of them keep Claude Code's own lines out of
+// it while the cards say the same (the status line and hints, the subagents),
+// and the collision guard asks about an edit there unless a page on its pane
+// has its card. So the answer must be true: the list of cards the sidebar can
+// show (claudeModsModel.js shownMods), nothing at all while that isn't known,
+// and an empty list from a page that can show none (its host has no Claude
+// Code).
 import { invoke, listen } from "./tauri.js";
 import { reportingPanes } from "./claudeModsModel.js";
 

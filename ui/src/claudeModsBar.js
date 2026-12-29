@@ -2,11 +2,11 @@
 // Conch's Claude Code mods drawn in the app's own chrome instead of inside
 // Claude Code's TUI. One button in the top bar (#tb-claude-cap), the Claude
 // mark with status bridge's state as a dot, opens and closes a column of
-// opaque cards right of the panels (#mods-sidebar, also ⌥⌘I): Claude Code's
-// session, whatever waits on you, the turn, the secret shield, usage, Quick
-// Actions, Activity (what kit guard, pins, processes, touched files and pane
-// mentions have to say) and detach. The button
-// has no count: what waits on you is its card's amber ring.
+// opaque cards right of the panels (#mods-sidebar, also ⌥⌘I): what needs you,
+// the session (what it is doing, how full it is, Handoff and Detach), its
+// subagents, Ship (kit's Merge, Push and Release), the running processes and
+// the files it changed. Each is there only while it has something to act on.
+// The button has no count: what waits on you is its card's amber ring.
 //
 // The cards follow the focused tab: the focused panel's front tab is a
 // Claude tab while its pane's mods report (claudeModsModel.js followTab).
@@ -19,9 +19,8 @@
 // keyboard; the ✕ hides that card (the mod keeps running, and Settings ›
 // Claude mods brings it back). The order, the hidden cards and whether the
 // first close's hint was shown are uistate's (CARD_KEYS, shared by every
-// window). A card that waits on you can't be closed until it's answered,
-// shows while it waits even if hidden, and rises under Claude's until it
-// is placed by hand.
+// window). Needs you goes on top until it is placed by hand; while it holds an
+// edit it can't be closed, and shows even if hidden.
 //
 // Nothing here exists unless the focused pane's mods have reported and its
 // host has Claude Code (claudeModsModel.js modsView, which also holds the
@@ -33,7 +32,9 @@
 // (settingsModal.js sends claude-mods-state).
 //
 // The mods draw nothing in the terminal: the cards are all there is of them.
-// This page says which ones it draws for each pane (claudeModsSay.js), so an
+// This page says which ones it draws for each pane (claudeModsSay.js), so
+// Claude Code's own lines about them (the status line, the hints, the
+// subagents) stay away only while the cards are open to say it instead, and an
 // edit the collision guard holds is asked about on its card, shown whether the
 // sidebar was open or not and unfolded, and by Claude Code's own dialog where
 // no card shows.
@@ -41,9 +42,8 @@
 // A card's button goes back to the mod as claude_mod_action.
 import { invoke } from "./tauri.js";
 import { el, div } from "./dom.js";
-import { notify, toast } from "./toast.js";
+import { confirmDialog, notify, promptDialog, toast } from "./toast.js";
 import { announce } from "./a11y.js";
-import { copyText } from "./clipboard.js";
 import { getUiState, onSharedChange, saveUiState } from "./uistate.js";
 import { placeLabel } from "./anchors.js";
 import { remoteKey } from "./remoteStatus.js";
@@ -69,12 +69,17 @@ const sv = (body) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICON = {
   chev: sv('<path d="M9 6l6 6l-6 6"/>'),
-  copy: sv('<path d="M8 10a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2z"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
+  file: sv('<path d="M14 3v5h5"/><path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>'),
+  log: sv('<path d="M4 6h16M4 12h16M4 18h9"/>'),
+  open: sv('<path d="M12 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/><path d="M11 13l9-9M15 4h5v5"/>'),
+  say: sv('<path d="M4 5h16v11H9l-5 4z"/>'),
+  review: sv('<path d="M9 11l3 3l8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>'),
+  detach: sv('<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
+  end: sv('<path d="M14 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2v-2M9 12h11M17 9l3 3l-3 3"/>'),
   use: sv('<path d="M5 12h14M13 6l6 6l-6 6"/>'),
   restart: sv('<path d="M19.95 11a8 8 0 1 0-.5 4m.5 5v-5h-5"/>'),
   stop: sv('<path d="M6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1z"/>'),
   play: sv('<path d="M7 4v16l13-8z"/>'),
-  jump: sv('<path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 10l3 2l-3 2M13 15h3"/>'),
   x: sv('<path d="M18 6L6 18M6 6l12 12"/>'),
   handoff: sv('<path d="M4 12h12M12 8l4 4l-4 4"/><path d="M20 5v14"/>'),
   merge: sv('<circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="14" r="2"/><path d="M7 7v10M7 8a6 6 0 0 0 8 6"/>'),
@@ -90,15 +95,14 @@ const hostKey = (conn) => (conn ? remoteKey(conn) : "local");
 
 let open = true;
 let folded = new Set();
-let touchFilter = "all";
-// Activity's open lines, and when Release was pressed once (a second press
-// sends it): neither is kept.
-const activity = new Set();
+// What is opened inside the cards (claudeModsModel.js `lines`), and when
+// Release was pressed once (a second press sends it): neither is kept.
+const lines = new Set();
 let releaseAsked = 0;
 const RELEASE_ASK_MS = 6000;
 let order = [];
 let hidden = new Set();
-// The waiting cards placed by hand since they started waiting (not kept).
+// The risen cards placed by hand since they rose (not kept).
 let placed = new Set();
 let pressing = false;
 let tick = null;
@@ -137,6 +141,16 @@ function loadHost(conn, force = false) {
     });
 }
 
+// Whether the cards are on screen as the person left them: the sidebar, or the
+// phone's sheet.
+let isOpen = () => open;
+// What to do before something else opens in front of the cards (the phone's
+// sheet goes).
+let leave = async () => {};
+let said = () => null;
+/// Tell the mods anew which cards are on screen, where that changed.
+const sayAgain = () => sayShown(said);
+
 /// The mods whose cards this page draws for a pane, or null while its host's
 /// switches aren't known (asked for here: a tab behind another counts too).
 function shownOf(termId) {
@@ -144,7 +158,7 @@ function shownOf(termId) {
   if (!r?.mods?.length) return null;
   const h = hosts.get(hostKey(r.conn));
   if (!h) loadHost(r.conn);
-  const mods = shownMods(h?.state ?? null, r);
+  const mods = shownMods(h?.state ?? null, r, { open: isOpen(), hidden, folded });
   // conch-chat has no card: it is shown while its chat is.
   return mods && chatShown(termId) ? [...mods, CHAT] : mods;
 }
@@ -185,9 +199,9 @@ function viewOf(at) {
   }
   const view = modsView({
     state: h.state, reports, now: Date.now() + (reports.skew ?? 0),
-    host: placeLabel(at.conn), ui: { folded, activity, touchFilter, order, hidden, placed },
+    host: placeLabel(at.conn), ui: { folded, lines, order, hidden, placed },
   });
-  if (view) placed = placedNow(placed, view.urgentIds);
+  if (view) placed = placedNow(placed, view.risenIds);
   return view && { ...view, termId: at.termId, conn: at.conn, state: h.state };
 }
 
@@ -221,12 +235,45 @@ function kv(rows) {
   }
   return dl;
 }
-function cmdBox(cmd) {
-  const box = div("mods-cmd");
-  box.append(el("code", null, cmd), btn("Use", "use", { cmd }, "use"), btn("Copy", "copy", { cmd }, "copy"));
+/// A box that scrolls by itself; `key` is what keeps its place over a redraw
+/// ([keepScroll]). `end`: it starts at, and stays with, its last line.
+function scrollBox(tag, cls, key, end = false) {
+  const box = el(tag, cls);
+  box.dataset.scroll = key;
+  if (end) box.dataset.end = "";
+  box.tabIndex = 0;
   return box;
 }
-// Usage's meters (claudeModsModel.js usageCard): each is role="meter" with
+/// The places of the scroll boxes under `root`, before a redraw; the function it
+/// answers puts them back in what took their place.
+function keepScroll(root) {
+  const at = new Map([...root.querySelectorAll("[data-scroll]")]
+    .map((b) => [b.dataset.scroll, { top: b.scrollTop, atEnd: b.scrollHeight - b.scrollTop - b.clientHeight < 4 }]));
+  return () => {
+    for (const b of root.querySelectorAll("[data-scroll]")) {
+      const was = at.get(b.dataset.scroll);
+      if ("end" in b.dataset && (!was || was.atEnd)) b.scrollTop = b.scrollHeight;
+      else if (was) b.scrollTop = was.top;
+    }
+  };
+}
+/// A line of a card that opens to more of it.
+function lineEl(id, label, text, open, tone = null) {
+  const b = el("button", "mods-line");
+  b.dataset.act = "line";
+  b.dataset.target = id;
+  b.setAttribute("aria-expanded", String(open));
+  const chev = icon("chev");
+  chev.classList.add("chev");
+  b.append(chev, el("b", null, label), el("span", `v${tone ? ` ${tone}` : ""}`, text));
+  return b;
+}
+const acts = (...buttons) => {
+  const box = div("mods-acts");
+  box.append(...buttons.filter(Boolean));
+  return box;
+};
+// Session's meters (claudeModsModel.js usageOf): each is role="meter" with
 // its values, the text inside it aria-hidden so it's read once.
 function ariaMeter(e, label, now, max, text) {
   e.setAttribute("role", "meter");
@@ -278,11 +325,11 @@ function limitBar(l) {
 const ACTION_TITLE = {
   now: "Carry this conversation on in a fresh chat, with a handoff Claude writes",
   merge: "Ask Claude to land this session's work in main (kit merge)",
-  push: "Ask Claude to push main to origin (kit push)",
-  release: "Ask Claude to cut a release (kit release); asks you once more first",
+  push: "Push main to origin (kit push)",
+  release: "Cut a release (kit release); asks you once more first",
 };
 
-/// Quick Actions' foot: the automatic handoff, its fill against its range, and
+/// Session's handoff: whether it runs by itself, the fill against its range, and
 /// the steps while one is made.
 function handoffEl(h) {
   const box = div("mods-handoff");
@@ -314,229 +361,232 @@ function handoffEl(h) {
     }
     box.appendChild(ul);
   }
-  if (h.file) {
-    const f = div("mods-file");
-    const p = el("span", "p", h.file);
-    p.title = h.file;
-    f.append(p, el("span", "ago", h.keepDays ? `${h.keepDays} days` : ""));
-    box.appendChild(f);
-  }
   return box;
 }
 
-/// What each of Activity's lines opens to.
-const LINE = {
-  guard(d, mod) {
-    const g = div("mods-guard deny");
+/// One thing that waits on the person, with its answers (claudeModsModel.js
+/// needsCard).
+const NEED = {
+  edit({ mod, edit: p }) {
+    const g = div("mods-guard");
     const gh = div("gh");
-    gh.append(el("span", null, `Denied ${d.what}`), el("span", "who", d.ago));
-    const p = el("p");
-    p.append(document.createTextNode("Claude ran "), el("code", "was", d.command), document.createTextNode(d.jj ? ". The jj way:" : ` In a jj repo: ${d.instead ?? "use jj"}.`));
-    g.append(gh, p);
-    if (d.jj) g.appendChild(cmdBox(d.jj));
-    const acts = div("mods-acts");
-    acts.appendChild(btn("Dismiss", "act", { mod, op: "dismiss" }));
-    g.appendChild(acts);
+    gh.append(el("span", null, `${p.tool ?? "Edit"} waits on you`), el("span", "who", p.stat ?? ""));
+    const text = el("p");
+    text.append(document.createTextNode(`'${p.by}' changed `), el("code", null, p.path),
+      document.createTextNode(` ${p.mins}m ago. This session wants to edit it too.`));
+    g.append(gh, text);
+    if (Array.isArray(p.diff) && p.diff.length) {
+      const pre = scrollBox("pre", "mods-diff", "diff");
+      pre.setAttribute("aria-label", "Their change");
+      for (const line of p.diff) {
+        pre.appendChild(el("span", String(line).startsWith("+") ? "add" : String(line).startsWith("-") ? "del" : null, `${line}\n`));
+      }
+      g.appendChild(pre);
+    }
+    g.appendChild(p.inTerminal
+      ? empty("Claude Code asks about it in the terminal: answer it there.")
+      : acts(btn("Allow", "act", { mod, op: "allow", primary: true }), btn("Deny", "act", { mod, op: "deny" })));
     return g;
   },
-  pins(d, mod) {
-    const box = document.createDocumentFragment();
-    for (const p of d.pins) {
-      const g = div(`mods-guard${p.isNew ? "" : " done"}`);
-      const gh = div("gh");
-      gh.append(el("span", null, p.where), el("span", "who", p.ago));
-      const acts = div("mods-acts");
-      acts.appendChild(btn("Work on this", "act", { mod, op: "work", target: p.id, primary: p.isNew }, "use"));
-      if (p.isNew) acts.appendChild(btn("Dismiss", "act", { mod, op: "dismiss", target: p.id }));
-      g.append(gh, el("p", null, p.text), acts);
-      box.appendChild(g);
-    }
-    if (d.more) box.appendChild(div("mods-note", `${d.more} more open.`));
-    return box;
+  job(i) {
+    const g = noteBox("deny", i);
+    g.appendChild(acts(btn("Fix with Claude", "act", { mod: i.mod, op: "fix", target: i.id, primary: true }, "use"),
+      btn("Dismiss", "act", { mod: i.mod, op: "drop", target: i.id })));
+    return g;
   },
-  procs(d, mod) {
-    const box = document.createDocumentFragment();
-    for (const p of d.procs) {
-      const row = div("mods-proc");
-      row.dataset.st = p.status;
-      const info = div("info");
-      const meta = div("meta");
-      meta.append(el("span", "st", `● ${p.word}`));
-      for (const t of [p.port, p.status === "ready" && p.pid ? `pid ${p.pid}` : "", p.up]) if (t) meta.appendChild(el("span", null, t));
-      info.append(div("cmd", p.cmd), meta);
-      const acts = div("acts");
-      if (p.status === "ready" || p.status === "starting") {
-        const r = btn("Restart", "act", { mod, op: "restart", target: p.id }, "restart");
-        r.disabled = p.status === "starting";
-        acts.append(r, btn("Stop", "act", { mod, op: "stop", target: p.id }, "stop"));
-      } else acts.appendChild(btn("Start", "act", { mod, op: "start", target: p.id }, "play"));
-      row.append(info, acts);
-      box.appendChild(row);
-    }
-    return box;
+  proc(i) {
+    const g = noteBox("deny", i);
+    g.appendChild(acts(btn("Fix with Claude", "act", { mod: i.mod, op: "fix", target: i.id, primary: true }, "use"),
+      btn("Restart", "act", { mod: i.mod, op: "restart", target: i.id }, "restart"),
+      btn("Dismiss", "act", { mod: i.mod, op: "forget", target: i.id })));
+    return g;
   },
-  files(d) {
-    const box = document.createDocumentFragment();
-    const chips = div("mods-chips");
-    for (const [k, label] of d.chips) {
-      const b = el("button", "mods-chip", label);
-      b.dataset.act = "touch";
-      b.dataset.f = k;
-      b.setAttribute("aria-pressed", String(d.filter === k));
-      chips.appendChild(b);
-    }
-    box.appendChild(chips);
-    if (!d.files.length) box.appendChild(empty("None of that kind."));
-    for (const f of d.files) {
-      const row = div("mods-touch");
-      const p = el("span", "p");
-      p.title = f.note ? `${f.dir}${f.file} · ${f.note}` : `${f.dir}${f.file}`;
-      const bdi = el("bdi");
-      bdi.append(document.createTextNode(f.dir), el("b", null, f.file));
-      p.appendChild(bdi);
-      row.append(el("span", `rec ${f.kind}`, f.kind), p, el("span", "ago", f.ago));
-      box.appendChild(row);
-    }
-    return box;
+  pin(i) {
+    const g = noteBox("", i);
+    g.appendChild(acts(btn("Work on this", "act", { mod: i.mod, op: "work", target: i.id, primary: true }, "use"),
+      btn("Dismiss", "act", { mod: i.mod, op: "dismiss", target: i.id })));
+    return g;
   },
-  panes(d) {
-    if (d.draft) return empty(`@pane:${d.draft} is in the prompt: its screen goes along when it's sent.`);
-    const box = document.createDocumentFragment();
-    if (d.problem) box.appendChild(empty(d.problem));
-    for (const a of d.attached) {
-      const row = div("mods-touch");
-      row.append(el("span", "rec C", "@"), el("span", "p", `pane:${a.pane} · ${a.desc ?? ""}`), el("span", "ago", `${a.lines} lines`));
-      box.appendChild(row);
+};
+function noteBox(tone, i) {
+  const g = div(`mods-guard${tone ? ` ${tone}` : ""}`);
+  const gh = div("gh");
+  gh.append(el("span", null, i.name ? `${i.title} · ${i.name}` : i.title), el("span", "who", i.ago));
+  g.appendChild(gh);
+  if (i.text) g.appendChild(el("p", null, i.text));
+  return g;
+}
+
+/// A subagent's row, and what it opens to: its task, its steps, its files,
+/// and the buttons that act on it.
+function agentEl(a, mod) {
+  const box = div("mods-agent");
+  box.style.setProperty("--depth", String(a.depth));
+  box.dataset.agent = a.id;
+  const head = el("button", "mods-agent-h");
+  head.dataset.act = "line";
+  head.dataset.target = `agent:${a.id}`;
+  head.setAttribute("aria-expanded", String(a.open));
+  const chev = icon("chev");
+  chev.classList.add("chev");
+  const name = el("span", "nm", a.name);
+  name.title = [a.name, a.type, a.model].filter(Boolean).join(" · ");
+  head.append(chev, dot(a.state), name, el("span", "ty", a.type), el("span", "tk", a.took));
+  head.setAttribute("aria-label", `${a.name}, ${a.word}, ${a.took}`);
+  box.appendChild(head);
+  const line = div(`ln${a.live ? "" : " res"}`, a.line);
+  line.title = a.line;
+  if (a.line && !(a.open && !a.live)) box.appendChild(line);
+  for (const f of a.flags) box.appendChild(div(`fl ${f.tone}`, f.text));
+  if (!a.open) return box;
+  const more = div("more");
+  more.appendChild(div("mods-note", `${a.word} · ${a.meta}`));
+  if (a.task) more.append(div("lb", "Task"), scrollText(a.task, `task:${a.id}`));
+  if (a.answer) more.append(div("lb", a.live ? "Last said" : "Result"), scrollText(a.answer, `answer:${a.id}`));
+  if (a.live && a.steps.length) {
+    more.appendChild(div("lb", "Latest steps"));
+    const ul = el("ul", "mods-tl");
+    a.steps.forEach((s, i) => {
+      const li = el("li", i === a.steps.length - 1 ? "working" : "done");
+      const t = el("span", "arg", s.label);
+      t.title = s.label;
+      li.append(el("span", "d"), t, el("span", "dur", s.ago));
+      ul.appendChild(li);
+    });
+    more.appendChild(ul);
+  }
+  if (a.files.length) more.append(div("lb", "Files changed"), scrollText(a.files.join("\n"), `files:${a.id}`));
+  more.appendChild(acts(
+    btn("Message", "say", { mod, target: a.id }, "say"),
+    a.live ? btn("Stop", "stop", { mod, target: a.id }, "stop") : null,
+    btn(a.transcript ? "Hide transcript" : "Transcript", "act", { mod, op: "transcript", target: a.id }, "log"),
+    a.files.length ? btn("Review", "review", { target: a.id }, "review") : null,
+  ));
+  if (a.transcript) {
+    const log = scrollBox("div", "mods-transcript", `transcript:${a.id}`, true);
+    log.setAttribute("aria-label", `Transcript of ${a.name}`);
+    log.setAttribute("role", "group");
+    for (const r of a.transcript) {
+      const row = div(`row ${r.who === "you" ? "you" : "agent"}`);
+      if (r.text) row.appendChild(el("p", null, r.text));
+      for (const t of Array.isArray(r.tools) ? r.tools : []) row.appendChild(div("tool", t));
+      log.appendChild(row);
     }
-    return box;
-  },
+    if (!a.transcript.length) log.appendChild(empty("Nothing said yet."));
+    more.appendChild(log);
+  }
+  box.appendChild(more);
+  return box;
+}
+const scrollText = (text, key) => {
+  const t = scrollBox("div", "mods-text", key);
+  t.textContent = text;
+  return t;
 };
 
 const BODY = {
+  needs(c) {
+    const box = document.createDocumentFragment();
+    for (const i of c.data.items) box.appendChild(NEED[i.kind](i));
+    if (c.data.more) box.appendChild(div("mods-note", `${c.data.more} more.`));
+    return box;
+  },
   claude(c, v) {
     const d = c.data;
     const box = document.createDocumentFragment();
-    if (!d.bridge) {
-      box.appendChild(empty("Status bridge is off: no turn state to show. Turn it on in Settings › Claude mods."));
-    } else {
+    if (v.allOff) {
+      box.append(empty("Every mod is off on this host. Settings › Claude mods turns them on."), acts(btn("Mods…", "settings", {}, "settings")));
+      return box;
+    }
+    if (d.bridge) {
       const pill = div(`mods-pill ${d.state}`);
       pill.append(dot(d.state), el("span", null, d.line));
       box.appendChild(pill);
-      box.appendChild(kv([
-        [d.state === "done" ? "Last tool" : "Tool", d.tool, true],
-        ["Detail", d.detail],
-        ["Turns", d.turns ? `${d.turns} this session` : "none yet"],
-        ["Session", d.session ? `${d.session} · ${d.host}` : d.host, true],
-        ["Model", d.model && d.version ? `${d.model} · Claude Code ${d.version}` : d.model],
-      ]));
     }
-    const acts = div("mods-acts");
-    acts.append(btn("Jump to pane", "jump", {}, "jump"), btn("Mods…", "settings", {}, "settings"));
-    box.appendChild(acts);
-    if (v.allOff) box.appendChild(empty("Every mod is off on this host. Settings › Claude mods turns them on."));
-    return box;
-  },
-  turn(c) {
-    const d = c.data;
-    const ul = el("ul", "mods-tl");
-    const head = el("li", "prompt");
-    head.append(el("span", "d"), el("span", "t", d.title || "—"));
-    ul.appendChild(head);
-    if (!d.rows.length) ul.appendChild(el("li", "quiet", "Waiting for a prompt."));
-    for (const r of d.rows) {
-      const li = el("li", r.state);
-      li.append(el("span", "d"), el("span", "arg", r.label), el("span", "dur", r.at));
-      ul.appendChild(li);
+    const rows = kv([
+      ["Prompt", d.title],
+      ["Step", d.step, true],
+      ["Detail", d.detail],
+      d.statusLine ? ["Status", d.statusLine] : ["Model", d.model],
+    ]);
+    if (rows.childElementCount) box.appendChild(rows);
+    if (d.usage) {
+      const rings = div("mods-rings");
+      for (const r of d.usage.rings) rings.appendChild(ring(r));
+      box.appendChild(rings);
+      for (const l of d.usage.bars) box.appendChild(limitBar(l));
     }
-    return ul;
-  },
-  collision(c) {
-    const d = c.data;
-    if (d.pending) {
-      const g = div("mods-guard");
-      const gh = div("gh");
-      gh.append(el("span", null, `${d.pending.tool ?? "Edit"} waits on you`), el("span", "who", d.pending.stat ?? ""));
-      const p = el("p");
-      p.append(document.createTextNode(`'${d.pending.by}' changed `), el("code", null, d.pending.path),
-        document.createTextNode(` ${d.pending.mins}m ago. This session wants to edit it too.`));
-      g.append(gh, p);
-      if (Array.isArray(d.pending.diff) && d.pending.diff.length) {
-        const pre = el("pre", "mods-diff");
-        pre.setAttribute("aria-label", "Their change");
-        for (const line of d.pending.diff) {
-          pre.appendChild(el("span", String(line).startsWith("+") ? "add" : String(line).startsWith("-") ? "del" : null, `${line}\n`));
+    if (d.pane) box.appendChild(div("mods-warn", `@pane not attached: ${d.pane}`));
+    if (d.shield) {
+      box.appendChild(lineEl("shield", "Secrets", d.shield.text, d.shield.open));
+      if (d.shield.open) {
+        const more = div("mods-line-b");
+        for (const e of d.shield.events) {
+          const ev = div(`mods-ev${e.kind === "blocked" ? " blk" : ""}`, e.text);
+          ev.appendChild(div("meta", e.meta));
+          more.appendChild(ev);
         }
-        g.appendChild(pre);
+        box.appendChild(more);
       }
-      if (d.pending.inTerminal) {
-        g.appendChild(div("mods-empty", "Claude Code asks about it in the terminal: answer it there."));
-        return g;
-      }
-      const acts = div("mods-acts");
-      acts.append(btn("Allow", "act", { mod: c.mod, op: "allow", primary: true }), btn("Deny", "act", { mod: c.mod, op: "deny" }));
-      g.appendChild(acts);
-      return g;
     }
-    if (d.last) {
-      const g = div(`mods-guard done ${d.last.verdict}`);
+    const { handoff: h, detach: t } = d;
+    const agent = t?.agent;
+    const quick = [];
+    if (h) {
+      const b = btn("Handoff", "act", { mod: "conch-handoff", op: "now", primary: h.due && !agent }, "handoff");
+      b.disabled = !h.canStart;
+      b.title = ACTION_TITLE.now;
+      quick.push(b);
+    }
+    if (t && !agent) {
+      const b = btn(t.isStarting ? "Detaching…" : "Detach", "act", { mod: "conch-detach", op: "detach" }, "detach");
+      b.disabled = t.isStarting;
+      b.title = "Hand this conversation to a Conch agent that keeps working after you quit";
+      quick.push(b);
+    }
+    if (quick.length) {
+      const row = div("mods-quick");
+      row.append(...quick);
+      box.appendChild(row);
+    }
+    if (t?.problem) box.appendChild(div("mods-warn", t.problem));
+    if (agent) {
+      const g = div("mods-guard done allow");
       const gh = div("gh");
-      gh.append(el("span", null, d.last.verdict === "deny" ? "Denied" : d.last.verdict === "paused" ? "Paused once" : "Allowed"), el("span", "who", d.last.ago));
-      const p = el("p");
-      if (d.last.verdict === "paused") {
-        p.append(el("code", null, d.last.path), document.createTextNode(` was changed by '${d.last.by}'; the retry goes through.`));
-        g.append(gh, p);
-        return g;
-      }
-      p.append(document.createTextNode(d.last.verdict === "deny" ? "Left " : "Edited "), el("code", null, d.last.path),
-        document.createTextNode(d.last.verdict === "deny" ? ` to '${d.last.by}'.` : ` over '${d.last.by}''s change.`));
-      g.append(gh, p);
-      return g;
+      gh.append(el("span", null, `Detached to ${agent.id}`), el("span", "who", agent.status));
+      g.append(gh, el("p", null, agent.last || agent.label || ""),
+        acts(btn("End this session", "act", { mod: "conch-detach", op: "end", primary: true }, "end"), btn("Open in Sessions", "sessions")));
+      g.querySelector('[data-op="end"]').title = "The agent has the work: end it here, so the two don't both do it";
+      box.appendChild(g);
     }
-    return empty("Nothing waiting. An edit to a file another agent changed minutes ago pauses here.");
-  },
-  shield(c) {
-    const d = c.data;
-    const box = document.createDocumentFragment();
-    const tiles = div("mods-tiles");
-    for (const [n, label, tone] of [[d.blocked, "blocked", "r"], [d.masked, "masked", "a"]]) {
-      const t = div("mods-tile");
-      t.append(div(`n${n ? ` ${tone}` : ""}`, String(n)), div("lb", label));
-      tiles.appendChild(t);
-    }
-    box.appendChild(tiles);
-    if (!d.events.length) box.appendChild(empty("Nothing caught this session."));
-    for (const e of d.events) {
-      const ev = div(`mods-ev${e.kind === "blocked" ? " blk" : ""}`, e.text);
-      ev.appendChild(div("meta", e.meta));
-      box.appendChild(ev);
-    }
+    if (h) box.appendChild(handoffEl(h));
     return box;
   },
-  usage(c) {
+  agents(c) {
     const d = c.data;
     const box = document.createDocumentFragment();
-    const rings = div("mods-rings");
-    for (const r of d.rings) rings.appendChild(ring(r));
-    box.appendChild(rings);
-    for (const l of d.bars) box.appendChild(limitBar(l));
+    if (d.problem) box.appendChild(div("mods-warn", d.problem));
+    for (const a of d.rows) box.appendChild(agentEl(a, c.mods[0]));
+    if (d.ended) box.appendChild(acts(btn("Clear finished", "act", { mod: c.mods[0], op: "clear" })));
     return box;
   },
-  actions(c) {
+  ship(c) {
     const d = c.data;
+    const mod = c.mods[0];
     const box = document.createDocumentFragment();
-    if (d.acts.length) {
-      const acts = div("mods-quick");
-      const asking = Date.now() - releaseAsked < RELEASE_ASK_MS;
-      for (const a of d.acts) {
-        const ask = a.op === "release" && asking;
-        const b = btn(ask ? "Confirm" : a.label, "act", { mod: a.mod, op: a.op, primary: ask }, a.op === "now" ? "handoff" : a.op);
-        b.disabled = a.disabled;
-        b.title = ACTION_TITLE[a.op];
-        if (ask) b.setAttribute("aria-label", "Confirm the release");
-        acts.appendChild(b);
-      }
-      box.appendChild(acts);
+    if (d.todo) box.appendChild(div("mods-note", d.todo));
+    if (d.problem) box.appendChild(div("mods-warn", d.problem));
+    const quick = div("mods-quick");
+    if (d.canReview) quick.appendChild(btn("Review", "review", {}, "review"));
+    const asking = Date.now() - releaseAsked < RELEASE_ASK_MS;
+    for (const a of d.acts) {
+      const ask = a.op === "release" && asking;
+      const b = btn(ask ? "Confirm" : a.label, "act", { mod, op: a.op, primary: ask }, a.op);
+      b.title = ACTION_TITLE[a.op];
+      if (ask) b.setAttribute("aria-label", "Confirm the release");
+      quick.appendChild(b);
     }
+    if (quick.childElementCount) box.appendChild(quick);
     if (d.jobs.length) {
       const ul = el("ul", "mods-tl");
       for (const j of d.jobs) {
@@ -548,37 +598,69 @@ const BODY = {
       }
       box.appendChild(ul);
     }
-    if (d.handoff) box.appendChild(handoffEl(d.handoff));
     return box;
   },
-  activity(c) {
-    const { rows } = c.data;
-    if (!rows.length) return empty("Nothing to show. Running processes, changed files, page pins and denied commands turn up here.");
+  running(c) {
+    const mod = c.mods[0];
     const box = document.createDocumentFragment();
-    for (const r of rows) {
-      const line = el("button", "mods-line");
-      line.dataset.act = "line";
-      line.dataset.target = r.id;
-      line.setAttribute("aria-expanded", String(r.open));
-      const chev = icon("chev");
-      chev.classList.add("chev");
-      line.append(chev, el("b", null, r.label), el("span", `v${r.tone ? ` ${r.tone}` : ""}`, r.text));
-      box.appendChild(line);
-      if (!r.open) continue;
-      const more = div("mods-line-b");
-      more.appendChild(LINE[r.id](r.data, r.mod));
-      box.appendChild(more);
+    for (const p of c.data.procs) {
+      const row = div("mods-proc");
+      row.dataset.st = p.status;
+      const meta = div("meta");
+      meta.append(el("span", "st", `● ${p.word}`));
+      for (const t of [p.port, p.status === "ready" && p.pid ? `pid ${p.pid}` : "", p.up]) if (t) meta.appendChild(el("span", null, t));
+      const cmd = div("cmd", p.cmd);
+      cmd.title = p.cmd;
+      const on = (label, op, iconName, primary = false) => btn(label, "act", { mod, op, target: p.id, primary }, iconName);
+      const restart = p.live ? on("Restart", "restart", "restart") : null;
+      if (restart) restart.disabled = p.status === "starting";
+      row.append(cmd, meta, acts(
+        p.url ? btn("Open", "url", { target: p.url }, "open") : null,
+        p.canFix ? on("Fix with Claude", "fix", "use", true) : null,
+        restart, p.live ? on("Stop", "stop", "stop") : on("Start", "start", "play"),
+        on(p.log ? "Hide log" : "Log", "log", "log"),
+        p.live ? null : on("Dismiss", "forget", null),
+      ));
+      if (p.log) {
+        const log = scrollBox("pre", "mods-diff", `log:${p.id}`, true);
+        log.setAttribute("aria-label", `Log of ${p.id}`);
+        log.textContent = p.log.length ? p.log.join("\n") : "No output yet.";
+        row.appendChild(log);
+      }
+      box.appendChild(row);
     }
     return box;
   },
-  detach(c) {
-    const a = c.data.agent;
-    if (!a) return empty("/detach hands this conversation to a Conch agent that keeps working after you quit.");
+  changes(c) {
+    const d = c.data;
     const box = document.createDocumentFragment();
-    box.appendChild(kv([["Agent", a.id, true], ["Task", a.label], ["Status", a.status], ["Last", a.last]]));
-    const acts = div("mods-acts");
-    acts.appendChild(btn("Open in Sessions", "sessions"));
-    box.appendChild(acts);
+    for (const f of d.files) {
+      const row = div("mods-touch");
+      const open = el("button", "p");
+      open.dataset.act = "diff";
+      open.dataset.target = f.path ?? "";
+      open.dataset.kind = f.kind;
+      open.disabled = !f.path;
+      const shownAs = `${f.dir}${f.file}`;
+      open.title = f.note ? `${shownAs} · ${f.note}` : shownAs;
+      open.setAttribute("aria-label", `Show what changed in ${shownAs}`);
+      const bdi = el("bdi");
+      bdi.append(document.createTextNode(f.dir), el("b", null, f.file));
+      open.appendChild(bdi);
+      const file = el("button", "mods-x");
+      file.appendChild(icon("file"));
+      file.dataset.act = "file";
+      file.dataset.target = f.path ?? "";
+      file.disabled = !f.path;
+      file.title = "Open the file";
+      file.setAttribute("aria-label", `Open ${shownAs}`);
+      const rec = el("span", `rec ${f.kind}`, f.kind);
+      rec.title = f.kind === "C" ? "Created" : "Edited";
+      row.append(rec, open, el("span", "ago", f.ago), file);
+      box.appendChild(row);
+    }
+    const more = btn(d.all ? "Show fewer" : `Show ${d.more} more`, "line", { target: "changes" });
+    box.appendChild(acts(btn("Review all", "review", {}, "review"), d.more || d.all ? more : null));
     return box;
   },
 };
@@ -705,9 +787,11 @@ function renderBar() {
   // Keep the keyboard where it was across a redraw.
   const had = aside.contains(document.activeElement) ? focusKey(document.activeElement) : null;
   const scroll = aside.querySelector(".mods-scroll")?.scrollTop ?? 0;
+  const back = keepScroll(aside);
   const list = cardList(v);
   aside.replaceChildren(list, footEl(v));
   list.scrollTop = scroll;
+  back();
   if (had) aside.querySelector(had)?.focus();
   startTick();
 }
@@ -741,6 +825,7 @@ function setOpen(next) {
   open = next;
   saveUiState({ [OPEN_KEY]: open });
   render();
+  sayAgain();
 }
 
 /// The button and ⌥⌘I: open or close the cards on a Claude tab, go back to
@@ -784,7 +869,7 @@ function flipRender() {
 /// waiting ones stay where they were put.
 function keepOrder(ids) {
   order = reorder(order, ids);
-  placed = placedNow(placed, current?.urgentIds ?? [], current?.urgentIds ?? []);
+  placed = placedNow(placed, current?.risenIds ?? [], current?.risenIds ?? []);
   saveUiState({ [CARD_KEYS.order]: order });
 }
 
@@ -807,6 +892,7 @@ function hideCard(id) {
   hidden.add(id);
   saveUiState({ [CARD_KEYS.hidden]: [...hidden] });
   flipRender();
+  sayAgain();
   const aside = $("mods-sidebar");
   (aside?.querySelector(`[data-card="${next}"] .mods-grip`) ?? aside?.querySelector('[data-act="settings"]'))?.focus();
   announce(`${CARD_NAME[id]} card hidden`);
@@ -922,29 +1008,32 @@ async function act(b) {
     const id = b.dataset.card;
     folded.has(id) ? folded.delete(id) : folded.add(id);
     saveUiState({ [FOLD_KEY]: [...folded] });
+    sayAgain();
     return render();
   }
-  if (a === "touch") {
-    touchFilter = b.dataset.f;
-    return render();
-  }
+  const target = b.dataset.target ?? null;
   if (a === "line") {
-    const id = b.dataset.target;
-    activity.has(id) ? activity.delete(id) : activity.add(id);
+    lines.has(target) ? lines.delete(target) : lines.add(target);
     return render();
   }
-  if (a === "jump") return void focusShell(v.termId);
+  if (a === "url") return void import("./portsUi.js").then((m) => m.openTermLink(target, v.conn)).catch((e) => toast(`${e}`, "err"));
+  if (a === "review") {
+    await leave();
+    return void import("./agentReviewUi.js").then((m) => m.toggleAgentReview()).catch((e) => toast(`${e}`, "err"));
+  }
+  if (a === "file" || a === "diff") {
+    await leave();
+    return void openChange(target, { diff: a === "diff", created: b.dataset.kind === "C", conn: v.conn }).catch((e) => toast(`${e}`, "err"));
+  }
   if (a === "settings") return void import("./settingsModal.js").then((m) => m.openSettings("claudeMods"));
   if (a === "sessions") {
     if (document.body.dataset.files !== "on") $("files-toggle")?.click();
     return void $("sessions-view")?.click();
   }
-  if (a === "copy") {
-    await copyText(b.dataset.cmd);
-    return toast("Copied the jj command", "ok");
-  }
-  const mod = a === "use" ? "conch-kit-guard" : b.dataset.mod;
-  const op = a === "use" ? "use" : b.dataset.op;
+  const mod = b.dataset.mod;
+  if (a === "say") return void sayTo(v, mod, target);
+  if (a === "stop") return void stopAgent(v, mod, target);
+  const op = b.dataset.op;
   // A release goes out to everyone: the first press only asks.
   if (a === "act" && op === "release") {
     if (Date.now() - releaseAsked >= RELEASE_ASK_MS) {
@@ -955,18 +1044,77 @@ async function act(b) {
     releaseAsked = 0;
     render();
   }
+  if (!(await tell(v, mod, op, target))) return;
+  if (DONE[op]) toast(DONE[op], "ok");
+}
+/// What a press did, where the card itself doesn't show it at once.
+const DONE = {
+  merge: "Asked Claude to run kit merge", push: "Running kit push", release: "Running kit release",
+  fix: "Asked Claude to fix it", work: "In Claude's prompt: read it and send it",
+};
+
+/// A button's word to its mod; whether it got there.
+async function tell(v, mod, action, target = null) {
   try {
-    await invoke("claude_mod_action", { termId: v.termId, mod, action: op, target: b.dataset.target ?? null });
-    if (["merge", "push", "release"].includes(op)) toast(`Asked Claude to run kit ${op}`, "ok");
-    if (a === "use") toast(`Sent to Claude: ${b.dataset.cmd}`, "ok");
+    await invoke("claude_mod_action", { termId: v.termId, mod, action, target });
+    return true;
   } catch (e) {
     toast(`${mod}: ${e}`, "err");
+    return false;
   }
+}
+
+// An action's target is one line of this many characters at most (hut_proto
+// mods.rs), the agent's id among them.
+const MAX_TARGET = 200;
+const agentName = (id) => current?.cards.find((c) => c.id === "agents")?.data.rows.find((a) => a.id === id);
+
+async function sayTo(v, mod, id) {
+  const a = agentName(id);
+  if (!a) return;
+  const room = MAX_TARGET - id.length - 1;
+  const text = await promptDialog({
+    title: `Message ${a.name}`,
+    body: a.live ? "It reads this at its next step." : "It has finished: a message starts it again where it left off.",
+    placeholder: "What should it know or do?", confirmLabel: "Send",
+    validate: (s) => (!s.trim() ? "Write something first" : [...s.trim()].length > room ? `At most ${room} characters` : null),
+  });
+  if (text === null) return;
+  if (await tell(v, mod, "say", `${id} ${text.trim().replace(/\s+/g, " ")}`)) toast(`Sent to ${a.name}`, "ok");
+}
+
+async function stopAgent(v, mod, id) {
+  const a = agentName(id);
+  if (!a) return;
+  const yes = await confirmDialog({
+    title: `Stop ${a.name}?`, body: "It ends where it is. What it changed so far stays.", confirmLabel: "Stop", danger: true,
+  });
+  if (yes) await tell(v, mod, "stop", id);
+}
+
+/// A file the session changed: its diff (this Mac's and the iPad's), or the
+/// file where there is none to show, or on the phone.
+async function openChange(path, { diff, created, conn }) {
+  const cut = path.lastIndexOf("/");
+  const [dir, name] = [path.slice(0, cut) || "/", path.slice(cut + 1)];
+  const { openDiffInEditor, openInEditor } = await import("./editor.js");
+  if (diff && draw === renderBar) {
+    const text = await invoke("git_file_diff", { path: dir, file: name, staged: false, conn: conn ?? null }).catch(() => "");
+    // A file git has nothing to say of comes back whole, as if it were new.
+    if (text.trim() && (created || !text.includes("--- /dev/null"))) {
+      await openDiffInEditor(`${name} — changes`, text);
+      window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+      return;
+    }
+    toast(`${name} has no uncommitted changes`, "info");
+  }
+  await openInEditor(path);
 }
 
 /// What every layout hears: the reports, the tab in front, the switches and
 /// the card prefs other windows share. `shows(termId)` is what it draws there.
 function follows(shows) {
+  said = shows;
   const ui = getUiState();
   folded = new Set(Array.isArray(ui[FOLD_KEY]) ? ui[FOLD_KEY] : []);
   loadPrefs();
@@ -983,20 +1131,25 @@ function follows(shows) {
     if (keys.some((k) => Object.values(CARD_KEYS).includes(k))) {
       loadPrefs();
       render();
+      sayAgain();
     }
   });
 }
 const hostState = (conn) => hosts.get(hostKey(conn))?.state ?? null;
 
 /// The phone's cards (mobileMods.js), which draws them itself: `draw()` on
-/// every change, `front()` the pane its session screen has in front, or null.
+/// every change, `front()` the pane its session screen has in front, or null,
+/// `sheetOpen()` whether its sheet of cards is up and `leave()` what puts it
+/// away before something opens behind it.
 /// Only that pane's cards count as shown (claudeModsSay.js), and only while it is.
 /// Returns what it draws with: `view(at)` that pane's cards, every one of them
 /// (nothing here hides one, and its Settings has no Show), `list(v)` them as
 /// elements, `act(button)` a press on one, `focusKey(el)` what finds a control
 /// again after a redraw, and `say()` to tell the mods anew.
-export function initModCards({ draw: fn, front }) {
+export function initModCards({ draw: fn, front, sheetOpen, leave: away }) {
   draw = fn;
+  isOpen = sheetOpen;
+  leave = away;
   const shows = (termId) => (front() === termId ? shownOf(termId) : null);
   follows(shows);
   hidden = new Set();
@@ -1007,7 +1160,7 @@ export function initModCards({ draw: fn, front }) {
       hidden = new Set();
       return (current = at ? viewOf(at) : null);
     },
-    list: cardList, act, focusKey,
+    list: cardList, act, focusKey, keepScroll,
     say: () => sayShown(shows),
   };
 }
@@ -1076,6 +1229,7 @@ export function initClaudeModsBar() {
       saveUiState({ [OPEN_KEY]: open });
     }
     flipRender();
+    sayAgain();
   });
   render();
 }

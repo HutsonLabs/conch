@@ -63,7 +63,7 @@ test('reads, edits and creations are counted with a note each, failures are not'
   expect(files).toContainEqual({ path: 'a.ts', kinds: ['read', 'edited'], note: '+2 −1', count: 2 })
 })
 
-test('Bash reads and writes are counted where the command says them plainly', async ($, on) => {
+test('Bash writes are on the card where the command says them plainly', async ($, on) => {
   const link = mockLink(on)
   const clock = machine(on)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -72,7 +72,6 @@ test('Bash reads and writes are counted where the command says them plainly', as
 
   await settle(clock)
   expect(filesOf(link).map(f => [f.path, f.kinds[0], f.note]).sort()).toEqual([
-    ['README.md', 'read', 'bash cat'],
     ['log.txt', 'edited', 'bash >>'],
     ['out/new.txt', 'created', expect.stringContaining('bash >')],
     ['src/x.ts', 'edited', 'bash sed -i'],
@@ -92,19 +91,21 @@ test('what Bash parsing leaves out: expansions, devices, fds, options', () => {
   expect(bashTouches('sed -i -e s/x/y/ one.txt two.txt', '/w', there).map(t => t.path)).toEqual(['/w/one.txt', '/w/two.txt'])
 })
 
-test('in Conch\'s sidebar: the card hears of every file, and the terminal of none', async ($, on) => {
+test('in Conch\'s sidebar: the card hears of every changed file and where it is, and the terminal of none', async ($, on) => {
   const link = mockLink(on)
   const opened: { id: string; focus?: true }[] = []
   const clock = machine(on, opened)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await settle(clock)
   expect(link.opened).toEqual([['conch', 'mod', 'link', 'conch-touch-map']])
-  expect(link.reports.at(-1)).toEqual({ total: 0, files: [] })
+  expect(link.reports.at(-1)).toEqual({ base: '/w', total: 0, files: [] })
 
-  await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' })
+  // One only read is nothing to act on.
+  await $.tool.call({ tool: 'Read', file_path: '/w/read.ts' })
+  await $.tool.call({ tool: 'Edit', file_path: '/w/a.ts', old_string: 'x', new_string: 'y' })
   await settle(clock)
-  expect(link.reports.at(-1)).toMatchObject({ total: 1, files: [{ path: 'a.ts', kinds: ['read'], count: 1 }] })
-  await $.tool.call({ tool: 'Read', file_path: '/w/b-sk-abc123.ts' })
+  expect(link.reports.at(-1)).toMatchObject({ total: 1, files: [{ path: 'a.ts', kinds: ['edited'], count: 1 }] })
+  await $.tool.call({ tool: 'Write', content: 'z', file_path: '/w/b-sk-abc123.ts' })
   await settle(clock)
   expect(link.reports.at(-1)).toMatchObject({ total: 2 })
   // Nothing that reads as a credential leaves in a report.

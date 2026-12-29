@@ -5,7 +5,8 @@
 // which opens Settings › Claude mods on this session's server.
 //
 // The phone says it shows a session's cards (claudeModsSay.js) only while that
-// session's screen is in front: away from it, the collision guard asks on
+// session's screen is in front (and that they stand in for the terminal's own
+// lines only while the sheet is up): away from it, the collision guard asks on
 // another device's card, or in the terminal.
 //
 // An edit the collision guard holds waits on its card, not in the terminal,
@@ -34,7 +35,15 @@ export function initMobileMods() {
   let tick = null;
 
   const front = () => (button ? activeShellHost()?.termId ?? null : null);
-  const cards = initModCards({ draw, front });
+  const cards = initModCards({
+    draw, front,
+    sheetOpen: () => !!open,
+    async leave() {
+      const handle = open?.handle;
+      handle?.close();
+      await handle?.closed;
+    },
+  });
 
   function draw() {
     const at = button ? activeShellHost() : null;
@@ -79,10 +88,12 @@ export function initMobileMods() {
       onClose: () => {
         open = null;
         pressing = false;
+        cards.say();
       },
     });
     open = { handle, box };
     draw();
+    cards.say();
     // Whatever waits on you, its buttons in reach.
     const waits = box.querySelector(".mods-card.urgent");
     if (waits) requestAnimationFrame(() => waits.scrollIntoView({ block: "end" }));
@@ -112,7 +123,9 @@ export function initMobileMods() {
     const had = box.contains(on) ? (on.dataset.view ? `[data-view="${on.dataset.view}"]` : "settings" in on.dataset ? "[data-settings]" : cards.focusKey(on)) : null;
     const parts = [settingsRow(), cards.list(v)];
     if (hasChat(v.termId)) parts.unshift(viewSwitch(chatShown(v.termId)));
+    const back = cards.keepScroll(box);
     box.replaceChildren(...parts);
+    back();
     if (had) box.querySelector(had)?.focus();
   }
 
