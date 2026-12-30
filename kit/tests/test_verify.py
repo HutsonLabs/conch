@@ -113,6 +113,25 @@ class VerifyTest(KitCase):
     def test_landing_that_removes_the_manifest_records_green(self):
         self.land_removing_checks(lambda wt: (wt / ".devkit.toml").unlink())
 
+    def test_verify_outlives_the_worktree_that_landed(self):
+        # An agent lands and finishes: removing its worktree stops what runs in there, and the verify
+        # its landing started is main's.
+        self.commit(self.root, ".devkit.toml", '[[check]]\nname = "t"\nrun = "sleep 3; echo fine"\n')
+        wt = self.worktree(self.root, "feat")
+        self.commit(wt, "src/a", "2\n")
+        r = self.kit("merge", cwd=wt)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        sha = self.git(self.root, "rev-parse", "main")
+        deadline = time.time() + 30
+        while not ((self.st / "verify.log").exists() and "== t:" in (self.st / "verify.log").read_text()):
+            self.assertLess(time.time(), deadline, "verify never started")
+            time.sleep(0.05)
+        r = self.kit("hook", "worktree-remove", input={"worktree_path": str(wt)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(wt.exists(), r.stderr)
+        self.assertNotIn("stopped", r.stderr)
+        self.assertEqual(self.wait_for_green(sha)["status"], "green")
+
 
 class SyncLockTest(KitCase):
     def test_derive_only_runs_derives_and_nothing_else(self):

@@ -122,13 +122,15 @@ pub fn tool_path() -> String {
     path.join(":")
 }
 
-/// `kit verify ROOT`, detached and niced. A newer verify supersedes a running one itself.
+/// `kit verify ROOT`, detached and niced. A newer verify supersedes a running one itself. It runs in
+/// ROOT, not where the landing did: a worktree's removal stops what runs in it (core::procs::reap).
 pub fn spawn_verify(root: &Path) -> bool {
     Cmd::new("nice")
         .args(["-n", "15"])
         .arg(exe())
         .arg("verify")
         .arg(root)
+        .cwd(root)
         .env("PATH", tool_path())
         .spawn_detached(None)
 }
