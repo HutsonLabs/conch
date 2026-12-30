@@ -11,10 +11,10 @@
 //! `pacman -U` on it behind pkexec. Everything else is told where the new
 //! version is instead:
 //!
-//! - the Flatpak is a single-file bundle with no remote, so `flatpak update`
-//!   has nothing to pull — the next bundle comes from the release page;
-//! - WSL runs that same Flatpak, installed by conch-wsl, which is also what
-//!   updates it;
+//! - a Flatpak (releases through 26.10.14 shipped one) has no newer bundle to
+//!   move to, so it is pointed at the package that replaces it;
+//! - WSL runs the package conch-wsl installed (the Flatpak, before), and
+//!   conch-wsl is also what updates it: pkexec has no password dialog there;
 //! - a binary that didn't come out of a package (a source build) has nothing
 //!   to install over.
 //!
@@ -39,15 +39,20 @@ pub enum Delivery {
     Deb,
     Rpm,
     Aur,
-    Flatpak { wsl: bool },
+    Flatpak,
+    /// Installed in WSL by conch-wsl, which updates it.
+    Wsl,
     Unpackaged,
 }
 
 pub fn delivery() -> Delivery {
-    // First: a Flatpak's binary is the deb's, so it carries the deb's bundle
+    if under_wsl() && conch_wsl_installed() {
+        return Delivery::Wsl;
+    }
+    // Before the marker: a Flatpak's binary is the deb's, so it carries the deb's bundle
     // marker too.
     if crate::hostspawn::under_flatpak() {
-        return Delivery::Flatpak { wsl: under_wsl() };
+        return Delivery::Flatpak;
     }
     match tauri::utils::platform::bundle_type() {
         Some(tauri::utils::config::BundleType::Deb) if pacman_owns() => Delivery::Aur,
@@ -92,7 +97,7 @@ pub fn lookup_target(d: Delivery) -> Option<String> {
     match d {
         Delivery::Deb | Delivery::Rpm => None,
         Delivery::Aur => Some(format!("linux-{arch}-pacman")),
-        Delivery::Flatpak { .. } | Delivery::Unpackaged => Some(format!("linux-{arch}-deb")),
+        Delivery::Flatpak | Delivery::Wsl | Delivery::Unpackaged => Some(format!("linux-{arch}-deb")),
     }
 }
 
@@ -143,23 +148,28 @@ fn under_wsl() -> bool {
         .unwrap_or(false)
 }
 
+/// conch-wsl.ps1 keeps its script here in the distro. A package installed in
+/// WSL by hand has none, and updates itself as on any Linux.
+fn conch_wsl_installed() -> bool {
+    std::env::var_os("HOME").is_some_and(|h| std::path::Path::new(&h).join(".local/bin/conch-wsl").exists())
+}
+
 pub fn release_url(version: &str) -> String {
     format!("{RELEASES}/tag/v{version}")
 }
 
 /// What to do instead of "Install & Relaunch", for the installs that can't.
-pub fn manual_steps(d: Delivery, version: &str) -> String {
-    let arch = std::env::consts::ARCH;
+pub fn manual_steps(d: Delivery) -> String {
     match d {
-        Delivery::Flatpak { wsl: true } => {
+        Delivery::Wsl => {
             "Update from Windows by running conch-wsl.cmd again, or run `conch-wsl install` inside WSL."
                 .into()
         }
-        Delivery::Flatpak { wsl: false } => format!(
-            "Download term.hut_{version}_{arch}.flatpak from the release page and install it over this one:\n\nflatpak install --user ./term.hut_{version}_{arch}.flatpak"
+        Delivery::Flatpak => format!(
+            "Conch no longer ships a Flatpak. Install the package for your distro, then remove this one:\n\ncurl -fsSL {RELEASES}/latest/download/conch-install.sh | sh\nflatpak uninstall com.hutsonlabs.termhut"
         ),
         Delivery::Deb | Delivery::Rpm | Delivery::Aur | Delivery::Unpackaged => {
-            "This copy wasn't installed from a package, so it can't update itself. The release page has the deb, the rpm and the Flatpak."
+            "This copy wasn't installed from a package, so it can't update itself. The release page has the deb, the rpm and the Arch package."
                 .into()
         }
     }
@@ -227,8 +237,8 @@ mod tests {
         assert_eq!(lookup_target(Delivery::Deb), None);
         assert_eq!(lookup_target(Delivery::Rpm), None);
         let want = Some(format!("linux-{}-deb", std::env::consts::ARCH));
-        assert_eq!(lookup_target(Delivery::Flatpak { wsl: false }), want);
-        assert_eq!(lookup_target(Delivery::Flatpak { wsl: true }), want);
+        assert_eq!(lookup_target(Delivery::Flatpak), want);
+        assert_eq!(lookup_target(Delivery::Wsl), want);
         assert_eq!(lookup_target(Delivery::Unpackaged), want);
     }
 
@@ -253,10 +263,11 @@ mod tests {
     }
 
     #[test]
-    fn the_flatpak_steps_name_this_arch_and_version() {
-        let s = manual_steps(Delivery::Flatpak { wsl: false }, "26.10.1");
-        assert!(s.contains(&format!("term.hut_26.10.1_{}.flatpak", std::env::consts::ARCH)), "{s}");
-        assert!(manual_steps(Delivery::Flatpak { wsl: true }, "26.10.1").contains("conch-wsl"));
+    fn the_manual_steps_name_an_installer_every_release_ships() {
+        let s = manual_steps(Delivery::Flatpak);
+        assert!(s.contains("latest/download/conch-install.sh"), "{s}");
+        assert!(manual_steps(Delivery::Wsl).contains("conch-wsl"));
+        assert!(!Delivery::Wsl.installs_in_place());
         assert_eq!(release_url("26.10.1"), format!("{RELEASES}/tag/v26.10.1"));
     }
 }

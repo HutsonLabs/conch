@@ -2617,7 +2617,7 @@ pub(crate) fn relaunch_updated(app: &tauri::AppHandle) {
 fn show_manual_update(app: &tauri::AppHandle, version: &str, current: &str) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
     use tauri_plugin_opener::OpenerExt;
-    let steps = update_linux::manual_steps(update_linux::delivery(), version);
+    let steps = update_linux::manual_steps(update_linux::delivery());
     let url = update_linux::release_url(version);
     let opener = app.clone();
     app.dialog()

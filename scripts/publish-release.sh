@@ -92,8 +92,7 @@ if [[ -n "$MARKETING" ]]; then TITLE="Conch $MARKETING (build $VERSION)"; else T
 # conch_<v>_<arch>.deb, conch-<v>-1.<arch>.rpm, conch-bin-<v>-1-<arch>.pkg.tar.zst,
 # conch-install.sh, conch-wsl.{cmd,ps1,sh}. Releases before the rename used
 # term.hut_*, term.hut-*, term-hut-bin-*, termhut-install.sh and
-# termhut-wsl.*; those stay on their releases, and the install scripts are
-# published again on every release under their old names too (below).
+# termhut-wsl.*; those stay on their releases.
 ASSETS=("$ROOT/releases/Conch_${VERSION}.dmg")
 [[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
 # In-place-update artifacts (tauri-plugin-updater downloads these; release.sh
@@ -138,22 +137,6 @@ ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
 ASSETS+=("$ROOT/scripts/wsl/conch-wsl.cmd" "$ROOT/scripts/wsl/conch-wsl.ps1" "$ROOT/scripts/wsl/conch-wsl.sh")
 # Linux: the one-liner installer, fetched from releases/latest/download too.
 ASSETS+=("$ROOT/scripts/conch-install.sh")
-# The same four scripts under their names before the rename, on every
-# release, forever: the one-liners already out there fetch
-# releases/latest/download/termhut-install.sh and termhut-wsl.{cmd,ps1}
-# (and an older termhut-wsl.ps1 its termhut-wsl.sh). Each is the current
-# script byte for byte, which works under either name: it fetches only the
-# conch-* names, and reads TERMHUT_VERSION / TERMHUT_WEB_ARGS as well as
-# their CONCH_* names. Copied into a scratch dir so they upload under the
-# old names.
-LEGACY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/conch-legacy.XXXXXX")"
-trap 'rm -rf "$LEGACY_DIR"' EXIT
-for pair in conch-install.sh:termhut-install.sh wsl/conch-wsl.cmd:termhut-wsl.cmd \
-            wsl/conch-wsl.ps1:termhut-wsl.ps1 wsl/conch-wsl.sh:termhut-wsl.sh; do
-  [[ -s "$ROOT/scripts/${pair%%:*}" ]] || { echo "scripts/${pair%%:*} not found" >&2; exit 1; }
-  cp "$ROOT/scripts/${pair%%:*}" "$LEGACY_DIR/${pair##*:}"
-  ASSETS+=("$LEGACY_DIR/${pair##*:}")
-done
 if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
   for pair in amd64:x86_64 arm64:aarch64; do
     for f in "conch_${VERSION}_${pair%%:*}.deb" "conch-${VERSION}-1.${pair##*:}.rpm"; do
@@ -290,10 +273,8 @@ GH_BODY="${MARKETING:+**Conch $MARKETING** (build $VERSION).
 - **Windows** (via WSL 2) — download and run \`conch-wsl.cmd\`, or in PowerShell:
   \`& ([scriptblock]::Create((irm $SITE/releases/latest/download/conch-wsl.ps1)))\`
 
-The packages replace term.hut's (term-hut, term-hut-bin) when installed over them.
 The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the packages'
-\`.sig\` files from this release; none of those is meant to be downloaded by hand, nor are
-\`termhut-install.sh\` and \`termhut-wsl.*\`, the install scripts under their old names.
+\`.sig\` files from this release; none of those is meant to be downloaded by hand.
 
 Licensed under the [PolyForm Noncommercial License 1.0.0](https://repos.hutson.cloud/HutsonLabs/conch/src/branch/main/LICENSE) —
 free for personal, research, educational, and nonprofit use; commercial use needs a license from Hutson Labs."

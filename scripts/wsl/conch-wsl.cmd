@@ -9,9 +9,7 @@ rem files, and -ExecutionPolicy Bypass on the command line lifts it for this
 rem one process without touching the machine's setting.
 rem
 rem Uses the conch-wsl.ps1 next to this file when there is one, else fetches
-rem the latest release's copy. Every release also publishes this file as
-rem termhut-wsl.cmd, its name before the rename; it fetches conch-wsl.ps1
-rem either way. Keep this file ASCII with CRLF line endings.
+rem the latest release's copy. Keep this file ASCII with CRLF line endings.
 setlocal
 set "PS1=%~dp0conch-wsl.ps1"
 if exist "%PS1%" goto run

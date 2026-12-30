@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Conch on WSL: install the Linux Flatpak and run the web server (`conch web`)
+# Conch on WSL: install the Linux package and run the web server (`conch web`)
 # inside a WSL distro, so a Windows machine gets Conch in its browser -- or,
 # with WSLg, as a real window.
 #
-#   conch-wsl install     install or update the Flatpak (+ flatpak, dbus, Xvfb)
+#   conch-wsl install     install or update the package (+ dbus, Xvfb, tmux, git)
 #   conch-wsl serve       run the web server in the foreground
 #   conch-wsl start       run the web server in the background
 #   conch-wsl stop        stop it
@@ -16,26 +16,20 @@
 # taking any background daemon with it). From a WSL shell, `start` is enough
 # for as long as that shell stays open.
 #
-# Why the web server is run from out here rather than as `conch web --daemon`:
-# every `flatpak run` gets its own PID namespace, and the sandbox dies with the
-# process it was started for. A daemon that forks away from its launcher is
-# killed with it, and `conch web status/stop` from a second `flatpak run` can't
-# see the server's pid. So this script supervises the sandbox, reads
-# ~/.hutsonlabs/conch/web/state.json itself, and stops the server through its loopback
-# control endpoint -- the same one `conch web stop` uses.
+# The package is the distro's own (deb, rpm or pacman), installed by the
+# release's conch-install.sh, so WSL installs exactly what Linux does. Through
+# 261229.2221.363 this installed a Flatpak, which no release after 26.10.14
+# published: every install failed with a 404.
 #
 # Environment (each also read by its name before the rename, TERMHUT_*):
 #   CONCH_VERSION   install this version instead of the latest (e.g. 26.9.14)
 #   CONCH_WEB_ARGS  extra `conch web` flags for serve/start (e.g. "--port 7000")
 #
-# Before the rename this was termhut-wsl.sh; every release still publishes it
-# under that name as well, for the termhut-wsl.ps1 copies that fetch it.
-# The Flatpak's file names stay term.hut_<v>_<arch>.flatpak (conch-rename D3).
-#
 # Keep this file ASCII: conch-wsl.ps1 may hand it through Windows tooling.
 set -euo pipefail
 
-APP_ID=com.hutsonlabs.termhut
+# The Flatpak older releases installed; `install` replaces it.
+FLATPAK_ID=com.hutsonlabs.termhut
 SITE=https://hutsonlabs.com/conch
 WEB_DIR="$HOME/.hutsonlabs/conch/web"
 WSL_DIR="$HOME/.hutsonlabs/conch/wsl"
@@ -68,10 +62,9 @@ has_gui() {
     { [[ -S /mnt/wslg/.X11-unix/X0 ]] || [[ -S /tmp/.X11-unix/X0 ]]; }
 }
 
-# Flatpak and the app need a session bus: flatpak-spawn --host (how the app
-# runs your shell, git and tmux outside the sandbox) is a bus call, and the
-# single-instance handoff (a GUI launch opening a window in the running
-# server) goes over it too -- so every launch here must share the SAME bus.
+# The app needs a session bus: the single-instance handoff (a GUI launch
+# opening a window in the running server) goes over it, so every launch here
+# must share the SAME bus.
 # systemd distros already have one per user; otherwise start one and keep its
 # address for later launches.
 setup_bus() {
@@ -100,9 +93,9 @@ setup_bus() {
   printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS" > "$saved"
 }
 
-# X11 on purpose, even under WSLg: flatpak shares the X socket from
-# /tmp/.X11-unix (fixed up by `install` where systemd hides WSLg's), while the
-# Wayland socket lives in a runtime dir that WSLg and systemd disagree about.
+# X11 on purpose, even under WSLg: the X socket is in /tmp/.X11-unix (fixed up
+# by `install` where systemd hides WSLg's), while the Wayland socket lives in a
+# runtime dir that WSLg and systemd disagree about.
 # Without WSLg the server still needs *a* display -- GTK won't init without
 # one -- so it gets a private Xvfb, exactly like the container image.
 XVFB_PID=
@@ -129,7 +122,7 @@ setup_display() {
 
 # WebKitGTK's DMA-BUF renderer paints a blank window when there's no real GPU
 # device, which is the case in WSL (/dev/dxg, not /dev/dri).
-FLATPAK_ENV=(--env=WEBKIT_DISABLE_DMABUF_RENDERER=1)
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
 
 # --- state ------------------------------------------------------------------
 
@@ -166,7 +159,6 @@ print_url() {
 
 need_packages() {
   local missing=()
-  command -v flatpak    >/dev/null || missing+=(flatpak)
   command -v dbus-daemon >/dev/null || missing+=(dbus-daemon)
   command -v dbus-send  >/dev/null || missing+=(dbus-send)
   command -v curl       >/dev/null || missing+=(curl)
@@ -178,22 +170,22 @@ need_packages() {
   if command -v apt-get >/dev/null; then
     sudo_ apt-get update -qq
     sudo_ env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-      flatpak dbus dbus-bin curl ca-certificates xvfb tmux git >/dev/null ||
+      dbus dbus-bin curl ca-certificates xvfb tmux git >/dev/null ||
     sudo_ env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-      flatpak dbus curl ca-certificates xvfb tmux git >/dev/null
+      dbus curl ca-certificates xvfb tmux git >/dev/null
   elif command -v dnf >/dev/null; then
-    sudo_ dnf install -y -q flatpak dbus-daemon dbus-tools curl xorg-x11-server-Xvfb tmux git
+    sudo_ dnf install -y -q dbus-daemon dbus-tools curl xorg-x11-server-Xvfb tmux git
   elif command -v pacman >/dev/null; then
-    sudo_ pacman -S --needed --noconfirm flatpak dbus curl xorg-server-xvfb tmux git
+    sudo_ pacman -S --needed --noconfirm dbus curl xorg-server-xvfb tmux git
   elif command -v zypper >/dev/null; then
-    sudo_ zypper --non-interactive install flatpak dbus-1 curl xvfb-run tmux git
+    sudo_ zypper --non-interactive install dbus-1 curl xvfb-run tmux git
   else
     die "unknown package manager; install: ${missing[*]}"
   fi
 }
 
-# Under systemd, /tmp is a fresh tmpfs that hides WSLg's X socket, and flatpak
-# only looks for it in /tmp/.X11-unix. Link it back, now and at every boot.
+# Under systemd, /tmp is a fresh tmpfs that hides WSLg's X socket, and X
+# clients only look for it in /tmp/.X11-unix. Link it back, now and at every boot.
 fix_wslg_x11() {
   [[ -S /mnt/wslg/.X11-unix/X0 && ! -S /tmp/.X11-unix/X0 ]] || return 0
   say "linking the WSLg X socket into /tmp/.X11-unix (sudo)"
@@ -202,17 +194,8 @@ fix_wslg_x11() {
   sudo_ ln -sfn /mnt/wslg/.X11-unix/X0 /tmp/.X11-unix/X0
   if [[ -d /etc/tmpfiles.d ]]; then
     printf 'L+ /tmp/.X11-unix/X0 - - - - /mnt/wslg/.X11-unix/X0\n' |
-      sudo_ tee /etc/tmpfiles.d/termhut-wslg-x11.conf >/dev/null
+      sudo_ tee /etc/tmpfiles.d/conch-wslg-x11.conf >/dev/null
   fi
-}
-
-# Installing a bundle talks to the system bus, which WSL without systemd never
-# starts ("Could not connect: No such file or directory").
-ensure_system_bus() {
-  [[ -S /run/dbus/system_bus_socket ]] && return
-  say "starting the system D-Bus (sudo)"
-  sudo_ mkdir -p /run/dbus
-  sudo_ dbus-daemon --system --fork
 }
 
 latest_version() {
@@ -224,40 +207,41 @@ latest_version() {
   printf '%s\n' "${url#v}"
 }
 
+# The installed package's version, asked of the same package manager
+# conch-install.sh picks (pacman, apt, then rpm); nothing if there is none.
 installed_version() {
-  flatpak info --user "$APP_ID" 2>/dev/null | awk '$1 == "Version:" { print $2 }'
+  if command -v pacman >/dev/null; then
+    pacman -Q conch-bin 2>/dev/null | sed 's/^[^ ]* //; s/-[0-9]*$//'
+  elif command -v apt-get >/dev/null; then
+    dpkg-query -W -f='${db:Status-Abbrev} ${Version}\n' conch 2>/dev/null | sed -n 's/^ii  *//p'
+  elif command -v rpm >/dev/null; then
+    rpm -q --qf '%{VERSION}\n' conch 2>/dev/null | grep -v 'not installed'
+  fi
+}
+
+has_flatpak() {
+  command -v flatpak >/dev/null && flatpak info --user "$FLATPAK_ID" >/dev/null 2>&1
 }
 
 cmd_install() {
   need_packages
   fix_wslg_x11
 
-  local arch
-  case $(uname -m) in
-    x86_64|amd64) arch=x86_64 ;;
-    aarch64|arm64) arch=aarch64 ;;
-    *) die "unsupported architecture: $(uname -m)" ;;
-  esac
-
   local want have
-  want=${CONCH_VERSION:-${TERMHUT_VERSION:-$(latest_version)}}
+  want=${CONCH_VERSION:-${TERMHUT_VERSION:-}}
+  [[ -n $want ]] || want=$(latest_version)
   have=$(installed_version || true)
-  if [[ $have == "$want" ]]; then
+  if [[ $have == "$want" ]] && ! has_flatpak; then
     say "Conch $want is already installed"
     return
   fi
 
-  # The bundle names its runtime (org.gnome.Platform) but not where to get
-  # it; flathub is where flatpak will look.
-  flatpak remote-add --user --if-not-exists flathub \
-    https://dl.flathub.org/repo/flathub.flatpakrepo
-
-  local tmp; tmp=$(mktemp -d)
-  local bundle="$tmp/term.hut_${want}_${arch}.flatpak"
-  say "downloading Conch $want ($arch)"
-  curl -fL --progress-bar -o "$bundle" \
-    "$SITE/releases/download/v$want/term.hut_${want}_${arch}.flatpak" ||
-    { rm -rf "$tmp"; die "no $arch Flatpak for $want on the release mirror"; }
+  # The wanted release's own installer; before the rename, by its old name.
+  local tmp from="$SITE/releases/download/v$want"
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/install.sh" "$from/conch-install.sh" 2>/dev/null ||
+    curl -fsSL -o "$tmp/install.sh" "$from/termhut-install.sh" ||
+    { rm -rf "$tmp"; die "no installer for $want on the release mirror"; }
 
   # A running server would keep serving the old build.
   if server_up; then
@@ -265,18 +249,30 @@ cmd_install() {
     cmd_stop
   fi
 
-  ensure_system_bus
-  say "installing (the first install also pulls the GNOME runtime, ~1 GB)"
-  flatpak install --user --noninteractive -y --reinstall "$bundle"
+  local rc=0
+  CONCH_VERSION=$want TERMHUT_VERSION=$want sh "$tmp/install.sh" || rc=$?
   rm -rf "$tmp"
-  say "installed Conch $want${have:+ (was $have)}"
+  [[ $rc -eq 0 ]] || die "installing Conch $want failed (see above)"
+
+  # Only once the package is in: the Flatpak an older release installed. Its
+  # settings stay in ~/.var/app.
+  if has_flatpak; then
+    say "removing the Flatpak this package replaces"
+    flatpak uninstall --user --noninteractive -y "$FLATPAK_ID" ||
+      say "couldn't remove it; run: flatpak uninstall --user $FLATPAK_ID"
+  fi
 }
 
 # --- run --------------------------------------------------------------------
 
+# The package's binary, by path: another `conch` (Twisted's) may be on PATH.
+# /usr/bin/term-hut is its name in a version from before the rename.
+APP=
 check_installed() {
-  flatpak info --user "$APP_ID" >/dev/null 2>&1 ||
-    die "Conch isn't installed; run: conch-wsl install"
+  for APP in /usr/bin/conch /usr/bin/term-hut; do
+    [[ -x $APP ]] && return
+  done
+  die "Conch isn't installed; run: conch-wsl install"
 }
 
 cmd_serve() {
@@ -292,7 +288,7 @@ cmd_serve() {
   setup_display
   # CONCH_WEB_ARGS is deliberately word-split into flags.
   # shellcheck disable=SC2086
-  flatpak run "${FLATPAK_ENV[@]}" "$APP_ID" web ${CONCH_WEB_ARGS:-${TERMHUT_WEB_ARGS:-}} &
+  "$APP" web ${CONCH_WEB_ARGS:-${TERMHUT_WEB_ARGS:-}} &
   local app=$!
   trap 'kill "$app" 2>/dev/null; wait "$app" 2>/dev/null' INT TERM HUP
   local rc=0
@@ -336,7 +332,11 @@ cmd_stop() {
     server_up || { echo "stopped"; return; }
     sleep 0.2
   done
-  flatpak kill "$APP_ID" 2>/dev/null || true
+  local pid; pid=$(state_get pid || true)
+  [[ $pid =~ ^[0-9]+$ && $(tr '\0' ' ' 2>/dev/null </proc/"$pid"/cmdline) == *" web"* ]] &&
+    kill -9 "$pid" 2>/dev/null || true
+  # One still running from the Flatpak: its pid is the sandbox's, not ours.
+  command -v flatpak >/dev/null && flatpak kill "$FLATPAK_ID" 2>/dev/null || true
   rm -f "$STATE_FILE"
   echo "stopped (killed)"
 }
@@ -349,7 +349,7 @@ cmd_open() {
   mkdir -p "$WSL_DIR"
   # With the server up, this launch hands off to it and exits: the window
   # opens in the server process, on the display the server was started on.
-  setsid -f flatpak run "${FLATPAK_ENV[@]}" "$APP_ID" >>"$LOG" 2>&1 </dev/null
+  setsid -f "$APP" >>"$LOG" 2>&1 </dev/null
 }
 
 case ${1:-} in

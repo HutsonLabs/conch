@@ -328,8 +328,8 @@ it.
 - **Artifacts** (`release.sh:257-306`, `publish-release.sh:74-237`, `latest-json-linux.sh:33`,
   `ci/artifacts.sh`, `build-linux.sh:154`): `Conch_<v>.dmg`, `Conch_<v>.app.tar.gz(.sig)`,
   `conch_<v>_{amd64,arm64}.deb`, `conch-<v>-1.<arch>.rpm`, `conch-bin-<v>-1-<arch>.pkg.tar.zst`,
-  `conch-install.sh`, `conch-wsl.{cmd,ps1,sh}`. **Also publish `termhut-install.sh` and
-  `termhut-wsl.*` as thin forwarders in every release** (old one-liners use `/releases/latest/download/`).
+  `conch-install.sh`, `conch-wsl.{cmd,ps1,sh}`. (The old
+  `termhut-*` script names were published too until 2026-12-29; see §9.)
 - **Updater:** the one endpoint `https://hutsonlabs.com/conch/latest.json` (done for 27.1;
   `release_readiness.rs` `the_updater_polls_only_the_conch_site` pins it). The worker serves the
   same manifest on the unlisted `/termhut/latest.json` forever, for installed apps only. Pubkey unchanged. The Linux `latest.json` points old
@@ -386,11 +386,8 @@ it.
 - **iOS.** tauri-cli names the Xcode project, target and scheme after the Cargo package, so
   `gen/apple` moved with it: `conch.xcodeproj`, `conch_iOS`, `Sources/conch`. Bundle ID and
   PRODUCT_NAME unchanged. `testflight.sh` takes `term-hut_iOS` when a tag from before has it.
-- **The old install-script names** are the current scripts byte for byte, uploaded under both
-  names by `publish-release.sh` (not thin forwarders: an old `termhut-wsl.ps1` installs
-  `termhut-wsl.sh` as the distro's `conch-wsl`, which must then be the whole script). The scripts
-  fetch only `conch-*` names, fall back to the old asset names for a version from before the
-  rename, and read `CONCH_VERSION`/`CONCH_WEB_ARGS` then `TERMHUT_*`.
+- **The install scripts** fetch only `conch-*` names, fall back to the old asset names for a
+  version from before the rename, and read `CONCH_VERSION`/`CONCH_WEB_ARGS` then `TERMHUT_*`.
 - **Arch.** `conch-bin` provides `conch term-hut`, conflicts with and replaces `term-hut-bin`.
   pacman asks before removing a conflicting package and `--noconfirm` answers no, so this build
   and `conch-install.sh` pass `--ask 4`; an Arch install from before the rename fails its first
@@ -493,8 +490,9 @@ Swept every checkout in `~/code` (2026-12-18). Only Spaces needs real work.
   `termhut://` generation (parsing stays).
 - **Never remove:** the unlisted `/termhut/{latest.json,release.json,download,releases/*}` endpoints
   (installed apps ≤ 26.12.15; never linked or mentioned anywhere new), the `th` link, old release assets,
-  `th agent run` acceptance, `*.term.hut.workspace` reading, the old ghcr tag, the `termhut-*`
-  install forwarders.
+  `th agent run` acceptance, `*.term.hut.workspace` reading, the old ghcr tag.
+- **Removed 2026-12-29** (owner decision): the `termhut-install.sh` and `termhut-wsl.*` copies of the
+  install scripts, from new releases and from every release since the rename.
 
 ## 10. Out of scope — later decision
 

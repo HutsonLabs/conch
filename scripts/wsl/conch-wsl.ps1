@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-Conch on Windows, by way of WSL: installs the Linux Flatpak into a WSL
+Conch on Windows, by way of WSL: installs the Linux package into a WSL
 distro, starts the web server there, and opens it.
 
 .DESCRIPTION
-Runs conch-wsl.sh inside WSL to install or update the Flatpak, then keeps
+Runs conch-wsl.sh inside WSL to install or update the package, then keeps
 the web server (`conch web`) running in a hidden wsl.exe. The window has to
 stay: a WSL distro shuts down once no Windows process is attached to it, and
 takes the server with it.
@@ -19,8 +19,8 @@ With WSLg (Windows 11, or Windows 10 with a current WSL), Conch opens as a
 real window. Without it, or with -Browser, it opens in the default browser at
 http://localhost:<port>/?tkn=<token>, which WSL forwards from the distro.
 
-The first install pulls the GNOME runtime the Flatpak runs on (about 1 GB),
-and may ask for your Linux password (sudo) to install flatpak, dbus and Xvfb.
+Installing uses the distro's package manager (apt, dnf, zypper or pacman), so
+it may ask for your Linux password (sudo).
 
 .PARAMETER Distro
 WSL distro to use. Defaults to the default distro.
@@ -60,11 +60,6 @@ conch-wsl.cmd -Distro AlmaLinux-9
 .EXAMPLE
 # Without a local copy (conch-wsl.sh is fetched from the same release):
 & ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/conch-wsl.ps1)))
-
-.NOTES
-Before the rename this was termhut-wsl.ps1 (and .cmd, .sh). Every release
-still publishes this file under that name as well, so the old one-liners run
-it; it fetches only the conch-wsl names.
 #>
 [CmdletBinding()]
 param(
@@ -112,12 +107,12 @@ if ($Distro -and -not ($distros | Where-Object { $_.Trim() -eq $Distro })) {
     Fail "no WSL distro named '$Distro' (have: $(($distros | ForEach-Object { $_.Trim() }) -join ', '))"
 }
 
-# Flatpak's sandbox (bubblewrap) needs a real Linux kernel: WSL 2, not WSL 1.
+# The app needs a real Linux kernel: WSL 2, not WSL 1.
 $kernel = Invoke-Wsl uname -r
 if ($LASTEXITCODE -ne 0) { Fail "couldn't start the WSL distro" }
 if ($kernel -notmatch 'WSL2|microsoft-standard') {
     $name = if ($Distro) { $Distro } else { '<distro>' }
-    Fail "the distro runs under WSL 1, which can't run Flatpak. Convert it with 'wsl --set-version $name 2'."
+    Fail "the distro runs under WSL 1, which can't run Conch. Convert it with 'wsl --set-version $name 2'."
 }
 
 $LinuxHome = (Invoke-Wsl printenv HOME | Select-Object -First 1).Trim()

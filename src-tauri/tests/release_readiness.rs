@@ -34,8 +34,8 @@
 //!   before building when the identity isn't there or the unlock fails.
 //! - **Names.** The assets, packages and install scripts are Conch's
 //!   (`Conch_<v>.dmg`, `conch_<v>_<arch>.deb`, `conch-install.sh`, ...); the
-//!   install scripts are published under their old `termhut-*` names too,
-//!   latest.json sends every install (one from before the rename included)
+//!   install scripts are not published under their old `termhut-*` names,
+//!   and conch-wsl installs a package every release ships; latest.json sends every install (one from before the rename included)
 //!   to the conch assets under the keys it already reads, the deb and rpm
 //!   replace `term-hut`, and `/usr/bin/term-hut`, the Mac's
 //!   `Contents/MacOS/term-hut` and the `th` link stay.
@@ -404,15 +404,12 @@ fn linux_packages() -> Vec<String> {
         .collect()
 }
 
-/// The install scripts every release publishes, each under its name and its
-/// name before the rename (`releases/latest/download/termhut-install.sh` and
-/// `termhut-wsl.*` are in one-liners already out there, so they must keep
-/// answering): (path from the repo root, the old asset name).
-const INSTALL_SCRIPTS: [(&str, &str); 4] = [
-    ("scripts/conch-install.sh", "termhut-install.sh"),
-    ("scripts/wsl/conch-wsl.cmd", "termhut-wsl.cmd"),
-    ("scripts/wsl/conch-wsl.ps1", "termhut-wsl.ps1"),
-    ("scripts/wsl/conch-wsl.sh", "termhut-wsl.sh"),
+/// The install scripts every release publishes.
+const INSTALL_SCRIPTS: [&str; 4] = [
+    "scripts/conch-install.sh",
+    "scripts/wsl/conch-wsl.cmd",
+    "scripts/wsl/conch-wsl.ps1",
+    "scripts/wsl/conch-wsl.sh",
 ];
 
 /// A scratch repo shaped like this one for publish-release.sh: the script
@@ -436,7 +433,7 @@ impl PublishFixture {
         // and publishes the install scripts.
         for name in ["publish-release.sh", "latest-json-linux.sh", "latest-json-check.sh"]
             .into_iter()
-            .chain(INSTALL_SCRIPTS.iter().map(|(new, _)| new.strip_prefix("scripts/").unwrap()))
+            .chain(INSTALL_SCRIPTS.iter().map(|p| p.strip_prefix("scripts/").unwrap()))
         {
             write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
         }
@@ -662,24 +659,19 @@ fn latest_json_takes_the_old_names_for_a_release_from_before_the_rename() {
     assert_eq!(url("linux-aarch64-deb"), None, "no .sig, no entry: {got}");
 }
 
-/// Each old install-script name is the current script, byte for byte (it
-/// works under either name and fetches only the conch names), so the copy
-/// publish-release.sh uploads under the old name can't drift.
+/// Windows installs through conch-wsl.sh, which must install what a release
+/// ships. It once downloaded a Flatpak no release had published for ten
+/// weeks, so every Windows install failed with a 404. Now it runs the
+/// release's own conch-install.sh, whose packages publish-release.sh refuses
+/// to publish without.
 #[test]
-fn the_install_scripts_answer_under_their_old_names_too() {
+fn the_wsl_installer_installs_a_published_package() {
     let publish = fs::read_to_string(script("publish-release.sh")).unwrap();
-    for (new, old) in INSTALL_SCRIPTS {
-        let from = new.strip_prefix("scripts/").unwrap();
-        assert!(publish.contains(&format!("{from}:{old}")), "publish-release.sh uploads {new} as {old} too");
-        let body = read_doc(new);
-        // The current names only: what the script downloads must exist on
-        // every release from now on.
-        for fetched in ["termhut-install.sh", "termhut-wsl.ps1"] {
-            assert!(
-                !body.lines().any(|l| l.contains(fetched) && (l.contains("irm ") || l.contains("curl"))),
-                "{new} fetches {fetched}"
-            );
-        }
+    let wsl = read_doc("scripts/wsl/conch-wsl.sh");
+    assert!(wsl.contains("\"$from/conch-install.sh\""), "conch-wsl.sh runs the release's conch-install.sh");
+    for path in INSTALL_SCRIPTS {
+        assert!(publish.contains(path), "publish-release.sh uploads {path}");
+        assert!(!read_doc(path).contains(".flatpak"), "{path} fetches a Flatpak, which no release ships");
     }
 }
 
@@ -699,16 +691,16 @@ fn publish_dry_run_lists_every_asset_and_each_installer_url() {
         "conch-server-manifest.json".to_string(),
     ];
     uploads.extend(linux_packages());
-    // The install scripts, under their names and their names before the
-    // rename (the one-liners already out there fetch those from
-    // releases/latest/download).
-    for (new, old) in INSTALL_SCRIPTS {
-        uploads.push(Path::new(new).file_name().unwrap().to_string_lossy().into_owned());
-        uploads.push(old.to_string());
+    for path in INSTALL_SCRIPTS {
+        uploads.push(Path::new(path).file_name().unwrap().to_string_lossy().into_owned());
     }
     uploads.extend(Target::ALL.iter().map(|t| asset_name(Channel::Stable, PV, *t)));
     for name in &uploads {
         assert!(stdout.contains(name.as_str()), "the dry run lists {name}:\n{stdout}");
+    }
+    // Nothing under a name from before the rename.
+    for old in ["termhut", "term.hut", "term-hut"] {
+        assert!(!stdout.contains(old), "the dry run lists a {old} asset:\n{stdout}");
     }
     // The URL each target's installer downloads, exactly as
     // hut_proto::install builds it.

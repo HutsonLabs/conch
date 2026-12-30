@@ -12,11 +12,10 @@
 # themselves from inside the app (from 26.11.10 on; an older Arch install is
 # updated by this script once).
 #
-# Before the rename this was termhut-install.sh, and the packages term-hut
-# (deb, rpm) and term-hut-bin (Arch). Every release still publishes this
-# script under that name too, so the old one-liner
-# (.../releases/latest/download/termhut-install.sh) runs this. The conch
-# packages replace the term-hut ones when installed over them. A version from
+# On Windows, conch-wsl.sh runs this inside WSL.
+#
+# Before the rename the packages were term-hut (deb, rpm) and term-hut-bin
+# (Arch). The conch packages replace the term-hut ones when installed over them. A version from
 # before the rename (CONCH_VERSION=26.12.15) is installed by its own names.
 #
 # The Arch package is the deb's contents repackaged by CI
@@ -96,7 +95,7 @@ elif command -v zypper >/dev/null; then
   # The rpm carries the updater's signature, not an rpm GPG one.
   $SUDO zypper --non-interactive install --allow-unsigned-rpm "$TMP/$PKG"
 else
-  die "no apt, dnf, zypper or pacman here; the release page has a Flatpak: $SITE/releases/tag/v$VERSION"
+  die "no apt, dnf, zypper or pacman here, and Conch ships only deb, rpm and Arch packages: $SITE/releases/tag/v$VERSION"
 fi
 
 say "installed Conch $VERSION -- launch it from your app menu, or run: conch"

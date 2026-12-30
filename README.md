@@ -368,19 +368,17 @@ curl -fsSL https://hutsonlabs.com/conch/releases/latest/download/conch-install.s
 [`conch-install.sh`](scripts/conch-install.sh) installs the release's
 package with apt, dnf, zypper or pacman. Every release ships a deb
 (`conch_<version>_<arch>.deb`; Debian 12+, Ubuntu 22.04+), an rpm
-(`conch-<version>-1.<arch>.rpm`; Fedora, openSUSE Tumbleweed) and a Flatpak
-bundle, for x86_64 and aarch64, and for Arch and Omarchy a pacman package for
+(`conch-<version>-1.<arch>.rpm`; Fedora, openSUSE Tumbleweed),
+for x86_64 and aarch64, and for Arch and Omarchy a pacman package for
 both, `conch-bin`, which CI builds from the debs
 ([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)). The package is `conch`,
 its binary `/usr/bin/conch` (`/usr/bin/term-hut` runs it too). All three
 update themselves in place (the app asks for your password); an Arch install
 older than 26.11.10 needs the installer run once more to get there.
 
-Before the rename the packages were `term-hut` and `term-hut-bin`, the files
-`term.hut_*` and the installer `termhut-install.sh`. The conch packages replace
-them: an older deb or rpm install moves over at its next in-app update, and
-`termhut-install.sh` is still published with every release (it is
-`conch-install.sh` under that name). An Arch install from before the rename
+Before the rename the packages were `term-hut` and `term-hut-bin`. The conch
+packages replace them: an older deb or rpm install moves over at its next
+in-app update. An Arch install from before the rename
 fails its first in-app update with a `sudo pacman -U` to run once by hand
 (pacman asks before replacing `term-hut-bin`), or run the installer.
 
@@ -413,7 +411,7 @@ removed first. `conch web uninstall-login` removes either.
 ### Windows (WSL 2)
 
 [`scripts/wsl/conch-wsl.ps1`](scripts/wsl/conch-wsl.ps1) installs the Linux
-Flatpak into a WSL 2 distro, starts `conch web` there in a hidden `wsl.exe`, and
+package into a WSL 2 distro (with `conch-install.sh`), starts `conch web` there in a hidden `wsl.exe`, and
 opens it: as a window through WSLg if it's available, otherwise in the Windows
 browser via WSL's localhost forwarding. Run it again to update or restart;
 `-Stop` stops the server, `-Browser` skips WSLg, and `-Daemon` makes it start
@@ -433,9 +431,7 @@ refused by the default execution policy. Run
 runs the `.ps1` with the policy lifted for that one process.
 
 Inside WSL, [`conch-wsl.sh`](scripts/wsl/conch-wsl.sh) does the same work
-on its own (`install`, `start`, `stop`, `url`, `open`). The three were
-`termhut-wsl.*` before the rename; every release still publishes them under
-those names too, so the old one-liners keep working.
+on its own (`install`, `start`, `stop`, `url`, `open`).
 
 ## Build a .app / .dmg
 

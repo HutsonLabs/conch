@@ -237,7 +237,7 @@ publish_fixture() {
   # What publish-release.sh runs on latest.json before it goes up (every
   # URL it names answers; the fixture's curl stub answers them).
   cp "$ROOT/scripts/latest-json-check.sh" "$root/scripts/latest-json-check.sh"
-  # The install scripts, published under their names and their old ones.
+  # The install scripts, published with every release.
   mkdir -p "$root/scripts/wsl"
   cp "$ROOT/scripts/conch-install.sh" "$root/scripts/"
   cp "$ROOT"/scripts/wsl/conch-wsl.* "$root/scripts/wsl/"
