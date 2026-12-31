@@ -77,6 +77,80 @@ describe.skipIf(!ready)("This Mac", () => {
     }
   }, T);
 
+  test("on a Mac, a first launch is the Mac's welcome, and Open terminal sets This Mac up and starts a shell there", async () => {
+    let linked = false;
+    const ui = await bootIpad(pw, {
+      mac: true,
+      extra: (b) => {
+        b.on("anchors_load", () => ({ rev: 0, anchors: [], activeAnchorId: null, servers: [], location: null }));
+        b.on("this_mac", ({ identity }) => {
+          if (identity) linked = true;
+          return { available: true, linked, host: "this-mac.invalid", command: COMMAND };
+        });
+        b.on("ssh_realpath", () => "/Users/hutson");
+        b.on("install_id", () => "ipadmac1");
+        b.on("holders_probe_remote", () => null);
+        b.on("pane_list_remote", () => "");
+      },
+    });
+    try {
+      const { page, backend } = ui;
+      await page.waitForSelector("#start-screen .ss-title");
+      expect(await page.textContent("#start-screen .ss-title")).toBe("Welcome to Conch");
+      expect(await page.textContent("#status-server")).toContain("This Mac");
+      expect(backend.callsOf("pty_spawn")).toEqual([]);
+
+      // The server menu has it first, as the Mac app has its own.
+      await page.click("#status-server");
+      const rows = await page.$$eval("#server-menu .loc-row", (els) => els.map((e) => [e.querySelector(".loc-name").textContent, !!e.querySelector(".loc-mark")]));
+      expect(rows).toEqual([["This Mac", true]]);
+      expect(await page.textContent("#server-menu")).toContain("Set up This Mac…");
+      expect(await page.$("#server-menu .loc-forget")).toBe(null);
+      await page.keyboard.press("Escape");
+
+      // Dismissing the setup opens nothing.
+      await page.click('.ss-row:has-text("Open terminal")');
+      await page.click('.m-this-mac button:has-text("Cancel")');
+      await page.waitForSelector(".m-this-mac", { state: "detached" });
+      expect(backend.callsOf("pty_spawn")).toEqual([]);
+
+      await page.click('.ss-row:has-text("Open terminal")');
+      await page.fill(".m-this-mac textarea", LINE);
+      await page.click(".m-this-mac button.primary");
+      await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      await page.waitForTimeout(500);
+      const spawned = backend.callsOf("pty_spawn");
+      expect(spawned.map((s) => [s.conn?.host, s.cwd])).toEqual([["this-mac.invalid", null]]);
+
+      // ⌘T opens another there, with nothing more to ask.
+      await page.keyboard.press("Meta+t");
+      await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 2);
+      expect(backend.callsOf("pty_spawn").every((s) => s.conn?.host === "this-mac.invalid")).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("on a Mac already set up, launch goes straight to a shell on it", async () => {
+    const ui = await bootIpad(pw, {
+      mac: true,
+      extra: (b) => {
+        b.on("anchors_load", () => ({ rev: 0, anchors: [], activeAnchorId: null, servers: [{ host: "this-mac.invalid" }], location: "local" }));
+        b.on("this_mac", () => ({ available: true, linked: true, host: "this-mac.invalid", command: COMMAND }));
+      },
+    });
+    try {
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      await ui.page.waitForTimeout(500);
+      expect(ui.backend.callsOf("pty_spawn").map((s) => s.conn?.host)).toEqual(["this-mac.invalid"]);
+      await ui.page.click("#status-server");
+      expect(await ui.page.$$eval("#server-menu .loc-name", (els) => els.map((e) => e.textContent))).toEqual(["This Mac"]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("Add another server goes on to the form", async () => {
     const ui = await bootIpad(pw, {
       extra: (b) => b.on("this_mac", () => ({ available: true, linked: false, host: "this-mac.invalid", command: COMMAND })),

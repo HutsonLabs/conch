@@ -18,7 +18,12 @@ outside the sandbox does that, and the app reaches it as a server called
 
 ## Setting it up (prototype)
 
-1. In the app choose **Add server**. On a Mac it opens the This Mac sheet.
+On a Mac the app has This Mac where the Mac app has the machine itself: first
+in the server menu, and where **Open terminal**, **Open folder…** and **No
+project** go. Until it is set up, any of them asks for that first.
+
+1. In the app choose **Open terminal**, or **Set up This Mac…** in the server
+   menu.
 2. Copy the command and run it in Terminal:
 
        conch-server link ed25519:…
@@ -52,3 +57,4 @@ To undo it, run `conch-server direct off`, then find the app with
 | Pane list and projects | `term.list`, `crates/hut-proto/src/term.rs` |
 | The app's side | `src-tauri/src/remote/this_mac.rs` |
 | The sheet | `ui/src/thisMac.js`, `ui/src/thisMacSheet.js` |
+| Its place in the menus | `onMac` in `ui/src/platform.js`, `home` in `ui/src/locations.js` |

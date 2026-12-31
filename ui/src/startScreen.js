@@ -13,11 +13,11 @@
 import { div, el } from "./dom.js";
 import {
   activeAnchor,
-  addFolder,
+  addServer,
   allAnchors,
   connKey,
-  connectServer,
   onAnchorChange,
+  openProject,
   setActiveAnchor,
 } from "./anchors.js";
 import { projectFor, shellCounts, shellsReady } from "./shellPersist.js";
@@ -61,13 +61,13 @@ function section(title, rows) {
 }
 
 const ACTIONS = {
-  terminal: () => api.showPanel("terminal"),
+  terminal: () => api.openTerminal(),
   editor: () => api.showPanel("editor"),
   "quick-open": () => api.quickOpen(),
-  "add-project": () => addFolder(),
-  connect: () => connectServer(),
+  "add-project": () => openProject(),
+  connect: () => addServer(),
   // ⌥⌘T's own path (agentTab.js): the agent's TUI in a new terminal tab.
-  agent: () => import("./agentTab.js").then((m) => m.newAgentTab()),
+  agent: () => api.newAgent(),
   sessions: () => openSessions(),
 };
 

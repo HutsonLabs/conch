@@ -14,6 +14,10 @@ export const thisMacConn = () => ({ host: THIS_MAC_HOST, user: null, port: null 
 
 export const isThisMac = (conn) => conn?.host === THIS_MAC_HOST;
 
+/// Where "No project" on This Mac leaves the terminals: its home folder. The
+/// server reads no path as that (conch-server term.rs).
+export const thisMacHome = () => ({ id: null, path: null, connection: thisMacConn() });
+
 /// Whether Add server starts with This Mac: the backend says the app is on a
 /// Mac it can't use by itself (`status`, the `this_mac` command's answer), and
 /// it isn't among the saved servers yet.

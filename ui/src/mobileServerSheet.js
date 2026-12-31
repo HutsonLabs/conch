@@ -21,7 +21,7 @@
 // shell sets it), or for an edited server however it closes, it resolves to
 // the descriptor to show; else null.
 import { invoke } from "./tauri.js";
-import { isPhone } from "./platform.js";
+import { isPhone, onMac } from "./platform.js";
 import { asDialog } from "./a11y.js";
 import { div, el, mkBtn } from "./dom.js";
 import { copyText } from "./clipboard.js";
@@ -57,11 +57,12 @@ const BOLT =
 /// Open the sheet. `server`: the saved descriptor to edit or check (null: a
 /// new server). `check`: open it already probing.
 /// This Mac has a sheet of its own (thisMacSheet.js), which Add server starts
-/// with where the app runs on one that isn't saved yet.
+/// with where the app runs on one that isn't saved yet. The iPad app on a Mac
+/// has it in the server menu instead (platform.js onMac).
 export function openServerSheet({ server = null, check = false } = {}) {
   if (isThisMac(server)) return openThisMacSheet();
   const form = () => openForm({ server, check });
-  if (server) return form();
+  if (server || onMac) return form();
   const start = (status) =>
     offersThisMac(status, anchorsSnapshot().servers) ? openThisMacSheet({ another: form }) : form();
   const known = thisMacKnown();

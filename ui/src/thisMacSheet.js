@@ -29,6 +29,16 @@ export function thisMacStatus() {
 /// the tap that asked for it, which is what brings the keyboard up.
 export const thisMacKnown = () => known;
 
+/// Whether This Mac is set up, as far as is known here.
+export const thisMacLinked = () => !!known?.linked;
+
+/// This Mac ready to be used: true once it is set up, asking for that with
+/// the sheet when it isn't. False when the sheet was dismissed.
+export async function ensureThisMac() {
+  await thisMacStatus();
+  return thisMacLinked() || !!(await openThisMacSheet());
+}
+
 /// Open the sheet. Resolves to This Mac's descriptor once it is connected to,
 /// to null when dismissed, or to what `another` (Add another server) does.
 export function openThisMacSheet({ another = null } = {}) {
@@ -119,6 +129,8 @@ export function openThisMacSheet({ another = null } = {}) {
         await invoke("ssh_realpath", { conn, path: "~" });
         if (closed) return;
         saveServer(conn);
+        // The terminals of No project start there now (main.js).
+        window.dispatchEvent(new Event("this-mac-ready"));
         close(conn);
       } catch (e) {
         const note = div("m-note bad");

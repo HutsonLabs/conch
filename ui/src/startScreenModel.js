@@ -7,6 +7,8 @@
 // many are still there, per project, which is also the only place the app
 // shows every shell on this machine at a glance.
 
+import { isThisMac } from "./thisMac.js";
+
 /// Live shells per project, from parseWindows rows (shellReconcile.js).
 /// Only windows that are ours (a pane key) and still alive count: a user's
 /// own window in a project session is not a term.hut shell, and a dead one
@@ -128,7 +130,7 @@ export function startModel({
     .filter((a) => !anchor || a.id !== anchor.id)
     .map((a) => {
       const n = shellsOf(a) ?? 0;
-      return { id: a.id, label: baseName(a.path), remote: !!a.connection, meta: shellLabel(n), shells: n };
+      return { id: a.id, label: baseName(a.path), remote: !!a.connection && !isThisMac(a.connection), meta: shellLabel(n), shells: n };
     })
     .sort((x, y) => (y.shells > 0) - (x.shells > 0));
 

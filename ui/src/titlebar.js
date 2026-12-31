@@ -14,6 +14,8 @@ import {
   activePath, activeConn, allAnchors, connKey, connLabel, onAnchorChange, onLocationChange, selectedPlace, placeLabel,
 } from "./anchors.js";
 import { remoteStatus, onIncidentsChange } from "./remoteUi.js";
+import { onMac } from "./platform.js";
+import { isThisMac } from "./thisMac.js";
 import { serverMark, localMark, paintMark } from "./serverUi.js";
 import { aheadBehind, snapVcs, snapAccess, indexActions, canWrite } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
@@ -117,9 +119,11 @@ const downConns = new Set();
 function paintConn() {
   const { key, conn: c } = selectedPlace();
   const btn = serverBtn();
+  // This Mac in the iPad app wears this machine's laptop, as in the Mac app.
+  const away = !!c && !isThisMac(c);
   btn.dataset.location = key;
-  btn.querySelector(".srv-mark").hidden = !c;
-  btn.querySelector(".loc-mark").hidden = !!c;
+  btn.querySelector(".srv-mark").hidden = !away;
+  btn.querySelector(".loc-mark").hidden = away;
   const path = activePath();
   if (!c) {
     delete btn.dataset.tone;
@@ -137,12 +141,12 @@ function paintConn() {
   serverStateEl().textContent = words;
   serverStateEl().hidden = !words;
   btn.title =
-    `Remote server ${connLabel(c)}` +
+    (away ? `Remote server ${connLabel(c)}` : connLabel(c)) +
     (s.tone === "idle" ? "" : `\n${s.tooltip}`) +
     (s.tone === "bad" || s.tone === "warn" ? "\nClick for details" : "");
   const onIt = activeConn() && connKey(activeConn()) === key;
   sessionStatus().classList.toggle("offline", !!onIt && s.tone === "bad");
-  pathBtn().title = path ? `Project folder on remote server ${connLabel(c)}\n${path}` : "Project folder";
+  pathBtn().title = path ? `Project folder on ${away ? "remote server " : ""}${connLabel(c)}\n${path}` : "Project folder";
 }
 
 /// Open or close the server menu. Opening focuses the checked location, so the
@@ -456,7 +460,7 @@ async function refresh() {
     if (o7) {
       cwd = o7.path;
       // Local paths still get a branch; a remote path just fails the probe.
-      const g7 = await invoke("git_status", { path: cwd, conn: null }).catch(() => null);
+      const g7 = await invoke("git_status", { path: cwd, conn: onMac ? selectedPlace().conn : null }).catch(() => null);
       branch = g7?.branch ?? null;
       op = g7?.op ?? null;
       error = g7 ? g7.error ?? null : "no status";

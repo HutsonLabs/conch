@@ -170,9 +170,13 @@ export const IPAD = {
 
 /// Boot the iPad page: the same fake world, an iPad's window, studio's
 /// conch the active project. `desk`: the desktop page in the same world
-/// and window size, to hold the iPad against (the parity test).
-export async function bootIpad(pw, { extra = null, desk = false } = {}) {
-  const touch = () => Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+/// and window size, to hold the iPad against (the parity test). `mac`: the
+/// iPad app running on a Mac, as its shell says it (platform.js onMac).
+export async function bootIpad(pw, { extra = null, desk = false, mac = false } = {}) {
+  const touch = (onMac) => {
+    window.__HUT_ON_MAC__ = onMac;
+    Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+  };
   const ui = await openUi(
     pw,
     (b) => {
@@ -192,7 +196,7 @@ export async function bootIpad(pw, { extra = null, desk = false } = {}) {
       b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
       extra?.(b);
     },
-    desk ? null : [touch],
+    desk ? null : [touch, mac],
     desk ? { device: { viewport: IPAD.viewport }, query: "?mobile=0" } : { device: IPAD, query: "?mobile=1" },
   );
   ui.page.setDefaultTimeout(8000);

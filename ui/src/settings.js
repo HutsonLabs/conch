@@ -16,7 +16,7 @@
 import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
 import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
-import { isIpad, isMobile, isPhone } from "./platform.js";
+import { isIpad, isMobile, isPhone, onMac } from "./platform.js";
 import { migrateThemeId } from "./themes.js";
 import { layered } from "./configFile.js";
 import { guardSidebarTabs } from "./sidebarTabs.js";
@@ -82,8 +82,9 @@ export const DEFAULTS = {
   transparency: VIBRANT || isMobile ? 100 : 0,
   // A phone starts at 13pt, or 19pt when the app starts at an accessibility
   // text size (Q18, accessibility C); after that it's the person's own
-  // setting (⋯ › A− A+), whatever the text size does. The iPad keeps 12.
-  termFontSize: isPhone ? termStartSize({ ax: isAx(textSize) }) : isMobile ? 12 : 13,
+  // setting (⋯ › A− A+), whatever the text size does. The iPad keeps 12,
+  // and on a Mac has the Mac's 13.
+  termFontSize: isPhone ? termStartSize({ ax: isAx(textSize) }) : isMobile && !onMac ? 12 : 13,
   // The Dock's icon in the macOS app (appIconSync.js, app_icon.rs): "" for
   // the app's own (Midnight), else one of the other Conch icons' ids.
   appIcon: "",

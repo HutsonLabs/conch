@@ -302,7 +302,7 @@ impl Channel for Parked {
 /// build on a Mac (or in the Simulator, which shares the Mac's loopback). The
 /// desktop app runs its own shells.
 #[cfg(target_os = "ios")]
-fn available() -> bool {
+pub(crate) fn available() -> bool {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     if cfg!(target_abi = "sim") {
@@ -316,7 +316,7 @@ fn available() -> bool {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn available() -> bool {
+pub(crate) fn available() -> bool {
     false
 }
 

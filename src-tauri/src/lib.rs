@@ -2473,14 +2473,16 @@ const MOBILE_INIT_SCRIPT: &str = r#"(function () {
   if (!mark()) document.addEventListener("readystatechange", mark, { once: true });
 })();"#;
 
-/// `MOBILE_INIT_SCRIPT` after the device's kind. Main thread only (UIKit).
+/// `MOBILE_INIT_SCRIPT` after the device's kind, and whether This Mac stands
+/// in for a local machine (platform.js onMac). Main thread only (UIKit).
 #[cfg(mobile)]
 fn mobile_init_script() -> String {
     #[cfg(target_os = "ios")]
     let ipad = ios_window::is_ipad();
     #[cfg(not(target_os = "ios"))]
     let ipad = false;
-    format!("window.__HUT_IPAD__ = {ipad};{MOBILE_INIT_SCRIPT}")
+    let on_mac = remote::this_mac::available();
+    format!("window.__HUT_IPAD__ = {ipad};window.__HUT_ON_MAC__ = {on_mac};{MOBILE_INIT_SCRIPT}")
 }
 
 #[cfg(mobile)]

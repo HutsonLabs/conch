@@ -3,6 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { THIS_MAC_HOST, isThisMac, offersThisMac, thisMacConn, thisMacView } from "../src/thisMac.js";
+import { chooseLocation, projectMenuModel, projectPickerModel, removal, selectedLocation, serverMenuEntries } from "../src/locations.js";
 import { connLabel, serverLabel, hostKey } from "../src/hostPaths.js";
 
 const on = { available: true, linked: false, command: "conch-server link ed25519:AAAA" };
@@ -34,4 +35,29 @@ test("it reads as This Mac wherever a server is named, unless renamed", () => {
   expect(connLabel(conn)).toBe("This Mac");
   expect(serverLabel(conn)).toBe("This Mac");
   expect(serverLabel(conn, { [hostKey(conn)]: "Studio" })).toBe("Studio");
+});
+
+test("on a Mac it stands where the Mac app has the local machine", () => {
+  const home = thisMacConn();
+  const key = hostKey(home);
+  const box = { host: "box", user: "dev", port: 22 };
+  const L = { localLabel: "This Mac", remoteOnly: false };
+  const state = { anchors: [], activeAnchorId: null, servers: [box], location: null, home };
+  // The default place, also for a doc that says "local".
+  expect(selectedLocation(state)).toBe(key);
+  expect(selectedLocation({ ...state, location: "local" })).toBe(key);
+  expect(selectedLocation({ ...state, location: "dev@box:22" })).toBe("dev@box:22");
+  const rows = (s) => serverMenuEntries(s, L).filter((e) => e.kind === "location").map((e) => [e.name, e.detail, !!e.home]);
+  const actions = (s) => serverMenuEntries(s, L).filter((e) => e.kind === "action").map((e) => e.label);
+  expect(rows(state)).toEqual([["This Mac", "", true], ["box", "dev@box:22", false]]);
+  // Saved as a server too, it is still one row, first.
+  expect(rows({ ...state, servers: [box, home] }).map((r) => r[0])).toEqual(["This Mac", "box"]);
+  expect(actions(state)).toEqual(["Set up This Mac…", "+ Connect a server…"]);
+  expect(actions({ ...state, homeReady: true })).toEqual(["Reconnect", "Connection…", "Rename…", "+ Connect a server…"]);
+  expect(projectMenuModel(state, L).open).toEqual({ label: "+ Open folder…", conn: home });
+  expect(projectPickerModel(state, "", L).rows.map((r) => r.title)).toEqual(["Open folder…", "No project"]);
+  expect(chooseLocation({ ...state, location: "dev@box:22" }, key)).toEqual({ kind: "pick", key, conn: home });
+  // Forgetting the server you stood on lands here.
+  const gone = { ...state, servers: [], anchors: [{ id: "b", path: "/b", connection: box }], activeAnchorId: "b" };
+  expect(removal(gone, ["b"], 1).location).toBe(key);
 });
