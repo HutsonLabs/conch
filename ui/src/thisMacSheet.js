@@ -1,5 +1,6 @@
 // The This Mac sheet (thisMac.js has its words): the command to run in
-// Terminal, a field for the line it prints, and Connect. Add server opens it
+// Terminal, which hands its answer back so the sheet connects by itself, a
+// field for the line it prints should it not, and Connect. Add server opens it
 // first on an iPad app running on a Mac (mobileServerSheet.js), with a way on
 // to the ordinary form.
 import { invoke } from "./tauri.js";
@@ -17,13 +18,24 @@ let known = null;
 let asking = null;
 
 /// The backend's answer: `{ available, linked, host, command }`, unavailable
-/// anywhere but the touch app. Asked once; the sheet's own calls refresh it.
+/// anywhere but the touch app, or `{ error }` when the app's key can't be had.
+/// Asked once; the sheet's own calls refresh it, and a failure is asked again.
 export function thisMacStatus() {
-  asking ??= (isMobile ? invoke("this_mac", {}) : Promise.reject())
-    .catch(() => ({ available: false, linked: false }))
-    .then((s) => (known ??= s));
+  asking ??= isMobile ? askStatus() : Promise.resolve((known = { available: false, linked: false }));
   return asking;
 }
+
+const askStatus = () =>
+  invoke("this_mac", {}).then(
+    (s) => (known = s),
+    (e) => {
+      asking = null;
+      return (known = { available: false, linked: false, error: String(e) });
+    },
+  );
+
+/// How often the open sheet asks whether the command has answered.
+const POLL_MS = 1200;
 
 /// The answer if it is in (null: ask thisMacStatus). Lets Add server open in
 /// the tap that asked for it, which is what brings the keyboard up.
@@ -53,6 +65,7 @@ export function openThisMacSheet({ another = null } = {}) {
     const close = (value) => {
       if (closed) return;
       closed = true;
+      clearInterval(poll);
       document.removeEventListener("keydown", onKey, true);
       release?.();
       overlay.remove();
@@ -82,7 +95,7 @@ export function openThisMacSheet({ another = null } = {}) {
     step1.append(command, copy);
 
     const step2 = div("m-field");
-    const label = el("label", null, "Then paste what it prints");
+    const label = el("label", null, "Or paste what it prints");
     const paste = el("textarea", "m-inp m-this-mac-paste");
     paste.id = "this-mac-paste";
     label.htmlFor = paste.id;
@@ -108,6 +121,8 @@ export function openThisMacSheet({ another = null } = {}) {
       const v = thisMacView(known, paste.value);
       text.textContent = v.text;
       command.textContent = v.command;
+      step1.hidden = !v.command;
+      copy.disabled = !v.command;
       paste.placeholder = v.paste;
       go.disabled = busy || !v.connect;
       go.setAttribute("aria-busy", String(busy));
@@ -122,7 +137,7 @@ export function openThisMacSheet({ another = null } = {}) {
       draw();
       try {
         const identity = paste.value.trim();
-        if (identity) known = await invoke("this_mac", { identity });
+        if (identity && !(known?.linked && !wasLinked)) known = await invoke("this_mac", { identity });
         const conn = thisMacConn();
         await retryIfDown(conn, { invoke, store: remoteStatus });
         // Its first command makes the connection, and proves it.
@@ -141,6 +156,19 @@ export function openThisMacSheet({ another = null } = {}) {
         draw();
       }
     }
+
+    // The command hands its answer over by itself: connect when it has.
+    const wasLinked = !!known?.linked;
+    let polling = false;
+    const poll = setInterval(async () => {
+      if (busy || polling || known?.linked) return;
+      polling = true;
+      await askStatus();
+      polling = false;
+      if (closed || busy) return;
+      draw();
+      if (known.linked && !wasLinked) connect();
+    }, POLL_MS);
 
     draw();
     thisMacStatus().then(() => !closed && draw());

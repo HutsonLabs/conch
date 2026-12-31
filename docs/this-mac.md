@@ -26,15 +26,16 @@ project** go. Until it is set up, any of them asks for that first.
    menu.
 2. Copy the command and run it in Terminal:
 
-       conch-server link ed25519:…
+       conch-server link ed25519:… --to '…/this-mac-link.json'
 
-   It admits the app's key, turns the loopback listener on, prints one line of
-   JSON, and serves until you press Control-C.
-3. Paste that line into the sheet and choose **Connect**.
+   It admits the app's key, turns the loopback listener on, leaves its identity
+   in the app's own folder, and serves until you press Control-C. The app
+   notices and connects.
 
-The line holds the server's address and certificate, nothing secret. You carry
-it across yourself because another account on the Mac could be listening on the
-port.
+The identity is the server's address and certificate, nothing secret. It comes
+through the app's folder because another account on the Mac could be listening
+on the port, but can't write there. The command also prints it, to paste into
+the sheet if the app doesn't pick it up.
 
 To undo it, run `conch-server direct off`, then find the app with
 `conch-server devices list` and remove it with `conch-server devices revoke`.

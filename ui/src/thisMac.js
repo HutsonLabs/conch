@@ -28,11 +28,13 @@ export const offersThisMac = (status, servers = []) => !!status?.available && !s
 export function thisMacView(status, pasted = "") {
   const linked = !!status?.linked;
   return {
-    text: linked
+    text: status?.error
+      ? `Conch couldn't read its key on this Mac, so it can't be set up yet: ${status.error}`
+      : linked
       ? "This Mac is set up. Keep conch-server running in Terminal, then connect."
-      : "Conch runs your shells, files and git through conch-server on this Mac. The connection never leaves the Mac, and is encrypted.",
+      : "Conch runs your shells, files and git through conch-server on this Mac. The connection never leaves the Mac, and is encrypted. Run the command below and leave it running; Conch connects by itself.",
     command: status?.command ?? "",
-    paste: linked ? "Only if you set it up again" : "Paste the line it prints",
+    paste: linked ? "Only if you set it up again" : "Only if Conch doesn't connect by itself",
     connect: linked || !!String(pasted).trim(),
   };
 }

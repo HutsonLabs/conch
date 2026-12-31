@@ -216,6 +216,10 @@ enum Cmd {
         /// Only set it up: don't serve.
         #[arg(long)]
         no_run: bool,
+        /// Also leave the identity in this file, where the app that showed the
+        /// command picks it up, so there is nothing to paste.
+        #[arg(long)]
+        to: Option<std::path::PathBuf>,
     },
     /// Keep the server running across reboots, as the account (run it via
     /// sudo): `install --identifier <id>`, `uninstall`, `status`.
@@ -311,7 +315,9 @@ fn main() -> ExitCode {
             };
             conch_server::direct::cli(cmd, json)
         }
-        Cmd::Link { public_key, label, port, no_run } => conch_server::link::cli(&public_key, &label, port, !no_run),
+        Cmd::Link { public_key, label, port, no_run, to } => {
+            conch_server::link::cli(&public_key, &label, port, !no_run, to.as_deref())
+        }
         Cmd::Service { cmd } => conch_server::service::cli(match cmd {
             ServiceCmd::Install { identifier } => conch_server::service::install(&identifier),
             ServiceCmd::Uninstall => conch_server::service::uninstall(),

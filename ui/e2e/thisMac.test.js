@@ -132,6 +132,35 @@ describe.skipIf(!ready)("This Mac", () => {
     }
   }, T);
 
+  test("the command's answer connects it with nothing pasted, and a key that can't be read is said, then asked for again", async () => {
+    let state = "nokey";
+    const ui = await bootIpad(pw, {
+      mac: true,
+      extra: (b) => {
+        b.on("anchors_load", () => ({ rev: 0, anchors: [], activeAnchorId: null, servers: [], location: null }));
+        b.on("this_mac", () => {
+          if (state === "nokey") throw "device key: Keychain read failed";
+          return { available: true, linked: state === "linked", host: "this-mac.invalid", command: COMMAND };
+        });
+        b.on("ssh_realpath", () => "/Users/hutson");
+      },
+    });
+    try {
+      await ui.page.click('.ss-row:has-text("Open terminal")');
+      await ui.page.waitForSelector('.m-this-mac-text:has-text("Keychain read failed")');
+      expect(await ui.page.locator(".m-this-mac-cmd").isVisible()).toBe(false);
+      state = "ready";
+      await ui.page.waitForSelector(`.m-this-mac-cmd:has-text("conch-server link")`);
+      state = "linked";
+      await ui.page.waitForSelector(".m-this-mac", { state: "detached" });
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      expect(ui.backend.callsOf("this_mac").every((a) => !a.identity)).toBe(true);
+      expect(ui.backend.callsOf("pty_spawn").map((s) => s.conn?.host)).toEqual(["this-mac.invalid"]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("on a Mac already set up, launch goes straight to a shell on it", async () => {
     const ui = await bootIpad(pw, {
       mac: true,

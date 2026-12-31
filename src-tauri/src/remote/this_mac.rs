@@ -51,6 +51,13 @@ pub const HOST: &str = "this-mac.invalid";
 /// The record file, in the app's config dir.
 pub const FILE: &str = "this-mac.json";
 
+/// Where `conch-server link --to` leaves its identity, beside the record.
+const HANDED: &str = "this-mac-link.json";
+
+/// The command to run, as the sheet shows it, kept beside it for a script or a
+/// helper app outside the sandbox. It holds this app's public key, no secret.
+const COMMAND: &str = "this-mac-command";
+
 /// How long linking waits for the server just started to answer.
 const LINK_WAIT: Duration = Duration::from_secs(4);
 
@@ -107,6 +114,13 @@ impl ThisMac {
         }
         *kept = info;
         Ok(())
+    }
+
+    /// The file the command hands the identity over in, its folder made.
+    fn handed(&self) -> Option<PathBuf> {
+        let path = self.path.as_ref()?.with_file_name(HANDED);
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        Some(path)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<IdentityInfo>> {
@@ -320,6 +334,15 @@ pub(crate) fn available() -> bool {
     false
 }
 
+/// What to run on the Mac: this app's public key, and where to leave the
+/// answer (single-quoted for the shell).
+fn command(public: &str, to: Option<&std::path::Path>) -> String {
+    match to {
+        Some(to) => format!("conch-server link {public} --to '{}'", to.display().to_string().replace('\'', "'\\''")),
+        None => format!("conch-server link {public}"),
+    }
+}
+
 /// Dial until the server answers or `LINK_WAIT` is over: one just started
 /// takes a moment to listen. A refusal is final.
 async fn answers(link: &DirectTransport) -> Result<(), DirectError> {
@@ -337,7 +360,8 @@ async fn answers(link: &DirectTransport) -> Result<(), DirectError> {
 
 /// `this_mac {identity?, forget?}`: with `identity` (what `conch-server link`
 /// printed), check that the server answers and keep it; with `forget`, drop
-/// it. Answers `{available, linked, host, command}`; `command` (what to run
+/// it. With neither, an identity the command handed over is taken up the same
+/// way, once its server answers. Answers `{available, linked, host, command}`; `command` (what to run
 /// on the Mac, this app's public key in it) only where it is available.
 #[tauri::command]
 pub async fn this_mac(
@@ -349,7 +373,11 @@ pub async fn this_mac(
     if !available() {
         return Ok(json!({ "available": false, "linked": false, "host": HOST, "command": null }));
     }
-    let public = tokio::task::spawn_blocking(crate::device_key::device_key_public).await.map_err(|e| e.to_string())??;
+    let public = tokio::task::spawn_blocking(crate::device_key::device_key_public)
+        .await
+        .map_err(|e| e.to_string())?
+        .inspect_err(|e| tracing::warn!("this mac: {e}"))?;
+    let handed = record.handed();
     if let Some(pasted) = identity {
         let info = self::identity(&pasted)?;
         let key = tokio::task::spawn_blocking(crate::device_key::link_key).await.map_err(|e| e.to_string())??;
@@ -363,12 +391,26 @@ pub async fn this_mac(
     } else if forget == Some(true) {
         record.set(None)?;
         tracing::info!("this mac: forgotten");
+    } else if let Some(file) = &handed {
+        if let Some(info) = std::fs::read_to_string(file).ok().and_then(|t| self::identity(&t).ok()) {
+            let key = tokio::task::spawn_blocking(crate::device_key::link_key).await.map_err(|e| e.to_string())??;
+            // Not answering yet: the file stays for the next time this is asked.
+            if DirectTransport::connect(&link(&info, &key)?).await.is_ok() {
+                record.set(Some(info))?;
+                let _ = std::fs::remove_file(file);
+                tracing::info!("this mac: linked");
+            }
+        }
+    }
+    let command = command(&public.to_string(), handed.as_deref());
+    if let Some(file) = &handed {
+        let _ = std::fs::write(file.with_file_name(COMMAND), format!("{command}\n"));
     }
     Ok(json!({
         "available": true,
         "linked": record.get().is_some(),
         "host": HOST,
-        "command": format!("conch-server link {public}"),
+        "command": command,
     }))
 }
 
@@ -408,6 +450,20 @@ mod tests {
         assert_eq!(identity(&pasted).unwrap(), want);
         // Only the loopback addresses are ever dialled.
         assert_eq!(identity(&info(&["192.0.2.1", "127.0.0.1"], Some("c")).to_json()).unwrap().addresses, ["127.0.0.1"]);
+    }
+
+    #[test]
+    fn the_command_says_where_to_leave_the_answer() {
+        assert_eq!(command("ed25519:AA", None), "conch-server link ed25519:AA");
+        let to = std::path::Path::new("/Users/me/Application Support/it's/this-mac-link.json");
+        assert_eq!(
+            command("ed25519:AA", Some(to)),
+            r"conch-server link ed25519:AA --to '/Users/me/Application Support/it'\''s/this-mac-link.json'"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let record = ThisMac::load(dir.path().join("conf").join(FILE));
+        assert_eq!(record.handed().unwrap(), dir.path().join("conf").join(HANDED));
+        assert!(dir.path().join("conf").is_dir());
     }
 
     #[test]

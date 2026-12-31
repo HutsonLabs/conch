@@ -13,7 +13,9 @@
 // 3. prints the identity (`hut_proto::identity::IdentityInfo`, one line of
 //    JSON, public parts only) with the loopback addresses, for the person to
 //    paste into the app, which pins its certificate. The pin crosses by hand
-//    because another account could be listening on the port;
+//    because another account could be listening on the port. With `--to` it
+//    goes into a file in the app's own folder instead, which no other
+//    account can write either;
 // 4. serves in the foreground, never idling out, as the daemon `IDENTIFIER`.
 
 use std::path::Path;
@@ -55,8 +57,16 @@ pub fn link(data: &Path, key: &str, label: &str, port: Option<u16>) -> Result<Id
     identity::info_with(data, identity::loopback_addresses()).map_err(|e| format!("reading the identity: {e}"))
 }
 
+/// Leave the identity where the app looks for it: whole or not at all, and
+/// only in a folder that is there (the app made it).
+pub fn hand_over(info: &IdentityInfo, to: &Path) -> std::io::Result<()> {
+    let tmp = to.with_extension("tmp");
+    std::fs::write(&tmp, info.to_json())?;
+    std::fs::rename(&tmp, to)
+}
+
 /// Run `conch-server link`.
-pub fn cli(key: &str, label: &str, port: Option<u16>, run: bool) -> ExitCode {
+pub fn cli(key: &str, label: &str, port: Option<u16>, run: bool, to: Option<&Path>) -> ExitCode {
     let env = PathEnv::from_process();
     let fail = |e: String| {
         eprintln!("conch-server: link: {e}");
@@ -67,6 +77,14 @@ pub fn cli(key: &str, label: &str, port: Option<u16>, run: bool) -> ExitCode {
         Err(e) => return fail(e),
     };
     println!("{}", info.to_json());
+    let handed = match to.map(|to| hand_over(&info, to)) {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            eprintln!("conch-server: link: couldn't hand this to the app: {e}");
+            false
+        }
+        None => false,
+    };
     if !run {
         return ExitCode::SUCCESS;
     }
@@ -74,7 +92,8 @@ pub fn cli(key: &str, label: &str, port: Option<u16>, run: bool) -> ExitCode {
     if let Err(e) = paths.prepare() {
         return fail(format!("preparing {}: {e}", paths.state_dir.display()));
     }
-    eprintln!("Paste the line above into Conch. This Mac is available while this runs; press Control-C to stop.");
+    let next = if handed { "Conch connects by itself now." } else { "Paste the line above into Conch." };
+    eprintln!("{next} This Mac is available while this runs; press Control-C to stop.");
     daemon::run(RunArgs {
         log_file: paths.log_file,
         pid_file: paths.pid_file,
@@ -121,6 +140,16 @@ mod tests {
         let info = link(dir.path(), &key(1), DEFAULT_LABEL, None).unwrap();
         assert_eq!(Settings::load(dir.path()), on);
         assert_eq!((info.addresses, info.port), (vec!["127.0.0.1".to_string(), "::1".to_string()], 9200));
+    }
+
+    #[test]
+    fn the_identity_is_handed_over_whole_and_only_into_a_folder_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = link(&dir.path().join("data"), &key(2), DEFAULT_LABEL, None).unwrap();
+        let to = dir.path().join("this-mac-link.json");
+        hand_over(&info, &to).unwrap();
+        assert_eq!(IdentityInfo::from_json(&std::fs::read_to_string(&to).unwrap()).unwrap(), info);
+        assert!(hand_over(&info, &dir.path().join("none/x.json")).is_err());
     }
 
     #[test]
