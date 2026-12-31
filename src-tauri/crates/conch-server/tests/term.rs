@@ -464,3 +464,31 @@ fn term_spawn_with_shell_integration_marks_the_login_shells_prompts() {
     off.until(&mut c, "done-2");
     assert!(!off.text().contains("\x1b]133;"), "{:?}", off.text());
 }
+
+/// What an app with no SSH to the host lists its panes by (This Mac): the
+/// app's live panes with their projects, kept where the SSH path keeps them.
+#[test]
+fn term_list_names_the_apps_panes_and_their_projects() {
+    let home = Home::new();
+    let _holders = Holders::of(&home);
+    let work = home.scratch("work");
+    let mut c = Client::connect(&home, "ws");
+    assert_eq!(c.ok("term.list", json!({})), json!({ "panes": [] }));
+
+    let mut args = spawn_args("hut_a", &work, "while read l; do :; done");
+    args["project"] = json!("conch");
+    c.ok("term.spawn", args);
+    // Not the app's (its name can't be a project file's): never listed.
+    c.ok("term.spawn", spawn_args("p1", &work, "while read l; do :; done"));
+    let list: hut_proto::term::List = serde_json::from_value(c.ok("term.list", json!({}))).unwrap();
+    let panes: Vec<_> = list.panes.iter().map(|p| (p.holder.pane.as_str(), p.project.as_deref())).collect();
+    assert_eq!(panes, [("hut_a", Some("conch"))]);
+
+    for (pane, project) in [("hut_b", "../x"), ("../hut_b", "conch"), ("p2", "conch")] {
+        let mut args = spawn_args(pane, &work, "true");
+        args["project"] = json!(project);
+        c.err("term.spawn", args);
+    }
+    c.ok("term.kill", json!({ "pane": "hut_a" }));
+    assert!(wait_until(Duration::from_secs(10), || c.ok("term.list", json!({})) == json!({ "panes": [] })));
+}

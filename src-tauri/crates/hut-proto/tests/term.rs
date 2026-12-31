@@ -87,7 +87,7 @@ fn snapshot_replies_with_the_holders_snapshot() {
 fn spawn_mirrors_conch_server_hold() {
     let env = BTreeMap::from([("HUT_THEME".to_string(), "dark".to_string())]);
     pinned(
-        Spawn { pane: "p1".into(), cwd: "/srv/app".into(), env, argv: vec!["zsh".into(), "-l".into()], cols: 100, rows: 30, shell_integration: false },
+        Spawn { pane: "p1".into(), cwd: "/srv/app".into(), env, argv: vec!["zsh".into(), "-l".into()], cols: 100, rows: 30, shell_integration: false, project: None },
         json!({
             "pane": "p1", "cwd": "/srv/app", "env": { "HUT_THEME": "dark" },
             "argv": ["zsh", "-l"], "cols": 100, "rows": 30,
@@ -104,7 +104,8 @@ fn spawn_mirrors_conch_server_hold() {
             argv: vec![],
             cols: 80,
             rows: 24,
-            shell_integration: false
+            shell_integration: false,
+            project: None,
         }
     );
 }
@@ -121,6 +122,7 @@ fn spawn_shell_integration_is_optional_both_ways() {
             cols: 80,
             rows: 24,
             shell_integration: true,
+            project: None,
         },
         json!({ "pane": "p3", "cwd": "/", "env": {}, "argv": [], "cols": 80, "rows": 24, "shell_integration": true }),
     );
@@ -134,6 +136,7 @@ fn spawn_shell_integration_is_optional_both_ways() {
         cols: 80,
         rows: 24,
         shell_integration: false,
+        project: None,
     })
     .unwrap();
     assert!(off.get("shell_integration").is_none(), "{off}");
@@ -150,6 +153,19 @@ fn spawn_shell_integration_is_optional_both_ways() {
     let new_args = json!({ "pane": "p5", "cwd": "/", "shell_integration": true });
     let old: OldSpawn = serde_json::from_value(new_args).expect("an old server still parses it");
     assert_eq!(old.pane, "p5");
+}
+
+#[test]
+fn spawn_project_is_optional_both_ways() {
+    let args = json!({ "pane": "hut_a", "cwd": "/", "env": {}, "argv": [], "cols": 80, "rows": 24 });
+    let bare: Spawn = serde_json::from_value(args.clone()).unwrap();
+    assert_eq!(bare.project, None);
+    assert_eq!(serde_json::to_value(&bare).unwrap(), args, "none: left out");
+    let mut with = args;
+    with["project"] = json!("conch");
+    let spawn: Spawn = serde_json::from_value(with.clone()).unwrap();
+    assert_eq!(spawn.project.as_deref(), Some("conch"));
+    assert_eq!(serde_json::to_value(&spawn).unwrap(), with);
 }
 
 #[test]

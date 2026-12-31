@@ -288,6 +288,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         // ---- term (shapes in term.rs)
         "term.attach" => r#"{"pane": "hut_sh_k3v9", "from_seq": 0}"#,
         "term.snapshot" => r#"{"pane": "hut_sh_k3v9", "max_tail": 0}"#,
+        "term.list" => "{}",
         "term.kill" => r#"{"pane": "hut_sh_k3v9"}"#,
         "term.spawn" => {
             r#"{"pane": "hut_sh_k3v9", "cwd": "~/src/app", "env": {"TERM_PROGRAM": "Conch"}, "argv": ["/bin/zsh", "-l"], "cols": 80, "rows": 24}"#
@@ -389,6 +390,7 @@ mod tests {
     fn api_term_examples_are_their_types() {
         parses::<term::Attach>(term::ATTACH);
         parses::<term::SnapshotArgs>(term::SNAPSHOT);
+        parses::<term::ListArgs>(term::LIST);
         parses::<term::Spawn>(term::SPAWN);
         parses::<term::Write>(term::WRITE);
         parses::<term::Resize>(term::RESIZE);
@@ -400,7 +402,7 @@ mod tests {
         parses::<term::Status>(term::STATUS);
         // Every term name is one of those.
         let checked = [
-            term::ATTACH, term::SNAPSHOT, term::SPAWN, term::WRITE, term::RESIZE, term::KILL, term::OUTPUT, term::GAP,
+            term::ATTACH, term::SNAPSHOT, term::LIST, term::SPAWN, term::WRITE, term::RESIZE, term::KILL, term::OUTPUT, term::GAP,
             term::EXITED, term::RESIZED, term::STATUS,
         ];
         for m in methods(&ALL).iter().filter(|m| m.on == "term") {

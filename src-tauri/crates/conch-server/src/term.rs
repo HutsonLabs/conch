@@ -55,7 +55,12 @@
 //   (src-tauri/src/holders.rs `kill_in`, and the SSH `kill_script`):
 //   SIGHUP to the shell's process group, then SIGKILL after `KILL_GRACE`
 //   if the same holder is still there.
-// - Nothing is kept about a pane that a new daemon couldn't find again: a
+// - `term.list` answers the live holders of the app's panes, each with the
+//   project it was spawned in. A pane's project is kept where the SSH path
+//   keeps it (`~/.conch/panes/<id>.project`), so a listing over either sees
+//   panes started over the other. The names become a file name, so only the
+//   app's own (`hut_core::pty::check_session`) have one.
+// - Nothing else is kept about a pane that a new daemon couldn't find again: a
 //   daemon restarted under a client finds each holder in the holders dir by
 //   pane id at the client's next `term.attach`, which resumes from the
 //   client's last seq.
@@ -73,7 +78,7 @@ use std::time::{Duration, Instant};
 use hut_core::EventSink;
 use hut_proto::hold::{agree, read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
 use hut_proto::program_status::StatusRecord;
-use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Ask, Resize, Resized, SizeWatch, Snapshot, SnapshotArgs, Spawn, Status, Write};
+use hut_proto::term::{self, Attach, Exited, Gap, List, ListArgs, Listed, Output, Pane, Ask, Resize, Resized, SizeWatch, Snapshot, SnapshotArgs, Spawn, Status, Write};
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -141,6 +146,10 @@ impl Terms {
     pub fn run(self: &Arc<Self>, cmd: &str, args: &Value) -> Result<Value, RemoteError> {
         match cmd {
             term::SPAWN => self.spawn(parse(cmd, args)?),
+            term::LIST => {
+                let ListArgs {} = parse(cmd, args)?;
+                self.list()
+            }
             term::ATTACH => self.attach(parse(cmd, args)?),
             term::WRITE => {
                 let Write { pane, bytes } = parse(cmd, args)?;
@@ -164,6 +173,11 @@ impl Terms {
 
     fn spawn(&self, s: Spawn) -> Result<Value, RemoteError> {
         check_pane(&s.pane)?;
+        // Before the holder: a pane is never listed without the project it
+        // was started in.
+        if let Some(project) = &s.project {
+            record_project(&s.pane, project)?;
+        }
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| "/".into());
         let cwd = Some(PathBuf::from(&s.cwd)).filter(|c| !s.cwd.is_empty() && c.is_dir()).unwrap_or(home);
         // Integration is for the login shell only: an argv the client
@@ -192,6 +206,19 @@ impl Terms {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(json!({})),
             Err(e) => Err(failed(format!("starting pane {}'s holder: {e}", opts.pane))),
         }
+    }
+
+    /// The app's live panes, each with its project.
+    fn list(&self) -> Result<Value, RemoteError> {
+        let holders = self.dir.list().map_err(|e| failed(format!("listing the holders: {e}")))?;
+        let panes = holders
+            .into_iter()
+            .filter_map(|holder| {
+                let project = std::fs::read_to_string(project_file(&holder.pane)?).ok();
+                Some(Listed { project: project.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()), holder })
+            })
+            .collect();
+        serde_json::to_value(List { panes }).map_err(|e| bug(format!("a listing doesn't serialize: {e}")))
     }
 
     /// Attach from `from_seq`: nothing to do if the pane's stream is
@@ -420,6 +447,9 @@ impl Terms {
     /// stop.
     fn kill(&self, pane: &str) -> Result<Value, RemoteError> {
         check_pane(pane)?;
+        if let Some(file) = project_file(pane) {
+            let _ = std::fs::remove_file(file);
+        }
         let Ok(Some(rec)) = self.dir.lookup(pane) else {
             return Ok(json!({}));
         };
@@ -477,6 +507,24 @@ fn check_pane(pane: &str) -> Result<(), RemoteError> {
         return Err(bug("a term request names no pane".into()));
     }
     Ok(())
+}
+
+/// Where `pane`'s project is kept (src-tauri/src/remote/holders.rs
+/// `spawn_script`): `None` for a pane that isn't the app's.
+fn project_file(pane: &str) -> Option<PathBuf> {
+    hut_core::pty::check_session(pane).ok()?;
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(hut_core::app_dir::under(&PathBuf::from(home)).join("panes").join(format!("{pane}.project")))
+}
+
+fn record_project(pane: &str, project: &str) -> Result<(), RemoteError> {
+    hut_core::pty::check_project(project).map_err(|e| bug(e.to_string()))?;
+    let file = project_file(pane).ok_or_else(|| bug(format!("pane {pane:?} can't have a project")))?;
+    let write = || {
+        file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+        std::fs::write(&file, project)
+    };
+    write().map_err(|e| failed(format!("recording pane {pane}'s project: {e}")))
 }
 
 fn bug(detail: String) -> RemoteError {

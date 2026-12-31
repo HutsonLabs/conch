@@ -161,7 +161,7 @@ fn term_is_a_capability_named_term() {
 fn the_term_requests_are_routed_to_term_and_classed() {
     use hut_proto::caps::term_requests;
     let names: Vec<&str> = term_requests().iter().map(|c| c.name).collect();
-    assert_eq!(names, ["term.attach", "term.snapshot", "term.spawn", "term.write", "term.resize", "term.kill"]);
+    assert_eq!(names, ["term.attach", "term.snapshot", "term.list", "term.spawn", "term.write", "term.resize", "term.kill"]);
     for row in term_requests() {
         assert_eq!(row.route, Route::Cap(Cap::Term), "{}", row.name);
         assert_eq!(command_cap(row.name), Some(row), "{} is found by command_cap", row.name);
@@ -170,7 +170,7 @@ fn the_term_requests_are_routed_to_term_and_classed() {
     // Attaching and snapshotting only look; a lost one is resent. Input,
     // a resize, a spawn or a kill changes the shell, so a lost one is never
     // resent blindly: typing twice is worse than typing once.
-    for cmd in ["term.attach", "term.snapshot"] {
+    for cmd in ["term.attach", "term.snapshot", "term.list"] {
         assert_eq!(classify(cmd), RequestClass::Read, "{cmd}");
         assert_eq!(after_daemon_restart(cmd), Unacked::Resend, "{cmd}");
     }

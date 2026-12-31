@@ -329,10 +329,10 @@ fn the_identity_json_certificate_is_the_one_the_listener_presents() {
 fn settings_default_off_and_keep_the_other_keys() {
     use super::Settings;
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(Settings::load(dir.path()), Settings { on: false, port: 7488 });
+    assert_eq!(Settings::load(dir.path()), Settings { on: false, loopback: false, port: 7488 });
     std::fs::write(dir.path().join(crate::tailnet::SETTINGS_FILE), r#"{"remote.tailnet":"on","other":1}"#).unwrap();
-    Settings { on: true, port: 9100 }.save(dir.path()).unwrap();
-    assert_eq!(Settings::load(dir.path()), Settings { on: true, port: 9100 });
+    Settings { on: true, loopback: false, port: 9100 }.save(dir.path()).unwrap();
+    assert_eq!(Settings::load(dir.path()), Settings { on: true, loopback: false, port: 9100 });
     let text = std::fs::read_to_string(dir.path().join(crate::tailnet::SETTINGS_FILE)).unwrap();
     assert!(text.contains("\"remote.tailnet\"") && text.contains("\"other\""), "the tailnet setting is kept");
 }

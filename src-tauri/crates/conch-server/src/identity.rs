@@ -152,9 +152,18 @@ pub fn info_with(data: &Path, addresses: Vec<String>) -> io::Result<IdentityInfo
     identity_info(data, public_key(data)?, addresses, Settings::load(data).port)
 }
 
-/// `info_with` for this host's real interface addresses.
+/// `info_with` for the addresses the listener takes: this host's real
+/// interface addresses, or loopback's when it listens there alone.
 pub fn info(data: &Path) -> io::Result<IdentityInfo> {
+    if Settings::load(data).loopback {
+        return info_with(data, loopback_addresses());
+    }
     info_with(data, interface_addresses()?)
+}
+
+/// The loopback addresses, as IP literals.
+pub fn loopback_addresses() -> Vec<String> {
+    crate::direct::loopback(0).iter().map(|a| a.ip().to_string()).collect()
 }
 
 /// Run `conch-server identity`: JSON (`IdentityInfo`) with `--json`, else
@@ -243,7 +252,7 @@ mod tests {
     #[test]
     fn port_is_the_configured_direct_port() {
         let dir = tempfile::tempdir().unwrap();
-        Settings { on: false, port: 9001 }.save(dir.path()).unwrap();
+        Settings { on: false, loopback: false, port: 9001 }.save(dir.path()).unwrap();
         assert_eq!(info_with(dir.path(), vec![]).unwrap().port, 9001);
     }
 

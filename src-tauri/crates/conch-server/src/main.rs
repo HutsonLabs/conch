@@ -20,6 +20,7 @@
 // (identity.rs). `doctor [--json] [--fix]` checks the service, the log, the
 // direct port and the identity, and fixes only the service (doctor.rs).
 // `direct on|off|status` is the opt-in direct listener's setting (direct/mod.rs).
+// `link <device-key>` lets the Conch app on this same machine in (link.rs).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -199,6 +200,23 @@ enum Cmd {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Let the Conch app on this machine use it as "This Mac": admit the
+    /// app's device key, listen on loopback only (unless `direct` is already
+    /// on), print the identity to paste back into the app, and serve until
+    /// interrupted.
+    Link {
+        /// The app's public key, as `ed25519:<base64>`.
+        public_key: String,
+        /// A name for the app in `devices list`.
+        #[arg(long, default_value = conch_server::link::DEFAULT_LABEL)]
+        label: String,
+        /// The TCP port (default 7488, or the one set before).
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        /// Only set it up: don't serve.
+        #[arg(long)]
+        no_run: bool,
+    },
     /// Keep the server running across reboots, as the account (run it via
     /// sudo): `install --identifier <id>`, `uninstall`, `status`.
     Service {
@@ -293,6 +311,7 @@ fn main() -> ExitCode {
             };
             conch_server::direct::cli(cmd, json)
         }
+        Cmd::Link { public_key, label, port, no_run } => conch_server::link::cli(&public_key, &label, port, !no_run),
         Cmd::Service { cmd } => conch_server::service::cli(match cmd {
             ServiceCmd::Install { identifier } => conch_server::service::install(&identifier),
             ServiceCmd::Uninstall => conch_server::service::uninstall(),

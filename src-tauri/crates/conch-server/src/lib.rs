@@ -53,6 +53,7 @@ pub mod holders;
 pub mod identity;
 pub mod kit;
 pub mod layout;
+pub mod link;
 pub mod log;
 pub mod mods;
 pub mod opener;

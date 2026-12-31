@@ -21,7 +21,12 @@
 // CD10 listener): an Ed25519 key sent as a raw public key (RFC 7250), not an
 // X.509 certificate, which is what the listener's device-key check accepts.
 // The key is supplied by the caller; this module reads no file or Keychain.
-// Nothing in this module is wired into the app yet.
+//
+// `DirectTransport` is also a `Transport`: a link, then the opener a proxy
+// writes (`tailnet::opener`), then hut-proto frames, relayed by the listener
+// into the daemon it runs in. Like the tailnet listener's, it can't install,
+// start or replace a daemon, so a replace is refused. The app uses it for
+// This Mac (src-tauri/src/remote/this_mac.rs), over loopback.
 
 use std::fmt;
 use std::io;
@@ -37,11 +42,15 @@ use rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{AlertDescription, ClientConfig, DigitallySignedStruct, NamedGroup, SignatureScheme};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
+
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+
+use crate::transport::{Attempt, BoxFuture, Connection, StatusSink, Transport};
 
 /// ALPN, the same as the CD1 spike's.
 const ALPN: &[u8] = b"conch/1";
@@ -232,6 +241,47 @@ impl DirectTransport {
             }
         }
         Err(worst)
+    }
+}
+
+impl DirectError {
+    /// The failure as a connection attempt reports it. One the host would
+    /// only repeat (a refused device, a changed key) isn't retried by itself.
+    fn remote(self) -> RemoteError {
+        let settled = matches!(self, DirectError::NotAllowed | DirectError::KeyMismatch | DirectError::NotPostQuantum);
+        let kind = if settled { Kind::Fixable } else { Kind::Transient };
+        RemoteError::new(Stage::Connect, kind, Remedy::Retry)
+            .with_status(ConnectStatus::Connecting)
+            .with_detail(self.to_string())
+    }
+}
+
+impl Transport for DirectTransport {
+    fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        self.connect_attempt(Attempt { reconnect, replace: false, generation: 0, client: 0 }, status)
+    }
+
+    fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        Box::pin(async move {
+            if attempt.replace {
+                return Err(RemoteError::new(Stage::Spawn, Kind::Fixable, Remedy::OpenTerminalOnHost)
+                    .with_detail("conch-server can't be restarted over its own connection: restart it on the host"));
+            }
+            status.set(ConnectStatus::Connecting);
+            let mut link = DirectTransport::connect(self).await.map_err(DirectError::remote)?;
+            let opened = async {
+                link.write_all(&crate::tailnet::opener(attempt)).await?;
+                link.flush().await
+            };
+            opened.await.map_err(|e| {
+                tracing::debug!(error = %e, "sending the opener failed");
+                DirectError::Unreachable.remote()
+            })?;
+            status.set(ConnectStatus::StartingProxy);
+            // No proxy, so no log stream and no exit status: a link that
+            // ends is a lost link.
+            Ok(Connection { stream: Box::new(link), log: None, exit: Box::pin(async { None }) })
+        })
     }
 }
 

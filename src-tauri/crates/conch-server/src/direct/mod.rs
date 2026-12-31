@@ -5,6 +5,11 @@
 // `remote.direct` is "on" (`conch-server direct on|off|status`), and a running
 // daemon picks a change up within a second, as the tailnet listener does.
 //
+// This machine only. `remote.direct` can also be "loopback" (what `conch-server
+// link` sets, link.rs): the same listener on 127.0.0.1 and [::1] alone, never
+// announced, for the Conch app on this very Mac. Everything below holds there
+// too: another account on the machine can reach the port, not the daemon.
+//
 // Binds. 0.0.0.0 and [::] at the port (`all_interfaces`). Whichever of the two
 // the host won't give us is logged and skipped; the listener runs on the rest.
 // On a dual-stack host the IPv6 bind may already be taken by the IPv4 one.
@@ -98,7 +103,7 @@ const ALPN: &[u8] = b"conch/1";
 /// Ed25519 SubjectPublicKeyInfo: this prefix, then the 32-byte public key.
 pub(crate) const ED25519_SPKI_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
 
-/// The setting's key, `"on"` or `"off"`, in the settings file the tailnet setting shares.
+/// The setting's key, `"on"`, `"loopback"` or `"off"`, in the settings file the tailnet setting shares.
 pub const SETTING_KEY: &str = "remote.direct";
 
 /// The port's key.
@@ -127,27 +132,49 @@ const RETRY: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub on: bool,
+    /// While on: listen on this machine's loopback addresses only.
+    pub loopback: bool,
     pub port: u16,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { on: false, port: DEFAULT_PORT }
+        Settings { on: false, loopback: false, port: DEFAULT_PORT }
     }
 }
 
 impl Settings {
     /// The setting in `data`. A missing or unreadable file, or a value other
-    /// than `"on"`, is off.
+    /// than `"on"` and `"loopback"`, is off.
     pub fn load(data: &Path) -> Settings {
         let map = read_map(&data.join(SETTINGS_FILE));
-        let on = map.get(SETTING_KEY).and_then(|v| v.as_str()) == Some("on");
+        let value = map.get(SETTING_KEY).and_then(|v| v.as_str());
+        let loopback = value == Some("loopback");
+        let on = loopback || value == Some("on");
         let port = map
             .get(PORT_KEY)
             .and_then(|v| v.as_u64())
             .and_then(|p| u16::try_from(p).ok())
             .filter(|p| *p != 0);
-        Settings { on, port: port.unwrap_or(DEFAULT_PORT) }
+        Settings { on, loopback, port: port.unwrap_or(DEFAULT_PORT) }
+    }
+
+    /// The setting's value as the file and `direct status` say it.
+    pub fn value(&self) -> &'static str {
+        match (self.on, self.loopback) {
+            (false, _) => "off",
+            (true, true) => "loopback",
+            (true, false) => "on",
+        }
+    }
+
+    /// The addresses to bind: every interface, or loopback alone.
+    pub fn binds(&self) -> [SocketAddr; 2] {
+        if self.loopback {
+            loopback(self.port)
+        } else {
+            all_interfaces(self.port)
+        }
     }
 
     /// Write the setting into `data`'s settings file, keeping every other key
@@ -156,7 +183,7 @@ impl Settings {
         std::fs::create_dir_all(data)?;
         let path = data.join(SETTINGS_FILE);
         let mut map = read_map(&path);
-        map.insert(SETTING_KEY.into(), (if self.on { "on" } else { "off" }).into());
+        map.insert(SETTING_KEY.into(), self.value().into());
         map.insert(PORT_KEY.into(), self.port.into());
         let staging = data.join(format!(".{SETTINGS_FILE}.{}", std::process::id()));
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&staging)?;
@@ -173,6 +200,11 @@ fn read_map(path: &Path) -> serde_json::Map<String, serde_json::Value> {
 /// The addresses the listener binds at `port`: every IPv4 and every IPv6 interface.
 pub fn all_interfaces(port: u16) -> [SocketAddr; 2] {
     [SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port), SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port)]
+}
+
+/// This machine's loopback addresses at `port`.
+pub fn loopback(port: u16) -> [SocketAddr; 2] {
+    [SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port), SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)]
 }
 
 // ---------------------------------------------------------------------------
@@ -632,25 +664,26 @@ pub fn run_in_daemon(target: Target) {
     let data = paths::data_dir(&PathEnv::from_process());
     std::thread::spawn(move || {
         // The listener and, while it is up, its `_conch._tcp` announce (CD16).
-        let mut current: Option<(u16, Server, Option<Announcer>)> = None;
+        let mut current: Option<(Settings, Server, Option<Announcer>)> = None;
         let mut next_try = Instant::now();
         let mut last_failure = String::new();
         loop {
             let setting = Settings::load(&data);
             match &current {
-                Some((port, _, _)) if setting.on && *port == setting.port => {}
+                Some((serving, _, _)) if *serving == setting => {}
                 Some(_) => {
                     current = None;
                     log(Level::Info, "direct: the listener is off");
                     next_try = Instant::now();
                 }
-                None if setting.on && Instant::now() >= next_try => match serve(&all_interfaces(setting.port), &data, target.clone()) {
+                None if setting.on && Instant::now() >= next_try => match serve(&setting.binds(), &data, target.clone()) {
                     Ok(server) => {
                         let addrs: Vec<String> = server.local_addrs().iter().map(|a| a.to_string()).collect();
                         log(Level::Info, format_args!("direct: listening on {}", addrs.join(", ")));
                         last_failure.clear();
-                        let announce = announce_listener(setting.port, &data);
-                        current = Some((setting.port, server, announce));
+                        // A loopback listener is nobody else's to find.
+                        let announce = if setting.loopback { None } else { announce_listener(setting.port, &data) };
+                        current = Some((setting, server, announce));
                     }
                     Err(e) => {
                         let why = format!("can't listen: {e}");
@@ -681,13 +714,14 @@ pub enum Command {
 }
 
 /// Run `conch-server direct`: change the setting, then report it, as text or
-/// as JSON (`{"direct":"on"|"off","port":N,"listens":[…],"settings":path}`).
+/// as JSON (`{"direct":"on"|"loopback"|"off","port":N,"listens":[…],"settings":path}`).
 pub fn cli(cmd: Command, json: bool) -> ExitCode {
     let data = paths::data_dir(&PathEnv::from_process());
     let mut setting = Settings::load(&data);
     let changed = match cmd {
         Command::On { port } => {
             setting.on = true;
+            setting.loopback = false;
             setting.port = port.unwrap_or(setting.port);
             true
         }
@@ -703,17 +737,18 @@ pub fn cli(cmd: Command, json: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let on = if setting.on { "on" } else { "off" };
+    let on = setting.value();
     if json {
         let report = serde_json::json!({
             "direct": on,
             "port": setting.port,
-            "listens": all_interfaces(setting.port).map(|a| a.to_string()),
+            "listens": setting.binds().map(|a| a.to_string()),
             "settings": data.join(SETTINGS_FILE),
         });
         println!("{report}");
     } else {
-        println!("direct: {on}, port {} (all interfaces)", setting.port);
+        let scope = if setting.loopback { "this machine only" } else { "all interfaces" };
+        println!("direct: {on}, port {} ({scope})", setting.port);
     }
     ExitCode::SUCCESS
 }

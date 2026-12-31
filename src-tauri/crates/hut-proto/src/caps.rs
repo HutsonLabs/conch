@@ -427,13 +427,14 @@ static COMMAND_CAPS: &[CommandCap] = &[
 ];
 
 /// The `term` capability's requests: protocol messages conch-server answers
-/// for holder panes (args and replies in `term.rs`). Attaching and taking a
-/// snapshot only look, so a lost one is resent; input, a resize, a spawn or
+/// for holder panes (args and replies in `term.rs`). Attaching, listing and
+/// taking a snapshot only look, so a lost one is resent; input, a resize, a spawn or
 /// a kill changes the shell, so a lost one is never resent blindly (typed
 /// input applied twice is worse than once).
 static TERM_REQUESTS: &[CommandCap] = &[
     read("term.attach", On(Term)),
     read("term.snapshot", On(Term)),
+    read("term.list", On(Term)),
     mutation("term.spawn", On(Term)),
     mutation("term.write", On(Term)),
     mutation("term.resize", On(Term)),

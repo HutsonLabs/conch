@@ -9,7 +9,11 @@
 // They mirror holder protocol v1 (`hold.rs`), so the server forwards rather
 // than translates:
 // - `term.spawn` starts a holder as `conch-server hold` does, with the same
-//   pane id, cwd, env, argv and size, and answers `{}`.
+//   pane id, cwd, env, argv and size, and answers `{}`. With a `project`
+//   the server records which project the pane is in, beside the holder.
+// - `term.list{}` answers every live holder pane with its project, so a
+//   client with no SSH to the host (This Mac, hut-client `direct`) lists
+//   panes over the session. A server that predates it refuses the request.
 // - `term.attach{pane, from_seq}` answers `{}` and then pushes the pane's
 //   output from `from_seq` on: `term.output{pane, seq, bytes}` under the
 //   holder's own seq (the byte offset into the PTY's output), so a client
@@ -52,11 +56,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::holders::HolderRecord;
 use crate::program_status::StatusRecord;
 
 /// Request names, as `caps::term_requests` lists them.
 pub const ATTACH: &str = "term.attach";
 pub const SNAPSHOT: &str = "term.snapshot";
+pub const LIST: &str = "term.list";
 pub const SPAWN: &str = "term.spawn";
 pub const WRITE: &str = "term.write";
 pub const RESIZE: &str = "term.resize";
@@ -151,6 +157,29 @@ pub struct Spawn {
     /// ignores it when on: a plain shell, as before).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shell_integration: bool,
+    /// The project the pane is in, for `term.list`. Absent, or from a
+    /// client that predates it: none is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// `term.list` args: none yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListArgs {}
+
+/// `term.list`'s reply: every live holder pane, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct List {
+    pub panes: Vec<Listed>,
+}
+
+/// One pane of a `term.list`: its holder's record, and its project if one
+/// was recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub holder: HolderRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 fn default_cols() -> u16 {
