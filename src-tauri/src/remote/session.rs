@@ -260,6 +260,10 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
         use tauri::Manager;
         app.path().app_config_dir().unwrap_or_default().join(super::tailnet::FILE)
     }));
+    let this_mac = Arc::new(super::this_mac::ThisMac::load({
+        use tauri::Manager;
+        app.path().app_config_dir().unwrap_or_default().join(super::this_mac::FILE)
+    }));
     let transport_for: TransportFor = match std::env::var_os(MEM_SERVER_ENV) {
         Some(bin) => {
             let home = std::env::var_os(MEM_HOME_ENV).or_else(|| std::env::var_os("HOME")).unwrap_or_default();
@@ -273,7 +277,12 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
         // turning it on or off applies from the next one.
         None => {
             let (app, settings, hosts) = (app.clone(), settings.clone(), tailnet.clone());
+            let (this_mac, key) = (this_mac.clone(), super::this_mac::app_key());
             Arc::new(move |conn: &SshConn| {
+                if super::this_mac::is(conn) {
+                    let link = super::this_mac::ThisMacTransport { record: this_mac.clone(), key: key.clone() };
+                    return Arc::new(link) as Arc<dyn Transport>;
+                }
                 let transport = super::transport::SshTransport::new(
                     app.clone(),
                     conn.clone(),
@@ -289,13 +298,20 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
     };
     let events = app.clone();
     let emit: Emit = Arc::new(move |name: &str, payload: Value| crate::web::emit_all(&events, name, payload));
-    let mut sessions =
-        Sessions::new(transport_for, emit).with_timing(timing).with_install_settings(settings).with_tailnet_hosts(tailnet);
+    let mut sessions = Sessions::new(transport_for, emit)
+        .with_timing(timing)
+        .with_install_settings(settings)
+        .with_tailnet_hosts(tailnet)
+        .with_this_mac(this_mac);
     if std::env::var_os(MEM_SERVER_ENV).is_none() {
         // The doctor runs with the options the workspace's install would.
         let settings = sessions.install_settings().clone();
         let diagnose: Diagnose = Arc::new(move |conn: &SshConn| {
             use tauri::Manager;
+            // The doctor's stages are SSH's.
+            if super::this_mac::is(conn) {
+                return "This Mac: reached over its own encrypted link, never SSH\n".into();
+            }
             let ssh = app.state::<crate::ssh::SshManager>();
             doctor_text(&super::doctor::run(&ssh, conn, &settings.options(conn)))
         });
@@ -339,6 +355,7 @@ pub struct Sessions {
     /// Each host's tailnet listener, for the hosts this device reaches
     /// over Tailscale too (#66).
     tailnet: Arc<super::tailnet::TailnetHosts>,
+    this_mac: Arc<super::this_mac::ThisMac>,
     sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
     /// How long a command waits on a first connect ([`GATE_WAIT`]).
     gate_wait: Duration,
@@ -409,6 +426,7 @@ impl Sessions {
             diagnose: None,
             settings: Arc::default(),
             tailnet: Arc::default(),
+            this_mac: Arc::default(),
             sessions: Mutex::default(),
             gate_wait: GATE_WAIT,
             routes: Arc::default(),
@@ -449,6 +467,17 @@ impl Sessions {
     pub fn with_tailnet_hosts(mut self, hosts: Arc<super::tailnet::TailnetHosts>) -> Self {
         self.tailnet = hosts;
         self
+    }
+
+    /// Keep This Mac's record in `this_mac`, the store its transport reads.
+    pub fn with_this_mac(mut self, this_mac: Arc<super::this_mac::ThisMac>) -> Self {
+        self.this_mac = this_mac;
+        self
+    }
+
+    /// This Mac's record (`this_mac`).
+    pub fn this_mac(&self) -> &Arc<super::this_mac::ThisMac> {
+        &self.this_mac
     }
 
     /// The hosts' tailnet records (`remote_tailnet`).
@@ -519,12 +548,12 @@ impl Sessions {
                 client.set_rehydrator(Arc::new(rehydrate));
                 let emit = self.install_hook(conn);
                 // The host's holder panes follow the link, and get the
-                // `term.*` it pushes (remote::term).
-                #[cfg(desktop)]
-                let emit = super::term::watch(conn, &client, emit);
+                // `term.*` it pushes (remote::term). A phone's panes on an
+                // SSH host keep to their own channels; This Mac's have none.
+                let carries = cfg!(desktop) || super::this_mac::is(conn);
+                let emit = if carries { super::term::watch(conn, &client, emit) } else { emit };
                 let relay = relay(conn, emit.clone());
-                #[cfg(desktop)]
-                let relay = super::term::tap(conn, relay);
+                let relay = if carries { super::term::tap(conn, relay) } else { relay };
                 client.set_event_sink(relay.clone());
                 Session::start(conn_json(conn), client, emit, relay, self.gate_wait)
             })
@@ -2184,7 +2213,7 @@ fn short_name(key: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The session manager over `MemTransport`: the real `conch-server proxy`
     //! and daemon, run on this machine in a temp `$HOME`, so the tests need
     //! no SSH host. The SSH carrier itself is covered by
@@ -2205,7 +2234,7 @@ mod tests {
     /// The `conch-server` binary, built once per test process with the same
     /// cargo, profile and target dir as this test (Cargo only gives
     /// `CARGO_BIN_EXE_*` to the package that owns a binary).
-    fn server_bin() -> PathBuf {
+    pub(crate) fn server_bin() -> PathBuf {
         static BIN: OnceLock<PathBuf> = OnceLock::new();
         BIN.get_or_init(|| {
             let exe = std::env::current_exe().expect("current_exe");

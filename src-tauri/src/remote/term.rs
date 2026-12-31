@@ -59,6 +59,9 @@
 //   (`term.exited`, a `gone:` answer, the channel's attach ending), or with
 //   `lost` when neither transport can carry it (the SSH connection is gone).
 //
+// This Mac (this_mac.rs) has no SSH, so there the channel is `Parked`: it
+// carries nothing, and the pane waits on it for the session to be back.
+//
 // The session's events reach panes through [`tap`] (the `term.*` it pushes)
 // and [`watch`] (its `remote://state` and `remote://restarted`), installed
 // on each session by remote::session; a pane opened before its host has a
@@ -1036,7 +1039,11 @@ pub(crate) fn open_remote(
         gen,
         key: conn.key(),
     });
-    let channels = Arc::new(SshChannels { app, conn: conn.clone(), held: held.clone() });
+    let channels: Arc<dyn Channels> = if super::this_mac::is(conn) {
+        Arc::new(super::this_mac::Parked)
+    } else {
+        Arc::new(SshChannels { app, conn: conn.clone(), held: held.clone() })
+    };
     let pane = TermPane::new(held.pane.clone(), link.clone(), channels, screen.clone(), size);
     // Listed before it attaches: the replay may come before the answer.
     link.add(&pane);
@@ -1408,6 +1415,34 @@ mod tests {
         *lock(&world.pane) = Arc::downgrade(&pane);
         pane.start().expect("shown");
         (pane, tab)
+    }
+
+    /// This Mac's panes have no channel: one whose session drops stays put,
+    /// refuses typing, and goes on from its last byte when it is back.
+    #[test]
+    fn a_pane_with_no_channel_waits_for_its_session() {
+        let world = World::new();
+        world.start_daemon();
+        let tab = Arc::new(Tab::default());
+        let parked = Arc::new(crate::remote::this_mac::Parked);
+        let pane = TermPane::build("p1".into(), world.clone(), parked, tab.clone(), size(), Duration::from_millis(60));
+        *lock(&world.pane) = Arc::downgrade(&pane);
+        pane.start().expect("shown");
+        world.print(b"one ");
+        until("one", || painted(&tab).ends_with(b"one "));
+        world.kill_daemon();
+        until("typing is refused", || pane.write(b"x").is_err());
+        world.print(b"two ");
+        world.start_daemon();
+        until("two", || painted(&tab).ends_with(b"two "));
+        pane.write(b"three").unwrap();
+        until("three", || painted(&tab).ends_with(b"three"));
+        assert_eq!(painted(&tab), [SCREEN, b"one two three"].concat());
+        assert!(lock(&tab.exits).is_empty());
+
+        // With the session down from the start there is nothing to wait on.
+        let down = TermPane::build("p1".into(), World::new(), Arc::new(crate::remote::this_mac::Parked), tab, size(), IDLE);
+        assert!(down.start().unwrap_err().contains("isn't answering"));
     }
 
     fn painted(tab: &Tab) -> Vec<u8> {

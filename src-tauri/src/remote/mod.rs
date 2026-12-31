@@ -17,7 +17,8 @@
 // `term` shows each one over the session's `term` cap while it has one,
 // falling back to the pane's own attach channel (#48). `tailnet` keeps the
 // hosts this device also reaches over their tailnet listener (#66), which
-// the session's transport tries before SSH.
+// the session's transport tries before SSH. `this_mac` is the machine the
+// sandboxed touch app itself runs on, reached only over the direct link.
 
 pub mod doctor;
 pub mod holders;
@@ -27,6 +28,7 @@ pub mod session;
 pub mod sudo;
 pub mod tailnet;
 pub mod term;
+pub mod this_mac;
 pub mod transport;
 pub mod wake;
 

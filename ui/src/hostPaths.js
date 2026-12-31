@@ -18,6 +18,8 @@
 // resolves into) and one common macOS artifact, which IS handled — see
 // PRIVATE_ALIASES.
 
+import { THIS_MAC, isThisMac } from "./thisMac.js";
+
 /// The connection-pool key for a descriptor, or "local" for a local one. Must
 /// agree with anchors.js's connKey (which mirrors SshConn::key() in ssh.rs) —
 /// duplicated rather than imported because this module is pure: anchors.js
@@ -33,6 +35,7 @@ export function hostKey(conn) {
 /// doesn't carry. The one rendering of a connection (anchors.js re-exports it
 /// for the chrome; locations.js labels the server menu's rows with it).
 export function connLabel(c) {
+  if (isThisMac(c)) return THIS_MAC;
   return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
 }
 
@@ -42,7 +45,7 @@ export function connLabel(c) {
 /// server's host, else `localLabel` for this machine. The one rendering of a
 /// place's name; connLabel stays its address.
 export function serverLabel(conn, names = null, localLabel = "") {
-  return names?.[hostKey(conn ?? null)] || (conn ? conn.host : localLabel);
+  return names?.[hostKey(conn ?? null)] || (isThisMac(conn) ? THIS_MAC : conn ? conn.host : localLabel);
 }
 
 /// Are two things on the same filesystem? The precondition for comparing any

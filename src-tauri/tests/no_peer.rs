@@ -26,6 +26,13 @@
 //! approvals and peer RPC stay forbidden everywhere, and no crate may use
 //! `rcgen` to mint a client identity.
 //!
+//! This Mac (docs/this-mac.md) is D1's one exception, for the same machine
+//! only: `conch-server link <key>`, run by the account itself, admits the key
+//! it is given and turns the direct listener on for loopback alone. Running a
+//! command as the account is the proof D1 asks for. No device approves
+//! another, and the command adds no listener and no TLS of its own, so the
+//! lists below need no new file.
+//!
 //! On 2026-11-06 the owner approved one opt-in way in besides SSH (Spaces
 //! #62, docs/hut-server-next.html §8), reversing "SSH is the only remote
 //! transport": a tailnet listener in conch-server that feeds the same hut-proto

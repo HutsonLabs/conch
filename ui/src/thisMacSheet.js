@@ -1,0 +1,137 @@
+// The This Mac sheet (thisMac.js has its words): the command to run in
+// Terminal, a field for the line it prints, and Connect. Add server opens it
+// first on an iPad app running on a Mac (mobileServerSheet.js), with a way on
+// to the ordinary form.
+import { invoke } from "./tauri.js";
+import { asDialog } from "./a11y.js";
+import { div, el, mkBtn } from "./dom.js";
+import { copyText } from "./clipboard.js";
+import { toast } from "./toast.js";
+import { saveServer } from "./anchors.js";
+import { remoteStatus } from "./remoteUi.js";
+import { retryIfDown } from "./remoteStatus.js";
+import { isMobile } from "./platform.js";
+import { THIS_MAC, thisMacConn, thisMacView } from "./thisMac.js";
+
+let known = null;
+let asking = null;
+
+/// The backend's answer: `{ available, linked, host, command }`, unavailable
+/// anywhere but the touch app. Asked once; the sheet's own calls refresh it.
+export function thisMacStatus() {
+  asking ??= (isMobile ? invoke("this_mac", {}) : Promise.reject())
+    .catch(() => ({ available: false, linked: false }))
+    .then((s) => (known ??= s));
+  return asking;
+}
+
+/// The answer if it is in (null: ask thisMacStatus). Lets Add server open in
+/// the tap that asked for it, which is what brings the keyboard up.
+export const thisMacKnown = () => known;
+
+/// Open the sheet. Resolves to This Mac's descriptor once it is connected to,
+/// to null when dismissed, or to what `another` (Add another server) does.
+export function openThisMacSheet({ another = null } = {}) {
+  return new Promise((resolve) => {
+    let closed = false;
+    const overlay = div("m-scrim");
+    const sheet = div("m-drawer m-server-sheet m-this-mac");
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-label", THIS_MAC);
+    overlay.appendChild(sheet);
+    const close = (value) => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener("keydown", onKey, true);
+      release?.();
+      overlay.remove();
+      resolve(value);
+    };
+    const onKey = (e) => {
+      if (e.key !== "Escape" || document.querySelector(".confirm-overlay")) return;
+      e.stopPropagation();
+      close(null);
+    };
+
+    const bar = div("m-shbar");
+    bar.append(mkBtn("Cancel", "m-btn sm", () => close(null)), div("m-sht", THIS_MAC));
+    const body = div("m-dbody");
+    sheet.append(div("m-grab"), bar, body);
+
+    const text = el("p", "m-this-mac-text");
+    const step1 = div("m-field");
+    step1.appendChild(el("label", null, "Run this in Terminal"));
+    const command = el("code", "m-this-mac-cmd");
+    const copy = mkBtn("Copy command", "m-btn", async () => {
+      if (await copyText(known?.command ?? "")) toast("Command copied", "ok");
+    });
+    step1.append(command, copy);
+
+    const step2 = div("m-field");
+    const label = el("label", null, "Then paste what it prints");
+    const paste = el("textarea", "m-inp m-this-mac-paste");
+    paste.id = "this-mac-paste";
+    label.htmlFor = paste.id;
+    paste.rows = 3;
+    paste.spellcheck = false;
+    paste.autocapitalize = "off";
+    paste.setAttribute("autocorrect", "off");
+    step2.append(label, paste);
+
+    const result = div("m-result");
+    result.setAttribute("aria-live", "polite");
+    const go = mkBtn("Connect", "m-btn primary wide", () => connect());
+    body.append(text, step1, step2, result, go);
+    if (another) body.appendChild(mkBtn("Add another server…", "m-btn wide", () => {
+      close(another());
+    }));
+
+    let busy = false;
+    const draw = () => {
+      const v = thisMacView(known, paste.value);
+      text.textContent = v.text;
+      command.textContent = v.command;
+      paste.placeholder = v.paste;
+      go.disabled = busy || !v.connect;
+      go.setAttribute("aria-busy", String(busy));
+      go.textContent = busy ? "Connecting…" : "Connect";
+    };
+    paste.addEventListener("input", draw);
+
+    async function connect() {
+      if (busy) return;
+      busy = true;
+      result.replaceChildren();
+      draw();
+      try {
+        const identity = paste.value.trim();
+        if (identity) known = await invoke("this_mac", { identity });
+        const conn = thisMacConn();
+        await retryIfDown(conn, { invoke, store: remoteStatus });
+        // Its first command makes the connection, and proves it.
+        await invoke("ssh_realpath", { conn, path: "~" });
+        if (closed) return;
+        saveServer(conn);
+        close(conn);
+      } catch (e) {
+        const note = div("m-note bad");
+        note.append(div("m-note-title", `Couldn't connect to ${THIS_MAC}`), div("m-note-detail", String(e)));
+        result.appendChild(note);
+      } finally {
+        busy = false;
+        draw();
+      }
+    }
+
+    draw();
+    thisMacStatus().then(() => !closed && draw());
+    document.addEventListener("keydown", onKey, true);
+    overlay.addEventListener("mousedown", (e) => {
+      if (e.target === overlay) close(null);
+    });
+    document.body.appendChild(overlay);
+    const release = asDialog(overlay, sheet);
+  });
+}
+
+if (isMobile) thisMacStatus();

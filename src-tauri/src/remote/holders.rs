@@ -40,6 +40,9 @@
 //   when the term cap carries the host, else `conch-server holders --screen`
 //   over SSH; a legacy pane's from its window.
 //
+// This Mac has no SSH: every one of these goes to `this_mac`, over its
+// session.
+//
 // Watching another term.hut's pane (crate::Watch) reaches only a legacy
 // pane (legacy_tmux.rs): attach has no read-only or ignore-size mode yet.
 
@@ -51,6 +54,7 @@ use hut_proto::holders::{HolderRecord, EXIT_PANE_HELD};
 use serde::Serialize;
 
 use super::install::{self, InstallOptions};
+use super::this_mac;
 use crate::panes::{HeldPane, RemoteAttach, RemotePane};
 use crate::shells::{check_project, check_session, REMOTE_PANE_DEADLINE};
 use crate::ssh::{quote_arg as q, SshConn, SshManager};
@@ -353,6 +357,9 @@ fn list(ssh: &SshManager, conn: &SshConn, bin: &str) -> Result<HostPanes, String
 
 /// [`PaneBackend::remote_attach`] for holders.
 pub(crate) fn remote_attach(ssh: &SshManager, conn: &SshConn, pane: &RemotePane<'_>) -> Result<RemoteAttach, String> {
+    if this_mac::is(conn) {
+        return this_mac::attach(ssh, conn, pane);
+    }
     if pane.watch != crate::Watch::Own {
         return crate::legacy_tmux::remote_attach(pane);
     }
@@ -387,6 +394,9 @@ pub(crate) fn remote_attach(ssh: &SshManager, conn: &SshConn, pane: &RemotePane<
 /// [`PaneBackend::list_remote`] for holders: the host's holders and legacy
 /// panes.
 pub(crate) fn list_remote(ssh: &SshManager, conn: &SshConn) -> Result<String, String> {
+    if this_mac::is(conn) {
+        return this_mac::list(ssh, conn);
+    }
     let bin = server_bin(ssh, conn).map_err(|e| install_failed(&e))?;
     Ok(list(ssh, conn, &bin)?.raw())
 }
@@ -394,6 +404,9 @@ pub(crate) fn list_remote(ssh: &SshManager, conn: &SshConn) -> Result<String, St
 /// [`PaneBackend::kill_remote`] for holders: each pane where it is held.
 /// Names outside our namespace, and panes in neither, are skipped.
 pub(crate) fn kill_remote(ssh: &SshManager, conn: &SshConn, sessions: &[String]) -> Result<(), String> {
+    if this_mac::is(conn) {
+        return this_mac::kill(ssh, conn, sessions);
+    }
     let names: Vec<&String> = sessions.iter().filter(|n| check_session(n).is_ok()).collect();
     if names.is_empty() {
         return Ok(());
@@ -424,8 +437,12 @@ pub(crate) fn capture_remote(ssh: &SshManager, conn: &SshConn, pane: &str, histo
     let history = history.min(hut_core::screen::MAX_HISTORY);
     // A pane the session can't snapshot (gone, or not a holder's) may still
     // be a legacy pane: SSH says.
-    if let Some(Ok(s)) = super::term::snapshot(conn, pane, history) {
+    let over_session = super::term::snapshot(conn, pane, history);
+    if let Some(Ok(s)) = over_session {
         return Ok(hut_core::screen::screen_text(s.cols, s.rows, &s.screen_vt, &s.tail, history));
+    }
+    if this_mac::is(conn) {
+        return Err(over_session.and_then(Result::err).unwrap_or_else(|| "This Mac isn't connected".into()));
     }
     let bin = server_bin(ssh, conn).map_err(|e| install_failed(&e))?;
     let (out, err, code) = exec(ssh, conn, &bin, &screen_script(&bin, pane, history))?;
@@ -459,6 +476,10 @@ pub struct HoldersInfo {
 /// page asks again on.
 #[tauri::command(async)]
 pub fn holders_probe_remote(ssh_mgr: tauri::State<'_, SshManager>, conn: SshConn) -> Result<HoldersInfo, String> {
+    if this_mac::is(&conn) {
+        this_mac::probe(&ssh_mgr, &conn)?;
+        return Ok(HoldersInfo { available: true, path: None, reason: None });
+    }
     match server_bin(&ssh_mgr, &conn) {
         Ok(bin) => {
             tracing::info!(host = %conn.host, result = "available", path = %bin, "holders probe");

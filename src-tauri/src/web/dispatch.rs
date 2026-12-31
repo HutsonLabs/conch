@@ -1110,6 +1110,10 @@ mod tests {
             "THIS install's device public key (src/device_key.rs), from its Keychain or config dir; a browser served by `th web` must not be handed the host's identity",
         ),
         (
+            "this_mac",
+            "links THIS app to a conch-server on its own machine with its device key (src/remote/this_mac.rs); a browser is on neither",
+        ),
+        (
             "omarchy_theme",
             "THIS Linux desktop's Omarchy palette, for its native window; a browser keeps its own theme (omarchyTheme.js ignores a failed invoke)",
         ),

@@ -3392,6 +3392,7 @@ pub fn run() {
             remote::session::remote_state,
             remote::session::remote_settings,
             remote::tailnet::remote_tailnet,
+            remote::this_mac::this_mac,
             remote::session::remote_remedy,
             remote::sudo::remote_sudo_install
             ]);

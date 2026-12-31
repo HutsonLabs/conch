@@ -1336,6 +1336,9 @@ impl SshManager {
     // about to start, or at once when a live connection is reused.
     async fn link(&self, conn: &SshConn, authenticating: impl FnOnce()) -> Result<Link, DialFailure> {
         let key = conn.key();
+        if crate::remote::this_mac::is(conn) {
+            return Err(DialFailure { message: crate::remote::this_mac::NOT_SSH.into(), diagnosis: Diagnosis::not_ssh() });
+        }
         // Reuse a live handle if we have one; drop the lock before any await.
         if let Some(link) = self.pooled(&key) {
             authenticating();
@@ -1616,6 +1619,9 @@ impl SshManager {
             HostKeyPolicy::Strict
         };
         let diagnosis = block_on(async {
+            if crate::remote::this_mac::is(conn) {
+                return Diagnosis::not_ssh();
+            }
             let key = conn.key();
             // The probe always dials: it is the modal's re-check after a fix,
             // so a shared failure (SHARED_FAILURE) would only be stale here.
@@ -1651,6 +1657,9 @@ impl SshManager {
     // never logged, and never reused: it lives in this frame and dies with it.
     // Idempotent, so re-running after a partial failure is safe.
     pub fn install_pubkey(&self, conn: &SshConn, password: &str, pubkey: &str) -> Result<(), String> {
+        if crate::remote::this_mac::is(conn) {
+            return Err(crate::remote::this_mac::NOT_SSH.into());
+        }
         let r = resolve(conn);
         let pubkey = pubkey.trim().to_string();
         if pubkey.is_empty() {
@@ -1757,6 +1766,11 @@ pub enum Diagnosis {
 }
 
 impl Diagnosis {
+    /// This Mac's (remote::this_mac): nothing was dialed.
+    fn not_ssh() -> Diagnosis {
+        Diagnosis::Tcp { detail: crate::remote::this_mac::NOT_SSH.into() }
+    }
+
     // Flatten to the one-line message the non-modal command path reports.
     fn message(&self, r: &Resolved) -> String {
         let who = format!("{}@{}", r.user, r.hostname);

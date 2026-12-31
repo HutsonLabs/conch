@@ -1,7 +1,8 @@
 //! The device key (docs/plans/conch-direct.html §3 D1, issue #76): an Ed25519
 //! keypair that identifies this app install to a conch-server. It is created
 //! on first use and reused after that. Only the public key leaves this module,
-//! as a `hut_proto::keys::PublicKey` (text form `ed25519:<base64>`).
+//! as a `hut_proto::keys::PublicKey` (text form `ed25519:<base64>`), or a
+//! `hut_client::direct::DeviceKey` that signs a link's handshake with it.
 //!
 //! Where the 32-byte seed lives:
 //! - macOS and iOS: a generic-password Keychain item, `ThisDeviceOnly`, so it
@@ -41,8 +42,20 @@ pub fn device_key_public() -> Result<PublicKey, String> {
     ensure(store.as_ref())
 }
 
+/// This install's key for signing a direct link's handshake
+/// (remote::this_mac), created on first use. It can sign and say its public
+/// half; the seed can't be read back out of it.
+pub(crate) fn link_key() -> Result<hut_client::direct::DeviceKey, String> {
+    let store = default_store()?;
+    Ok(hut_client::direct::DeviceKey::from_seed(ensure_seed(store.as_ref())?))
+}
+
 /// The public key in `store`, created and saved first if the store is empty.
 pub fn ensure(store: &dyn SeedStore) -> Result<PublicKey, String> {
+    public_of(&ensure_seed(store)?)
+}
+
+fn ensure_seed(store: &dyn SeedStore) -> Result<[u8; SEED_LEN], String> {
     let _guard = CREATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let seed = match store.load()? {
         Some(seed) => seed,
@@ -53,7 +66,7 @@ pub fn ensure(store: &dyn SeedStore) -> Result<PublicKey, String> {
             seed
         }
     };
-    public_of(&seed)
+    Ok(seed)
 }
 
 /// The public key for a seed. Ed25519 derives it deterministically.

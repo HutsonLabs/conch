@@ -27,7 +27,9 @@ import { div, el, mkBtn } from "./dom.js";
 import { copyText } from "./clipboard.js";
 import { confirmDialog, toast } from "./toast.js";
 import { sheet, menu } from "./mobileSheet.js";
-import { connKey, saveServer, replaceServer, serverName, nameServer, allAnchors, anchorRemote, addRemoteProjects } from "./anchors.js";
+import { connKey, saveServer, replaceServer, serverName, nameServer, allAnchors, anchorRemote, addRemoteProjects, anchorsSnapshot } from "./anchors.js";
+import { isThisMac, offersThisMac } from "./thisMac.js";
+import { openThisMacSheet, thisMacKnown, thisMacStatus } from "./thisMacSheet.js";
 import { remoteStatus, connectProgress, hostName, mountConnectStages } from "./remoteUi.js";
 import { stageRows } from "./connectStages.js";
 import { incidentMessage } from "./remoteIncident.js";
@@ -54,7 +56,19 @@ const BOLT =
 
 /// Open the sheet. `server`: the saved descriptor to edit or check (null: a
 /// new server). `check`: open it already probing.
+/// This Mac has a sheet of its own (thisMacSheet.js), which Add server starts
+/// with where the app runs on one that isn't saved yet.
 export function openServerSheet({ server = null, check = false } = {}) {
+  if (isThisMac(server)) return openThisMacSheet();
+  const form = () => openForm({ server, check });
+  if (server) return form();
+  const start = (status) =>
+    offersThisMac(status, anchorsSnapshot().servers) ? openThisMacSheet({ another: form }) : form();
+  const known = thisMacKnown();
+  return known ? start(known) : thisMacStatus().then(start);
+}
+
+function openForm({ server, check }) {
   const Sheet = isPhone ? ServerSheet : IpadServerSheet;
   return new Promise((resolve) => new Sheet(server, check, resolve).open());
 }
