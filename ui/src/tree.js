@@ -19,7 +19,7 @@
 import { setSettings, settings, onSettingsChange } from "./settings.js";
 import { VIEWS, TAB_KEYS, visibleViews, showSwitcher, activeView, thumbIndex } from "./sidebarTabs.js";
 import { invoke, listen } from "./tauri.js";
-import { fileManagerName, backendIsHere } from "./platform.js";
+import { isCompact, fileManagerName, backendIsHere } from "./platform.js";
 import { copyText } from "./clipboard.js";
 import { activePath, activeConn, connKey, onAnchorChange, addFolder, anchorFolder, anchorRemote } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
@@ -2248,6 +2248,8 @@ export function setFilesSidebar(on) {
   delete document.body.dataset.peek;
   paintToggle(on);
   if ((document.body.dataset.files === "on") === on) return Promise.resolve(on && rootEl.loading);
+  // No room beside the panels: it slides over them instead (initPeek).
+  if (on && isCompact() && peekOpen) return peekOpen();
   document.body.dataset.files = on ? "on" : "off";
   toggle?.classList.toggle("active", on);
   if (toggle) setPressed(toggle, on);
@@ -2309,6 +2311,7 @@ function paintToggle(on) {
 /// content. Leaving it — anywhere but onto the toggle or a menu it opened —
 /// slides it away again, as does Escape; clicking the toggle while it's out
 /// pins it open. Never on the phone, where the sidebar is a pane of its own.
+let peekOpen = null;
 function initPeek() {
   const edge = document.getElementById("sb-edge");
   const lead = document.getElementById("sb-lead");
@@ -2333,14 +2336,22 @@ function initPeek() {
     if (e.target?.closest?.(KEEP)) return;
     unpeek();
   };
-  edge.addEventListener("mouseenter", () => {
-    if (document.body.dataset.files === "on" || peeking()) return;
+  const peek = () => {
     animateShell();
     document.body.dataset.peek = "";
     document.addEventListener("pointermove", watch);
     // Closed, the tree stopped relisting; catch up on what it missed.
-    freshenTree();
+    return freshenTree();
+  };
+  peekOpen = peek;
+  edge.addEventListener("mouseenter", () => {
+    if (document.body.dataset.files === "on" || peeking()) return;
+    peek();
   });
+  // A finger doesn't hover off it: a tap on the content puts it away.
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch" && peeking() && !e.target?.closest?.(KEEP)) unpeek();
+  }, true);
   const leave = (e) => {
     if (e.relatedTarget?.closest?.(KEEP)) return;
     unpeek();
@@ -2532,6 +2543,8 @@ export function initTree() {
   const toggle = document.getElementById("files-toggle");
   toggle.addEventListener("click", () => {
     animateShell();
+    // Over the panels in a compact window, and not a choice to keep.
+    if (isCompact()) return setFilesSidebar(!sidebarShown());
     // Pinned from a peek, the sidebar is already in place: its glass
     // (index.html body::before) lands under it at once rather than sliding.
     if (document.body.dataset.peek !== undefined) document.documentElement.classList.add("sb-snap");

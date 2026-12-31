@@ -21,8 +21,15 @@ test("an iPad in desktop-class browsing says Macintosh but has touch, and gets t
   expect(mobileFromEnv({ userAgent: MAC, tauri: true, touchPoints: 5, shell: "ios" })).toEqual({ mobile: false, ipad: true });
 });
 
-test("the phone shell's own word wins over the user agent", () => {
-  expect(mobileFromEnv({ userAgent: MAC, tauri: true, shell: "ios" }).mobile).toBe(true);
+test("the iPad app on a Mac says Macintosh and has no touch screen, and still gets the iPad's shell", () => {
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true, shell: "ios", pad: true })).toEqual({ mobile: false, ipad: true });
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true, shell: "ios" })).toEqual({ mobile: false, ipad: true });
+  // UIKit's answer beats the user agent, either way.
+  expect(mobileFromEnv({ userAgent: IPHONE, tauri: true, shell: "ios", pad: true })).toEqual({ mobile: false, ipad: true });
+  expect(mobileFromEnv({ userAgent: IPHONE, tauri: true, shell: "ios", pad: false })).toEqual({ mobile: true, ipad: false });
+});
+
+test("?mobile=0 forces the desktop page even in the shell", () => {
   expect(mobileFromEnv({ userAgent: MAC, tauri: true, shell: "ios", search: "?mobile=0" }).mobile).toBe(false);
 });
 
@@ -35,9 +42,9 @@ test("a phone browser on th web keeps the desktop layout unless ?mobile=1", () =
 test("index.html's pre-paint script applies the same rule", () => {
   const html = readFileSync(join(import.meta.dir, "../index.html"), "utf8");
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
-  const run = ({ userAgent, search = "", tauri = false, touchPoints = 0, shell = null }) => {
+  const run = ({ userAgent, search = "", tauri = false, touchPoints = 0, shell = null, pad = null }) => {
     const classes = new Set();
-    const window = { __TAURI__: tauri ? {} : undefined, __TAURI_INTERNALS__: tauri ? {} : undefined, __HUT_MOBILE__: shell };
+    const window = { __TAURI__: tauri ? {} : undefined, __TAURI_INTERNALS__: tauri ? {} : undefined, __HUT_MOBILE__: shell, __HUT_IPAD__: pad ?? undefined };
     const document = {
       documentElement: { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) } },
       querySelector: () => null,
@@ -58,6 +65,9 @@ test("index.html's pre-paint script applies the same rule", () => {
     { userAgent: MAC, search: "?mobile=1" },
     { userAgent: IPHONE, tauri: true, search: "?mobile=0" },
     { userAgent: MAC, tauri: true, shell: "ios" },
+    { userAgent: MAC, tauri: true, shell: "ios", pad: true },
+    { userAgent: IPHONE, tauri: true, shell: "ios", pad: true },
+    { userAgent: IPHONE, tauri: true, shell: "ios", pad: false },
     { userAgent: MAC, tauri: true, shell: "ios", search: "?mobile=0" },
   ]) {
     const want = mobileFromEnv(env);

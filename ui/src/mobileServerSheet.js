@@ -828,11 +828,11 @@ function kv(label, value, mono = false) {
   return r;
 }
 
-// --- the iPad: the drawer it has always had ----------------------------------
+// --- the iPad: the Mac's dialog -----------------------------------------------
 //
-// The iPad keeps its shell unchanged (design/plans/iphone-redesign.md §1):
-// its server drawer is the one the phone had before the redesign, styled by
-// mobile.css's :is(html.mobile, html.ipad) rules. Only html.mobile gets the
+// The iPad is the Mac's shell, so this is the Mac's connect dialog
+// (sshModal.js), asking how this device signs in instead of reading ~/.ssh.
+// mobile.css (html.ipad .modal) sizes its rows. Only html.mobile gets the
 // sheet above.
 
 // How long the drawer waits for the backend's first connect report before
@@ -850,21 +850,15 @@ class IpadServerSheet {
   }
 
   open() {
-    // The same full-screen solid drawer as every other (docs/mockups/ios 11),
-    // with × and a tinted ✓ instead of Cancel and Connect.
-    this.overlay = div("m-scrim");
-    this.sheet = div("m-drawer m-server-sheet");
+    // The Mac's dialog (sshModal.js), with this device's ways to sign in.
+    this.overlay = div("modal-overlay");
+    this.sheet = div("modal m-server-sheet");
     this.sheet.setAttribute("role", "dialog");
     this.sheet.setAttribute("aria-label", this.server ? "Server" : "New server");
     this.overlay.appendChild(this.sheet);
-    this.sheet.appendChild(div("m-grab"));
-
-    const bar = div("m-shbar");
-    this.cancelBtn = ipadCircle("x", "Cancel", () => this.close(null));
-    this.connectBtn = ipadCircle("check", "Connect", () => this.connect());
-    this.connectBtn.classList.add("tint");
-    bar.append(this.cancelBtn, div("m-sht", this.server ? hostName(this.server) : "New server"), this.connectBtn);
-    this.sheet.appendChild(bar);
+    this.sheet.appendChild(el("h2", "modal-title", this.server ? hostName(this.server) : "Connect to a remote server"));
+    this.cancelBtn = mkBtn("Cancel", "modal-btn", () => this.close(null));
+    this.connectBtn = mkBtn("Connect", "modal-btn primary", () => this.connect());
     this.busyEl = div("m-busy");
     this.busyEl.setAttribute("aria-live", "polite");
     this.sheet.appendChild(this.busyEl);
@@ -914,6 +908,9 @@ class IpadServerSheet {
     // Connecting stays in the drawer: the stages replace the form.
     this.stages = div("m-stages");
     body.appendChild(this.stages);
+    const actions = div("modal-actions");
+    actions.append(this.cancelBtn, this.connectBtn);
+    this.sheet.appendChild(actions);
 
     this.onKey = (e) => {
       if (document.querySelector(".confirm-overlay")) return;
@@ -1139,7 +1136,7 @@ class IpadServerSheet {
     await retryIfDown(conn, { invoke, store: remoteStatus });
     for (const i of this.sheet.querySelectorAll("input")) i.disabled = true;
     this.connectBtn.hidden = true;
-    this.cancelBtn.setAttribute("aria-label", "Close");
+    this.cancelBtn.textContent = "Close";
     this.sheet.classList.add("connecting");
     this.resolve(conn);
     this.unmount = mountConnectStages(this.stages, conn);
@@ -1198,14 +1195,6 @@ class IpadServerSheet {
     this.overlay.remove();
     this.resolve(value);
   }
-}
-
-/// A glass circle in the drawer's bar: × or ✓.
-function ipadCircle(icon, label, run) {
-  const b = mkBtn("", "m-gc soft", run);
-  b.innerHTML = ICONS[icon];
-  b.setAttribute("aria-label", label);
-  return b;
 }
 
 function ipadCapital(s) {

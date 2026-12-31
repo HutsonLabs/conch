@@ -2,7 +2,7 @@
 // machine. The titlebar keeps the Mac's server › project › branch crumbs and
 // their menus (anchors.js drops "this machine" and "No project" from them via
 // platform.js hasLocalMachine), the main area takes the Mac's panels in a
-// wide window and shows one at a time in a narrow one (panels.js
+// window with room and shows one at a time in a compact one (panels.js
 // panelLimit), and tabs get the Mac's menu on a long-press
 // (tabstrip.js onLongPress). What is the iPad's own lives here: coming back
 // from the background, the phone's key row over the software keyboard,
@@ -17,6 +17,9 @@ import { div } from "./dom.js";
 import { initTyping } from "./mobileTyping.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
 import { initTermScroll } from "./termScroll.js";
+import { isCompact } from "./platform.js";
+import { getSetting } from "./settings.js";
+import { setFilesSidebar } from "./tree.js";
 
 export function initIpad() {
   // Back from the background (the shell's app://resumed), as on the phone
@@ -36,6 +39,20 @@ export function initIpad() {
   initKeyRow();
   initTermScroll();
   initWindowControls();
+  initCompact();
+}
+
+/// A window dragged narrow (Stage Manager, Split View) gives the sidebar's
+/// room to the panels, and gets the sidebar back as it is pinned once it is
+/// wide again (platform.js isCompact).
+function initCompact() {
+  let was = isCompact();
+  window.addEventListener("resize", () => {
+    const now = isCompact();
+    if (now === was) return;
+    was = now;
+    setFilesSidebar(!now && !!getSetting("sidebarPinned"));
+  });
 }
 
 /// The window controls (docs/mockups/ipad-parity #10, #12). Windowed, iPadOS

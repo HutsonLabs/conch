@@ -261,7 +261,12 @@ per tab and the place the app reopens on.
   bar carrying the Mac app's menus (so ⌘ shortcuts are discoverable), an
   edge-to-edge sidebar, Settings as its own window, and Stage Manager for
   two projects side by side.
-- A compact-width window falls back to the iPhone navigation.
+- The app on a Mac (no touch screen) gets this layout too: UIKit says it is an
+  iPad (`__HUT_IPAD__`), not the user agent.
+- Every panel shows, as on the Mac. In a window under 700pt (Slide Over, a
+  small Stage Manager window) one shows, and the sidebar slides over it.
+- With no trackpad or mouse the top bar stays pinned and dialogs take a
+  finger's sizes.
 
 **Shared:**
 

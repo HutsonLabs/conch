@@ -691,14 +691,47 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.page.click(".term-shell .xterm-screen >> visible=true", { button: "right" });
       expect((await texts(ui, ".tree-menu button")).some((r) => /^New panel right/.test(r))).toBe(true);
       await ui.page.keyboard.press("Escape");
-      // A narrower window (Split View, portrait) shows one panel at a time.
-      expect(await ui.page.evaluate(async () => (await import("/src/panels.js")).panelLimit(900))).toBe(1);
+      // Portrait and Stage Manager windows show every panel, as on the Mac;
+      // only a compact one shows one at a time.
+      const limits = await ui.page.evaluate(async () => {
+        const { panelLimit } = await import("/src/panels.js");
+        return [1100, 834, 744, 699].map((w) => panelLimit(w) === 1);
+      });
+      expect(limits).toEqual([false, false, false, true]);
       // The bell sits in the toggle group, between the toggle and settings.
       expect(await ui.page.evaluate(() => [...document.getElementById("sb-lead").children].map((e) => e.id)))
         .toEqual(["files-toggle", "notify-btn", "settings-btn"]);
       // The touch app's rule holds: nothing about this machine.
       const asked = new Set(ui.backend.calls.map((c) => c.cmd));
       expect(LOCAL_ONLY.filter((c) => asked.has(c))).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a window dragged compact slides the sidebar over its one panel, and a wide one gets it back", async () => {
+    const ui = await bootIpad(pw);
+    const body = () => ui.page.evaluate(() => ({ files: document.body.dataset.files, peek: document.body.dataset.peek !== undefined,
+      left: Math.round(document.getElementById("panes").getBoundingClientRect().left) }));
+    try {
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      expect(await body()).toMatchObject({ files: "on", peek: false });
+      await ui.page.setViewportSize({ width: 744, height: 1133 });
+      await sleep(500);
+      expect(await body()).toMatchObject({ files: "on", peek: false });
+      await ui.page.setViewportSize({ width: 420, height: 820 });
+      await ui.page.waitForFunction(() => document.body.dataset.files === "off");
+      const shut = await body();
+      await ui.page.click("#files-toggle");
+      await sleep(500);
+      expect(await body()).toEqual({ files: "off", peek: true, left: shut.left });
+      // A tap on the panel puts it away.
+      await ui.page.touchscreen.tap(405, 500);
+      await ui.page.waitForFunction(() => document.body.dataset.peek === undefined);
+      await ui.page.setViewportSize({ width: 1180, height: 820 });
+      await ui.page.waitForFunction(() => document.body.dataset.files === "on");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -764,7 +797,7 @@ describe.skipIf(!ready)("iPad", () => {
     const IPAD_REMOVED = new Set([
       "update-pill", // the App Store updates the app
       "ports-btn", // forwards land on this machine's localhost
-      "tb-pin-cap", "tb-pin", // no top-bar pin on the iPad (Settings and ⌥⌘B leave it out too)
+      "tb-pin-cap", "tb-pin", // only with a trackpad or mouse, which this page has none of
     ]);
     const chrome = (ui) => ui.page.evaluate(() =>
       [...document.querySelectorAll("#titlebar [id], #sidebar [id], #sb-lead [id]")]

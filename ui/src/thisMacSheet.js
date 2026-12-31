@@ -10,7 +10,7 @@ import { toast } from "./toast.js";
 import { saveServer } from "./anchors.js";
 import { remoteStatus } from "./remoteUi.js";
 import { retryIfDown } from "./remoteStatus.js";
-import { isMobile } from "./platform.js";
+import { isIpad, isMobile } from "./platform.js";
 import { THIS_MAC, thisMacConn, thisMacView } from "./thisMac.js";
 
 let known = null;
@@ -34,8 +34,9 @@ export const thisMacKnown = () => known;
 export function openThisMacSheet({ another = null } = {}) {
   return new Promise((resolve) => {
     let closed = false;
-    const overlay = div("m-scrim");
-    const sheet = div("m-drawer m-server-sheet m-this-mac");
+    // The Mac's dialog on the iPad, a drawer on the phone.
+    const overlay = div(isIpad ? "modal-overlay" : "m-scrim");
+    const sheet = div(`${isIpad ? "modal" : "m-drawer"} m-server-sheet m-this-mac`);
     sheet.setAttribute("role", "dialog");
     sheet.setAttribute("aria-label", THIS_MAC);
     overlay.appendChild(sheet);
@@ -53,16 +54,19 @@ export function openThisMacSheet({ another = null } = {}) {
       close(null);
     };
 
-    const bar = div("m-shbar");
-    bar.append(mkBtn("Cancel", "m-btn sm", () => close(null)), div("m-sht", THIS_MAC));
     const body = div("m-dbody");
-    sheet.append(div("m-grab"), bar, body);
+    if (isIpad) sheet.append(el("h2", "modal-title", `Connect to ${THIS_MAC}`), body);
+    else {
+      const bar = div("m-shbar");
+      bar.append(mkBtn("Cancel", "m-btn sm", () => close(null)), div("m-sht", THIS_MAC));
+      sheet.append(div("m-grab"), bar, body);
+    }
 
     const text = el("p", "m-this-mac-text");
     const step1 = div("m-field");
     step1.appendChild(el("label", null, "Run this in Terminal"));
     const command = el("code", "m-this-mac-cmd");
-    const copy = mkBtn("Copy command", "m-btn", async () => {
+    const copy = mkBtn("Copy command", isIpad ? "modal-btn" : "m-btn", async () => {
       if (await copyText(known?.command ?? "")) toast("Command copied", "ok");
     });
     step1.append(command, copy);
@@ -80,11 +84,14 @@ export function openThisMacSheet({ another = null } = {}) {
 
     const result = div("m-result");
     result.setAttribute("aria-live", "polite");
-    const go = mkBtn("Connect", "m-btn primary wide", () => connect());
-    body.append(text, step1, step2, result, go);
-    if (another) body.appendChild(mkBtn("Add another server…", "m-btn wide", () => {
-      close(another());
-    }));
+    const go = mkBtn("Connect", isIpad ? "modal-btn primary" : "m-btn primary wide", () => connect());
+    const other = another && mkBtn("Add another server…", isIpad ? "modal-btn m-this-mac-other" : "m-btn wide", () => close(another()));
+    body.append(text, step1, step2, result);
+    if (isIpad) {
+      const actions = div("modal-actions");
+      actions.append(...(other ? [other] : []), mkBtn("Cancel", "modal-btn", () => close(null)), go);
+      sheet.appendChild(actions);
+    } else body.append(go, ...(other ? [other] : []));
 
     let busy = false;
     const draw = () => {

@@ -228,36 +228,37 @@ export const SECTIONS = [
     title: "Appearance",
     icon: ICONS.appearance,
     groups: [
-      // The phone and the iPad have their own shell: no top bar to hide, no
-      // edge to peek from.
+      // The phone has its own shell: no top bar to hide, no edge to peek
+      // from. The iPad has the Mac's, but iPadOS draws the window controls,
+      // and without a keyboard the Settings button is the only way in here.
       { title: "Layout", fields: [
-        { key: "topbarPinned", type: "toggle", label: "Pin the top bar", desktop: true,
+        { key: "topbarPinned", type: "toggle", label: "Pin the top bar", desktop: true, ipad: true,
           hint: "Off, the bar stays hidden until you point at the window's top edge." },
         { key: "windowControlsKeep", type: "toggle", label: "Show window controls when top bar and sidebar are hidden", desktop: true,
           hint: "On, they stay where the pinned top bar has them. Off, they hide with the bar." },
-        { key: "sidebarPinned", type: "toggle", label: "Pin the sidebar", desktop: true,
+        { key: "sidebarPinned", type: "toggle", label: "Pin the sidebar", desktop: true, ipad: true,
           hint: "Open at launch. ⌘B pins and unpins it too." },
-        { key: "sidebarPeek", type: "toggle", label: "Peek the sidebar from the left edge", desktop: true,
+        { key: "sidebarPeek", type: "toggle", label: "Peek the sidebar from the left edge", desktop: true, ipad: true,
           hint: "With the sidebar unpinned, pointing at the window's left edge slides it out." },
         // The sidebar's tabs: one of the two always stays (the last switch
         // locks); with one left, the switcher goes and its view moves up.
         // One row, a switch per tab (`items`); its key names the row, not a
         // stored value.
-        { key: "sidebarTabs", type: "toggles", label: "Sidebar tabs", desktop: true,
+        { key: "sidebarTabs", type: "toggles", label: "Sidebar tabs", desktop: true, ipad: true,
           hint: "Hide the tab you don't use. The switcher goes and the other view moves up.",
           items: [
             { key: "sidebarFiles", label: "Repo Files", lock: sidebarTabLock },
             { key: "sidebarGit", label: "Git Management", lock: sidebarTabLock },
           ] },
-        { key: "tabsHideSingle", type: "toggle", label: "Hide tabs with one tab open", desktop: true,
+        { key: "tabsHideSingle", type: "toggle", label: "Hide tabs with one tab open", desktop: true, ipad: true,
           hint: "The tab row comes back with a second tab (⌘T, or a file opened)." },
-        { key: "topbarCrumbs", type: "toggle", label: "Breadcrumb", desktop: true,
+        { key: "topbarCrumbs", type: "toggle", label: "Breadcrumb", desktop: true, ipad: true,
           hint: "Server › project › branch, and the branch's changes." },
-        { key: "topbarBell", type: "toggle", label: "Notifications bell", desktop: true,
+        { key: "topbarBell", type: "toggle", label: "Notifications bell", desktop: true, ipad: true,
           hint: "Off, notifications still pop up; ⌘⇧B opens the list." },
         { key: "topbarTools", type: "toggle", label: "Settings button", desktop: true,
           hint: "⌘, opens Settings either way." },
-        { key: "topbarLsp", type: "toggle", label: "Language server status", desktop: true,
+        { key: "topbarLsp", type: "toggle", label: "Language server status", desktop: true, ipad: true,
           hint: "Whether the file in front has a server running, and its menu: install, restart, turn off." },
       ] },
       { title: "Fonts", fields: [
@@ -288,7 +289,7 @@ export const SECTIONS = [
       // bottom, below every other row.
       { title: "Theme", fields: [
         // The phone has no glass to thin (html.mobile paints solid).
-        { key: "transparency", type: "transparency", label: "Transparency", desktop: true,
+        { key: "transparency", type: "transparency", label: "Transparency", desktop: true, ipad: true,
           hint: "Glass for the sidebar and panels. 0 is solid. The system's Reduce transparency makes it solid too." },
         { key: "theme", type: "themes", label: "Theme",
           hint: "Default and every Gogh theme. Rest the pointer on one to preview, click to keep; the terminal and the editor follow." },
@@ -619,14 +620,14 @@ const shown = (sections) => sections.filter((s) => s.fields.length || s.render);
 /// A section's `phone` replaces what of it reads differently there.
 ///
 /// `ipad`: the iPad's schema — the same, but a pane marked `ipad` (Key
-/// Bindings) stays, and so do the `notIphone` fields.
+/// Bindings, the Layout rows) stays, and so do the `notIphone` fields.
 export function forPhone(sections, { ipad = false } = {}) {
   return shown(
     // A whole pane marked `desktop` (Key Bindings, which writes the config
     // file the phone doesn't have) goes as well.
     sections.filter((s) => !s.desktop || (ipad && s.ipad)).map((s) => {
       const groups = s.groups
-        .map((g) => ({ ...g, fields: g.fields.filter((f) => !f.desktop && !(f.notIphone && !ipad)) }))
+        .map((g) => ({ ...g, fields: g.fields.filter((f) => (!f.desktop || (ipad && f.ipad)) && !(f.notIphone && !ipad)) }))
         .filter((g) => g.fields.length);
       return { ...s, ...s.phone, groups, fields: groups.flatMap((g) => g.fields) };
     }),

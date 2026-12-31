@@ -13,7 +13,7 @@
 // panels drags, and a double-click evens it out. A panel that empties
 // closes and its sibling takes the room; closing a panel closes its tabs.
 // There is no cap on the count, only a floor on a panel's size while its
-// divider is dragged (MIN_PANEL). An iPad window narrower than IPAD_WIDE
+// divider is dragged (MIN_PANEL). A compact iPad window
 // shows the focused panel alone, full size, and the others stay as they
 // were for when it widens (⌘⌥←/→, or the panel's number, steps through
 // them) — nothing is folded, so a narrow iPad never rearranges what a Mac on
@@ -52,18 +52,14 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { fileIcon } from "./icons.js";
 import { terminalLook } from "./agentIcons.js";
 import { labelledTitle } from "./tabLabel.js";
-import { isIpad } from "./platform.js";
+import { isCompact, isIpad } from "./platform.js";
 import { onAnchorChange } from "./anchors.js";
 import { cornerClear } from "./topbar.js";
 
-// An iPad window at least this many points wide shows every panel; a
-// narrower one (portrait, Split View, Slide Over, a narrow Stage Manager
-// window) shows the focused one alone (docs/mockups/ipad-parity).
-export const IPAD_WIDE = 1100;
-
-/// How many panels show at once: every one, or one in a narrow iPad window.
+/// How many panels show at once: every one, as on the Mac, or the focused one
+/// alone in a compact iPad window (platform.js COMPACT_WIDTH).
 export function panelLimit(width = typeof window === "undefined" ? Infinity : window.innerWidth) {
-  return isIpad && width < IPAD_WIDE ? 1 : Infinity;
+  return isCompact(width) ? 1 : Infinity;
 }
 const narrow = () => panelLimit() === 1;
 const GAP = 8; // px between panels — the gutter's hit target too

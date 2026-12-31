@@ -22,7 +22,7 @@ import { saveActiveFile } from "./editor.js";
 import { toggleFileHistory } from "./localHistoryUi.js";
 import { openAbout } from "./about.js";
 import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
-import { hasConfigFile, isMobile } from "./platform.js";
+import { hasConfigFile, isPhone } from "./platform.js";
 import { actionsOf, resolveBindings, eventChord, effectiveKeys, parseChord, rowChords } from "./keybinds.js";
 import { keybindLines, onKeybinds } from "./configSync.js";
 import { toast } from "./toast.js";
@@ -166,10 +166,10 @@ export const KEYMAP = [
       // The top bar's pin (topbar.js, Settings ▸ Appearance ▸ Layout): ⌘B's
       // neighbour, as VS Code's ⌥⌘B is its other bar. ⌥ is Meta in the
       // terminal, but never with ⌘ held; nothing in the editor binds it.
-      // `direct`: onKey takes it ahead of its ⌥ bail. The phone and the iPad
-      // have no top bar to hide.
+      // `direct`: onKey takes it ahead of its ⌥ bail. The phone has
+      // no top bar to hide.
       { keys: "⌥⌘B", label: "Toggle the top bar — pinned, or hidden until the pointer reaches the top edge",
-        action: "toggle-top-bar", direct: true, hide: () => isMobile, run: () => toggleTopbar() },
+        action: "toggle-top-bar", direct: true, hide: () => isPhone, run: () => toggleTopbar() },
       { keys: "⌘P", label: "Switch project", on: ["p"], menu: "switch-project", run: () => openProjectPicker() },
       { keys: "⌘O", label: "Quick open a file", on: ["o"], menu: "quick-open", run: () => api.quickOpen() },
       // Bound on the capital, like ⌘⇧F below — and, VS Code's other spelling

@@ -45,6 +45,19 @@ unsafe impl Encode for UIEdgeInsets {
         Encoding::Struct("UIEdgeInsets", &[f64::ENCODING, f64::ENCODING, f64::ENCODING, f64::ENCODING]);
 }
 
+/// Whether UIKit runs the app as an iPad's, which it also does on a Mac. Main
+/// thread only.
+pub fn is_ipad() -> bool {
+    // UIUserInterfaceIdiomPad
+    const PAD: isize = 1;
+    // SAFETY: plain UIKit getters, on the main thread (create_main_window).
+    unsafe {
+        let device: *mut AnyObject = msg_send![class!(UIDevice), currentDevice];
+        let idiom: isize = msg_send![device, userInterfaceIdiom];
+        idiom == PAD
+    }
+}
+
 /// Where the window controls are, in the web view's points (CSS px).
 #[derive(serde::Serialize, Clone, Copy)]
 pub struct WindowControls {

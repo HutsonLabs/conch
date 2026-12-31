@@ -2455,14 +2455,14 @@ fn next_window_number<'a>(labels: impl Iterator<Item = &'a str>) -> u32 {
 /// = "ios" | "android") before any module runs, so ui/ can pick its layout
 /// without sniffing the user agent (docs/mobile.md, "Shared"). An iPad keeps
 /// the desktop's sidebar shell (docs/mockups/ios "iPad"), so it is marked
-/// `html.ipad` instead — the same test as ui/src/platform.js mobileFromEnv
-/// (an iPad in desktop-class browsing says Macintosh but has touch).
+/// `html.ipad` instead. UIKit says which it is (`__HUT_IPAD__`, set ahead of
+/// this script by `mobile_init_script`), since the user agent can't: the iPad
+/// app on a Mac says Macintosh and has no touch screen.
 #[cfg(mobile)]
 const MOBILE_INIT_SCRIPT: &str = r#"(function () {
   var ua = navigator.userAgent || "";
   var os = /android/i.test(ua) ? "android" : "ios";
-  var phone = /iPhone|iPod|Android/.test(ua);
-  var ipad = !phone && (/iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1));
+  var ipad = window.__HUT_IPAD__ === true;
   window.__HUT_MOBILE__ = os;
   function mark() {
     var h = document.documentElement;
@@ -2473,6 +2473,16 @@ const MOBILE_INIT_SCRIPT: &str = r#"(function () {
   if (!mark()) document.addEventListener("readystatechange", mark, { once: true });
 })();"#;
 
+/// `MOBILE_INIT_SCRIPT` after the device's kind. Main thread only (UIKit).
+#[cfg(mobile)]
+fn mobile_init_script() -> String {
+    #[cfg(target_os = "ios")]
+    let ipad = ios_window::is_ipad();
+    #[cfg(not(target_os = "ios"))]
+    let ipad = false;
+    format!("window.__HUT_IPAD__ = {ipad};{MOBILE_INIT_SCRIPT}")
+}
+
 #[cfg(mobile)]
 fn create_main_window(app: &tauri::AppHandle) {
     if app.get_webview_window(MAIN_WINDOW).is_some() {
@@ -2480,7 +2490,7 @@ fn create_main_window(app: &tauri::AppHandle) {
     }
     let config = main_window_config(app);
     match tauri::WebviewWindowBuilder::from_config(app, &config)
-        .and_then(|b| b.initialization_script(MOBILE_INIT_SCRIPT).build())
+        .and_then(|b| b.initialization_script(mobile_init_script()).build())
     {
         // The key row is what sits on the keyboard, not WebKit's own bar;
         // a trackpad or mouse scroll reaches the terminal (ios_window.rs).

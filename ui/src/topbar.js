@@ -19,6 +19,7 @@
 // body attributes index.html keys off; this paints them from the settings.
 import { getSetting, onSettingsChange } from "./settings.js";
 import { invoke } from "./tauri.js";
+import { isIpad } from "./platform.js";
 
 /// The reveal zone: the window's top this many px.
 export const EDGE = 10;
@@ -218,6 +219,10 @@ export function initTopbar() {
     pin.blur();
   });
 
+  // An iPad with no trackpad or mouse keeps the bar: a finger can't point at
+  // the top edge to bring it back.
+  const pointer = globalThis.matchMedia?.("(any-pointer: fine)") ?? { matches: true };
+
   const apply = () => {
     // Unpinning goes at once, whoever did it (the chevron, ⌥⌘B, Settings):
     // measured while still pinned, a pointer on the bar's row holds the
@@ -225,7 +230,7 @@ export function initTopbar() {
     const wasPinned = body.dataset.topbar === "pinned";
     const zone = wasPinned ? zoneBottom() : 0;
     const a = layoutAttrs({
-      topbarPinned: getSetting("topbarPinned"),
+      topbarPinned: getSetting("topbarPinned") || (isIpad && !pointer.matches),
       topbarCrumbs: getSetting("topbarCrumbs"),
       topbarBell: getSetting("topbarBell"),
       topbarTools: getSetting("topbarTools"),
@@ -255,6 +260,7 @@ export function initTopbar() {
     window.dispatchEvent(new Event("resize"));
   };
   apply();
+  if (isIpad) pointer.addEventListener?.("change", apply);
   onSettingsChange((changed) => {
     if (KEYS.some((k) => k in changed)) apply();
     // The row grew or shrank with the scale (⌘+/⌘−, Settings).

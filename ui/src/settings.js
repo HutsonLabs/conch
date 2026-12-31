@@ -16,7 +16,7 @@
 import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
 import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
-import { isMobile, isPhone } from "./platform.js";
+import { isIpad, isMobile, isPhone } from "./platform.js";
 import { migrateThemeId } from "./themes.js";
 import { layered } from "./configFile.js";
 import { guardSidebarTabs } from "./sidebarTabs.js";
@@ -394,6 +394,18 @@ function migrate() {
 }
 migrate();
 if (layoutAdopted) saveUiState({ settings: { ...(getUiState().settings || {}), ...layoutAdopted } });
+
+/// The iPad starts with the Mac's bars pinned, not the minimal layout: a
+/// finger has no edge to point at to bring them back. Once per install, also
+/// for one that got the minimal layout before the iPad had these settings.
+/// Null when there is nothing to store.
+export function ipadLayout(stored) {
+  return stored?.ipadLayout ? null : { topbarPinned: true, sidebarPinned: true, tabsHideSingle: false, ipadLayout: true };
+}
+if (isIpad) {
+  const start = ipadLayout(getUiState().settings);
+  if (start) saveUiState({ settings: { ...(getUiState().settings || {}), ...start } });
+}
 
 // Appearance used to offer "follow system" plus a light/dark pair. One picker
 // replaced all three, so whoever had following on keeps the theme it was

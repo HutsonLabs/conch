@@ -106,7 +106,7 @@ import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
 import { initSessionsPanel } from "./shellSessionsUi.js";
 import { initTerminalSearch } from "./termSearchUi.js";
-import { isMobile, isPhone, isIpad, hasLocalMachine, hasDesktopShell } from "./platform.js";
+import { isCompact, isMobile, isPhone, isIpad, hasLocalMachine, hasDesktopShell } from "./platform.js";
 import { initHangWatch } from "./hangWatch.js";
 import { initAutoFetch } from "./autoFetchUi.js";
 import { initAutoLand } from "./autoLandUi.js";
@@ -502,15 +502,15 @@ function endWelcome() {
 }
 
 /// Whether the file sidebar opens at launch: pinned (Settings ▸ Appearance ▸
-/// Layout, which ⌘B keeps), or always on a phone or iPad, whose sidebar is a
-/// pane of its own with no edge to peek from.
+/// Layout, which ⌘B keeps), or always on a phone, whose sidebar is a pane
+/// of its own. A compact iPad window has no room for it (platform.js).
 /// Every server this device knows, saved or a project's, as anchors are.
 const savedServers = () => {
   const { servers, anchors } = anchorsSnapshot();
   return serverGroups(servers, anchors).map((g) => ({ connection: g.conn }));
 };
 
-const sidebarStartsOpen = () => isMobile || !!getSetting("sidebarPinned");
+const sidebarStartsOpen = () => isPhone || (!!getSetting("sidebarPinned") && !isCompact());
 
 /// Restore the persisted panel layout. The file explorer is exempt: it opens
 /// as the sidebar pin says, not as it was left in this workspace.

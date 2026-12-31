@@ -19,12 +19,15 @@
 
 /// `{ mobile, ipad }` for an environment. `tauri`: Tauri's internals exist;
 /// `touchPoints`: navigator.maxTouchPoints. `mobile` is the phone layout
-/// (html.mobile), `ipad` the iPad's (html.ipad); never both.
-export function mobileFromEnv({ userAgent = "", search = "", tauri = false, touchPoints = 0, shell = null } = {}) {
+/// (html.mobile), `ipad` the iPad's (html.ipad); never both. `pad`: what UIKit
+/// says the device is (the iOS shell's `window.__HUT_IPAD__`), which beats the
+/// user agent: the iPad app on a Mac says Macintosh and has no touch screen.
+export function mobileFromEnv({ userAgent = "", search = "", tauri = false, touchPoints = 0, shell = null, pad = null } = {}) {
   const q = new URLSearchParams(search).get("mobile");
   if (q === "0") return { mobile: false, ipad: false };
   const phone = /iPhone|iPod|Android/.test(userAgent);
-  const ipad = !phone && (/iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1));
+  const ipad = typeof pad === "boolean" ? pad
+    : !phone && (/iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && (touchPoints > 1 || shell === "ios")));
   const touch = q === "1" || !!shell || (tauri && (phone || ipad));
   if (!touch) return { mobile: false, ipad: false };
   return { mobile: !ipad, ipad };
@@ -37,6 +40,12 @@ export const isPhone = rootHas("mobile");
 
 /// True on the iPad (html.ipad): the desktop's shell, one panel at a time.
 export const isIpad = rootHas("ipad");
+
+/// An iPad window under this many points wide (Slide Over, a small Stage
+/// Manager window) has no room for the sidebar beside the panels: the sidebar
+/// slides over them and one panel shows. Any wider is the Mac's layout.
+export const COMPACT_WIDTH = 700;
+export const isCompact = (width = globalThis.window?.innerWidth ?? Infinity) => isIpad && width < COMPACT_WIDTH;
 
 /// True in the touch app, phone or iPad: there is no "this machine" there to
 /// run a local shell in, forward a port to, or install a language server on.

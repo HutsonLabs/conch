@@ -71,7 +71,7 @@ describe.skipIf(!ready)("This Mac", () => {
 
       // Saved now: Add server is the ordinary form again.
       await open();
-      await ui.page.waitForSelector('.m-server-sheet[aria-label="New server"]');
+      await ui.page.waitForSelector('.modal.m-server-sheet[aria-label="New server"]');
     } finally {
       await ui.close();
     }

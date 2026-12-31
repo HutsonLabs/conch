@@ -82,9 +82,12 @@
         var ua = navigator.userAgent || "";
         var q = /[?&]mobile=([01])/.exec(location.search || "");
         var phone = /iPhone|iPod|Android/.test(ua);
-        var ipad = !phone && (/iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1));
         var tauri = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
         var shell = window.__HUT_MOBILE__;
+        // UIKit's own answer first: the iPad app on a Mac says Macintosh and
+        // has no touch screen.
+        var ipad = typeof window.__HUT_IPAD__ === "boolean" ? window.__HUT_IPAD__
+          : !phone && (/iPad/.test(ua) || (/Macintosh/.test(ua) && ((navigator.maxTouchPoints || 0) > 1 || shell === "ios")));
         var mobile = q ? q[1] === "1" : !!shell || (tauri && (phone || ipad));
         if (!mobile) {
           // ?mobile=0 overrides even the phone shell's own html.mobile.
@@ -805,8 +808,7 @@
       /* The pin (topbar.js): the bar's rightmost well, one 1.625rem button
          like #sb-lead's, its chevron up while pinned (unpin) and down while
          revealed unpinned (pin). Never a drag region. The phone has no top
-         bar and the iPad no pin to change (Settings and ⌥⌘B leave it out
-         there too), so neither shows it. */
+         bar; an iPad with no pointer keeps its bar pinned (topbar.js). */
       #tb-pin-cap { padding: 0 0.125rem; -webkit-app-region: no-drag; }
       #tb-pin { -webkit-app-region: no-drag; width: 1.625rem; height: 1.625rem; padding: 0; border: 0;
         border-radius: var(--well-door-r); background: transparent; display: grid; place-items: center;
@@ -815,7 +817,8 @@
       #tb-pin:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
       #tb-pin svg { grid-area: 1 / 1; width: 1rem; height: 1rem; display: block; }
       #tb-pin[data-dir="up"] .tb-pin-down, #tb-pin[data-dir="down"] .tb-pin-up { display: none; }
-      :is(html.mobile, html.ipad) #tb-pin-cap { display: none !important; }
+      html.mobile #tb-pin-cap { display: none !important; }
+      @media not (any-pointer: fine) { html.ipad #tb-pin-cap { display: none !important; } }
       /* Claude Code (claudeModsBar.js): the bar's one mod button before the
          pin, and the card sidebar it opens. Both exist only while the focused
          pane's mods report (claudeModsModel.js), so [hidden] has to beat

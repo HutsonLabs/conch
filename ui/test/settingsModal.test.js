@@ -1374,7 +1374,20 @@ test("a new install starts minimal; one that predates the layout keys keeps its 
   expect(adoptLayout({ settings: { topbarPinned: true } })).toBe(null);
 });
 
-test("the Layout group is desktop-only", () => {
+test("the iPad starts with its bars pinned, once, and has the Mac's Layout rows but the ones that would strand it", () => {
+  const { ipadLayout } = settingsMod;
+  const pinned = { topbarPinned: true, sidebarPinned: true, tabsHideSingle: false, ipadLayout: true };
+  expect(ipadLayout(undefined)).toEqual(pinned);
+  // The minimal start an earlier build gave it is undone; a later choice stays.
+  expect(ipadLayout({ topbarPinned: false, sidebarPinned: false })).toEqual(pinned);
+  expect(ipadLayout({ topbarPinned: false, ipadLayout: true })).toBe(null);
+  const keys = mod.forPhone(mod.SECTIONS, { ipad: true }).flatMap((s) => s.fields.map((f) => f.key));
+  for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "sidebarTabs", "tabsHideSingle", "topbarCrumbs", "topbarBell", "transparency"])
+    expect(keys).toContain(k);
+  for (const k of ["topbarTools", "windowControlsKeep"]) expect(keys).not.toContain(k);
+});
+
+test("the Layout group is not the phone's", () => {
   const keys = mod.forPhone(mod.SECTIONS).flatMap((s) => s.fields.map((f) => f.key));
   for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "tabsHideSingle", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp", "windowControlsKeep"])
     expect(keys).not.toContain(k);
