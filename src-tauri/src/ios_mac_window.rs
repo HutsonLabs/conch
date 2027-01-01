@@ -11,7 +11,8 @@
 //!   window_buttons.rs put them in the Mac app. The clear bar still lies over
 //!   the page, so it lets the mouse through except on its buttons and where
 //!   the page says its row is empty (`ios_window_drag_area`): there macOS
-//!   drags and zooms the window as ever.
+//!   drags and zooms the window as ever. Below the bar, in the sidebar's empty
+//!   space, a press is caught before the page has it and drags the window.
 //!
 //! AppKit isn't in the iOS SDK, so its classes are looked up by name at run
 //! time; one that is missing leaves the window as macOS made it.
@@ -143,6 +144,7 @@ unsafe fn dress(ns: &AnyObject) {
     let Some((buttons, container)) = parts(ns) else { return };
     observe(ns, buttons[0], container);
     let_through(container);
+    drag_from_page();
     place(ns);
 }
 
@@ -266,13 +268,61 @@ extern "C" fn on_moved(_this: &AnyObject, _cmd: Sel, _note: *mut AnyObject) {
     }
 }
 
-/// Whether the pointer is over an empty part of the page's top row.
+/// Whether the pointer is over an empty part of the page's top row or its
+/// sidebar.
 static DRAG_AREA: AtomicBool = AtomicBool::new(false);
 
 /// The page's word on what is under the pointer (ui/src/ipadShell.js).
 #[tauri::command]
 pub fn ios_window_drag_area(on: bool) {
     DRAG_AREA.store(on, Ordering::Relaxed);
+}
+
+/// Drag the window from the page's empty space below the title bar, which
+/// macOS only does for the bar. Once, for the app's life.
+unsafe fn drag_from_page() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let Some(event) = AnyClass::get(c"NSEvent") else { return };
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let on_press = block2::RcBlock::new(|event: *mut AnyObject| -> *mut AnyObject {
+        // SAFETY: AppKit runs the monitor on the main thread, with a live
+        // event; null means the event goes no further.
+        unsafe {
+            if starts_drag(event) {
+                std::ptr::null_mut()
+            } else {
+                event
+            }
+        }
+    });
+    // NSEventMaskLeftMouseDown
+    let monitor: *mut AnyObject =
+        msg_send![event, addLocalMonitorForEventsMatchingMask: 1u64 << 1, handler: &*on_press];
+    // Kept as long as the app: never removed.
+    let _ = Retained::retain(monitor).map(Retained::into_raw);
+}
+
+/// Start a window drag if `event` is a press on the page's empty space.
+unsafe fn starts_drag(event: *mut AnyObject) -> bool {
+    if !DRAG_AREA.load(Ordering::Relaxed) {
+        return false;
+    }
+    let (Some(event), Some(ns)) = (event.as_ref(), ns_window()) else { return false };
+    let on: *mut AnyObject = msg_send![event, window];
+    let mask: usize = msg_send![ns, styleMask];
+    if !std::ptr::eq(on, ns) || mask & FULL_SCREEN != 0 {
+        return false;
+    }
+    let Some((_, container)) = parts(ns) else { return false };
+    let bar: CGRect = msg_send![container, frame];
+    let at: CGPoint = msg_send![event, locationInWindow];
+    if at.y >= bar.origin.y {
+        return false; // the title bar's own
+    }
+    let _: () = msg_send![ns, performWindowDragWithEvent: event];
+    true
 }
 
 const CLEAR: &std::ffi::CStr = c"TermHutClearTitlebar";

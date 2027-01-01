@@ -16,6 +16,7 @@
 // the root, right-click acts on the entry (or the multi-selection). Names are
 // typed into an inline row rather than a modal, and deletes go to the Trash
 // (see fs_trash) so a misclick is recoverable.
+import { initSidebarDrag } from "./sidebarDrag.js";
 import { setSettings, settings, onSettingsChange } from "./settings.js";
 import { VIEWS, TAB_KEYS, visibleViews, showSwitcher, activeView, thumbIndex } from "./sidebarTabs.js";
 import { invoke, listen } from "./tauri.js";
@@ -121,6 +122,7 @@ function hydrateIcons() {
 }
 
 const sidebar = document.getElementById("sidebar");
+initSidebarDrag();
 const rootEl = document.getElementById("tree-root");
 let rootPath = null;
 

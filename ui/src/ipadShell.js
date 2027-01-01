@@ -20,6 +20,7 @@ import { initTermScroll } from "./termScroll.js";
 import { isCompact, onMac } from "./platform.js";
 import { getSetting } from "./settings.js";
 import { setFilesSidebar } from "./tree.js";
+import { DRAG_REGION } from "./sidebarDrag.js";
 
 export function initIpad() {
   // Back from the background (the shell's app://resumed), as on the phone
@@ -100,7 +101,10 @@ function initWindowControls() {
 /// shell passes the mouse through it to the page (src-tauri/src/
 /// ios_mac_window.rs). Over an empty part of the row (the Mac app's drag
 /// regions) it must not, so macOS drags and zooms the window there: say so as
-/// the pointer crosses from one to the other.
+/// the pointer crosses from one to the other. The sidebar's empty space is the
+/// same (sidebarDrag.js). The page never sees a press that drags, so with a
+/// menu open there is none: the press closes the menu.
+const OPEN_MENU = ".title-menu.open, body > .tree-menu";
 function initDragArea() {
   let was = false;
   const say = (on) => {
@@ -108,7 +112,7 @@ function initDragArea() {
     was = on;
     invoke("ios_window_drag_area", { on }).catch(() => {});
   };
-  window.addEventListener("pointermove", (e) => say(!!e.target?.hasAttribute?.("data-tauri-drag-region")), {
+  window.addEventListener("pointermove", (e) => say(!!e.target?.hasAttribute?.(DRAG_REGION) && !document.querySelector(OPEN_MENU)), {
     capture: true,
     passive: true,
   });

@@ -218,6 +218,25 @@ describe.skipIf(!ready)("This Mac", () => {
       await ui.page.mouse.move(button.x, button.y);
       await ui.page.waitForTimeout(50);
       expect(said).toEqual([true, false]);
+      // The sidebar's empty space is the same; a row in it isn't.
+      const gap = await ui.page.evaluate(() => {
+        const r = document.getElementById("tree-root").getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.bottom - 20 };
+      });
+      await ui.page.mouse.move(gap.x, gap.y);
+      await ui.page.waitForTimeout(50);
+      expect(said).toEqual([true, false, true]);
+      const row = await at("#tree-root .tree-item");
+      await ui.page.mouse.move(row.x, row.y);
+      await ui.page.waitForTimeout(50);
+      expect(said).toEqual([true, false, true, false]);
+      // With a menu open the press is the page's, to close it.
+      await ui.page.mouse.click(gap.x, gap.y, { button: "right" });
+      await ui.page.waitForSelector("body > .tree-menu");
+      await ui.page.mouse.move(gap.x + 2, gap.y + 30);
+      await ui.page.waitForTimeout(50);
+      expect(said.at(-1)).toBe(false);
+      await ui.page.keyboard.press("Escape");
       expect(await ui.page.locator("#m-kacc").count()).toBe(0);
       // No status bar to clear, window controls measured or not (full screen).
       const sat = () => ui.page.evaluate(() =>
