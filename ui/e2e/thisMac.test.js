@@ -194,4 +194,34 @@ describe.skipIf(!ready)("This Mac", () => {
       await ui.close();
     }
   }, T);
+
+  test("on a Mac the empty part of the top row drags the window, and there is no keyboard row", async () => {
+    const said = [];
+    const ui = await bootIpad(pw, {
+      mac: true,
+      extra: (b) => {
+        b.on("ios_window_controls", () => ({ cy: 26, right: 78 }));
+        b.on("ios_window_drag_area", ({ on }) => void said.push(on));
+      },
+    });
+    try {
+      const at = (sel) => ui.page.evaluate((sel) => {
+        const r = document.querySelector(sel).getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      }, sel);
+      const empty = await at("#titlebar .tb-sp");
+      const button = await at("#sb-lead button");
+      await ui.page.mouse.move(empty.x, empty.y);
+      await ui.page.mouse.move(empty.x - 4, empty.y);
+      await ui.page.waitForTimeout(50);
+      expect(said).toEqual([true]);
+      await ui.page.mouse.move(button.x, button.y);
+      await ui.page.waitForTimeout(50);
+      expect(said).toEqual([true, false]);
+      expect(await ui.page.locator("#m-kacc").count()).toBe(0);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

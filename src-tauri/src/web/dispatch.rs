@@ -1122,6 +1122,10 @@ mod tests {
             "where THIS iPad's native window controls sit, read from its WKWebView; a browser has none to dodge",
         ),
         (
+            "ios_window_drag_area",
+            "tells THIS iPad app's Mac window where its top row is empty (src/ios_mac_window.rs); a browser has no window to drag",
+        ),
+        (
             "ui_heartbeat",
             "the hang watchdog's pulse from THIS machine's windows (hang.rs); hangWatch.js only beats inApp",
         ),

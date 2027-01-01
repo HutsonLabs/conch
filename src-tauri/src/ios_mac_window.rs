@@ -1,0 +1,250 @@
+//! The iPad app's window on a Mac ("Designed for iPad" on Apple silicon),
+//! made the Mac app's: macOS gives it a title bar above the page and draws
+//! the whole app at 77%.
+//!
+//! - **Size.** The page is zoomed back, so a CSS px is a Mac point. UIKit's
+//!   points stay the smaller ones: what is handed to the page in its own px is
+//!   divided by `page_zoom`.
+//! - **Title bar.** The app's NSWindow is in this process, as in a Mac
+//!   Catalyst app. The page runs up under a clear title bar, and the window
+//!   buttons are centred on the page's top row, where lib.rs macos_glass and
+//!   window_buttons.rs put them in the Mac app. The clear bar still lies over
+//!   the page, so it lets the mouse through except on its buttons and where
+//!   the page says its row is empty (`ios_window_drag_area`): there macOS
+//!   drags and zooms the window as ever.
+//!
+//! AppKit isn't in the iOS SDK, so its classes are looked up by name at run
+//! time; one that is missing leaves the window as macOS made it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use objc2::encode::{Encode, Encoding};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
+use objc2::{class, msg_send, sel, ClassType};
+
+use crate::ios_window::{CGPoint, WindowControls};
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+unsafe impl Encode for CGSize {
+    const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+unsafe impl Encode for CGRect {
+    const ENCODING: Encoding = Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
+}
+
+/// How much smaller than its points macOS draws an iPad app.
+const DRAWN_AT: f64 = 0.77;
+/// The page's top row centre (index.html --sb-row, topbar.js LIGHTS_ROW).
+const ROW: f64 = 26.0;
+/// The close button's frame, 1pt outside its circle at --wc-pad (20px).
+const BUTTON_X: f64 = 19.0;
+
+// NSWindowStyleMask
+const FULL_SIZE_CONTENT: usize = 1 << 15;
+const FULL_SCREEN: usize = 1 << 14;
+
+/// Whether this is the iPad app on a real Mac (a simulator has an iPad's
+/// window, though This Mac works there).
+pub fn on_mac() -> bool {
+    !cfg!(target_abi = "sim") && crate::remote::this_mac::available()
+}
+
+/// The page's zoom: UIKit points per CSS px.
+pub fn page_zoom() -> f64 {
+    if on_mac() {
+        1.0 / DRAWN_AT
+    } else {
+        1.0
+    }
+}
+
+/// Zoom the page as its window is made, before it has laid out.
+pub fn fit(window: &tauri::WebviewWindow) {
+    if !on_mac() {
+        return;
+    }
+    let _ = window.with_webview(|wv| {
+        let view = wv.inner() as *mut AnyObject;
+        // SAFETY: `inner()` is the live WKWebView, on the main thread.
+        if let Some(view) = unsafe { view.as_ref() } {
+            let _: () = unsafe { msg_send![view, setPageZoom: page_zoom()] };
+        }
+    });
+}
+
+/// Give the window the Mac app's chrome, and say where its buttons are (CSS
+/// px); None in full screen, where macOS shows them with the menu bar. Done
+/// each time the page asks: at launch there may be no window yet. Main thread
+/// only.
+pub unsafe fn controls() -> Option<WindowControls> {
+    let ns = ns_window()?;
+    let mask: usize = msg_send![ns, styleMask];
+    if mask & FULL_SIZE_CONTENT == 0 {
+        // NSWindowTitleHidden
+        let _: () = msg_send![ns, setTitleVisibility: 1isize];
+        let _: () = msg_send![ns, setTitlebarAppearsTransparent: true];
+        // The content keeps its size and the window loses the bar's height,
+        // which macOS would save: a shorter window each launch.
+        let frame: CGRect = msg_send![ns, frame];
+        let _: () = msg_send![ns, setStyleMask: mask | FULL_SIZE_CONTENT];
+        let _: () = msg_send![ns, setFrame: frame, display: Bool::YES];
+    }
+    if mask & FULL_SCREEN != 0 {
+        return None;
+    }
+    let (buttons, container) = parts(ns)?;
+    observe(buttons[0], container);
+    let_through(container);
+    place(ns);
+    let last: CGRect = msg_send![buttons[2], frame];
+    Some(WindowControls { cy: ROW, right: last.origin.x + last.size.width - 1.0 })
+}
+
+/// The app's one window: the one with a close button.
+unsafe fn ns_window() -> Option<&'static AnyObject> {
+    let app: *mut AnyObject = msg_send![AnyClass::get(c"NSApplication")?, sharedApplication];
+    let windows: *mut AnyObject = msg_send![app.as_ref()?, windows];
+    let windows = windows.as_ref()?;
+    let count: usize = msg_send![windows, count];
+    (0..count).find_map(|i| {
+        let w: *mut AnyObject = msg_send![windows, objectAtIndex: i];
+        let w = w.as_ref()?;
+        parts(w).map(|_| w)
+    })
+}
+
+/// The close, minimize and zoom buttons, and the title bar container that
+/// holds them.
+unsafe fn parts(ns: &AnyObject) -> Option<([&AnyObject; 3], &AnyObject)> {
+    let button = |kind: usize| -> Option<&AnyObject> {
+        let b: *mut AnyObject = msg_send![ns, standardWindowButton: kind];
+        b.as_ref()
+    };
+    let buttons = [button(0)?, button(1)?, button(2)?];
+    let bar: *mut AnyObject = msg_send![buttons[0], superview];
+    let container: *mut AnyObject = msg_send![bar.as_ref()?, superview];
+    Some((buttons, container.as_ref()?))
+}
+
+/// window_buttons.rs `place`: the buttons keep their height above the
+/// container's bottom, so its height sets the row they are on. Only what
+/// differs is set, so the frame changes this posts settle at once.
+unsafe fn place(ns: &AnyObject) {
+    let mask: usize = msg_send![ns, styleMask];
+    if mask & FULL_SCREEN != 0 {
+        return;
+    }
+    let Some((buttons, container)) = parts(ns) else { return };
+    let close: CGRect = msg_send![buttons[0], frame];
+    let second: CGRect = msg_send![buttons[1], frame];
+    let window: CGRect = msg_send![ns, frame];
+    let height = ROW + close.origin.y + close.size.height / 2.0;
+    let top = window.size.height - height;
+    let mut rect: CGRect = msg_send![container, frame];
+    if (rect.size.height - height).abs() > 0.01 || (rect.origin.y - top).abs() > 0.01 {
+        rect.size.height = height;
+        rect.origin.y = top;
+        let _: () = msg_send![container, setFrame: rect];
+    }
+    let step = second.origin.x - close.origin.x;
+    for (i, button) in buttons.iter().enumerate() {
+        let frame: CGRect = msg_send![*button, frame];
+        let x = BUTTON_X + i as f64 * step;
+        if (frame.origin.x - x).abs() > 0.01 {
+            let _: () = msg_send![*button, setFrameOrigin: CGPoint { x, y: frame.origin.y }];
+        }
+    }
+}
+
+const KEEPER: &std::ffi::CStr = c"TermHutWindowButtonsKeeper";
+
+/// Put the buttons back each time AppKit moves them or their container. Once
+/// per window: the close button's frame-change flag says it is done.
+unsafe fn observe(close: &AnyObject, container: &AnyObject) {
+    let done: bool = msg_send![close, postsFrameChangedNotifications];
+    if done {
+        return;
+    }
+    let Some(cls) = keeper_class() else { return };
+    // Kept for the app's life, as its window is.
+    let keeper: Retained<AnyObject> = msg_send![cls, new];
+    let keeper = Retained::into_raw(keeper);
+    let name: Retained<AnyObject> =
+        msg_send![class!(NSString), stringWithUTF8String: c"NSViewFrameDidChangeNotification".as_ptr()];
+    let center: Retained<AnyObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
+    for view in [close, container] {
+        let _: () = msg_send![view, setPostsFrameChangedNotifications: true];
+        let _: () =
+            msg_send![&*center, addObserver: keeper, selector: sel!(hutMoved:), name: &*name, object: view];
+    }
+}
+
+unsafe fn keeper_class() -> Option<&'static AnyClass> {
+    if let Some(done) = AnyClass::get(KEEPER) {
+        return Some(done);
+    }
+    let mut builder = ClassBuilder::new(KEEPER, NSObject::class())?;
+    builder.add_method(sel!(hutMoved:), on_moved as extern "C" fn(_, _, _));
+    Some(builder.register())
+}
+
+extern "C" fn on_moved(_this: &AnyObject, _cmd: Sel, _note: *mut AnyObject) {
+    // SAFETY: AppKit posts a view's frame changes on the main thread.
+    unsafe {
+        if let Some(ns) = ns_window() {
+            place(ns);
+        }
+    }
+}
+
+/// Whether the pointer is over an empty part of the page's top row.
+static DRAG_AREA: AtomicBool = AtomicBool::new(false);
+
+/// The page's word on what is under the pointer (ui/src/ipadShell.js).
+#[tauri::command]
+pub fn ios_window_drag_area(on: bool) {
+    DRAG_AREA.store(on, Ordering::Relaxed);
+}
+
+const CLEAR: &std::ffi::CStr = c"TermHutClearTitlebar";
+
+/// Swap the title bar container's class for one that lets the mouse through
+/// to the page (as ios_keyboard.rs does WebKit's content view).
+unsafe fn let_through(container: &AnyObject) {
+    if AnyClass::get(CLEAR).is_some() {
+        return;
+    }
+    let Some(mut builder) = ClassBuilder::new(CLEAR, container.class()) else { return };
+    builder.add_method(sel!(hitTest:), hit_test as extern "C" fn(_, _, _) -> _);
+    AnyObject::set_class(container, builder.register());
+}
+
+extern "C" fn hit_test(this: &AnyObject, _cmd: Sel, at: CGPoint) -> *mut AnyObject {
+    // SAFETY: AppKit hit-tests on the main thread; the parent is the class
+    // this one was made from.
+    unsafe {
+        let Some(parent) = AnyClass::get(CLEAR).and_then(|c| c.superclass()) else { return std::ptr::null_mut() };
+        let hit: *mut AnyObject = msg_send![super(this, parent), hitTest: at];
+        let Some(view) = hit.as_ref() else { return hit };
+        // The window buttons are NSControls; the rest is bare bar.
+        let button = AnyClass::get(c"NSControl").is_some_and(|c| msg_send![view, isKindOfClass: c]);
+        if button || DRAG_AREA.load(Ordering::Relaxed) {
+            hit
+        } else {
+            std::ptr::null_mut()
+        }
+    }
+}
