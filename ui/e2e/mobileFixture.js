@@ -170,9 +170,15 @@ export const IPAD = {
 
 /// Boot the iPad page: the same fake world, an iPad's window, studio's
 /// conch the active project. `desk`: the desktop page in the same world
-/// and window size, to hold the iPad against (the parity test).
-export async function bootIpad(pw, { extra = null, desk = false } = {}) {
-  const touch = () => Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+/// and window size, to hold the iPad against (the parity test). `trackpad`:
+/// one is attached, as far as the page's scripts can tell.
+export async function bootIpad(pw, { extra = null, desk = false, trackpad = false } = {}) {
+  const touch = (trackpad) => {
+    Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+    if (!trackpad) return;
+    const ask = window.matchMedia.bind(window);
+    window.matchMedia = (q) => ask(q === "(any-pointer: fine)" ? "all" : q);
+  };
   const ui = await openUi(
     pw,
     (b) => {
@@ -192,7 +198,7 @@ export async function bootIpad(pw, { extra = null, desk = false } = {}) {
       b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
       extra?.(b);
     },
-    desk ? null : [touch],
+    desk ? null : [touch, trackpad],
     desk ? { device: { viewport: IPAD.viewport }, query: "?mobile=0" } : { device: IPAD, query: "?mobile=1" },
   );
   ui.page.setDefaultTimeout(8000);

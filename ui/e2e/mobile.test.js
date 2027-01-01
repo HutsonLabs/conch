@@ -951,4 +951,86 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.close();
     }
   }, T);
+
+  // The panels' size and place around a click on `id`: how often they were
+  // laid out again, whether they slide, and where they land.
+  const slideOf = (ui, id) => ui.page.evaluate(async (id) => {
+    const panes = document.getElementById("panes");
+    const sizes = [];
+    const ro = new ResizeObserver(() => sizes.push(`${panes.offsetWidth}x${panes.offsetHeight}`));
+    ro.observe(panes);
+    await new Promise((r) => setTimeout(r, 100));
+    sizes.length = 0; // its first report is the size as it was
+    document.getElementById(id).click();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const moving = panes.getAnimations().length;
+    await new Promise((r) => setTimeout(r, 700));
+    ro.disconnect();
+    const r = panes.getBoundingClientRect();
+    return { sizes: sizes.length, moving, style: panes.getAttribute("style") ?? "", left: r.left, top: r.top, right: r.right, w: innerWidth };
+  }, id);
+
+  for (const [where, wc] of [["full screen", null], ["in a window", { cy: 30, right: 96 }]])
+    test(`the iPad's sidebar and top bar slide with one resize of the panels, ${where}`, async () => {
+      const ui = await bootIpad(pw, { trackpad: true, extra: (b) => b.on("ios_window_controls", () => wc) });
+      try {
+        // A real iPad's status bar and home indicator.
+        await ui.page.addStyleTag({ content: "html.ipad:not([data-wc]) { --m-sat: 24px; } html.ipad { --m-sab: 20px; }" });
+        await ui.page.waitForSelector("#tree-root .tree-item");
+        const open = await ui.page.evaluate(() => document.getElementById("panes").getBoundingClientRect().left);
+        const shut = await slideOf(ui, "files-toggle");
+        expect(shut).toMatchObject({ sizes: 1, moving: 1 });
+        expect(shut.left).toBeLessThan(open);
+        const back = await slideOf(ui, "files-toggle");
+        expect(back).toMatchObject({ sizes: 1, moving: 1, left: open });
+        expect(back.right).toBeLessThanOrEqual(back.w);
+        expect(back.style).not.toMatch(/right: ?-|bottom: ?-/);
+        const unpinned = await slideOf(ui, "tb-pin");
+        expect(unpinned).toMatchObject({ sizes: 1, moving: 1 });
+        expect(unpinned.top).toBeLessThan(back.top);
+        // Never under the status bar.
+        if (!wc) expect(unpinned.top).toBeGreaterThanOrEqual(24);
+        expect(ui.errors).toEqual([]);
+      } finally {
+        await ui.close();
+      }
+    }, T);
+
+  test("the iPad's slide turns around mid-way, and Reduce Motion and a compact window do without it", async () => {
+    const ui = await bootIpad(pw);
+    try {
+      await ui.page.waitForSelector("#tree-root .tree-item");
+      const place = () => ui.page.evaluate(() => {
+        const p = document.getElementById("panes");
+        const r = p.getBoundingClientRect();
+        return { left: r.left, right: r.right, width: r.width, inline: p.style.right + p.style.bottom, moving: p.getAnimations().length };
+      });
+      const was = await place();
+      await ui.page.evaluate(async () => {
+        const t = document.getElementById("files-toggle");
+        t.click();
+        await new Promise((r) => setTimeout(r, 120));
+        t.click();
+      });
+      await sleep(700);
+      expect(await place()).toEqual(was);
+
+      await ui.page.emulateMedia({ reducedMotion: "reduce" });
+      const still = await slideOf(ui, "files-toggle");
+      expect(still).toMatchObject({ sizes: 1, moving: 0 });
+      expect(still.left).toBeLessThan(was.left);
+      await ui.page.emulateMedia({ reducedMotion: "no-preference" });
+
+      // Compact: the sidebar comes over the panel, which stays put.
+      await ui.page.setViewportSize({ width: 600, height: 820 });
+      await sleep(600);
+      const narrow = await place();
+      const over = await slideOf(ui, "files-toggle");
+      expect(over).toMatchObject({ sizes: 0, moving: 0, left: narrow.left });
+      expect(await ui.page.evaluate(() => document.body.hasAttribute("data-peek"))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

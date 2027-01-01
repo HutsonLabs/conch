@@ -2493,9 +2493,11 @@ fn create_main_window(app: &tauri::AppHandle) {
         .and_then(|b| b.initialization_script(mobile_init_script()).build())
     {
         // The key row is what sits on the keyboard, not WebKit's own bar;
-        // a trackpad or mouse scroll reaches the terminal (ios_window.rs).
+        // a trackpad or mouse scroll reaches the terminal, and no blur lies
+        // over an iPad's top row (ios_window.rs).
         #[cfg(target_os = "ios")]
         Ok(w) => {
+            ios_window::clear_edges(&w);
             ios_keyboard::hide_form_accessory(&w);
             ios_window::forward_trackpad_scroll(&w);
         }

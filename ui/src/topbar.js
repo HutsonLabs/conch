@@ -17,6 +17,7 @@
 //
 // The bar's contents (crumbs, bell, tools, the language server's status) and the single-tab row are plain
 // body attributes index.html keys off; this paints them from the settings.
+import { slideShell } from "./shellSlide.js";
 import { getSetting, onSettingsChange } from "./settings.js";
 import { invoke } from "./tauri.js";
 import { isIpad } from "./platform.js";
@@ -53,6 +54,10 @@ export function pinButton(pinned, keys = "") {
   const label = `${pinned ? "Unpin" : "Pin"} the top bar${keys ? ` (${keys})` : ""}`;
   return { dir: pinned ? "up" : "down", label };
 }
+
+/// The bar's own fade and drop (index.html #titlebar), for the panels that
+/// make room for it (shellSlide.js).
+const BAR_SLIDE = { ms: 180, easing: "ease" };
 
 /// The traffic lights' row centre at 100% (lib.rs; index.html's --sb-row,
 /// 1.625rem), CSS px — the same as AppKit's points, the page being unzoomed.
@@ -163,6 +168,7 @@ export function initTopbar() {
     clearTimeout(timer);
     timer = null;
     if (on === shown()) return;
+    slideShell(BAR_SLIDE);
     body.toggleAttribute("data-tb-show", on);
     syncLights();
   };
@@ -239,6 +245,7 @@ export function initTopbar() {
       sidebarPeek: getSetting("sidebarPeek"),
       windowControlsKeep: getSetting("windowControlsKeep"),
     });
+    if (body.dataset.topbar && body.dataset.topbar !== a.topbar) slideShell(BAR_SLIDE);
     body.dataset.topbar = a.topbar;
     body.dataset.tbCrumbs = a.tbCrumbs;
     body.dataset.tbBell = a.tbBell;

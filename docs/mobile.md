@@ -266,6 +266,8 @@ per tab and the place the app reopens on.
   itself and no window of the Mac's own; the Mac app is for that.
 - Every panel shows, as on the Mac. In a window under 700pt (Slide Over, a
   small Stage Manager window) one shows, and the sidebar slides over it.
+- The sidebar and top bar slide as one finished picture, the panels laid out
+  once (`shellSlide.js`), so a terminal doesn't refit on every frame.
 - With no trackpad or mouse the top bar stays pinned and dialogs take a
   finger's sizes.
 

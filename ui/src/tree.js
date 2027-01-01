@@ -17,6 +17,7 @@
 // typed into an inline row rather than a modal, and deletes go to the Trash
 // (see fs_trash) so a misclick is recoverable.
 import { initSidebarDrag } from "./sidebarDrag.js";
+import { slideShell } from "./shellSlide.js";
 import { setSettings, settings, onSettingsChange } from "./settings.js";
 import { VIEWS, TAB_KEYS, visibleViews, showSwitcher, activeView, thumbIndex } from "./sidebarTabs.js";
 import { invoke, listen } from "./tauri.js";
@@ -2292,6 +2293,7 @@ function freshenTree() {
 /// just land.
 let animTimer = null;
 function animateShell() {
+  slideShell(); // the iPad slides it its own way
   document.documentElement.classList.add("sb-anim");
   clearTimeout(animTimer);
   animTimer = setTimeout(() => document.documentElement.classList.remove("sb-anim", "sb-snap"), 450);

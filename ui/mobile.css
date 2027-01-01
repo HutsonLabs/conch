@@ -814,6 +814,11 @@ html.ipad[data-wc] {
 html.ipad[data-wc] #sidebar #sb-top { height: calc(var(--titlebar-h) - 0.5rem); }
 html.ipad[data-wc] body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(var(--wc-right) + 0.5rem); }
 
+/* The shell's slides are shellSlide.js's: no edge of its own moves. */
+html.ipad.sb-anim :is(#panes, #session-status) { transition: none !important; }
+html.ipad.sb-anim #titlebar { transition: opacity 0.18s ease, translate 0.18s ease; }
+html.ipad.sb-anim #sb-lead { transition: opacity 0.18s ease; }
+
 /* The bar unpinned: the panels start under the status bar, and a corner
    panel's tab row clears the window controls, as on the Mac. */
 html.ipad body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count] { top: var(--m-sat); }
