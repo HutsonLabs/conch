@@ -23,7 +23,11 @@ both (`src-tauri/src/ios_mac_window.rs`): the page is zoomed back to the Mac's
 own size, and runs up under a clear title bar with the window buttons where the
 Mac app has them, in full screen and after a trip to another Space too. It also
 empties the keyboard bar that UIKit docks along the bottom (`ios_keyboard.rs`)
-and turns off the blur UIKit lays under an iPad's status bar. The window part uses AppKit by name at run time,
+and turns off the blur UIKit lays under an iPad's status bar. WebKit is
+kept from treating a trip to another Space as the background, where it drops the
+page's picture (`never_background`). The sidebar and top bar slide as one
+finished picture, with the panels laid out once (`ui/src/shellSlide.js`). The
+window part uses AppKit by name at run time,
 since the iOS SDK doesn't have it: check it against App Review before a Mac
 release.
 

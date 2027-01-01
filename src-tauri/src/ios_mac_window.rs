@@ -75,6 +75,29 @@ pub fn page_zoom() -> f64 {
     }
 }
 
+/// Keep WebKit from taking the app to the background. A Mac app on another
+/// Space is only out of sight, but UIKit calls that the background, and WebKit
+/// then drops the page's picture and shows nothing until it has drawn a new
+/// one. Added to the content view's subclass (ios_keyboard.rs): WebKit tells
+/// that view, which here ignores it.
+pub fn never_background(builder: &mut ClassBuilder) {
+    extern "C" fn no(_this: &AnyObject, _cmd: Sel) -> Bool {
+        Bool::NO
+    }
+    extern "C" fn ignore(_this: &AnyObject, _cmd: Sel) {}
+    // SAFETY: the signatures WKApplicationStateTrackingView declares.
+    unsafe {
+        builder.add_method(sel!(isBackground), no as extern "C" fn(_, _) -> _);
+        for name in [
+            sel!(_applicationDidEnterBackground),
+            sel!(_applicationDidFinishSnapshottingAfterEnteringBackground),
+            sel!(_applicationWillEnterForeground),
+        ] {
+            builder.add_method(name, ignore as extern "C" fn(_, _));
+        }
+    }
+}
+
 /// Turn off the blur UIKit lays over a scroll view's edges, under the status
 /// bar an iPad would have: after a trip to another Space it covers the page's
 /// whole top row.

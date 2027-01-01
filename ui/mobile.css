@@ -826,6 +826,10 @@ html.ipad[data-wc] body:not([data-files="on"]):not([data-peek]) #sb-lead { left:
    full screen, with no window controls to measure, would keep it as a strip
    across the top. */
 html.ipad.on-mac { --m-sat: 0px; }
+/* The shell's slides are shellSlide.js's there: no edge of its own moves. */
+html.ipad.on-mac.sb-anim :is(#panes, #session-status) { transition: none !important; }
+html.ipad.on-mac.sb-anim #titlebar { transition: opacity 0.18s ease, translate 0.18s ease; }
+html.ipad.on-mac.sb-anim #sb-lead { transition: opacity 0.18s ease; }
 
 /* The bar unpinned: the panels start under the status bar, and a corner
    panel's tab row clears the window controls, as on the Mac. */

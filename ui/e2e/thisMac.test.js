@@ -249,4 +249,40 @@ describe.skipIf(!ready)("This Mac", () => {
       await ui.close();
     }
   }, T);
+
+  test("on a Mac the sidebar and the top bar slide with one resize of the panels, and land where they belong", async () => {
+    const ui = await bootIpad(pw, { mac: true, extra: (b) => b.on("ios_window_controls", () => ({ cy: 26, right: 78 })) });
+    try {
+      await ui.page.waitForSelector("#tree-root .tree-item");
+      const toggle = (id) => ui.page.evaluate(async (id) => {
+        const panes = document.getElementById("panes");
+        const sizes = [];
+        const ro = new ResizeObserver(() => sizes.push(`${panes.offsetWidth}x${panes.offsetHeight}`));
+        ro.observe(panes);
+        await new Promise((r) => setTimeout(r, 100));
+        sizes.length = 0; // its first report is the size as it was
+        document.getElementById(id).click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const moving = panes.getAnimations().length;
+        await new Promise((r) => setTimeout(r, 700));
+        ro.disconnect();
+        const r = panes.getBoundingClientRect();
+        return { sizes: sizes.length, moving, style: panes.getAttribute("style") ?? "", left: r.left, top: r.top, right: r.right, w: innerWidth };
+      }, id);
+      const open = await ui.page.evaluate(() => document.getElementById("panes").getBoundingClientRect().left);
+      const shut = await toggle("files-toggle");
+      expect(shut).toMatchObject({ sizes: 1, moving: 1 });
+      expect(shut.left).toBeLessThan(open);
+      const back = await toggle("files-toggle");
+      expect(back).toMatchObject({ sizes: 1, moving: 1, left: open });
+      expect(back.right).toBeLessThanOrEqual(back.w);
+      expect(back.style).not.toMatch(/right: ?-|bottom: ?-/);
+      const unpinned = await toggle("tb-pin");
+      expect(unpinned).toMatchObject({ sizes: 1, moving: 1 });
+      expect(unpinned.top).toBeLessThan(back.top);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

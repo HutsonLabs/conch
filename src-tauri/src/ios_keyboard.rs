@@ -69,6 +69,7 @@ unsafe fn bare_class(class: &AnyClass) -> Option<&'static AnyClass> {
     if crate::ios_mac_window::on_mac() {
         builder.add_method(sel!(inputView), no_keyboard as extern "C" fn(_, _) -> _);
         builder.add_method(sel!(inputAssistantItem), no_shortcuts as extern "C" fn(_, _) -> _);
+        crate::ios_mac_window::never_background(&mut builder);
     }
     Some(builder.register())
 }

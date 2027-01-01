@@ -3446,6 +3446,12 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     #[cfg(target_os = "ios")]
     if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Suspended, .. } = &event {
         ios_lifecycle::on_suspended();
+        // On a Mac the page is never hidden (ios_mac_window.rs
+        // never_background), so it hears here that it is time to flush.
+        if ios_mac_window::on_mac() {
+            use tauri::Emitter;
+            let _ = app.emit("app://suspended", ());
+        }
     }
     // A window gained or lost focus: remote sessions notice a dead link
     // sooner while the app is in front (#14).

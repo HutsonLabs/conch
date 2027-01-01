@@ -158,13 +158,14 @@ test("phone: going to the background flushes and snapshots, no handshake", async
   const calls = [];
   const doc = target();
   const win = target();
+  const heard = {};
   initQuitFlush({
     inApp: true,
     isMobile: true,
     doc,
     win,
     invoke: async (cmd) => calls.push(cmd),
-    listen: () => calls.push("listen"),
+    listen: async (name, fn) => void (heard[name] = fn),
     choiceDialog: async () => null,
     flushEditors: async () => calls.push("flush"),
     snapshot: async () => calls.push("snapshot"),
@@ -179,6 +180,11 @@ test("phone: going to the background flushes and snapshots, no handshake", async
   win.fire("pagehide"); // overlaps the first: one flush
   await new Promise((r) => setTimeout(r, 0));
   expect(calls).toEqual(["flush", "snapshot"]);
+  // The iPad app on a Mac leaves the front without being hidden.
+  expect(Object.keys(heard)).toEqual(["app://suspended"]);
+  heard["app://suspended"]();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(calls).toEqual(["flush", "snapshot", "flush", "snapshot"]);
 });
 
 test("a served browser page takes no part", () => {
