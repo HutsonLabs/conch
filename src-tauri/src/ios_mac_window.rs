@@ -62,7 +62,10 @@ pub fn on_mac() -> bool {
     !cfg!(target_abi = "sim") && crate::remote::this_mac::available()
 }
 
-/// The page's zoom: UIKit points per CSS px.
+/// The page's zoom: UIKit points per CSS px. The page takes it as its
+/// viewport's scale (`__HUT_PAGE_ZOOM__`, index.html), which lays it out at
+/// the window's real width; WKWebView's own `pageZoom` lays it out at UIKit's
+/// wider one, its right side past the window's edge.
 pub fn page_zoom() -> f64 {
     if on_mac() {
         1.0 / DRAWN_AT
@@ -71,16 +74,34 @@ pub fn page_zoom() -> f64 {
     }
 }
 
-/// Zoom the page as its window is made, before it has laid out.
-pub fn fit(window: &tauri::WebviewWindow) {
+/// Turn off the blur UIKit lays over a scroll view's edges, under the status
+/// bar an iPad would have: after a trip to another Space it covers the page's
+/// whole top row.
+pub fn clear_edges(window: &tauri::WebviewWindow) {
     if !on_mac() {
         return;
     }
     let _ = window.with_webview(|wv| {
         let view = wv.inner() as *mut AnyObject;
-        // SAFETY: `inner()` is the live WKWebView, on the main thread.
-        if let Some(view) = unsafe { view.as_ref() } {
-            let _: () = unsafe { msg_send![view, setPageZoom: page_zoom()] };
+        // SAFETY: `inner()` is the live WKWebView, on the main thread; the
+        // effects are iOS 26's, asked for first.
+        unsafe {
+            let Some(view) = view.as_ref() else { return };
+            let scroll: *mut AnyObject = msg_send![view, scrollView];
+            let Some(scroll) = scroll.as_ref() else { return };
+            let has: bool = msg_send![scroll, respondsToSelector: sel!(topEdgeEffect)];
+            if !has {
+                return;
+            }
+            let effects: [*mut AnyObject; 4] = [
+                msg_send![scroll, topEdgeEffect],
+                msg_send![scroll, bottomEdgeEffect],
+                msg_send![scroll, leftEdgeEffect],
+                msg_send![scroll, rightEdgeEffect],
+            ];
+            for effect in effects.iter().filter_map(|e| e.as_ref()) {
+                let _: () = msg_send![effect, setHidden: true];
+            }
         }
     });
 }
@@ -91,8 +112,25 @@ pub fn fit(window: &tauri::WebviewWindow) {
 /// only.
 pub unsafe fn controls() -> Option<WindowControls> {
     let ns = ns_window()?;
+    dress(ns);
     let mask: usize = msg_send![ns, styleMask];
-    if mask & FULL_SIZE_CONTENT == 0 {
+    if mask & FULL_SCREEN != 0 {
+        return None;
+    }
+    let (buttons, _) = parts(ns)?;
+    let last: CGRect = msg_send![buttons[2], frame];
+    Some(WindowControls { cy: ROW, right: last.origin.x + last.size.width - 1.0 })
+}
+
+/// The Mac app's chrome, put back wherever macOS has dropped it. Not in full
+/// screen, where the title bar is macOS's own.
+unsafe fn dress(ns: &AnyObject) {
+    let mask: usize = msg_send![ns, styleMask];
+    if mask & FULL_SCREEN != 0 {
+        return;
+    }
+    let clear: bool = msg_send![ns, titlebarAppearsTransparent];
+    if mask & FULL_SIZE_CONTENT == 0 || !clear {
         // NSWindowTitleHidden
         let _: () = msg_send![ns, setTitleVisibility: 1isize];
         let _: () = msg_send![ns, setTitlebarAppearsTransparent: true];
@@ -102,15 +140,10 @@ pub unsafe fn controls() -> Option<WindowControls> {
         let _: () = msg_send![ns, setStyleMask: mask | FULL_SIZE_CONTENT];
         let _: () = msg_send![ns, setFrame: frame, display: Bool::YES];
     }
-    if mask & FULL_SCREEN != 0 {
-        return None;
-    }
-    let (buttons, container) = parts(ns)?;
-    observe(buttons[0], container);
+    let Some((buttons, container)) = parts(ns) else { return };
+    observe(ns, buttons[0], container);
     let_through(container);
     place(ns);
-    let last: CGRect = msg_send![buttons[2], frame];
-    Some(WindowControls { cy: ROW, right: last.origin.x + last.size.width - 1.0 })
 }
 
 /// The app's one window: the one with a close button.
@@ -171,9 +204,18 @@ unsafe fn place(ns: &AnyObject) {
 
 const KEEPER: &std::ffi::CStr = c"TermHutWindowButtonsKeeper";
 
-/// Put the buttons back each time AppKit moves them or their container. Once
-/// per window: the close button's frame-change flag says it is done.
-unsafe fn observe(close: &AnyObject, container: &AnyObject) {
+/// When macOS may have changed the window's chrome: back from another Space,
+/// full screen over.
+const WINDOW_CHANGES: [&std::ffi::CStr; 3] = [
+    c"NSWindowDidBecomeKeyNotification",
+    c"NSWindowDidChangeOcclusionStateNotification",
+    c"NSWindowDidExitFullScreenNotification",
+];
+
+/// Put the chrome back each time the window changes it, and the buttons each
+/// time AppKit moves them or their container. Once per window: the close
+/// button's frame-change flag says it is done.
+unsafe fn observe(ns: &AnyObject, close: &AnyObject, container: &AnyObject) {
     let done: bool = msg_send![close, postsFrameChangedNotifications];
     if done {
         return;
@@ -182,13 +224,17 @@ unsafe fn observe(close: &AnyObject, container: &AnyObject) {
     // Kept for the app's life, as its window is.
     let keeper: Retained<AnyObject> = msg_send![cls, new];
     let keeper = Retained::into_raw(keeper);
-    let name: Retained<AnyObject> =
-        msg_send![class!(NSString), stringWithUTF8String: c"NSViewFrameDidChangeNotification".as_ptr()];
     let center: Retained<AnyObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
+    let watch = |what: &AnyObject, name: &std::ffi::CStr, then: Sel| {
+        let name: Retained<AnyObject> = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+        let _: () = msg_send![&*center, addObserver: keeper, selector: then, name: &*name, object: what];
+    };
     for view in [close, container] {
         let _: () = msg_send![view, setPostsFrameChangedNotifications: true];
-        let _: () =
-            msg_send![&*center, addObserver: keeper, selector: sel!(hutMoved:), name: &*name, object: view];
+        watch(view, c"NSViewFrameDidChangeNotification", sel!(hutMoved:));
+    }
+    for name in WINDOW_CHANGES {
+        watch(ns, name, sel!(hutChanged:));
     }
 }
 
@@ -198,7 +244,17 @@ unsafe fn keeper_class() -> Option<&'static AnyClass> {
     }
     let mut builder = ClassBuilder::new(KEEPER, NSObject::class())?;
     builder.add_method(sel!(hutMoved:), on_moved as extern "C" fn(_, _, _));
+    builder.add_method(sel!(hutChanged:), on_changed as extern "C" fn(_, _, _));
     Some(builder.register())
+}
+
+extern "C" fn on_changed(_this: &AnyObject, _cmd: Sel, _note: *mut AnyObject) {
+    // SAFETY: AppKit posts a window's changes on the main thread.
+    unsafe {
+        if let Some(ns) = ns_window() {
+            dress(ns);
+        }
+    }
 }
 
 extern "C" fn on_moved(_this: &AnyObject, _cmd: Sel, _note: *mut AnyObject) {

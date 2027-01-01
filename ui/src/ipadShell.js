@@ -40,7 +40,10 @@ export function initIpad() {
   if (!onMac) initKeyRow();
   initTermScroll();
   initWindowControls();
-  if (onMac) initDragArea();
+  if (onMac) {
+    document.documentElement.classList.add("on-mac");
+    initDragArea();
+  }
   initCompact();
 }
 

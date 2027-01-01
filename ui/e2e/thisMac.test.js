@@ -219,6 +219,12 @@ describe.skipIf(!ready)("This Mac", () => {
       await ui.page.waitForTimeout(50);
       expect(said).toEqual([true, false]);
       expect(await ui.page.locator("#m-kacc").count()).toBe(0);
+      // No status bar to clear, window controls measured or not (full screen).
+      const sat = () => ui.page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue("--m-sat").trim());
+      expect(await sat()).toBe("0px");
+      await ui.page.evaluate(() => delete document.documentElement.dataset.wc);
+      expect(await sat()).toBe("0px");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

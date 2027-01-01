@@ -2484,7 +2484,11 @@ fn mobile_init_script() -> String {
     #[cfg(not(target_os = "ios"))]
     let ipad = false;
     let on_mac = remote::this_mac::available();
-    format!("window.__HUT_IPAD__ = {ipad};window.__HUT_ON_MAC__ = {on_mac};{MOBILE_INIT_SCRIPT}")
+    #[cfg(target_os = "ios")]
+    let zoom = ios_mac_window::page_zoom();
+    #[cfg(not(target_os = "ios"))]
+    let zoom = 1.0_f64;
+    format!("window.__HUT_IPAD__ = {ipad};window.__HUT_ON_MAC__ = {on_mac};window.__HUT_PAGE_ZOOM__ = {zoom};{MOBILE_INIT_SCRIPT}")
 }
 
 #[cfg(mobile)]
@@ -2500,7 +2504,7 @@ fn create_main_window(app: &tauri::AppHandle) {
         // a trackpad or mouse scroll reaches the terminal (ios_window.rs).
         #[cfg(target_os = "ios")]
         Ok(w) => {
-            ios_mac_window::fit(&w);
+            ios_mac_window::clear_edges(&w);
             ios_keyboard::hide_form_accessory(&w);
             ios_window::forward_trackpad_scroll(&w);
         }

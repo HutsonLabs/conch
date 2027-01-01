@@ -822,6 +822,11 @@ html.ipad[data-wc] {
 html.ipad[data-wc] #sidebar #sb-top { height: calc(var(--titlebar-h) - 0.5rem); }
 html.ipad[data-wc] body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(var(--wc-right) + 0.5rem); }
 
+/* On a Mac there is no status bar: the safe area is UIKit's guess at one, and
+   full screen, with no window controls to measure, would keep it as a strip
+   across the top. */
+html.ipad.on-mac { --m-sat: 0px; }
+
 /* The bar unpinned: the panels start under the status bar, and a corner
    panel's tab row clears the window controls, as on the Mac. */
 html.ipad body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count] { top: var(--m-sat); }

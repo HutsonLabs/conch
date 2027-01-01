@@ -114,7 +114,13 @@
         }
         // An app, not a page: no pinch zoom, and no zoom into a focused field.
         var vp = document.querySelector('meta[name="viewport"]');
-        if (vp) vp.setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover");
+        // The iPad app on a Mac: macOS draws it smaller than its points, so
+        // its page is scaled back (src-tauri/src/ios_mac_window.rs). With no
+        // width given, the layout is the window's width over the scale.
+        var z = window.__HUT_PAGE_ZOOM__ || 1;
+        var size = z === 1 ? "width=device-width, initial-scale=1, maximum-scale=1"
+          : "initial-scale=" + z + ", minimum-scale=" + z + ", maximum-scale=" + z;
+        if (vp) vp.setAttribute("content", size + ", user-scalable=no, viewport-fit=cover");
       })();
       // The glass (html[data-glass] and how much of it) before first paint,
       // from the saved Transparency — so a solid window never paints one
