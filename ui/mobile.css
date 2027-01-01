@@ -624,6 +624,8 @@ html.mobile .modal { max-height: calc(100% - var(--m-sheet-top)); overflow-y: au
 :is(html.mobile, html.ipad) .m-this-mac-text { margin: 14px 2px 4px; font: 15px/1.4 var(--font-ui); color: var(--text); }
 :is(html.mobile, html.ipad) .m-this-mac-cmd { display: block; padding: 12px; border-radius: 14px; background: var(--bg);
   font: 13px/1.45 var(--font-mono); color: var(--text); overflow-wrap: anywhere; margin-bottom: 10px;
+  /* A release's command carries its whole install: a few lines of it show. */
+  max-height: 9em; overflow-y: auto;
   -webkit-user-select: text; user-select: text; }
 :is(html.mobile, html.ipad) .m-this-mac .m-field .m-btn { width: 100%; }
 :is(html.mobile, html.ipad) .m-field .m-this-mac-paste { height: 88px; padding: 10px 12px; resize: none;

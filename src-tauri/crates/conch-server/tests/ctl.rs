@@ -526,7 +526,7 @@ fn api_list(home: &Home) -> (String, Vec<String>) {
 fn every_row() -> Vec<String> {
     use hut_proto::caps::*;
     let mut want: Vec<&str> = vec![ctl::SPLIT, ctl::SEND, ctl::READ, ctl::WAIT];
-    want.extend(command_caps().iter().chain(term_requests()).chain(layout_requests()).chain(mods_requests()).map(|c| c.name));
+    want.extend(command_caps().iter().chain(term_requests()).chain(layout_requests()).chain(mods_requests()).chain(update_requests()).map(|c| c.name));
     want.extend(COMPANIONS);
     want.extend(TERM_EVENTS);
     want.extend(LAYOUT_EVENTS);

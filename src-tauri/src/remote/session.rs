@@ -552,6 +552,7 @@ impl Sessions {
                 // SSH host keep to their own channels; This Mac's have none.
                 let carries = cfg!(desktop) || super::this_mac::is(conn);
                 let emit = if carries { super::term::watch(conn, &client, emit) } else { emit };
+                let emit = if super::this_mac::is(conn) { super::this_mac::watch(self.this_mac.clone(), &client, emit) } else { emit };
                 let relay = relay(conn, emit.clone());
                 let relay = if carries { super::term::tap(conn, relay) } else { relay };
                 client.set_event_sink(relay.clone());

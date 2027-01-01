@@ -48,6 +48,7 @@ use tokio::task::JoinSet;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
+use hut_proto::hello::Hello;
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 
 use crate::transport::{Attempt, BoxFuture, Connection, StatusSink, Transport};
@@ -222,6 +223,12 @@ impl DirectTransport {
     /// that refuses this device's key returns `NotAllowed`. If none does, the error is the most
     /// telling one (a wrong key before a classical peer before a timeout).
     pub async fn connect(&self) -> Result<DirectStream, DirectError> {
+        self.connect_hello().await.map(|(stream, _)| stream)
+    }
+
+    /// [`connect`](Self::connect), with the Hello the host opened the link
+    /// with: which build it is, before any session is negotiated on it.
+    pub async fn connect_hello(&self) -> Result<(DirectStream, Hello), DirectError> {
         if self.addresses.is_empty() {
             return Err(DirectError::NoAddresses);
         }
@@ -234,7 +241,7 @@ impl DirectTransport {
         while let Some(joined) = dials.join_next().await {
             match joined {
                 // Dropping `dials` on return aborts the attempts still running.
-                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Ok(link)) => return Ok(link),
                 Ok(Err(e)) => worst = worse_of(worst, e),
                 // A dial task that panicked or was cancelled counts as a failed handshake.
                 Err(_) => worst = worse_of(worst, DirectError::Handshake),
@@ -247,7 +254,7 @@ impl DirectTransport {
 impl DirectError {
     /// The failure as a connection attempt reports it. One the host would
     /// only repeat (a refused device, a changed key) isn't retried by itself.
-    fn remote(self) -> RemoteError {
+    pub fn remote(self) -> RemoteError {
         let settled = matches!(self, DirectError::NotAllowed | DirectError::KeyMismatch | DirectError::NotPostQuantum);
         let kind = if settled { Kind::Fixable } else { Kind::Transient };
         RemoteError::new(Stage::Connect, kind, Remedy::Retry)
@@ -268,20 +275,28 @@ impl Transport for DirectTransport {
                     .with_detail("conch-server can't be restarted over its own connection: restart it on the host"));
             }
             status.set(ConnectStatus::Connecting);
-            let mut link = DirectTransport::connect(self).await.map_err(DirectError::remote)?;
-            let opened = async {
-                link.write_all(&crate::tailnet::opener(attempt)).await?;
-                link.flush().await
-            };
-            opened.await.map_err(|e| {
-                tracing::debug!(error = %e, "sending the opener failed");
-                DirectError::Unreachable.remote()
-            })?;
-            status.set(ConnectStatus::StartingProxy);
-            // No proxy, so no log stream and no exit status: a link that
-            // ends is a lost link.
-            Ok(Connection { stream: Box::new(link), log: None, exit: Box::pin(async { None }) })
+            let link = DirectTransport::connect(self).await.map_err(DirectError::remote)?;
+            self.open(link, attempt, status).await
         })
+    }
+}
+
+impl DirectTransport {
+    /// Start attempt `attempt` on a link already made: the opener, then the
+    /// session's frames.
+    pub async fn open(&self, mut link: DirectStream, attempt: Attempt, status: StatusSink) -> Result<Connection, RemoteError> {
+        let opened = async {
+            link.write_all(&crate::tailnet::opener(attempt)).await?;
+            link.flush().await
+        };
+        opened.await.map_err(|e| {
+            tracing::debug!(error = %e, "sending the opener failed");
+            DirectError::Unreachable.remote()
+        })?;
+        status.set(ConnectStatus::StartingProxy);
+        // No proxy, so no log stream and no exit status: a link that
+        // ends is a lost link.
+        Ok(Connection { stream: Box::new(link), log: None, exit: Box::pin(async { None }) })
     }
 }
 
@@ -318,7 +333,7 @@ impl DirectSession {
 
 /// One address: TCP connect, TLS handshake, and the check that the group is
 /// the PQ one, all under one timeout.
-async fn dial(addr: SocketAddr, config: Arc<ClientConfig>, timeout: Duration) -> Result<DirectStream, DirectError> {
+async fn dial(addr: SocketAddr, config: Arc<ClientConfig>, timeout: Duration) -> Result<(DirectStream, Hello), DirectError> {
     let attempt = async {
         let tcp = TcpStream::connect(addr).await.map_err(|e| {
             tracing::debug!(%addr, error = %e, "direct dial failed");
@@ -337,8 +352,8 @@ async fn dial(addr: SocketAddr, config: Arc<ClientConfig>, timeout: Duration) ->
         }
         // TLS 1.3 completes before the host checks the device key, so a refused
         // key only shows here: the link is up until the host's first frame.
-        read_hello(&mut tls).await?;
-        Ok(tls)
+        let hello = read_hello(&mut tls).await?;
+        Ok((tls, hello))
     };
     match tokio::time::timeout(timeout, attempt).await {
         Ok(result) => result,
@@ -354,7 +369,7 @@ async fn dial(addr: SocketAddr, config: Arc<ClientConfig>, timeout: Duration) ->
 /// device either: a device that isn't listed yet gets the admission challenge
 /// instead of a Hello (CD11, conch-server `direct::admit`). That is `NotAllowed`,
 /// as is a first message too long to be a frame, which is not a Hello either.
-async fn read_hello(tls: &mut DirectStream) -> Result<(), DirectError> {
+async fn read_hello(tls: &mut DirectStream) -> Result<Hello, DirectError> {
     let mut header = [0u8; 4];
     tls.read_exact(&mut header).await.map_err(|e| first_frame_error(&e))?;
     let len = u32::from_le_bytes(header) as usize;
@@ -366,8 +381,8 @@ async fn read_hello(tls: &mut DirectStream) -> Result<(), DirectError> {
     tls.read_exact(&mut frame[4..]).await.map_err(|e| first_frame_error(&e))?;
     let mut decoder = hut_proto::codec::FrameDecoder::new();
     decoder.push(&frame);
-    match decoder.next_frame() {
-        Ok(Some(env)) if matches!(env.payload, Some(hut_proto::envelope::Payload::Hello(_))) => Ok(()),
+    match decoder.next_frame().ok().flatten().and_then(|env| env.payload) {
+        Some(hut_proto::envelope::Payload::Hello(hello)) => Ok(hello),
         _ => Err(DirectError::NotAllowed),
     }
 }

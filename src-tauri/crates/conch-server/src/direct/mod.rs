@@ -207,6 +207,16 @@ pub fn loopback(port: u16) -> [SocketAddr; 2] {
     [SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port), SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)]
 }
 
+/// Whether a daemon could listen as `setting` says: its first address binds.
+pub(crate) fn port_free(setting: &Settings) -> io::Result<()> {
+    TcpListener::bind(setting.binds()[0]).map(drop)
+}
+
+/// Whether anything accepts connections at `port` on this machine.
+pub(crate) fn answers(port: u16) -> bool {
+    TcpStream::connect_timeout(&loopback(port)[0], Duration::from_secs(1)).is_ok()
+}
+
 // ---------------------------------------------------------------------------
 // TLS: the PQ-only provider, the server config and the device-key check
 // ---------------------------------------------------------------------------
@@ -659,8 +669,10 @@ fn announce_listener(port: u16, data: &Path) -> Option<Announcer> {
 }
 
 /// Run the listener in the daemon whose sockets are `target`, for as long as
-/// `remote.direct` is on, on a thread of its own.
-pub fn run_in_daemon(target: Target) {
+/// `remote.direct` is on, on a thread of its own. A loopback listener is for
+/// the app on this machine, so only This Mac's daemon (`this_mac`) opens it:
+/// one another device installed here over SSH would take its port.
+pub fn run_in_daemon(target: Target, this_mac: bool) {
     let data = paths::data_dir(&PathEnv::from_process());
     std::thread::spawn(move || {
         // The listener and, while it is up, its `_conch._tcp` announce (CD16).
@@ -668,7 +680,8 @@ pub fn run_in_daemon(target: Target) {
         let mut next_try = Instant::now();
         let mut last_failure = String::new();
         loop {
-            let setting = Settings::load(&data);
+            let mut setting = Settings::load(&data);
+            setting.on &= this_mac || !setting.loopback;
             match &current {
                 Some((serving, _, _)) if *serving == setting => {}
                 Some(_) => {

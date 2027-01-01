@@ -1,9 +1,9 @@
 // The This Mac sheet (thisMac.js has its words): the command to run in
-// Terminal, which hands its answer back so the sheet connects by itself, a
+// Terminal, which installs conch-server and hands its answer back so the sheet connects by itself, a
 // field for the line it prints should it not, and Connect. Add server opens it
 // first on an iPad app running on a Mac (mobileServerSheet.js), with a way on
 // to the ordinary form.
-import { invoke } from "./tauri.js";
+import { invoke, listen } from "./tauri.js";
 import { asDialog } from "./a11y.js";
 import { div, el, mkBtn } from "./dom.js";
 import { copyText } from "./clipboard.js";
@@ -12,12 +12,12 @@ import { saveServer } from "./anchors.js";
 import { remoteStatus } from "./remoteUi.js";
 import { retryIfDown } from "./remoteStatus.js";
 import { isIpad, isMobile } from "./platform.js";
-import { THIS_MAC, thisMacConn, thisMacView } from "./thisMac.js";
+import { THIS_MAC, thisMacConn, thisMacReady, thisMacView } from "./thisMac.js";
 
 let known = null;
 let asking = null;
 
-/// The backend's answer: `{ available, linked, host, command }`, unavailable
+/// The backend's answer: `{ available, linked, outdated, taken, host, command }`, unavailable
 /// anywhere but the touch app, or `{ error }` when the app's key can't be had.
 /// Asked once; the sheet's own calls refresh it, and a failure is asked again.
 export function thisMacStatus() {
@@ -137,7 +137,7 @@ export function openThisMacSheet({ another = null } = {}) {
       draw();
       try {
         const identity = paste.value.trim();
-        if (identity && !(known?.linked && !wasLinked)) known = await invoke("this_mac", { identity });
+        if (identity && !(thisMacReady(known) && !wasReady)) known = await invoke("this_mac", { identity });
         const conn = thisMacConn();
         await retryIfDown(conn, { invoke, store: remoteStatus });
         // Its first command makes the connection, and proves it.
@@ -157,17 +157,18 @@ export function openThisMacSheet({ another = null } = {}) {
       }
     }
 
-    // The command hands its answer over by itself: connect when it has.
-    const wasLinked = !!known?.linked;
+    // The command hands its answer over by itself: connect when it has
+    // (`taken`), also when This Mac was set up before and it was run again.
+    const wasReady = thisMacReady(known);
     let polling = false;
     const poll = setInterval(async () => {
-      if (busy || polling || known?.linked) return;
+      if (busy || polling) return;
       polling = true;
       await askStatus();
       polling = false;
       if (closed || busy) return;
       draw();
-      if (known.linked && !wasLinked) connect();
+      if (known.taken || (thisMacReady(known) && !wasReady)) connect();
     }, POLL_MS);
 
     draw();
@@ -181,4 +182,16 @@ export function openThisMacSheet({ another = null } = {}) {
   });
 }
 
-if (isMobile) thisMacStatus();
+/// What came of an older conch-server (this_mac.rs UPDATE_EVENT): one that
+/// can't update itself is set up again here; one that failed to is said.
+async function onUpdate({ state, error }) {
+  if (state === "failed") return toast(`This Mac: ${error}`, "err");
+  if (state !== "setup" || document.querySelector(".m-this-mac")) return;
+  await askStatus();
+  if (known?.outdated) openThisMacSheet();
+}
+
+if (isMobile) {
+  thisMacStatus();
+  listen("this-mac://update", (e) => onUpdate(e.payload ?? {}));
+}

@@ -13,7 +13,8 @@
 // depends on whether its server advertises `term` ([`carrier_for`]). The
 // `layout` capability's requests (`layout.*`, `layout.rs`) are the same kind
 // of row: protocol messages, served by the session of an SSH workspace; so
-// are the `mods` capability's (`mods.*`, `mods.rs`).
+// are the `mods` capability's (`mods.*`, `mods.rs`) and the `update`
+// capability's (`server.update`, `update.rs`).
 
 /// A capability a `conch-server` advertises in its `Hello`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,10 @@ pub enum Cap {
     /// What a pane's Claude Code mods report, and a card's button back to
     /// them (`mods.*`, event [`MODS_EVENTS`]).
     Mods,
+    /// This Mac's own server can replace itself with the app's release
+    /// (`server.update`, `update.rs`). Advertised only by the one launchd
+    /// runs for This Mac.
+    Update,
     /// jj (Jujutsu) 0.48 or newer is installed on the host, so its
     /// snapshots follow jj workspaces (`vcs: "jj"`, a detached HEAD named
     /// by `@-`'s bookmarks). Advertised only when the host's probe passes;
@@ -57,6 +62,7 @@ impl Cap {
             Cap::Term => "term",
             Cap::Layout => "layout",
             Cap::Mods => "mods",
+            Cap::Update => "update",
             Cap::Jj => "jj",
             Cap::Direct => "direct",
         }
@@ -118,10 +124,16 @@ pub fn mods_requests() -> &'static [CommandCap] {
     MODS_REQUESTS
 }
 
+/// The `update` capability's request, which no dispatch arm answers.
+pub fn update_requests() -> &'static [CommandCap] {
+    UPDATE_REQUESTS
+}
+
 /// The table entry for `cmd`: a `conn`-taking dispatch command, or a
-/// `term.*`, `layout.*` or `mods.*` request.
+/// `term.*`, `layout.*`, `mods.*` or `server.*` request.
 pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
-    COMMAND_CAPS.iter().chain(TERM_REQUESTS).chain(LAYOUT_REQUESTS).chain(MODS_REQUESTS).find(|c| c.name == cmd)
+    let sessions = TERM_REQUESTS.iter().chain(LAYOUT_REQUESTS).chain(MODS_REQUESTS).chain(UPDATE_REQUESTS);
+    COMMAND_CAPS.iter().chain(sessions).find(|c| c.name == cmd)
 }
 
 /// The events a `term` server pushes (shapes in `term.rs`): a pane's
@@ -460,3 +472,7 @@ static MODS_REQUESTS: &[CommandCap] = &[
     read("mods.watch", On(Mods)),
     mutation("mods.act", On(Mods)),
 ];
+
+/// The `update` capability's request (`update.rs`). The server restarts for
+/// it, so a lost one is looked into (which version serves now), never resent.
+static UPDATE_REQUESTS: &[CommandCap] = &[mutation("server.update", On(Update))];

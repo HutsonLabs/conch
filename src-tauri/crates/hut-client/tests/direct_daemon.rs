@@ -42,7 +42,7 @@ impl Linked {
     fn start(home: &MemHome, key: &DeviceKey, port: u16) -> Linked {
         let public = PublicKey::new(Algorithm::Ed25519, key.public_key().to_vec()).unwrap();
         let mut child = Command::new(server_bin())
-            .args(["link", &public.to_string(), "--port", &port.to_string()])
+            .args(["link", &public.to_string(), "--foreground", "--port", &port.to_string()])
             .env("HOME", home.path())
             .env("CLAUDE_CONFIG_DIR", home.path().join(".claude"))
             .env_remove("XDG_DATA_HOME")

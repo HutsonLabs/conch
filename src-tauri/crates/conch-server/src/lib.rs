@@ -31,11 +31,15 @@
 // `tailnet` is the opt-in listener on the host's tailnet addresses that
 // admits only the host owner's devices (WhoIs through tailscaled) and
 // relays them into the daemon like a proxy.
+// `link` lets the Conch app on this same Mac in, `agent` is the LaunchAgent it
+// installs for that, and `update` has that agent's server replace itself with
+// the app's release (`server.update`).
 // `discovery` announces `_conch._tcp` over mDNS while the direct listener is on
 // (CD16, #85): the identity fingerprint in the TXT record, nothing else.
 // `direct` is the opt-in PQ-only TLS listener on all interfaces (CD10, #79): a
 // device-key check, then the same relay into the daemon.
 
+pub mod agent;
 pub mod api;
 pub mod attach;
 pub mod attempt;
@@ -65,6 +69,7 @@ pub mod service;
 pub mod status;
 pub mod tailnet;
 pub mod term;
+pub mod update;
 
 use std::time::Duration;
 

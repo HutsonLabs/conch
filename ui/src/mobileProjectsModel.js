@@ -70,7 +70,7 @@ export function hintFor(error, conn) {
   switch (stage) {
     case "connect":
     case "session":
-      if (isThisMac(conn)) return "Is conch-server running in Terminal?";
+      if (isThisMac(conn)) return "Run its setup command again?";
       return /\.ts\.net$/i.test(host) ? "Is Tailscale on?" : "Is it on, and on this network?";
     case "auth":
       return "Is this iPhone's key installed there?";

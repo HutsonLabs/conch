@@ -43,6 +43,7 @@ pub mod recovery;
 pub mod replay;
 pub mod server_env;
 pub mod term;
+pub mod update;
 
 pub use envelope::Envelope;
 pub use error::{ConnectStatus, Kind, Remedy, RemoteError, Stage};

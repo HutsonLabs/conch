@@ -20,7 +20,8 @@
 // (identity.rs). `doctor [--json] [--fix]` checks the service, the log, the
 // direct port and the identity, and fixes only the service (doctor.rs).
 // `direct on|off|status` is the opt-in direct listener's setting (direct/mod.rs).
-// `link <device-key>` lets the Conch app on this same machine in (link.rs).
+// `link <device-key>` lets the Conch app on this same machine in, served by a
+// LaunchAgent from then on, and `unlink` undoes it (link.rs, agent.rs).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -202,8 +203,8 @@ enum Cmd {
     },
     /// Let the Conch app on this machine use it as "This Mac": admit the
     /// app's device key, listen on loopback only (unless `direct` is already
-    /// on), print the identity to paste back into the app, and serve until
-    /// interrupted.
+    /// on), and keep the server running from now on, as a LaunchAgent of this
+    /// account. `unlink` undoes it. Not on a Mac, it serves until interrupted.
     Link {
         /// The app's public key, as `ed25519:<base64>`.
         public_key: String,
@@ -213,14 +214,20 @@ enum Cmd {
         /// The TCP port (default 7488, or the one set before).
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
-        /// Only set it up: don't serve.
+        /// Serve here until interrupted, installing nothing.
         #[arg(long)]
+        foreground: bool,
+        /// Only set it up: don't serve.
+        #[arg(long, conflicts_with = "foreground")]
         no_run: bool,
         /// Also leave the identity in this file, where the app that showed the
         /// command picks it up, so there is nothing to paste.
         #[arg(long)]
         to: Option<std::path::PathBuf>,
     },
+    /// Undo `link`: stop This Mac's server, remove its LaunchAgent, and shut
+    /// the app out. Shells that are running stay.
+    Unlink,
     /// Keep the server running across reboots, as the account (run it via
     /// sudo): `install --identifier <id>`, `uninstall`, `status`.
     Service {
@@ -315,9 +322,16 @@ fn main() -> ExitCode {
             };
             conch_server::direct::cli(cmd, json)
         }
-        Cmd::Link { public_key, label, port, no_run, to } => {
-            conch_server::link::cli(&public_key, &label, port, !no_run, to.as_deref())
+        Cmd::Link { public_key, label, port, foreground, no_run, to } => {
+            use conch_server::link::{cli, Serve};
+            let serve = match (no_run, foreground || !cfg!(target_os = "macos")) {
+                (true, _) => Serve::Nobody,
+                (false, true) => Serve::Here,
+                (false, false) => Serve::Agent,
+            };
+            cli(&public_key, &label, port, serve, to.as_deref())
         }
+        Cmd::Unlink => conch_server::link::unlink_cli(),
         Cmd::Service { cmd } => conch_server::service::cli(match cmd {
             ServiceCmd::Install { identifier } => conch_server::service::install(&identifier),
             ServiceCmd::Uninstall => conch_server::service::uninstall(),

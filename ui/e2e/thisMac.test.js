@@ -161,6 +161,32 @@ describe.skipIf(!ready)("This Mac", () => {
     }
   }, T);
 
+  test("a server too old to update itself brings the setup back, and the command run again connects; a failed update is said", async () => {
+    let status = { linked: true, outdated: true };
+    const ui = await bootIpad(pw, {
+      mac: true,
+      extra: (b) => {
+        b.on("anchors_load", () => ({ rev: 0, anchors: [], activeAnchorId: null, servers: [{ host: "this-mac.invalid" }], location: "local" }));
+        b.on("this_mac", () => ({ available: true, host: "this-mac.invalid", command: COMMAND, ...status }));
+        b.on("ssh_realpath", () => "/Users/hutson");
+      },
+    });
+    try {
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      ui.backend.emit("this-mac://update", { state: "setup" });
+      await ui.page.waitForSelector('.m-this-mac-text:has-text("too old")');
+      expect(await ui.page.locator(".m-this-mac button.primary").isDisabled()).toBe(true);
+      status = { linked: true, outdated: false, taken: true };
+      await ui.page.waitForSelector(".m-this-mac", { state: "detached" });
+      status = { linked: true, outdated: false };
+      ui.backend.emit("this-mac://update", { state: "failed", error: "no network" });
+      await ui.page.waitForFunction(() => document.body.textContent.includes("This Mac: no network"));
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("on a Mac already set up, launch goes straight to a shell on it", async () => {
     const ui = await bootIpad(pw, {
       mac: true,

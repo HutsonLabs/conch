@@ -27,7 +27,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::caps::{command_caps, layout_requests, mods_requests, term_requests, Cap, CommandCap, RequestClass, Route};
+use crate::caps::{command_caps, layout_requests, mods_requests, term_requests, update_requests, Cap, CommandCap, RequestClass, Route};
 use crate::caps::{COMPANIONS, LAYOUT_EVENTS, MODS_EVENTS, TERM_EVENTS};
 use crate::recovery::classify;
 
@@ -89,8 +89,8 @@ fn row(c: &CommandCap, served: &[Cap]) -> Method {
 }
 
 /// Every method of the cap table, for a daemon serving `served`: the
-/// dispatch commands, their companions, the `term.*`, `layout.*` and
-/// `mods.*` requests, then the `term`, `layout` and `mods` events.
+/// dispatch commands, their companions, the `term.*`, `layout.*`, `mods.*`
+/// and `server.*` requests, then the `term`, `layout` and `mods` events.
 pub fn methods(served: &[Cap]) -> Vec<Method> {
     let mut out: Vec<Method> = command_caps().iter().map(|c| row(c, served)).collect();
     // A companion is served beside the capability of what it acts on, which
@@ -99,7 +99,7 @@ pub fn methods(served: &[Cap]) -> Vec<Method> {
         let on = if name.starts_with("lsp_") { Cap::Lsp } else if name.contains("worktrees") { Cap::Git } else { Cap::Watch };
         request(name, classify(name), on.name(), served.contains(&on), example_value(name))
     }));
-    out.extend(term_requests().iter().chain(layout_requests()).chain(mods_requests()).map(|c| row(c, served)));
+    out.extend(term_requests().iter().chain(layout_requests()).chain(mods_requests()).chain(update_requests()).map(|c| row(c, served)));
     out.extend(TERM_EVENTS.iter().map(|&e| event(e, Cap::Term, served)));
     out.extend(LAYOUT_EVENTS.iter().map(|&e| event(e, Cap::Layout, served)));
     out.extend(MODS_EVENTS.iter().map(|&e| event(e, Cap::Mods, served)));
@@ -318,6 +318,9 @@ pub fn example(name: &str) -> Option<&'static str> {
             r#"{"pane": "hut_sh_k3v9", "client": "app-1", "shows": ["conch-collision-guard"], "fresh": true, "gone": false}"#
         }
         "mods.act" => r#"{"pane": "hut_sh_k3v9", "mod": "conch-collision-guard", "action": "allow", "target": null}"#,
+        "server.update" => {
+            r#"{"version": "261231.1200.370", "channel": "stable", "sha256": "<of the .gz>", "binary_sha256": "<of the binary in it>"}"#
+        }
         "mods.changed" => {
             r#"{"pane": "hut_sh_k3v9", "now": 1766385000000, "mods": [{"id": "conch-secret-shield", "blocked": 1, "masked": 0, "events": []}]}"#
         }
@@ -340,7 +343,7 @@ mod tests {
         let listed: Vec<String> = methods(&ALL).into_iter().map(|m| m.name).collect();
         let mut want: Vec<&str> = command_caps().iter().map(|c| c.name).collect();
         want.extend(COMPANIONS);
-        want.extend(term_requests().iter().chain(layout_requests()).chain(mods_requests()).map(|c| c.name));
+        want.extend(term_requests().iter().chain(layout_requests()).chain(mods_requests()).chain(update_requests()).map(|c| c.name));
         want.extend(TERM_EVENTS);
         want.extend(LAYOUT_EVENTS);
         want.extend(MODS_EVENTS);

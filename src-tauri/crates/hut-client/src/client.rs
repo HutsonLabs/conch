@@ -104,8 +104,10 @@ use crate::transport::{Attempt, BoxFuture, ByteStream, Connection, StatusSink, T
 /// per-project layout document (#58, src-tauri/src/remote/session.rs relays
 /// its `layout.changed`; ui/src/hostLayoutSync.js applies it). `mods` is
 /// what a pane's Claude Code mods report (hut_proto::mods). `jj` is
-/// offered only by a host with a usable jj (hut_core::vcs).
-const APP_CAPS: [&str; 10] = ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout", "mods", "jj"];
+/// offered only by a host with a usable jj (hut_core::vcs), `update` only by
+/// This Mac's own server (hut_proto::update).
+const APP_CAPS: [&str; 11] =
+    ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout", "mods", "update", "jj"];
 
 /// Default `ClientConfig::request_timeout`: how long a request may go
 /// unanswered on a live link before its caller gets a `TimedOut` (#4). The
@@ -127,7 +129,7 @@ pub const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// Commands that may rightly take longer than [`REQUEST_TIMEOUT`]: a
 /// search over a large tree, a language server's install, a copy-in of
 /// dropped files, git's network operations and hooks, a worktree checkout.
-pub const LONG_COMMANDS: [&str; 11] = [
+pub const LONG_COMMANDS: [&str; 12] = [
     "content_search",
     "fs_search",
     "lsp_install_start",
@@ -139,6 +141,8 @@ pub const LONG_COMMANDS: [&str; 11] = [
     "git_checkout",
     "create_worktree",
     "remove_worktree",
+    // Downloads the release it updates to.
+    hut_proto::update::UPDATE,
 ];
 
 /// How long a request may be outstanding before the log says so, once per

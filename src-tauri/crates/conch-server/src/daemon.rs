@@ -226,7 +226,12 @@ pub fn run(args: RunArgs) -> ExitCode {
     crate::tailnet::run_in_daemon(target.clone());
     // The opt-in direct listener (`direct`, CD10): the same sockets, behind
     // the handshake and the device-key check.
-    crate::direct::run_in_daemon(target);
+    let env = crate::paths::PathEnv::from_process();
+    let this_mac = args.pid_file == crate::paths::ServerPaths::resolve_on_host(&env, crate::link::IDENTIFIER).pid_file;
+    if this_mac && crate::agent::is_this_process() {
+        crate::update::offer();
+    }
+    crate::direct::run_in_daemon(target, this_mac);
     // `th` on this host (ctl.rs): a split's layout change goes through the
     // services, so every client is told.
     let services = shared.services.clone();

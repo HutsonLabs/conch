@@ -2,7 +2,7 @@
 // says, and that its reserved host never shows as an address.
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
-import { THIS_MAC_HOST, isThisMac, offersThisMac, thisMacConn, thisMacView } from "../src/thisMac.js";
+import { THIS_MAC_HOST, isThisMac, offersThisMac, thisMacConn, thisMacReady, thisMacView } from "../src/thisMac.js";
 import { chooseLocation, projectMenuModel, projectPickerModel, removal, selectedLocation, serverMenuEntries } from "../src/locations.js";
 import { connLabel, serverLabel, hostKey } from "../src/hostPaths.js";
 
@@ -28,6 +28,16 @@ test("Connect waits for the pasted line until This Mac is set up", () => {
   expect(thisMacView(on, "{}").connect).toBe(true);
   expect(thisMacView({ ...on, linked: true }).connect).toBe(true);
   expect(thisMacView(on).command).toBe(on.command);
+});
+
+test("one too old to update itself is set up again, not connected to", () => {
+  const old = { ...on, linked: true, outdated: true };
+  expect(thisMacReady(old)).toBe(false);
+  expect(thisMacView(old).connect).toBe(false);
+  expect(thisMacView(old).text).toContain("too old");
+  expect(thisMacReady({ ...on, linked: true })).toBe(true);
+  // Nothing asks for a Terminal window to be kept open any more.
+  for (const s of [on, old, { ...on, linked: true }]) expect(thisMacView(s).text).not.toMatch(/leave it running|keep conch-server running/i);
 });
 
 test("it reads as This Mac wherever a server is named, unless renamed", () => {

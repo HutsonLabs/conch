@@ -117,11 +117,15 @@ const MAX_RESULT_LEN: usize = MAX_FRAME_LEN - 1024;
 /// and branch names follow jj workspaces. The probe's cached answer
 /// (`vcs::jj_probed`, started with the services): the `Hello` is answered on
 /// the daemon's main loop, which must not wait on a login shell, so a client
-/// that connects within the probe's first moments isn't told.
+/// that connects within the probe's first moments isn't told. `update` is This
+/// Mac's own server's (update.rs).
 pub fn served_caps() -> Vec<String> {
     let mut caps: Vec<String> = SERVED.iter().map(|c| c.name().to_string()).collect();
     if hut_core::vcs::jj_probed() {
         caps.push(Cap::Jj.name().to_string());
+    }
+    if crate::update::offered() {
+        caps.push(Cap::Update.name().to_string());
     }
     caps
 }
@@ -135,6 +139,7 @@ pub fn check(cmd: &str) -> Result<(), RemoteError> {
     }
     let cap = match command_cap(cmd).map(|c| c.route) {
         Some(Route::Cap(cap)) if SERVED.contains(&cap) => return Ok(()),
+        Some(Route::Cap(Cap::Update)) if crate::update::offered() => return Ok(()),
         Some(Route::Cap(cap)) => cap,
         // A terminal rides the workspace's own SSH channel, never the server.
         Some(Route::SshTerminal | Route::LocalOnly) | None => {
@@ -644,6 +649,7 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         _ if cmd.starts_with("term.") => s.terms.run(cmd, a.0),
         _ if cmd.starts_with("layout.") => s.layouts.run(cmd, a.0),
         _ if cmd.starts_with("mods.") => s.mods.run(cmd, a.0),
+        hut_proto::update::UPDATE => crate::update::run(a.0),
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
         _ => agent(cmd, a),
     }

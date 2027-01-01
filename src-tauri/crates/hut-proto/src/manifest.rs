@@ -179,7 +179,7 @@ pub fn parse(json: &str) -> Result<Manifest, String> {
 }
 
 /// A SHA-256 digest as `shasum` prints it: 64 lowercase hex digits.
-fn is_sha256_hex(s: &str) -> bool {
+pub fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

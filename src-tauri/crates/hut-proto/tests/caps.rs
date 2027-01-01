@@ -316,3 +316,15 @@ fn the_mods_requests_are_routed_to_mods_and_classed() {
     assert_eq!(after_daemon_restart("mods.watch"), Unacked::Resend);
     assert_eq!(after_daemon_restart("mods.act"), Unacked::VerifyFirst);
 }
+
+// ---- `update`: This Mac's server replaces itself -------------------------------------
+
+#[test]
+fn the_update_request_is_routed_to_update_and_never_resent() {
+    use hut_proto::caps::update_requests;
+    assert_eq!(Cap::Update.name(), "update");
+    let [row] = update_requests() else { panic!("one request") };
+    assert_eq!((row.name, row.route), (hut_proto::update::UPDATE, Route::Cap(Cap::Update)));
+    assert_eq!(command_cap(row.name), Some(row));
+    assert_eq!(after_daemon_restart(row.name), Unacked::VerifyFirst);
+}

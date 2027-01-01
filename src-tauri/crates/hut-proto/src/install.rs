@@ -395,6 +395,12 @@ pub fn binary_version_cmp(binary: &Path, version: &str) -> Option<Ordering> {
     Some(theirs.cmp(&parse_version(version)?))
 }
 
+/// How two versions compare, number by number; `None` when either isn't all
+/// dot-separated numbers (a dev build).
+pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    Some(parse_version(a)?.cmp(&parse_version(b)?))
+}
+
 /// `26.9.10` → `[26, 9, 10]`; `None` unless every part is a number.
 fn parse_version(v: &str) -> Option<Vec<u64>> {
     v.split('.').map(|part| part.parse().ok()).collect()

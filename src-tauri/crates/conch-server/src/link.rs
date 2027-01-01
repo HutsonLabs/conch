@@ -16,20 +16,28 @@
 //    because another account could be listening on the port. With `--to` it
 //    goes into a file in the app's own folder instead, which no other
 //    account can write either;
-// 4. serves in the foreground, never idling out, as the daemon `IDENTIFIER`.
+// 4. on a Mac, installs and starts the LaunchAgent that serves it from now on
+//    (agent.rs), before the identity is handed over, and ends. With
+//    `--foreground`, and anywhere else, it serves here instead until it is
+//    interrupted, never idling out, as the daemon `IDENTIFIER`.
+//
+// `conch-server unlink` undoes all of it.
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use hut_proto::admission::AdmitMethod;
 use hut_proto::identity::IdentityInfo;
 use hut_proto::keys::PublicKey;
 
+use crate::agent;
 use crate::daemon::{self, RunArgs};
 use crate::devices;
-use crate::direct::Settings;
+use crate::direct::{self, Settings};
 use crate::identity;
 use crate::paths::{self, PathEnv, ServerPaths};
+use crate::service::{Os, System, Target};
 
 /// The daemon `link` serves as.
 pub const IDENTIFIER: &str = "this-mac";
@@ -65,17 +73,37 @@ pub fn hand_over(info: &IdentityInfo, to: &Path) -> std::io::Result<()> {
     std::fs::rename(&tmp, to)
 }
 
+/// Who serves the app once it is let in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serve {
+    /// The LaunchAgent, from now on.
+    Agent,
+    /// This process, until it is interrupted.
+    Here,
+    /// Nobody: only set it up.
+    Nobody,
+}
+
 /// Run `conch-server link`.
-pub fn cli(key: &str, label: &str, port: Option<u16>, run: bool, to: Option<&Path>) -> ExitCode {
+pub fn cli(key: &str, label: &str, port: Option<u16>, serve: Serve, to: Option<&Path>) -> ExitCode {
+    match run(key, label, port, serve, to) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("conch-server: link: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(key: &str, label: &str, port: Option<u16>, serve: Serve, to: Option<&Path>) -> Result<ExitCode, String> {
     let env = PathEnv::from_process();
-    let fail = |e: String| {
-        eprintln!("conch-server: link: {e}");
-        ExitCode::FAILURE
-    };
-    let info = match link(&paths::data_dir(&env), key, label, port) {
-        Ok(info) => info,
-        Err(e) => return fail(e),
-    };
+    // Before anything changes.
+    let account = if serve == Serve::Agent { Some(agent::account(&env.home)?) } else { None };
+    let info = link(&paths::data_dir(&env), key, label, port)?;
+    let paths = ServerPaths::resolve_on_host(&env, IDENTIFIER);
+    if let Some(account) = account {
+        start_agent(&env, account, paths.clone())?;
+    }
     println!("{}", info.to_json());
     let handed = match to.map(|to| hand_over(&info, to)) {
         Some(Ok(())) => true,
@@ -85,23 +113,81 @@ pub fn cli(key: &str, label: &str, port: Option<u16>, run: bool, to: Option<&Pat
         }
         None => false,
     };
-    if !run {
-        return ExitCode::SUCCESS;
-    }
-    let paths = ServerPaths::resolve_on_host(&env, IDENTIFIER);
-    if let Err(e) = paths.prepare() {
-        return fail(format!("preparing {}: {e}", paths.state_dir.display()));
-    }
     let next = if handed { "Conch connects by itself now." } else { "Paste the line above into Conch." };
-    eprintln!("{next} This Mac is available while this runs; press Control-C to stop.");
-    daemon::run(RunArgs {
-        log_file: paths.log_file,
-        pid_file: paths.pid_file,
-        stdin_socket: paths.stdin_socket,
-        stdout_socket: paths.stdout_socket,
-        stderr_socket: paths.stderr_socket,
-        service: true,
-    })
+    match serve {
+        Serve::Nobody => Ok(ExitCode::SUCCESS),
+        Serve::Agent => {
+            eprintln!("This Mac is set up. {next} You can close this window.");
+            Ok(ExitCode::SUCCESS)
+        }
+        Serve::Here => {
+            paths.prepare().map_err(|e| format!("preparing {}: {e}", paths.state_dir.display()))?;
+            eprintln!("{next} This Mac is available while this runs; press Control-C to stop.");
+            Ok(daemon::run(RunArgs {
+                log_file: paths.log_file,
+                pid_file: paths.pid_file,
+                stdin_socket: paths.stdin_socket,
+                stdout_socket: paths.stdout_socket,
+                stderr_socket: paths.stderr_socket,
+                service: true,
+            }))
+        }
+    }
+}
+
+/// How often the agent's install looks whether launchd and the server are done.
+const PACE: Duration = Duration::from_millis(200);
+
+/// This binary as This Mac's LaunchAgent, running.
+fn start_agent(env: &PathEnv, target: Target, paths: ServerPaths) -> Result<(), String> {
+    let setting = Settings::load(&paths::data_dir(env));
+    let me = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let spec = agent::spec(target, paths, std::env::var("LANG").ok());
+    agent::place(&me, &spec.exe).map_err(|e| format!("installing {}: {e}", spec.exe.display()))?;
+    let host = agent::Host {
+        runner: &System,
+        port_free: &|| direct::port_free(&setting),
+        answers: &|| direct::answers(setting.port),
+        pace: PACE,
+    };
+    host.start(&spec, setting.port)
+}
+
+/// Undo [`link`] in `data`: the loopback listener off (one on for every
+/// interface isn't `link`'s), and the app's key no longer admitted.
+pub fn unlink(data: &Path) -> Result<(), String> {
+    let setting = Settings::load(data);
+    if setting.on && setting.loopback {
+        Settings { on: false, loopback: false, ..setting }.save(data).map_err(|e| format!("turning the listener off: {e}"))?;
+    }
+    let devices = devices::list(data).map_err(|e| format!("reading the admitted devices: {e}"))?;
+    for app in devices.iter().filter(|d| d.label == DEFAULT_LABEL) {
+        devices::revoke(data, &app.key.fingerprint()).map_err(|e| format!("removing the app's key: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Run `conch-server unlink`.
+pub fn unlink_cli() -> ExitCode {
+    let env = PathEnv::from_process();
+    let mac = Os::current() == Some(Os::MacOs);
+    let account = if mac { agent::account(&env.home).map(Some) } else { Ok(None) };
+    let undone = account.and_then(|target| {
+        unlink(&paths::data_dir(&env))?;
+        let Some(target) = target else { return Ok(()) };
+        let host = agent::Host { runner: &System, port_free: &|| Ok(()), answers: &|| false, pace: PACE };
+        host.remove(&target.account.home, target.account.uid, &ServerPaths::resolve_on_host(&env, IDENTIFIER))
+    });
+    match undone {
+        Ok(()) => {
+            eprintln!("Conch can't use This Mac any more. Shells that were running still are; `conch-server holders` lists them.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("conch-server: unlink: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +244,22 @@ mod tests {
         assert!(link(dir.path(), "nope", DEFAULT_LABEL, None).is_err());
         assert_eq!(Settings::load(dir.path()), Settings::default());
         assert!(devices::list(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unlink_shuts_the_app_out_and_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        link(dir.path(), &key(7), DEFAULT_LABEL, None).unwrap();
+        devices::add(dir.path(), key(8).parse().unwrap(), AdmitMethod::Key, "iPhone", 1).unwrap();
+        unlink(dir.path()).unwrap();
+        assert!(!Settings::load(dir.path()).on);
+        let left: Vec<String> = devices::list(dir.path()).unwrap().into_iter().map(|d| d.label).collect();
+        assert_eq!(left, ["iPhone"]);
+        unlink(dir.path()).unwrap();
+
+        let on = Settings { on: true, loopback: false, port: 9200 };
+        on.save(dir.path()).unwrap();
+        unlink(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()), on);
     }
 }

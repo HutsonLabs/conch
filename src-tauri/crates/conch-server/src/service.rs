@@ -189,15 +189,33 @@ fn xml(s: &str) -> String {
 }
 
 /// The LaunchDaemon plist. `UserName` makes launchd run the daemon as the
-/// account, from boot; `AbandonProcessGroup` keeps the holders alive when the
-/// daemon is stopped or restarted.
+/// account, from boot.
 pub fn launchd_plist(spec: &Spec) -> String {
+    plist(&Job { label: LABEL, user: Some(&spec.target.account.name), always: false, interactive: false }, spec)
+}
+
+/// What sets one launchd job apart from another.
+pub(crate) struct Job<'a> {
+    pub label: &'a str,
+    /// The account a LaunchDaemon runs as; a LaunchAgent is its account's.
+    pub user: Option<&'a str>,
+    /// Start it again however it ended, not only after a failure.
+    pub always: bool,
+    /// Without launchd's limits on a background job's CPU and disk.
+    pub interactive: bool,
+}
+
+/// A launchd plist that runs `spec`'s daemon. `AbandonProcessGroup` keeps the
+/// holders alive when the daemon is stopped or restarted.
+pub(crate) fn plist(job: &Job, spec: &Spec) -> String {
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n");
     out.push_str("<plist version=\"1.0\">\n<dict>\n");
-    out.push_str(&format!("  <key>Label</key>\n  <string>{}</string>\n", xml(LABEL)));
-    out.push_str(&format!("  <key>UserName</key>\n  <string>{}</string>\n", xml(&spec.target.account.name)));
+    out.push_str(&format!("  <key>Label</key>\n  <string>{}</string>\n", xml(job.label)));
+    if let Some(user) = job.user {
+        out.push_str(&format!("  <key>UserName</key>\n  <string>{}</string>\n", xml(user)));
+    }
     out.push_str(&format!("  <key>WorkingDirectory</key>\n  <string>{}</string>\n", xml(&spec.target.account.home.display().to_string())));
     out.push_str("  <key>ProgramArguments</key>\n  <array>\n");
     for a in spec.exec_argv() {
@@ -210,7 +228,14 @@ pub fn launchd_plist(spec: &Spec) -> String {
     }
     out.push_str("  </dict>\n");
     out.push_str("  <key>RunAtLoad</key>\n  <true/>\n");
-    out.push_str("  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n");
+    out.push_str(if job.always {
+        "  <key>KeepAlive</key>\n  <true/>\n"
+    } else {
+        "  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n"
+    });
+    if job.interactive {
+        out.push_str("  <key>ProcessType</key>\n  <string>Interactive</string>\n");
+    }
     out.push_str("  <key>AbandonProcessGroup</key>\n  <true/>\n");
     out.push_str("</dict>\n</plist>\n");
     out

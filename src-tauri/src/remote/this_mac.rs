@@ -1,8 +1,10 @@
 // This Mac: the machine the app itself runs on, when the app is the sandboxed
 // touch build (the iPad app on an Apple silicon Mac, as TestFlight installs
 // it). The sandbox can't run a shell with the person's own file access, so a
-// conch-server outside it does, started by the person with `conch-server link
-// <this app's key>`, and the app reaches it over the direct link: TLS 1.3 with
+// conch-server outside it does, installed by a command the person runs once
+// (`command`: this release's server, checked against the manifest, then its
+// `link <this app's key>`, which leaves it running as a LaunchAgent), and the
+// app reaches it over the direct link: TLS 1.3 with
 // X25519MLKEM768 only, on loopback (hut_client::direct, conch-server's
 // `direct` and `link`).
 //
@@ -19,6 +21,12 @@
 // - a pane whose session drops waits for it ([`Parked`]) instead of moving to
 //   an SSH channel, and goes on from the byte it had got to.
 //
+// Its version. The server speaks to any app of its protocol version, so one
+// older than the app still connects, and is asked once to replace itself with
+// the app's release (`server.update`, hut_proto::update). One that can't, or
+// whose protocol this app doesn't speak, is `outdated`: the setup sheet says so
+// and shows the command, which installs this release's.
+//
 // What is kept (`this-mac.json` in the app's config dir) is where the server
 // is and the certificate it must present, which the person pasted from the
 // command's output. Neither is secret. The app's key stays in the Keychain
@@ -32,12 +40,17 @@ use std::time::Duration;
 use hut_client::direct::{DeviceKey, DirectError, DirectTransport, ServerPin};
 use hut_client::transport::BoxFuture;
 use hut_client::{Attempt, Connection, Outcome, RemoteClient, RequestError, StatusSink, Transport};
+use hut_proto::caps::Cap;
+use hut_proto::hello::{Hello, Negotiated, PROTO_VERSION};
 use hut_proto::identity::IdentityInfo;
+use hut_proto::install::{asset_url, binary_name, compare_versions, Target, SERVER_DIR};
+use hut_proto::manifest::{self, Manifest};
 use hut_proto::term as proto;
-use hut_proto::{Kind, Remedy, RemoteError, Stage};
+use hut_proto::update;
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 use serde_json::{json, Value};
 
-use super::session::Sessions;
+use super::session::{Emit, Sessions};
 use super::term::{Channel, ChannelOut, Channels};
 use crate::panes::{HeldPane, RemoteAttach, RemotePane};
 use crate::shells::{check_project, check_session};
@@ -81,6 +94,19 @@ fn not_linked() -> RemoteError {
 pub struct ThisMac {
     path: Option<PathBuf>,
     info: Mutex<Option<IdentityInfo>>,
+    version: Mutex<Version>,
+}
+
+/// What this run of the app knows of the server's version.
+#[derive(Default)]
+struct Version {
+    /// The build of a server that has to be installed again by hand.
+    outdated: Option<String>,
+    /// The sheet was asked for because of it.
+    announced: bool,
+    /// The older build asked to update itself, and whether what came of it
+    /// has been said. Each is asked once a run.
+    asked: Option<(String, bool)>,
 }
 
 impl ThisMac {
@@ -88,7 +114,7 @@ impl ThisMac {
     /// there on every change.
     pub fn load(path: PathBuf) -> Self {
         let info = std::fs::read_to_string(&path).ok().and_then(|t| identity(&t).ok());
-        Self { path: Some(path), info: Mutex::new(info) }
+        Self { path: Some(path), info: Mutex::new(info), version: Mutex::default() }
     }
 
     pub fn get(&self) -> Option<IdentityInfo> {
@@ -125,6 +151,26 @@ impl ThisMac {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<IdentityInfo>> {
         self.info.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn version(&self) -> std::sync::MutexGuard<'_, Version> {
+        self.version.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether its server has to be installed again with the command.
+    fn outdated(&self) -> bool {
+        self.version().outdated.is_some()
+    }
+
+    /// The command was run: whatever was known of the server before is gone.
+    fn renewed(&self) {
+        *self.version() = Version::default();
+    }
+
+    /// Whether the window should open the sheet for it now: once a run.
+    fn announce(&self) -> bool {
+        let mut v = self.version();
+        v.outdated.is_some() && !std::mem::replace(&mut v.announced, true)
     }
 }
 
@@ -188,9 +234,152 @@ impl Transport for ThisMacTransport {
             // The Keychain may wait on the person.
             let key = tokio::task::spawn_blocking(move || key()).await.map_err(|e| e.to_string()).and_then(|k| k);
             let link = key.and_then(|key| link(&info, &key)).map_err(|why| not_linked().with_detail(why))?;
-            link.connect_attempt(attempt, status).await
+            if attempt.replace {
+                // Refused there, and said why.
+                return link.connect_attempt(attempt, status).await;
+            }
+            status.set(ConnectStatus::Connecting);
+            let (stream, hello) = link.connect_hello().await.map_err(DirectError::remote)?;
+            self.record.speaks(&hello)?;
+            link.open(stream, attempt, status).await
         })
     }
+}
+
+// --- Its version -----------------------------------------------------------------
+
+/// Told to the window: `{state: "setup"}`, the server has to be installed
+/// again (the sheet), or `{state: "failed", error}`, it couldn't update itself.
+pub const UPDATE_EVENT: &str = "this-mac://update";
+
+impl ThisMac {
+    /// Whether this app can hold a session with the server that said `hello`.
+    /// Its protocol version has to be ours (`hello::negotiate`); another
+    /// can't even be asked to update, so an older one is outdated.
+    fn speaks(&self, hello: &Hello) -> Result<(), RemoteError> {
+        if hello.proto == PROTO_VERSION {
+            return Ok(());
+        }
+        let why = if hello.proto < PROTO_VERSION {
+            self.version().outdated = Some(hello.build.clone());
+            "is too old for this Conch. Set This Mac up again with the command in its setup"
+        } else {
+            "is newer than this Conch. Update Conch"
+        };
+        Err(RemoteError::new(Stage::Handshake, Kind::Fixable, Remedy::Retry)
+            .with_detail(format!("conch-server {} on this Mac {why}.", hello.build)))
+    }
+}
+
+/// What to do about the server just connected to.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// It is this app's version, or newer, or not a release: leave it.
+    Keep,
+    /// Ask it to update itself.
+    Ask(update::Request),
+    /// It is older and can't.
+    SetUp,
+}
+
+fn next(server: &Negotiated, release: Option<&Manifest>) -> Next {
+    // An app that is no release has nothing to offer in its place.
+    let Some(request) = release.and_then(update::Request::for_mac) else { return Next::Keep };
+    match compare_versions(&server.server_build, &request.version) {
+        Some(std::cmp::Ordering::Less) if server.caps.iter().any(|c| c == Cap::Update.name()) => Next::Ask(request),
+        Some(std::cmp::Ordering::Less) => Next::SetUp,
+        _ => Next::Keep,
+    }
+}
+
+/// The release whose server goes with this app: none for a debug build, whose
+/// server is the one built beside it.
+fn release() -> Option<&'static Manifest> {
+    let m = manifest::embedded();
+    (!cfg!(debug_assertions) && m.version == env!("CARGO_PKG_VERSION")).then_some(m)
+}
+
+/// This Mac's session's emit (remote::session), watched: a server older than
+/// the app is asked to update itself once the session is up.
+pub(crate) fn watch(record: Arc<ThisMac>, client: &Arc<RemoteClient>, emit: Emit) -> Emit {
+    watch_for(release(), record, client, emit)
+}
+
+fn watch_for(release: Option<&'static Manifest>, record: Arc<ThisMac>, client: &Arc<RemoteClient>, emit: Emit) -> Emit {
+    let client = Arc::downgrade(client);
+    // The state can be told from any thread.
+    let runtime = tokio::runtime::Handle::current();
+    Arc::new(move |name: &str, payload: Value| {
+        let state = (name == "remote://state").then(|| payload["state"].as_str().unwrap_or_default().to_string());
+        emit(name, payload);
+        match state.as_deref() {
+            Some("connected") => {
+                let Some(client) = client.upgrade() else { return };
+                let (record, emit) = (record.clone(), emit.clone());
+                runtime.spawn(async move {
+                    let Some(server) = client.negotiated() else { return };
+                    let ask = |args| async {
+                        match client.request(update::UPDATE, args).await {
+                            // It restarts now; the next connect says which version came back.
+                            Ok(_) | Err(RequestError::Disconnected { .. }) => Ok(()),
+                            Err(RequestError::Remote { message }) => Err(message),
+                            Err(RequestError::TimedOut { error }) => Err(error.detail),
+                        }
+                    };
+                    keep_current(release, &record, &server, &emit, ask).await
+                });
+            }
+            Some("disconnected") if record.announce() => emit(UPDATE_EVENT, json!({ "state": "setup" })),
+            _ => {}
+        }
+    })
+}
+
+/// Connected to `server`: have it replaced if it is older than `release`, by
+/// itself (`ask` sends the request) or with the sheet.
+async fn keep_current<F>(release: Option<&Manifest>, record: &ThisMac, server: &Negotiated, emit: &Emit, ask: impl FnOnce(Value) -> F)
+where
+    F: std::future::Future<Output = Result<(), String>>,
+{
+    let failed = |error: String| {
+        tracing::warn!(server = %server.server_build, "this mac: conch-server wasn't updated: {error}");
+        emit(UPDATE_EVENT, json!({ "state": "failed", "error": error }));
+    };
+    let request = match next(server, release) {
+        Next::Keep => {
+            record.version().outdated = None;
+            return;
+        }
+        Next::SetUp => {
+            record.version().outdated = Some(server.server_build.clone());
+            if record.announce() {
+                emit(UPDATE_EVENT, json!({ "state": "setup" }));
+            }
+            return;
+        }
+        Next::Ask(request) => request,
+    };
+    {
+        let mut v = record.version();
+        match &mut v.asked {
+            // Asked before, and here it is again as it was.
+            Some((build, said)) if *build == server.server_build => {
+                if !std::mem::replace(said, true) {
+                    drop(v);
+                    failed(format!("conch-server is still version {}", server.server_build));
+                }
+                return;
+            }
+            asked => *asked = Some((server.server_build.clone(), false)),
+        }
+    }
+    tracing::info!(server = %server.server_build, to = %request.version, "this mac: asking conch-server to update itself");
+    let Ok(args) = serde_json::to_value(&request) else { return };
+    let Err(error) = ask(args).await else { return };
+    if let Some((_, said)) = &mut record.version().asked {
+        *said = true;
+    }
+    failed(error);
 }
 
 // --- Its panes, over the session -------------------------------------------------
@@ -334,12 +523,58 @@ pub(crate) fn available() -> bool {
     false
 }
 
-/// What to run on the Mac: this app's public key, and where to leave the
-/// answer (single-quoted for the shell).
-fn command(public: &str, to: Option<&std::path::Path>) -> String {
-    match to {
-        Some(to) => format!("conch-server link {public} --to '{}'", to.display().to_string().replace('\'', "'\\''")),
-        None => format!("conch-server link {public}"),
+/// Single-quoted for a shell.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Installs the server and runs its `link` with this script's own arguments.
+/// Run by `/bin/sh -c`, whatever shell it was pasted into, so neither that
+/// shell's syntax, its aliases nor an `exit` there matter. Nothing runs, or is
+/// left under the server's name, before its SHA-256 is the manifest's. It may
+/// hold no single quote.
+const INSTALL: &str = r#"PATH=/usr/bin:/bin:/usr/sbin:/sbin; d="$HOME/@DIR@"; b="$d/@BINARY@"; t="$b-download"; \
+has() { [ "$(shasum -a 256 <"$1" 2>/dev/null | cut -c1-64)" = "$2" ]; }; \
+die() { rm -f "$t" "$t.gz"; echo "Conch: $1" >&2; exit 1; }; \
+[ "$(uname -sm)" = "Darwin arm64" ] || die "This Mac needs Apple silicon."; \
+if ! [ -f "$b" ] || ! has "$b" @BINARY_SHA@; then \
+echo "Downloading conch-server @VERSION@..."; \
+mkdir -p "$d" && curl -fL "@URL@" -o "$t.gz" || die "The download failed."; \
+has "$t.gz" @GZ_SHA@ || die "The download is not the release this app knows, so it was not run."; \
+gunzip -f "$t.gz" && has "$t" @BINARY_SHA@ || die "The download is damaged, so it was not run."; \
+chmod 755 "$t" && mv -f "$t" "$b" || die "Could not install $b."; fi; \
+exec "$b" link "$@""#;
+
+/// [`INSTALL`] for `release`'s Mac asset at `url`, on one line.
+fn install_script(release: &Manifest, url: &str) -> Option<String> {
+    let asset = release.asset(Target::Aarch64Darwin)?;
+    let script = INSTALL
+        .replace(" \\\n", " ")
+        .replace("@DIR@", SERVER_DIR)
+        .replace("@BINARY@", &binary_name(release.channel, &release.version))
+        .replace("@VERSION@", &release.version)
+        .replace("@URL@", url)
+        .replace("@GZ_SHA@", &asset.sha256)
+        .replace("@BINARY_SHA@", &asset.binary_sha256);
+    Some(script)
+}
+
+/// What to run on the Mac: install `release`'s server if it isn't there, and
+/// let this app's public key in, with where to leave the answer. A build that
+/// is no release has no server to download: then it is the one on the `PATH`.
+fn command(release: Option<&Manifest>, public: &str, to: Option<&std::path::Path>) -> String {
+    let mut args = quoted(public);
+    if let Some(to) = to {
+        args += &format!(" --to {}", quoted(&to.display().to_string()));
+    }
+    let script = release.and_then(|r| {
+        let asset = r.asset(Target::Aarch64Darwin)?;
+        install_script(r, &asset_url(&r.version, &asset.name))
+    });
+    match script {
+        // The word after the script is its `$0`.
+        Some(script) => format!("/bin/sh -c {} conch {args}", quoted(&script)),
+        None => format!("conch-server link {args}"),
     }
 }
 
@@ -361,8 +596,10 @@ async fn answers(link: &DirectTransport) -> Result<(), DirectError> {
 /// `this_mac {identity?, forget?}`: with `identity` (what `conch-server link`
 /// printed), check that the server answers and keep it; with `forget`, drop
 /// it. With neither, an identity the command handed over is taken up the same
-/// way, once its server answers. Answers `{available, linked, host, command}`; `command` (what to run
-/// on the Mac, this app's public key in it) only where it is available.
+/// way, once its server answers, and that answer says `taken`. Answers
+/// `{available, linked, outdated, taken, host, command}`; `command` (what to
+/// run on the Mac, this app's public key in it) only where it is available.
+/// `outdated`: linked, but to a server the command has to replace.
 #[tauri::command]
 pub async fn this_mac(
     sessions: tauri::State<'_, Sessions>,
@@ -378,15 +615,17 @@ pub async fn this_mac(
         .map_err(|e| e.to_string())?
         .inspect_err(|e| tracing::warn!("this mac: {e}"))?;
     let handed = record.handed();
+    let mut taken = false;
     if let Some(pasted) = identity {
         let info = self::identity(&pasted)?;
         let key = tokio::task::spawn_blocking(crate::device_key::link_key).await.map_err(|e| e.to_string())??;
         answers(&link(&info, &key)?).await.map_err(|e| match e {
-            DirectError::Unreachable => "Nothing answered. Is the command still running in Terminal?".to_string(),
+            DirectError::Unreachable => "Nothing answered. Run the command again in Terminal, and see what it says.".to_string(),
             DirectError::NotAllowed => "That conch-server doesn't know this app. Copy the command again and run it.".to_string(),
             e => e.to_string(),
         })?;
         record.set(Some(info))?;
+        record.renewed();
         tracing::info!("this mac: linked");
     } else if forget == Some(true) {
         record.set(None)?;
@@ -397,18 +636,22 @@ pub async fn this_mac(
             // Not answering yet: the file stays for the next time this is asked.
             if DirectTransport::connect(&link(&info, &key)?).await.is_ok() {
                 record.set(Some(info))?;
+                record.renewed();
+                taken = true;
                 let _ = std::fs::remove_file(file);
                 tracing::info!("this mac: linked");
             }
         }
     }
-    let command = command(&public.to_string(), handed.as_deref());
+    let command = command(release(), &public.to_string(), handed.as_deref());
     if let Some(file) = &handed {
         let _ = std::fs::write(file.with_file_name(COMMAND), format!("{command}\n"));
     }
     Ok(json!({
         "available": true,
         "linked": record.get().is_some(),
+        "outdated": record.outdated(),
+        "taken": taken,
         "host": HOST,
         "command": command,
     }))
@@ -453,17 +696,171 @@ mod tests {
     }
 
     #[test]
-    fn the_command_says_where_to_leave_the_answer() {
-        assert_eq!(command("ed25519:AA", None), "conch-server link ed25519:AA");
+    fn a_debug_builds_command_runs_the_server_on_the_path() {
+        assert_eq!(release(), None);
+        assert_eq!(command(None, "ed25519:AA", None), "conch-server link 'ed25519:AA'");
         let to = std::path::Path::new("/Users/me/Application Support/it's/this-mac-link.json");
         assert_eq!(
-            command("ed25519:AA", Some(to)),
-            r"conch-server link ed25519:AA --to '/Users/me/Application Support/it'\''s/this-mac-link.json'"
+            command(None, "ed25519:AA", Some(to)),
+            r"conch-server link 'ed25519:AA' --to '/Users/me/Application Support/it'\''s/this-mac-link.json'"
         );
         let dir = tempfile::tempdir().unwrap();
         let record = ThisMac::load(dir.path().join("conf").join(FILE));
         assert_eq!(record.handed().unwrap(), dir.path().join("conf").join(HANDED));
         assert!(dir.path().join("conf").is_dir());
+    }
+
+    #[test]
+    fn a_releases_command_is_one_line_that_pins_both_hashes() {
+        let m = manifest::embedded();
+        let asset = m.asset(Target::Aarch64Darwin).unwrap();
+        let line = command(Some(m), "ed25519:AA", None);
+        assert!(!line.contains('\n'), "{line}");
+        assert_eq!(line.matches('@').count(), 1, "only the script's own $@: {line}");
+        for part in [&asset_url(&m.version, &asset.name), &asset.sha256, &asset.binary_sha256] {
+            assert!(line.contains(part.as_str()), "{part}: {line}");
+        }
+        assert!(line.ends_with(r#"exec "$b" link "$@"' conch 'ed25519:AA'"#), "{line}");
+        // The script is quoted as it is: no quote in it to close that.
+        assert!(!INSTALL.contains('\''));
+    }
+
+    /// The command as pasted into each shell, with a release made here: a
+    /// "server" that says what it was run with.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn the_command_installs_only_the_release_it_knows_in_any_shell() {
+        use sha2::Digest;
+        let sha = |b: &[u8]| sha2::Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let dir = tempfile::tempdir().unwrap();
+        let server = dir.path().join("server");
+        std::fs::write(&server, "#!/bin/sh\nprintf '<%s>' \"$@\"\n").unwrap();
+        let gz = std::process::Command::new("gzip").args(["-n", "-c"]).arg(&server).output().unwrap().stdout;
+        let asset = dir.path().join("asset.gz");
+        std::fs::write(&asset, &gz).unwrap();
+        let mut m = manifest::embedded().clone();
+        let mac = m.assets.iter_mut().find(|a| a.target == Target::Aarch64Darwin).unwrap();
+        (mac.sha256, mac.binary_sha256) = (sha(&gz), sha(&std::fs::read(&server).unwrap()));
+        let url = format!("file://{}", asset.display());
+        let line = |m: &Manifest| format!("/bin/sh -c {} conch 'ed25519:AA' --to {}", quoted(&install_script(m, &url).unwrap()), quoted("/a b/it's"));
+
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+            let home = tempfile::tempdir().unwrap();
+            // Typed at the prompt: aliases on, and the shell there afterwards.
+            let paste = |line: &str| {
+                let out = std::process::Command::new(shell)
+                    .arg("-c")
+                    .arg(format!("alias curl=false mv=false\n{line}\necho \"[$?]\""))
+                    .env("HOME", home.path())
+                    .output()
+                    .unwrap();
+                (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+            };
+            let bin = home.path().join(SERVER_DIR).join(binary_name(m.channel, &m.version));
+
+            let mut other = m.clone();
+            other.assets.iter_mut().for_each(|a| a.sha256 = "0".repeat(64));
+            let (out, err) = paste(&line(&other));
+            assert!(out.ends_with("[1]\n") && !out.contains("<link>"), "{shell}: {out}");
+            assert!(err.contains("not the release this app knows"), "{shell}: {err}");
+            let mut other = m.clone();
+            other.assets.iter_mut().for_each(|a| a.binary_sha256 = "0".repeat(64));
+            let (out, err) = paste(&line(&other));
+            assert!(out.ends_with("[1]\n") && err.contains("damaged"), "{shell}: {out}{err}");
+            assert_eq!(std::fs::read_dir(bin.parent().unwrap()).unwrap().count(), 0, "{shell}: nothing is left");
+
+            let ran = "<link><ed25519:AA><--to></a b/it's>[0]\n";
+            let (out, err) = paste(&line(&m));
+            assert!(out.contains("Downloading") && out.ends_with(ran), "{shell}: {out}{err}");
+            // There already: not downloaded again, unless it was tampered with.
+            assert_eq!(paste(&line(&m)).0, ran, "{shell}");
+            std::fs::write(&bin, "#!/bin/sh\necho bad\n").unwrap();
+            let (out, _) = paste(&line(&m));
+            assert!(out.contains("Downloading") && out.ends_with(ran), "{shell}: {out}");
+        }
+    }
+
+    fn server_at(build: &str, caps: &[&str]) -> Negotiated {
+        Negotiated { caps: caps.iter().map(|c| c.to_string()).collect(), server_build: build.into() }
+    }
+
+    fn told() -> (Emit, Arc<Mutex<Vec<Value>>>) {
+        let log: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let to = log.clone();
+        (Arc::new(move |name: &str, payload: Value| {
+            if name == UPDATE_EVENT {
+                to.lock().unwrap().push(payload);
+            }
+        }), log)
+    }
+
+    #[test]
+    fn only_a_server_older_than_the_app_is_replaced() {
+        let m = Some(manifest::embedded());
+        let version = &manifest::embedded().version;
+        assert_eq!(next(&server_at(version, &["update"]), m), Next::Keep);
+        assert_eq!(next(&server_at("999999.1.1", &["update"]), m), Next::Keep);
+        assert_eq!(next(&server_at("0.1.0-dev", &["update"]), m), Next::Keep);
+        assert_eq!(next(&server_at("1.1.1", &["update"]), None), Next::Keep);
+        assert_eq!(next(&server_at("1.1.1", &["fs"]), m), Next::SetUp);
+        assert!(matches!(next(&server_at("1.1.1", &["update"]), m), Next::Ask(r) if r.version == *version));
+    }
+
+    #[tokio::test]
+    async fn an_older_server_is_asked_to_update_once_and_what_fails_is_said_once() {
+        let m = Some(manifest::embedded());
+        let old = server_at("1.1.1", &["update"]);
+        let asked = RefCell::new(0);
+        let (emit, log) = told();
+
+        // It refuses: said, and not asked again however often it reconnects.
+        let record = ThisMac::default();
+        for _ in 0..3 {
+            let ask = |_| async { *asked.borrow_mut() += 1; Err("no network".to_string()) };
+            keep_current(m, &record, &old, &emit, ask).await;
+        }
+        assert_eq!(*asked.borrow(), 1);
+        assert_eq!(*log.lock().unwrap(), [json!({ "state": "failed", "error": "no network" })]);
+        assert!(!record.outdated());
+
+        // It said yes but comes back as it was: said, once.
+        log.lock().unwrap().clear();
+        let record = ThisMac::default();
+        for _ in 0..3 {
+            let ask = |_| async { *asked.borrow_mut() += 1; Ok(()) };
+            keep_current(m, &record, &old, &emit, ask).await;
+        }
+        assert_eq!(*asked.borrow(), 2);
+        assert_eq!(log.lock().unwrap().len(), 1);
+        assert!(log.lock().unwrap()[0]["error"].as_str().unwrap().contains("still version 1.1.1"));
+    }
+
+    #[tokio::test]
+    async fn one_that_cannot_update_itself_asks_for_the_setup_sheet_once() {
+        let m = Some(manifest::embedded());
+        let (emit, log) = told();
+        let record = ThisMac::default();
+        for _ in 0..2 {
+            keep_current(m, &record, &server_at("1.1.1", &["fs"]), &emit, |_| async { panic!("asked") }).await;
+        }
+        assert!(record.outdated());
+        assert_eq!(*log.lock().unwrap(), [json!({ "state": "setup" })]);
+        keep_current(m, &record, &server_at(&manifest::embedded().version, &["update"]), &emit, |_| async { panic!("asked") }).await;
+        assert!(!record.outdated());
+    }
+
+    #[test]
+    fn a_server_of_another_protocol_version_is_told_apart_by_age() {
+        let hello = |proto| Hello { proto, build: "1.1.1".into(), ..Default::default() };
+        let record = ThisMac::default();
+        assert!(record.speaks(&hello(PROTO_VERSION)).is_ok());
+        let newer = record.speaks(&hello(PROTO_VERSION + 1)).unwrap_err();
+        assert!(newer.detail.contains("Update Conch") && !record.outdated() && !record.announce());
+        let older = record.speaks(&hello(PROTO_VERSION - 1)).unwrap_err();
+        assert!(older.detail.contains("too old") && record.outdated());
+        assert!(record.announce() && !record.announce());
+        record.renewed();
+        assert!(!record.outdated());
     }
 
     #[test]
@@ -586,7 +983,7 @@ mod tests {
         let public = PublicKey::new(Algorithm::Ed25519, key.public_key().to_vec()).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut child = std::process::Command::new(crate::remote::session::tests::server_bin())
-            .args(["link", &public.to_string(), "--port", &port.to_string()])
+            .args(["link", &public.to_string(), "--foreground", "--port", &port.to_string()])
             .env("HOME", home.path())
             .env("SHELL", "/bin/sh")
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")

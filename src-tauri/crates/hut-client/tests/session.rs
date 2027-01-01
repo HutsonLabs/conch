@@ -50,7 +50,7 @@ fn client(host: &FakeHost, caps: &[&str]) -> (Arc<RemoteClient>, Events) {
 #[test]
 fn the_apps_hello_asks_for_every_served_cap_and_no_pty() {
     let caps = hut_client::ClientConfig::new("ws").hello.caps;
-    assert_eq!(caps, ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout", "mods", "jj"]);
+    assert_eq!(caps, ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout", "mods", "update", "jj"]);
 }
 
 #[tokio::test(start_paused = true)]
