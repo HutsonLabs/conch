@@ -2,7 +2,7 @@ import { invoke, listen, forThisWindow, inApp, ownLabel } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
-import { activeConn, allAnchors, anchorsSnapshot, initAnchors, localLabel, onAnchorChange, placeLabel, setThisMacReady } from "./anchors.js";
+import { activeConn, allAnchors, anchorsSnapshot, initAnchors, localLabel, onAnchorChange, placeLabel } from "./anchors.js";
 import {
   initTerminals,
   setAnchor as setTerminalAnchor,
@@ -44,8 +44,6 @@ import {
   focusPanelToward,
 } from "./panels.js";
 import { initStartScreen, focusStartScreen } from "./startScreen.js";
-import { ensureThisMac, thisMacLinked, thisMacStatus } from "./thisMacSheet.js";
-import { thisMacHome } from "./thisMac.js";
 import { welcomeDue } from "./startScreenModel.js";
 import { initTermA11y } from "./termA11y.js";
 import { initAgentAnnounce } from "./agentAnnounce.js";
@@ -108,7 +106,7 @@ import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
 import { initSessionsPanel } from "./shellSessionsUi.js";
 import { initTerminalSearch } from "./termSearchUi.js";
-import { isCompact, isMobile, isPhone, isIpad, onMac, hasLocalMachine, hasDesktopShell } from "./platform.js";
+import { isCompact, isMobile, isPhone, isIpad, hasLocalMachine, hasDesktopShell } from "./platform.js";
 import { initHangWatch } from "./hangWatch.js";
 import { initAutoFetch } from "./autoFetchUi.js";
 import { initAutoLand } from "./autoLandUi.js";
@@ -338,23 +336,6 @@ function panelTabAction(kind, arg) {
   else if (kind === "select") selectFocusedTab(arg);
 }
 
-const newAgentTab = () => import("./agentTab.js").then((m) => m.newAgentTab());
-
-/// Do what needs a shell where you stand. In the iPad app on a Mac, standing
-/// on a This Mac that isn't set up, that is asked for first.
-async function whenShells(run) {
-  if (onMac && !activeConn()) {
-    if (!(await ensureThisMac())) return;
-    await macTerminals; // its terminals are back, so no second first tab
-  }
-  return run();
-}
-let macTerminals = null;
-
-/// How long launch waits for the backend to say whether This Mac is set up.
-/// Late, the window opens as if it weren't, and catches up.
-const THIS_MAC_WAIT_MS = 1500;
-
 /// ⌘R — restart whatever the caret is in. The file sidebar isn't one of the
 /// panes but is a surface that goes stale (most of all on a remote workspace,
 /// where nothing watches it), so it gets the key when focus is inside it.
@@ -474,9 +455,7 @@ function followWorkspacePanels(anchor) {
     // A new install's first launch: the start screen's welcome (what a
     // project is, and the ways in) in place of a bare terminal, launch after
     // launch until there is a project or the terminal is asked for.
-    // On a Mac, the iPad app also shows it while This Mac isn't set up: there
-    // is no shell to show before that.
-    if ((first && (!isMobile || onMac) && welcomeDue(getUiState(), allAnchors().length)) || (onMac && !thisMacLinked())) {
+    if (first && !isMobile && welcomeDue(getUiState(), allAnchors().length)) {
       welcoming = true;
       for (const p of PANELS) paintPanel(p, false);
       applyLayout();
@@ -536,7 +515,7 @@ const sidebarStartsOpen = () => isPhone || (!!getSetting("sidebarPinned") && !is
 /// Restore the persisted panel layout. The file explorer is exempt: it opens
 /// as the sidebar pin says, not as it was left in this workspace.
 function restoreLayout() {
-  const saved = isMobile && !onMac ? { terminal: true } : getUiState().panels || { terminal: true };
+  const saved = isMobile ? { terminal: true } : getUiState().panels || { terminal: true };
   for (const p of PANELS) paintPanel(p, !!saved[p]);
   const open = sidebarStartsOpen();
   document.body.dataset.files = open ? "on" : "off";
@@ -585,12 +564,7 @@ async function bootstrap() {
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initPanelChrome();
-  initStartScreen({
-    showPanel,
-    openTerminal: () => whenShells(() => showPanel("terminal")),
-    newAgent: () => whenShells(newAgentTab),
-    quickOpen: () => openQuickOpen(),
-  });
+  initStartScreen({ showPanel, quickOpen: () => openQuickOpen() });
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
   // Screen-reader mode and minimum contrast, for every terminal, following
   // VoiceOver and Increase contrast (termA11y.js). Before the first terminal.
@@ -652,9 +626,9 @@ async function bootstrap() {
     panelToward: (dir) => panelsEnabled() && focusPanelToward(dir),
     // The ⌘⇧P Claude-branch row's guard: claude in the focused shell.
     focusedShell,
-    newTab: () => whenShells(() => tabAction("open")),
+    newTab: () => tabAction("open"),
     // ⌥⌘T — ⌘T's agent option: the agent's TUI in a new terminal tab.
-    newAgentTab: () => whenShells(newAgentTab),
+    newAgentTab: () => import("./agentTab.js").then((m) => m.newAgentTab()),
     // ⌘⇧T — a new shell in a panel of its own (panels.js). Without panels
     // (or with nothing open) it is ⌘T.
     newPanel: () => {
@@ -754,22 +728,7 @@ async function bootstrap() {
   // On a phone every terminal is on a server: "No project" there would be a
   // local shell, and there is no local anything. The terminals stay with the
   // last project instead, ready for the accessory to return to.
-  // On a Mac, "No project" is a shell on This Mac, once that is set up.
-  const standTerminals = (a) => {
-    if (hasLocalMachine || a?.connection) return setTerminalAnchor(a);
-    if (onMac && thisMacLinked()) return setTerminalAnchor(thisMacHome());
-  };
-  onAnchorChange(standTerminals);
-  if (onMac) {
-    await Promise.race([thisMacStatus(), new Promise((r) => setTimeout(r, THIS_MAC_WAIT_MS))]);
-    setThisMacReady(thisMacLinked());
-    const ready = () => {
-      setThisMacReady(true);
-      if (!activeConn()) macTerminals = standTerminals(null);
-    };
-    thisMacStatus().then(() => thisMacLinked() && ready());
-    window.addEventListener("this-mac-ready", ready);
-  }
+  onAnchorChange(hasLocalMachine ? setTerminalAnchor : (a) => a?.connection && setTerminalAnchor(a));
   if (isPhone) {
     const { initMobile } = await import("./mobileUi.js");
     mobile = initMobile({ soloPanel, quickOpen: () => openQuickOpen(), openSettings: () => openSettings() });

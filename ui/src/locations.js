@@ -30,17 +30,10 @@ export function locationKey(conn) {
   return hostKey(conn ?? null);
 }
 
-/// Where you are when nowhere else is chosen: this machine, or `state.home`,
-/// the connection standing in for it where the app can't use the machine
-/// itself (This Mac in the iPad app on a Mac, platform.js onMac).
-const homeKey = (state) => locationKey(state.home);
-
-/// Every server there is to stand on, keyed: `home` first when there is one,
-/// then the saved ones and any a project names (servers.js serverGroups,
-/// which fixes the order).
+/// Every server there is to stand on, keyed: the saved ones and any a project
+/// names (servers.js serverGroups, which fixes the order).
 function serverPlaces(state) {
-  const groups = serverGroups(state.servers, state.anchors ?? []).map((g) => [g.key, g.conn]);
-  return new Map(state.home ? [[homeKey(state), state.home], ...groups] : groups);
+  return new Map(serverGroups(state.servers, state.anchors ?? []).map((g) => [g.key, g.conn]));
 }
 
 /// The server at location `key`; null for this machine or a key that names
@@ -51,16 +44,16 @@ export function locationConn(state, key) {
 
 /// Does `key` name a place in `state` — this machine, or a server it knows?
 export function namesPlace(state, key) {
-  return key === homeKey(state) || (typeof key === "string" && serverPlaces(state).has(key));
+  return key === LOCAL_HOST || (typeof key === "string" && serverPlaces(state).has(key));
 }
 
 /// The selected location's key, from `{ anchors, activeAnchorId, servers,
 /// location }`: the active project's location, else a `location` that still
-/// names this machine or a known server, else home ("local", mostly).
+/// names this machine or a known server, else "local".
 export function selectedLocation(state) {
   const active = state.anchors.find((a) => a.id === state.activeAnchorId);
   if (active) return locationKey(active.connection);
-  return namesPlace(state, state.location) ? state.location : homeKey(state);
+  return namesPlace(state, state.location) ? state.location : LOCAL_HOST;
 }
 
 /// What a location is called: the name this device gave it (the doc's
@@ -78,9 +71,7 @@ const placeName = (state, conn, localLabel) => serverLabel(conn, state.serverNam
 /// machine, selected, has its rename too (`conn` null). A named place's
 /// detail line keeps what it would be called otherwise: the address, or
 /// this machine's label.
-/// `remoteOnly` (the touch app): no row for this machine. With a `home`
-/// connection its row (`home: true`) is in this machine's place, with no
-/// address and nothing to forget; `state.homeReady` is whether it is set up.
+/// `remoteOnly` (the touch app): no row for this machine.
 export function serverMenuEntries(state, { localLabel, remoteOnly = false }) {
   const selected = selectedLocation(state);
   const row = (key, conn) => ({
@@ -88,21 +79,14 @@ export function serverMenuEntries(state, { localLabel, remoteOnly = false }) {
     key,
     conn,
     name: placeName(state, conn, localLabel),
-    detail: key === homeKey(state)
-      ? (state.serverNames?.[key] ? localLabel : "")
-      : conn ? connLabel(conn) : "",
+    detail: conn ? connLabel(conn) : state.serverNames?.[LOCAL_HOST] ? localLabel : "",
     selected: key === selected,
-    ...(state.home && key === homeKey(state) ? { home: true } : {}),
   });
   const places = serverPlaces(state);
-  const entries = [...(remoteOnly || state.home ? [] : [row(LOCAL_HOST, null)]), ...[...places].map(([key, conn]) => row(key, conn))];
+  const entries = [...(remoteOnly ? [] : [row(LOCAL_HOST, null)]), ...[...places].map(([key, conn]) => row(key, conn))];
   const conn = locationConn(state, selected);
-  const act = (action, label) => ({ kind: "action", action, label, conn });
-  if (state.home && selected === homeKey(state)) {
-    entries.push("-", ...(state.homeReady
-      ? [act("reconnect", "Reconnect"), act("connection", "Connection…"), act("rename", "Rename…")]
-      : [act("connection", `Set up ${localLabel}…`)]));
-  } else if (conn) {
+  if (conn) {
+    const act = (action, label) => ({ kind: "action", action, label, conn });
     entries.push(
       "-",
       act("openFolder", `Open folder on ${placeName(state, conn)}…`),
@@ -128,7 +112,6 @@ const anchorsAt = (anchors, key) => anchors.filter((a) => locationKey(a.connecti
 export function projectMenuModel(state, { localLabel }) {
   const key = selectedLocation(state);
   const conn = locationConn(state, key);
-  const away = conn && key !== homeKey(state);
   const items = [];
   for (const a of anchorsAt(state.anchors, key).filter((x) => !x.parentId)) {
     items.push({ anchor: a, depth: 0 });
@@ -137,7 +120,7 @@ export function projectMenuModel(state, { localLabel }) {
   return {
     items,
     empty: items.length ? null : `No projects on ${placeName(state, conn, localLabel)} yet`,
-    open: { label: away ? `+ Open folder on ${placeName(state, conn)}…` : "+ Open folder…", conn },
+    open: { label: conn ? `+ Open folder on ${placeName(state, conn)}…` : "+ Open folder…", conn },
   };
 }
 
@@ -177,9 +160,8 @@ export function projectPickerModel(state, query, { localLabel, remoteOnly = fals
       ]
     : (() => {
         const { conn } = projectMenuModel(state, { localLabel }).open;
-        const away = conn && locationKey(conn) !== homeKey(state);
         return [
-          { kind: "open", conn, title: away ? `Open folder on ${placeName(state, conn)}…` : "Open folder…", section: "" },
+          { kind: "open", conn, title: conn ? `Open folder on ${placeName(state, conn)}…` : "Open folder…", section: "" },
           { kind: "none", title: "No project", section: "", active: !state.activeAnchorId },
         ];
       })();
@@ -234,7 +216,7 @@ export function activationOps(state, id, now) {
 /// nothing any more gives way to this machine, by the same rule. Returns `{
 /// id, location }`, `id` null for No project.
 export function landing(state, key, preferred = null) {
-  const at = namesPlace(state, key) ? key : homeKey(state);
+  const at = namesPlace(state, key) ? key : LOCAL_HOST;
   const project =
     state.anchors.find((a) => a.id === preferred && locationKey(a.connection) === at) ??
     mostRecentProject(state.anchors, at);
@@ -256,7 +238,7 @@ export function removal(state, ids, now) {
   if (active ? after.anchors.includes(active) : namesPlace(after, was)) {
     return { ...after, ops: [remove, { op: "setActive", id: state.activeAnchorId ?? null }] };
   }
-  const to = active ? landing(after, was) : { id: null, location: namesPlace(after, was) ? was : homeKey(after) };
+  const to = active ? landing(after, was) : { id: null, location: namesPlace(after, was) ? was : LOCAL_HOST };
   const ops = activationOps({ ...after, activeAnchorId: null, location: to.location }, to.id, now);
   const stamp = ops.find((op) => op.op === "patch");
   const anchors = stamp

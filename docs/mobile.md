@@ -261,8 +261,9 @@ per tab and the place the app reopens on.
   bar carrying the Mac app's menus (so ⌘ shortcuts are discoverable), an
   edge-to-edge sidebar, Settings as its own window, and Stage Manager for
   two projects side by side.
-- The app on a Mac (no touch screen) gets this layout too: UIKit says it is an
-  iPad (`__HUT_IPAD__`), not the user agent.
+- UIKit says the device is an iPad (`__HUT_IPAD__`), not the user agent.
+- It is for the iPad. Run on a Mac it has servers only, no shell on the Mac
+  itself and no window of the Mac's own; the Mac app is for that.
 - Every panel shows, as on the Mac. In a window under 700pt (Slide Over, a
   small Stage Manager window) one shows, and the sidebar slides over it.
 - With no trackpad or mouse the top bar stays pinned and dialogs take a

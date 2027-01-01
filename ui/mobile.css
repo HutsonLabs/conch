@@ -128,7 +128,7 @@ html.mobile .m-shbar, html.mobile .m-kacc, html.mobile .m-drawer .m-list, html.i
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 /* WebKit zooms into a focused field under 16px; nothing here may trigger it.
-   An iPad with a trackpad or mouse (or the app on a Mac) has the Mac's sizes. */
+   An iPad with a trackpad or mouse has the Mac's sizes. */
 html.mobile :is(input, textarea, select) { font-size: 16px; }
 @media not (any-pointer: fine) { html.ipad :is(input, textarea, select) { font-size: 16px; } }
 html.mobile .xterm-helper-textarea { font-size: 16px !important; }
@@ -620,16 +620,6 @@ html.mobile .modal { max-height: calc(100% - var(--m-sheet-top)); overflow-y: au
 :is(html.mobile, html.ipad) .m-note-detail { color: var(--subtext); font-size: 13px; white-space: pre-wrap;
   word-break: break-word; margin-top: 4px; }
 :is(html.mobile, html.ipad) .m-note .m-field .m-inp { background: var(--bg-alt); }
-/* This Mac's sheet (thisMacSheet.js): a command to copy, a line to paste. */
-:is(html.mobile, html.ipad) .m-this-mac-text { margin: 14px 2px 4px; font: 15px/1.4 var(--font-ui); color: var(--text); }
-:is(html.mobile, html.ipad) .m-this-mac-cmd { display: block; padding: 12px; border-radius: 14px; background: var(--bg);
-  font: 13px/1.45 var(--font-mono); color: var(--text); overflow-wrap: anywhere; margin-bottom: 10px;
-  /* A release's command carries its whole install: a few lines of it show. */
-  max-height: 9em; overflow-y: auto;
-  -webkit-user-select: text; user-select: text; }
-:is(html.mobile, html.ipad) .m-this-mac .m-field .m-btn { width: 100%; }
-:is(html.mobile, html.ipad) .m-field .m-this-mac-paste { height: 88px; padding: 10px 12px; resize: none;
-  font: 16px var(--font-mono); }
 /* Connecting stays in the drawer: the stages replace the form. */
 :is(html.mobile, html.ipad) .m-drawer.connecting .m-form { display: none; }
 :is(html.mobile, html.ipad) .m-stages:empty { display: none; }
@@ -824,15 +814,6 @@ html.ipad[data-wc] {
 html.ipad[data-wc] #sidebar #sb-top { height: calc(var(--titlebar-h) - 0.5rem); }
 html.ipad[data-wc] body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(var(--wc-right) + 0.5rem); }
 
-/* On a Mac there is no status bar: the safe area is UIKit's guess at one, and
-   full screen, with no window controls to measure, would keep it as a strip
-   across the top. */
-html.ipad.on-mac { --m-sat: 0px; }
-/* The shell's slides are shellSlide.js's there: no edge of its own moves. */
-html.ipad.on-mac.sb-anim :is(#panes, #session-status) { transition: none !important; }
-html.ipad.on-mac.sb-anim #titlebar { transition: opacity 0.18s ease, translate 0.18s ease; }
-html.ipad.on-mac.sb-anim #sb-lead { transition: opacity 0.18s ease; }
-
 /* The bar unpinned: the panels start under the status bar, and a corner
    panel's tab row clears the window controls, as on the Mac. */
 html.ipad body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count] { top: var(--m-sat); }
@@ -844,8 +825,8 @@ html.ipad[data-wc] body { --wc-clear-l: calc(var(--wc-right) + 0.5rem) !importan
   html.ipad #sidebar { max-width: calc(100vw - 4rem); }
 }
 
-/* Dialogs are the Mac's (.modal), these two with the touch app's fields:
-   Add server (mobileServerSheet.js) and This Mac (thisMacSheet.js). */
+/* Dialogs are the Mac's (.modal), Add server (mobileServerSheet.js) with the
+   touch app's fields. */
 html.ipad .modal { max-width: calc(100vw - 2rem); box-sizing: border-box; }
 html.ipad .modal.m-server-sheet { width: 28rem; max-height: calc(100% - var(--m-kb) - 2rem); font: 0.75rem/1.4 var(--font-ui); color: var(--text); }
 html.ipad .modal .m-dbody { padding: 0; overflow: visible; }
@@ -868,16 +849,11 @@ html.ipad .modal .m-btnrow { margin: 0.5rem 0 0; gap: 0.5rem; }
 html.ipad .modal .m-btn { flex: none; min-height: 1.75rem; border-radius: 0.375rem !important; padding: 0 0.75rem !important;
   font: 0.6875rem var(--font-ui) !important; border: 1px solid var(--border); background: none; color: var(--text-alt); }
 html.ipad .modal.connecting .m-form { display: none; }
-html.ipad .modal .m-this-mac-text { margin: 0 0 0.75rem; font: 0.75rem/1.45 var(--font-ui); color: var(--text-alt); }
 html.ipad .modal .m-field label { font-size: 0.6875rem; margin: 0 0 0.25rem; }
-html.ipad .modal .m-this-mac-cmd { padding: 0.5rem 0.625rem; border-radius: 0.375rem; font-size: 0.6875rem; margin-bottom: 0.5rem; }
-html.ipad .modal .m-field .m-this-mac-paste { height: 4.5rem; padding: 0.375rem 0.5rem; font: 0.6875rem var(--font-mono); }
-html.ipad .modal .m-this-mac-other { margin-right: auto; }
 /* No trackpad or mouse: the same dialogs at a finger's sizes. */
 @media not (any-pointer: fine) {
   html.ipad .modal .modal-btn { min-height: 2.75rem; padding: 0 1rem; font-size: 0.8125rem; }
   html.ipad .modal .m-fcell .m-inp { height: 2.75rem; font-size: 16px; }
-  html.ipad .modal .m-field .m-this-mac-paste { font-size: 16px; }
   html.ipad .modal .m-cell { min-height: 2.75rem; }
   html.ipad .modal .m-btn { min-height: 2.75rem; font-size: 0.8125rem !important; }
 }

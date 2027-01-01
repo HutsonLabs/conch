@@ -20,7 +20,6 @@
 // Nothing here answers, stops or removes an agent.
 import { stateOf } from "./mobileStates.js";
 import { headline } from "./remoteIncident.js";
-import { THIS_MAC, isThisMac } from "./thisMac.js";
 
 /// A server's health for its section head: mobileStates.js's server state,
 /// with a session being resumed (reconnecting) read as Connecting… — the
@@ -70,7 +69,6 @@ export function hintFor(error, conn) {
   switch (stage) {
     case "connect":
     case "session":
-      if (isThisMac(conn)) return "Run its setup command again?";
       return /\.ts\.net$/i.test(host) ? "Is Tailscale on?" : "Is it on, and on this network?";
     case "auth":
       return "Is this iPhone's key installed there?";
@@ -81,7 +79,7 @@ export function hintFor(error, conn) {
   }
 }
 
-const address = (conn) => isThisMac(conn) ? THIS_MAC : (conn?.port ? `${conn.host}:${conn.port}` : String(conn?.host ?? ""));
+const address = (conn) => (conn?.port ? `${conn.host}:${conn.port}` : String(conn?.host ?? ""));
 
 /// The inline error row for a server that can't be reached: what happened in
 /// plain words, the host and the timeout (the error's own detail) in the code

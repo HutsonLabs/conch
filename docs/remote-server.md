@@ -312,9 +312,10 @@ decision that there is no device identity and no discovery.
 - **D2, channel crypto.** TLS 1.3 with rustls 0.23 and aws-lc-rs,
   `X25519MLKEM768` only. Pinned keys (raw public keys, or pinned self-signed
   certificates if the spike says so).
-- **This Mac.** The touch app on the Mac it runs on reaches a `conch-server`
-  there over the same direct link on loopback only, admitted by a command the
-  person runs (`conch-server link`). See [this-mac.md](this-mac.md).
+- **This Mac.** An app in the App Sandbox could reach a `conch-server` on its own
+  Mac over the same direct link on loopback only, admitted by a command the
+  person runs (`conch-server link`). No build does today. See
+  [this-mac.md](this-mac.md).
 - **D3, where the server listens.** All interfaces, for intranets and tailnets.
   Every byte after TLS requires an admitted device. The port is `direct.port`,
   default 7488.

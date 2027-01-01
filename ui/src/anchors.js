@@ -16,8 +16,7 @@
 // + Connect a server…) and the project menu (#path-menu: the selected
 // location's projects only, its + Open folder…, No project). titlebar.js owns
 // opening and closing them.
-import { hasLocalMachine, onMac } from "./platform.js";
-import { THIS_MAC, isThisMac, thisMacConn } from "./thisMac.js";
+import { hasLocalMachine } from "./platform.js";
 import { invoke, listen } from "./tauri.js";
 import { pickPath } from "./picker.js";
 import { el, mkBtn } from "./dom.js";
@@ -190,32 +189,16 @@ export function activeConn() {
 /// reach it too).
 export { connLabel } from "./hostPaths.js";
 
-/// No machine to stand on but the servers: the touch app, unless it runs on a
-/// Mac, which it stands on through This Mac.
-const remoteOnly = !hasLocalMachine && !onMac;
-
-/// The state as locations.js wants it: with This Mac as home in the iPad app
-/// on a Mac.
-const placed = () => (onMac ? { ...state, home: thisMacConn(), homeReady: macReady } : state);
-let macReady = false;
-
-/// This Mac is set up, or not (main.js, from the backend's word at boot and
-/// the setup sheet's).
-export function setThisMacReady(ready) {
-  macReady = ready;
-  render();
-}
-
 /// The ⌘P project picker's rows for `query` (locations.js projectPickerModel).
 export function projectPickerRows(query) {
-  return projectPickerModel(placed(), query, { localLabel: localLabel(), remoteOnly });
+  return projectPickerModel(state, query, { localLabel: localLabel(), remoteOnly: !hasLocalMachine });
 }
 
 /// The location selected in the server menu (locations.js): its key, and the
 /// server's descriptor (null for this machine).
 export function selectedPlace() {
-  const key = selectedLocation(placed());
-  return { key, conn: locationConn(placed(), key) };
+  const key = selectedLocation(state);
+  return { key, conn: locationConn(state, key) };
 }
 
 /// The backend's connection-pool key for a descriptor. Must stay byte-identical
@@ -511,7 +494,7 @@ export async function connectServer() {
 /// File ▸ Open Project… (⌥⌘O): the project menu's "+ Open folder…" — the
 /// folder picker for the selected location, the OS picker on this machine.
 export function openProject() {
-  const { conn } = projectMenuModel(placed(), { localLabel: localLabel() }).open;
+  const { conn } = projectMenuModel(state, { localLabel: localLabel() }).open;
   return conn ? openFolderOnServer(conn) : addFolder();
 }
 
@@ -541,7 +524,6 @@ export function trustForge(forge) {
 /// Pick a folder on a server already logged into, and open it as a project.
 /// No host to type: that was the connect dialog's job, once.
 export async function openFolderOnServer(conn, home = null) {
-  if (isThisMac(conn) && !(await import("./thisMacSheet.js").then((m) => m.ensureThisMac()))) return;
   const open = state.anchors
     .filter((a) => a.connection && connKey(a.connection) === connKey(conn) && !a.parentId)
     .map((a) => a.path);
@@ -601,7 +583,6 @@ export async function addRemoteProjects(connection, paths) {
 /// The connect dialog over a server already saved, to diagnose a connection
 /// that has stopped working.
 function checkServerConnection(conn) {
-  if (isThisMac(conn)) return void import("./thisMacSheet.js").then((m) => m.openThisMacSheet());
   const project = state.anchors.find((a) => a.connection && connKey(a.connection) === connKey(conn));
   openSshModal({ anchor: project ?? { connection: conn, path: "~" } });
 }
@@ -611,7 +592,7 @@ function checkServerConnection(conn) {
 /// last; one with no projects yet is stood on in No project, and its folder
 /// picker opens — cancelling it leaves the project menu's empty state.
 function pickLocation(key) {
-  const choice = chooseLocation(placed(), key);
+  const choice = chooseLocation(state, key);
   if (choice.kind === "switch") setActiveAnchor(choice.id);
   if (choice.kind !== "pick") return;
   const wasActive = state.activeAnchorId;
@@ -704,7 +685,7 @@ export function updateAnchor(id, patch) {
 /// same (locations.js activationOps). Computed before the switch: No project
 /// keeps the location it was chosen in.
 function activate(id) {
-  const ops = activationOps(placed(), id, Date.now());
+  const ops = activationOps(state, id, Date.now());
   for (const op of ops) {
     if (op.op === "setActive") state.activeAnchorId = op.id;
     if (op.op === "setLocation") state.location = op.location;
@@ -753,7 +734,7 @@ export async function removeAnchor(id) {
 /// Drop anchors by id, plus any ops that belong in the same batch. Losing
 /// the project you stood in keeps you at its location (locations.js removal).
 async function removeAnchors(ids, extraOps = []) {
-  const { ops, home: _home, homeReady: _ready, ...next } = removal(placed(), ids, Date.now());
+  const { ops, ...next } = removal(state, ids, Date.now());
   state = next;
   render();
   emitChange(); // switches away first, so the current view is already the survivor
@@ -942,7 +923,7 @@ function renderProjectMenu() {
   const root = container();
   if (!root) return;
   root.textContent = "";
-  const model = projectMenuModel(placed(), { localLabel: localLabel() });
+  const model = projectMenuModel(state, { localLabel: localLabel() });
   for (const { anchor, depth } of model.items) root.appendChild(renderChip(anchor, depth));
   if (model.empty) root.appendChild(el("div", "title-menu-empty", model.empty));
   const { conn } = model.open;
@@ -951,7 +932,7 @@ function renderProjectMenu() {
   if (conn || hasLocalMachine) {
     root.appendChild(mkBtn(model.open.label, "anchor-add", () => (conn ? openFolderOnServer(conn) : addFolder())));
   }
-  if (remoteOnly) return;
+  if (!hasLocalMachine) return;
   root.appendChild(el("div", "anchor-sep"));
   root.appendChild(renderNoProject());
 }
@@ -972,13 +953,13 @@ function renderServerMenu() {
     sep.setAttribute("role", "separator");
     root.appendChild(sep);
   }
-  for (const e of serverMenuEntries(placed(), { localLabel: localLabel(), remoteOnly })) {
+  for (const e of serverMenuEntries(state, { localLabel: localLabel(), remoteOnly: !hasLocalMachine })) {
     if (e === "-") {
       const sep = el("div", "anchor-sep");
       sep.setAttribute("role", "separator");
       root.appendChild(sep);
     } else if (e.kind === "location") {
-      root.appendChild(e.conn && !e.home ? serverItem(e) : locationRow(e));
+      root.appendChild(e.conn ? serverItem(e) : locationRow(e));
     } else {
       const item = mkBtn(e.label, "srv-action" + (e.danger ? " danger" : ""), () =>
         SERVER_ACTIONS[e.action](e.conn));
@@ -999,7 +980,7 @@ function locationRow(e) {
   row.setAttribute("aria-checked", String(e.selected));
   row.tabIndex = -1;
   row.appendChild(el("span", "loc-check", e.selected ? "✓" : ""));
-  if (e.conn && !e.home) {
+  if (e.conn) {
     const mark = serverMark();
     row.appendChild(mark);
     const s = paintMark(mark, e.conn);
@@ -1035,7 +1016,6 @@ function serverItem(e) {
 /// What local means where this page runs: this Mac in the app there, the
 /// machine serving the page anywhere else.
 export function localLabel() {
-  if (onMac) return THIS_MAC;
   // No local machine: the server crumb, before one is chosen, reads "Servers".
   if (!hasLocalMachine) return "Servers";
   const mac = /Mac/.test(navigator.platform) && !document.documentElement.classList.contains("web");
@@ -1044,7 +1024,7 @@ export function localLabel() {
 
 /// Repaint the server rows' badges when a server's state moves.
 function paintServerRows() {
-  const entries = serverMenuEntries(placed(), { localLabel: localLabel(), remoteOnly });
+  const entries = serverMenuEntries(state, { localLabel: localLabel(), remoteOnly: !hasLocalMachine });
   for (const row of serverMenu()?.querySelectorAll(".loc-row") ?? []) {
     const e = entries.find((x) => x !== "-" && x.kind === "location" && x.key === row.dataset.location);
     const mark = row.querySelector(".srv-mark");

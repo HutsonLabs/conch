@@ -6,7 +6,6 @@
 //!   are: UIKit's corner-adapted safe areas (UIViewLayoutRegion) are the plain
 //!   safe area pushed right of the controls (horizontal) or below them
 //!   (vertical), so the differences are the controls' box.
-//!   On a Mac they are the Mac window's buttons (ios_mac_window.rs).
 //! - **Trackpad and mouse scrolling.** iOS hands an indirect scroll (two
 //!   fingers on a trackpad, a mouse wheel) to the web view's own scroll view,
 //!   and WebKit sends the page no wheel events for it; our page never scrolls,
@@ -23,13 +22,11 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
 use objc2::{class, msg_send, sel, ClassType};
 
-use crate::ios_mac_window::{self, on_mac, page_zoom};
-
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct CGPoint {
-    pub x: f64,
-    pub y: f64,
+struct CGPoint {
+    x: f64,
+    y: f64,
 }
 unsafe impl Encode for CGPoint {
     const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
@@ -48,8 +45,7 @@ unsafe impl Encode for UIEdgeInsets {
         Encoding::Struct("UIEdgeInsets", &[f64::ENCODING, f64::ENCODING, f64::ENCODING, f64::ENCODING]);
 }
 
-/// Whether UIKit runs the app as an iPad's, which it also does on a Mac. Main
-/// thread only.
+/// Whether UIKit runs the app as an iPad's. Main thread only.
 pub fn is_ipad() -> bool {
     // UIUserInterfaceIdiomPad
     const PAD: isize = 1;
@@ -61,13 +57,13 @@ pub fn is_ipad() -> bool {
     }
 }
 
-/// Where the window controls are, in the page's CSS px.
+/// Where the window controls are, in the web view's points (CSS px).
 #[derive(serde::Serialize, Clone, Copy)]
 pub struct WindowControls {
     /// The controls' vertical centre.
-    pub cy: f64,
+    cy: f64,
     /// Their right edge: content left of it sits under them.
-    pub right: f64,
+    right: f64,
 }
 
 /// The window controls' place, or None when the window shows none (full
@@ -79,14 +75,7 @@ pub async fn ios_window_controls(window: tauri::WebviewWindow) -> Option<WindowC
         let view = wv.inner() as *mut AnyObject;
         // SAFETY: `inner()` is the live WKWebView, and with_webview runs this
         // on the main thread, where UIKit may be touched.
-        let _ = tx.send(unsafe {
-            view.as_ref().and_then(|v| {
-                if on_mac() {
-                    return ios_mac_window::controls();
-                }
-                controls_of(v)
-            })
-        });
+        let _ = tx.send(unsafe { view.as_ref().and_then(|v| controls_of(v)) });
     });
     rx.await.ok().flatten()
 }
@@ -198,10 +187,9 @@ extern "C" fn on_scroll(_this: &AnyObject, _cmd: Sel, rec: *mut AnyObject) {
         let step: CGPoint = msg_send![rec, translationInView: view];
         let _: () = msg_send![rec, setTranslation: CGPoint::default(), inView: view];
         let speed: CGPoint = if state == 3 { msg_send![rec, velocityInView: view] } else { CGPoint::default() };
-        let zoom = page_zoom();
         let js = format!(
             "window.__hutTrackpad&&window.__hutTrackpad({phase:?},{:.1},{:.1},{:.2},{:.1})",
-            at.x / zoom, at.y / zoom, step.y / zoom, speed.y / zoom
+            at.x, at.y, step.y, speed.y
         );
         let _ = window.eval(js);
     }

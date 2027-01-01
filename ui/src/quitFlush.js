@@ -13,8 +13,7 @@
 //
 // Phone and iPad: iOS suspends a backgrounded app and may end it without
 // another word, so going to the background (`visibilitychange` → hidden, or
-// `pagehide`, or the shell's `app://suspended` on a Mac) flushes the editors
-// and snapshots the terminals.
+// `pagehide`) flushes the editors and snapshots the terminals.
 //
 // The effects come in through `fx` so the sequencing is testable without the
 // editor, the terminals or a backend:
@@ -116,8 +115,6 @@ export function initQuitFlush(env) {
       if (doc.visibilityState === "hidden") q.background();
     });
     win.addEventListener("pagehide", () => q.background());
-    // The iPad app on a Mac: its page isn't hidden as it leaves the front.
-    Promise.resolve(env.listen?.("app://suspended", () => q.background())).catch(() => {});
   } else if (env.inApp) {
     env.invoke("quit_join").catch(() => {});
     env.listen("app://before-quit", (e) => {

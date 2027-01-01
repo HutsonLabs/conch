@@ -17,10 +17,9 @@ import { div } from "./dom.js";
 import { initTyping } from "./mobileTyping.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
 import { initTermScroll } from "./termScroll.js";
-import { isCompact, onMac } from "./platform.js";
+import { isCompact } from "./platform.js";
 import { getSetting } from "./settings.js";
 import { setFilesSidebar } from "./tree.js";
-import { DRAG_REGION } from "./sidebarDrag.js";
 
 export function initIpad() {
   // Back from the background (the shell's app://resumed), as on the phone
@@ -37,14 +36,9 @@ export function initIpad() {
       }
     }),
   ).catch(() => {});
-  // A Mac has no software keyboard for the row to sit on.
-  if (!onMac) initKeyRow();
+  initKeyRow();
   initTermScroll();
   initWindowControls();
-  if (onMac) {
-    document.documentElement.classList.add("on-mac");
-    initDragArea();
-  }
   initCompact();
 }
 
@@ -95,28 +89,6 @@ function initWindowControls() {
   measure();
   window.addEventListener("resize", later);
   Promise.resolve(listen("app://resumed", later)).catch(() => {});
-}
-
-/// On a Mac the window's title bar is clear and lies over the top row, and the
-/// shell passes the mouse through it to the page (src-tauri/src/
-/// ios_mac_window.rs). Over an empty part of the row (the Mac app's drag
-/// regions) it must not, so macOS drags and zooms the window there: say so as
-/// the pointer crosses from one to the other. The sidebar's empty space is the
-/// same (sidebarDrag.js). The page never sees a press that drags, so with a
-/// menu open there is none: the press closes the menu.
-const OPEN_MENU = ".title-menu.open, body > .tree-menu";
-function initDragArea() {
-  let was = false;
-  const say = (on) => {
-    if (on === was) return;
-    was = on;
-    invoke("ios_window_drag_area", { on }).catch(() => {});
-  };
-  window.addEventListener("pointermove", (e) => say(!!e.target?.hasAttribute?.(DRAG_REGION) && !document.querySelector(OPEN_MENU)), {
-    capture: true,
-    passive: true,
-  });
-  document.documentElement.addEventListener("mouseleave", () => say(false));
 }
 
 /// The phone's key row (mobileTyping.js), docked on the software keyboard:

@@ -1,6 +1,6 @@
-// This Mac: the machine the app itself runs on, when the app is the sandboxed
-// touch build (the iPad app on an Apple silicon Mac, as TestFlight installs
-// it). The sandbox can't run a shell with the person's own file access, so a
+// This Mac: the machine the app itself runs on, for a build of the app that is
+// sandboxed there. No build is today, so `available` is false and nothing in
+// the page leads here (docs/this-mac.md). A sandbox can't run a shell with the person's own file access, so a
 // conch-server outside it does, installed by a command the person runs once
 // (`command`: this release's server, checked against the manifest, then its
 // `link <this app's key>`, which leaves it running as a LaunchAgent), and the
@@ -57,8 +57,8 @@ use crate::shells::{check_project, check_session};
 use crate::ssh::{SshConn, SshManager};
 use crate::PtyGrid;
 
-/// The reserved host This Mac's `SshConn` names (ui/src/thisMac.js has it
-/// too). `.invalid` never resolves, so nothing can dial it by mistake.
+/// The reserved host This Mac's `SshConn` names (anchors.rs
+/// drops a saved one). `.invalid` never resolves, so nothing can dial it by mistake.
 pub const HOST: &str = "this-mac.invalid";
 
 /// The record file, in the app's config dir.
@@ -501,24 +501,9 @@ impl Channel for Parked {
 
 // --- The command -----------------------------------------------------------------
 
-/// Whether this app needs a server to work on the machine it runs on: the iOS
-/// build on a Mac (or in the Simulator, which shares the Mac's loopback). The
-/// desktop app runs its own shells.
-#[cfg(target_os = "ios")]
-pub(crate) fn available() -> bool {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    if cfg!(target_abi = "sim") {
-        return true;
-    }
-    // NSProcessInfo is thread-safe, and the property is a plain BOOL (iOS 14).
-    unsafe {
-        let info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
-        !info.is_null() && msg_send![info, isiOSAppOnMac]
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
+/// Whether this app needs a server to work on the machine it runs on. No
+/// build does today: the desktop app runs its own shells, and the iPad app has
+/// only the servers it connects to. A sandboxed Mac build would.
 pub(crate) fn available() -> bool {
     false
 }

@@ -61,13 +61,13 @@ function section(title, rows) {
 }
 
 const ACTIONS = {
-  terminal: () => api.openTerminal(),
+  terminal: () => api.showPanel("terminal"),
   editor: () => api.showPanel("editor"),
   "quick-open": () => api.quickOpen(),
   "add-project": () => openProject(),
   connect: () => addServer(),
   // ⌥⌘T's own path (agentTab.js): the agent's TUI in a new terminal tab.
-  agent: () => api.newAgent(),
+  agent: () => import("./agentTab.js").then((m) => m.newAgentTab()),
   sessions: () => openSessions(),
 };
 

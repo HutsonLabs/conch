@@ -27,8 +27,8 @@
 //  - each successful mutation broadcasts `anchors://changed` (doc + rev) via
 //    web::emit_all so every client converges on the same state;
 //  - anchors and servers a removed feature left behind are dropped as the
-//    doc loads (`drop_removed_peer_anchors`, `drop_removed_space_servers`),
-//    and the next save persists that.
+//    doc loads (`drop_removed_peer_anchors`, `drop_removed_space_servers`,
+//    `drop_this_mac`), and the next save persists that.
 //
 // The frontend still owns the anchor schema (Anchor { id, path,
 // lastSessionId, agentId, permMode, parentId?, connection? }); the ops here
@@ -184,6 +184,42 @@ pub(crate) fn drop_removed_space_servers(doc: &mut Value) -> Option<String> {
         doc["location"] = json!("local");
     }
     Some(format!("[anchors] dropped {} Spaces space server(s): spaces were removed", dropped.len()))
+}
+
+/// Drop This Mac (remote::this_mac), which the iPad app could save as a server
+/// while it ran on a Mac: its server, name and projects, and the active
+/// project or `location` when that was there. Only while no build has it.
+/// Returns the log line, or `None` when there was nothing of it.
+pub(crate) fn drop_this_mac(doc: &mut Value) -> Option<String> {
+    if crate::remote::this_mac::available() {
+        return None;
+    }
+    let host = |v: &Value| v["host"].as_str().is_some_and(|h| h.eq_ignore_ascii_case(crate::remote::this_mac::HOST));
+    let key = server_key(&json!({ "host": crate::remote::this_mac::HOST }));
+    let before = doc.clone();
+    if let Some(servers) = doc.get_mut("servers").and_then(Value::as_array_mut) {
+        servers.retain(|s| !host(s));
+    }
+    if let Some(names) = doc.get_mut("serverNames").and_then(Value::as_object_mut) {
+        names.remove(&key);
+    }
+    let mut gone = Vec::new();
+    if let Some(anchors) = doc.get_mut("anchors").and_then(Value::as_array_mut) {
+        anchors.retain(|a| {
+            let on_it = host(&a["connection"]);
+            if on_it {
+                gone.push(a["id"].clone());
+            }
+            !on_it
+        });
+    }
+    if doc.get("activeAnchorId").is_some_and(|id| gone.contains(id)) {
+        doc["activeAnchorId"] = Value::Null;
+    }
+    if doc.get("location").and_then(Value::as_str) == Some(key.as_str()) {
+        doc["location"] = json!("local");
+    }
+    (*doc != before).then(|| format!("[anchors] dropped This Mac and {} project(s) on it: the iPad app no longer has it", gone.len()))
 }
 
 /// Write the doc pretty-printed, durably (`hut_core::atomic`: a temp name
@@ -466,7 +502,8 @@ impl AnchorStore {
     ) -> Result<&'a mut StoreState, String> {
         if guard.is_none() {
             let mut doc = load_doc(&self.path)?;
-            for line in [drop_removed_peer_anchors(&mut doc), drop_removed_space_servers(&mut doc)].into_iter().flatten() {
+            let dropped = [drop_removed_peer_anchors(&mut doc), drop_removed_space_servers(&mut doc), drop_this_mac(&mut doc)];
+            for line in dropped.into_iter().flatten() {
                 eprintln!("{line}");
             }
             let load_error = match doc.as_object_mut() {
@@ -1546,6 +1583,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(doc["servers"][1]["note"], json!("two"));
+    }
+
+    /// The This Mac an iPad app on a Mac saved goes as the doc loads, with its
+    /// name and projects; everything else stays as it was.
+    #[test]
+    fn a_saved_this_mac_is_dropped_with_all_that_was_on_it() {
+        let mac = json!({ "host": "this-mac.invalid", "user": null, "port": null });
+        let (kept, on_mac) = (anchor("a"), json!({ "id": "m", "path": "/Users/me/p", "connection": mac }));
+        let mut doc = json!({ "anchors": [kept, on_mac], "activeAnchorId": "m", "location": "@this-mac.invalid:0",
+                              "servers": [mac, { "host": "box", "user": "dev" }],
+                              "serverNames": { "@this-mac.invalid:0": "Studio", "dev@box:0": "Box" } });
+        let line = drop_this_mac(&mut doc).expect("it went");
+        assert!(line.contains("1 project"), "{line}");
+        assert_eq!(doc, json!({ "anchors": [anchor("a")], "activeAnchorId": null, "location": "local",
+                                "servers": [{ "host": "box", "user": "dev" }], "serverNames": { "dev@box:0": "Box" } }));
+        assert_eq!(drop_this_mac(&mut doc), None);
+        assert_eq!(drop_this_mac(&mut json!({})), None);
     }
 
     /// The servers Open in term.hut saved for a hosted space go as the doc

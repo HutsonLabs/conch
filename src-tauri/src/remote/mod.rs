@@ -18,7 +18,8 @@
 // falling back to the pane's own attach channel (#48). `tailnet` keeps the
 // hosts this device also reaches over their tailnet listener (#66), which
 // the session's transport tries before SSH. `this_mac` is the machine the
-// sandboxed touch app itself runs on, reached only over the direct link.
+// app itself runs on, for a sandboxed build (none today), reached only over the
+// direct link.
 
 pub mod doctor;
 pub mod holders;

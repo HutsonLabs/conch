@@ -51,14 +51,6 @@ export const isCompact = (width = globalThis.window?.innerWidth ?? Infinity) => 
 /// run a local shell in, forward a port to, or install a language server on.
 export const isMobile = isPhone || isIpad;
 
-/// The iPad app running on a Mac (the shell's `window.__HUT_ON_MAC__`,
-/// this_mac.rs `available`). It is sandboxed, so there is still no local
-/// machine for it to use directly, but there is one: This Mac, reached through
-/// a conch-server on it (thisMac.js). It stands where the Mac app has the
-/// local machine: first in the server menu, and where "No project", Open
-/// folder… and a new terminal go.
-export const onMac = isIpad && globalThis.window?.__HUT_ON_MAC__ === true;
-
 // What this device can do, rather than which device it is. Gate a feature on
 // the capability it needs, so a new desktop feature reaches the iPad unless
 // there is a reason it can't (docs/mockups/ipad-parity): the iPad is the Mac's

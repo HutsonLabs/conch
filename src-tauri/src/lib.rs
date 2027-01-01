@@ -54,8 +54,6 @@ mod ios_keyboard;
 #[cfg(target_os = "ios")]
 mod ios_lifecycle;
 #[cfg(target_os = "ios")]
-mod ios_mac_window;
-#[cfg(target_os = "ios")]
 mod ios_window;
 mod lsp;
 mod lsp_install;
@@ -2475,20 +2473,14 @@ const MOBILE_INIT_SCRIPT: &str = r#"(function () {
   if (!mark()) document.addEventListener("readystatechange", mark, { once: true });
 })();"#;
 
-/// `MOBILE_INIT_SCRIPT` after the device's kind, and whether This Mac stands
-/// in for a local machine (platform.js onMac). Main thread only (UIKit).
+/// `MOBILE_INIT_SCRIPT` after the device's kind. Main thread only (UIKit).
 #[cfg(mobile)]
 fn mobile_init_script() -> String {
     #[cfg(target_os = "ios")]
     let ipad = ios_window::is_ipad();
     #[cfg(not(target_os = "ios"))]
     let ipad = false;
-    let on_mac = remote::this_mac::available();
-    #[cfg(target_os = "ios")]
-    let zoom = ios_mac_window::page_zoom();
-    #[cfg(not(target_os = "ios"))]
-    let zoom = 1.0_f64;
-    format!("window.__HUT_IPAD__ = {ipad};window.__HUT_ON_MAC__ = {on_mac};window.__HUT_PAGE_ZOOM__ = {zoom};{MOBILE_INIT_SCRIPT}")
+    format!("window.__HUT_IPAD__ = {ipad};{MOBILE_INIT_SCRIPT}")
 }
 
 #[cfg(mobile)]
@@ -2504,7 +2496,6 @@ fn create_main_window(app: &tauri::AppHandle) {
         // a trackpad or mouse scroll reaches the terminal (ios_window.rs).
         #[cfg(target_os = "ios")]
         Ok(w) => {
-            ios_mac_window::clear_edges(&w);
             ios_keyboard::hide_form_accessory(&w);
             ios_window::forward_trackpad_scroll(&w);
         }
@@ -3220,8 +3211,6 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             ios_a11y::os_increase_contrast,
             #[cfg(target_os = "ios")]
-            ios_mac_window::ios_window_drag_area,
-            #[cfg(target_os = "ios")]
             ios_window::ios_window_controls,
             #[cfg(desktop)]
             quick::quick_terminal_configure,
@@ -3446,12 +3435,6 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     #[cfg(target_os = "ios")]
     if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Suspended, .. } = &event {
         ios_lifecycle::on_suspended();
-        // On a Mac the page is never hidden (ios_mac_window.rs
-        // never_background), so it hears here that it is time to flush.
-        if ios_mac_window::on_mac() {
-            use tauri::Emitter;
-            let _ = app.emit("app://suspended", ());
-        }
     }
     // A window gained or lost focus: remote sessions notice a dead link
     // sooner while the app is in front (#14).

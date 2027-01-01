@@ -1,8 +1,7 @@
 // The sidebar's empty space drags the window, as the top bar's does: below the
 // last row, between the buttons, around the filter. The elements carry the
 // same mark as the top bar (data-tauri-drag-region), which Tauri's drag
-// script reads on the desktop and ipadShell.js on a Mac's iPad app; only the
-// element itself drags, never a row or a button in it.
+// script reads; only the element itself drags, never a row or a button in it.
 //
 // Two differences from the top bar, kept by moving the mark as the pointer
 // arrives and presses:
