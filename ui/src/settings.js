@@ -82,8 +82,8 @@ export const DEFAULTS = {
   transparency: VIBRANT || isMobile ? 100 : 0,
   // A phone starts at 13pt, or 19pt when the app starts at an accessibility
   // text size (Q18, accessibility C); after that it's the person's own
-  // setting (⋯ › A− A+), whatever the text size does. The iPad keeps 12.
-  termFontSize: isPhone ? termStartSize({ ax: isAx(textSize) }) : isMobile ? 12 : 13,
+  // setting (⋯ › A− A+), whatever the text size does. The iPad has the Mac's.
+  termFontSize: isPhone ? termStartSize({ ax: isAx(textSize) }) : 13,
   // The Dock's icon in the macOS app (appIconSync.js, app_icon.rs): "" for
   // the app's own (Midnight), else one of the other Conch icons' ids.
   appIcon: "",

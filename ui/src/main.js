@@ -515,7 +515,7 @@ const sidebarStartsOpen = () => isPhone || (!!getSetting("sidebarPinned") && !is
 /// Restore the persisted panel layout. The file explorer is exempt: it opens
 /// as the sidebar pin says, not as it was left in this workspace.
 function restoreLayout() {
-  const saved = isMobile ? { terminal: true } : getUiState().panels || { terminal: true };
+  const saved = isPhone ? { terminal: true } : getUiState().panels || { terminal: true };
   for (const p of PANELS) paintPanel(p, !!saved[p]);
   const open = sidebarStartsOpen();
   document.body.dataset.files = open ? "on" : "off";

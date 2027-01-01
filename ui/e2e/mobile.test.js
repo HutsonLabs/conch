@@ -738,6 +738,20 @@ describe.skipIf(!ready)("iPad", () => {
     }
   }, T);
 
+  test("the iPad reopens the panels it was left with, its terminal at the Mac's 13pt", async () => {
+    const ui = await bootIpad(pw, { saved: { panels: { terminal: true, editor: true } } });
+    try {
+      // As restored, before any project's own set: both are on.
+      await ui.page.waitForFunction(() => document.body.dataset.editor === "on" && document.body.dataset.terminal === "on");
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("termFontSize"))).toBe(13);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("a long-press on a tab opens its menu", async () => {
     const ui = await bootIpad(pw);
     try {
